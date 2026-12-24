@@ -1,0 +1,178 @@
+#include "game/render/draw_scope.hpp"
+#include "mesh_render.hpp"
+#include "mesh_snapshot.hpp"
+#include "transform_state.hpp"
+#include "irradiance.hpp"
+#include "render_statistics.hpp"
+#include "device_state.hpp"
+#include "game/model/vertex_declarations.hpp"
+#include "game/foundation/memory.hpp"
+#include "game/leaf/leaf_sq/leaf_api_sq.hpp"
+#include "game/leaf/leaf_ly/leaf_api_ly.hpp"
+#include "game/leaf/leaf_ms/leaf_api_ms.hpp"
+#include "game/leaf/leaf_na/leaf_api_na.hpp"
+#include "core/hook.hpp"
+#include <algorithm>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
+#include <immintrin.h>
+#include <d3d9.h>
+namespace engine::graphics {
+namespace {
+// Slot3 is the recovered single-RET existing-geometry fill,14001fa90.
+void Mesh_Existing_Geometry_Fill() {}
+void* const Mesh_Task_Table[]={reinterpret_cast<void*>(Delete_Render_Task_80),reinterpret_cast<void*>(Render_Task_Identity),reinterpret_cast<void*>(Draw_Mesh_Render_Task),reinterpret_cast<void*>(Mesh_Existing_Geometry_Fill)};
+struct Task_Draw_Layout {std::uint8_t Pad[0x18];void* Renderer;std::uint8_t Gap20[0x30];const float* Irradiance;std::uint8_t Gap58[0x10];const std::uint32_t* Matrix;void* Mesh;void* Context;};
+static_assert(offsetof(Task_Draw_Layout,Matrix)==0x68 && offsetof(Task_Draw_Layout,Context)==0x78);
+struct Draw_Stats_TJ {float Vertices,Calls;std::uint8_t Pad[0x28];};
+struct Mesh_Task_Layout {
+    void* VTable; std::uint64_t Link; void* Renderable; void* Pass; void* Transform;
+    std::uint32_t Flags; std::uint32_t Bounds[4]; std::uint8_t Pad3c[0x14];
+    void* Context; std::uint64_t Next; std::uint32_t State; std::uint8_t Pad64[4];
+    void* Geometry; std::uintptr_t Mesh; void* Material;
+};
+static_assert(offsetof(Mesh_Task_Layout, VTable) == 0);
+static_assert(offsetof(Mesh_Task_Layout, Link) == 8);
+static_assert(offsetof(Mesh_Task_Layout, Renderable) == 0x10);
+static_assert(offsetof(Mesh_Task_Layout, Pass) == 0x18);
+static_assert(offsetof(Mesh_Task_Layout, Transform) == 0x20);
+static_assert(offsetof(Mesh_Task_Layout, Flags) == 0x28);
+static_assert(offsetof(Mesh_Task_Layout, Bounds) == 0x2c);
+static_assert(offsetof(Mesh_Task_Layout, Context) == 0x50);
+static_assert(offsetof(Mesh_Task_Layout, Next) == 0x58);
+static_assert(offsetof(Mesh_Task_Layout, State) == 0x60);
+static_assert(offsetof(Mesh_Task_Layout, Geometry) == 0x68);
+static_assert(offsetof(Mesh_Task_Layout, Mesh) == 0x70);
+static_assert(offsetof(Mesh_Task_Layout, Material) == 0x78);
+struct Render_Bounds { std::uint32_t Values[4]; };
+static_assert(sizeof(Render_Bounds) == 0x10);
+// Overlapping context views: the original has independently indexed state stacks.
+struct Bounds_Context { std::uint8_t Pad[0xa4]; Render_Bounds Bounds[18]; std::int32_t Index; };
+static_assert(offsetof(Bounds_Context, Bounds) == 0xa4);
+static_assert(offsetof(Bounds_Context, Index) == 0x1c4);
+struct Context_Stack { std::uint8_t Pad[0x248]; void* Entries[17]; std::int32_t Index; };
+static_assert(offsetof(Context_Stack, Entries) == 0x248);
+static_assert(offsetof(Context_Stack, Index) == 0x2d0);
+struct Material_Context { std::uint8_t Pad[0x28]; void* Entries[17]; std::int32_t Index; };
+static_assert(offsetof(Material_Context, Entries) == 0x28);
+static_assert(offsetof(Material_Context, Index) == 0xb0);
+
+}
+float* Mesh_Level_Scale() noexcept {static float value=1.0f;return &value;}
+void Bind_Mesh_Transforms(void* self) {
+ auto* mesh=static_cast<Mesh_Geometry*>(self);std::int32_t count;std::memcpy(&count,mesh->Skin_Indices+0x10,4);
+ if(count>0){Transforms().Other_Context=mesh->Skin_Indices;Transforms().Use_Indices=1;}
+}
+void Bind_Mesh_Transforms_If_Present(void* self){if(self)Bind_Mesh_Transforms(self);}
+void* Construct_Mesh_Render_Task(void* self, void* context, void* renderable, std::uintptr_t mesh, void* pass, void* transform) {
+    auto* task = static_cast<Mesh_Task_Layout*>(self);
+    task->Renderable = renderable;
+    Install_Base_Render_Task_Table(task);
+    task->Pass = pass; task->Transform = transform;
+    task->Context = nullptr; task->Link = 0; task->Flags = 0; task->Next = 0; task->State = 0;
+    auto* bounds = static_cast<Bounds_Context*>(context);
+    for (std::size_t i = 0; i < 4; ++i) task->Bounds[i] = bounds->Bounds[bounds->Index].Values[i];
+    auto* stack = static_cast<Context_Stack*>(context);
+    task->Context = stack->Entries[stack->Index];
+    task->VTable=const_cast<void**>(Mesh_Task_Table);
+    task->Geometry = nullptr; task->Mesh = mesh;
+    auto* material = static_cast<Material_Context*>(context);
+    task->Material = material->Entries[material->Index];
+    // alRenderable slot 12, inherited by alHModel/alRenderableMesh and others:
+    // 0x14013f890 reads only this and returns this+0x38 after its update.
+    using Fn = void* (*)(void*);
+    task->Geometry = (*static_cast<Fn**>(renderable))[12](renderable);
+    return self;
+}
+std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pass_r8,std::uintptr_t pass_r9) {
+    auto* p=static_cast<Task_Draw_Layout*>(self);
+    // Signature from call site 14015e1c1: RCX and untouched entry RDX/R8/R9; AL tested.
+    using Test=std::uint8_t(*)(void*,void*,std::uintptr_t,std::uintptr_t);
+    auto snapshot=(*static_cast<Test**>(p->Renderer))[7](p->Renderer,argument,pass_r8,pass_r9);
+    // Three RIP loads at 14015e1cb/d7/e3, checked as the 3x4 identity matrix.
+    constexpr std::uint32_t identity[12]={0x3f800000,0,0,0,0,0x3f800000,0,0,0,0,0x3f800000,0};
+    leaf::Set_Matrix_And_Enable_SQ(snapshot?identity:p->Matrix);
+    if(p->Irradiance) Stage_SH_Irradiance(p->Irradiance);
+    Transforms().Context=p->Context;Transforms().Dirty_Transforms=1; Bind_Mesh_Transforms_If_Present(p->Mesh);
+    // Signature from call site 14015e22c: RCX renderer, RDX argument, R8 self, EAX count.
+    using Count=std::int32_t(*)(void*,void*,void*);
+    const auto count=(*static_cast<Count**>(p->Renderer))[8](p->Renderer,argument,self);
+    for(std::int32_t i=0;i<count;++i) {
+        // Signature from call sites 14015e249/261: slot 9 RCX+EDX index, slot 10 RCX only.
+        (*static_cast<void(***)(void*,std::int32_t)>(p->Renderer))[9](p->Renderer,i);
+        Draw_Mesh_Level(p->Mesh,snapshot);
+        (*static_cast<void(***)(void*)>(p->Renderer))[10](p->Renderer);
+    }
+    // Signature from tail call 14015e285: RAX forwarded, other integer positions volatile/don't-care.
+    using End=std::uintptr_t(*)(void*,std::uintptr_t,std::uintptr_t,std::uintptr_t);
+    return (*static_cast<End**>(p->Renderer))[11](p->Renderer,0,0,0);
+}
+std::uintptr_t Draw_Mesh_Level(void* object,std::uint8_t snapshot) {
+    auto* self=static_cast<Mesh_Geometry*>(object);
+    auto& stats=engine::graphics::Statistics_Field<Draw_Stats_TJ,16>()[*engine::graphics::Statistics_Field<std::int32_t,0>()];
+    stats.Vertices=static_cast<float>(self->Vertices)+stats.Vertices; stats.Calls+=1.0f;
+    if(snapshot) {
+        if(!self->Snapshot) {
+            auto* buffer=static_cast<IDirect3DVertexBuffer9*>(self->Vertices_Buffer);
+            void* vertices=nullptr;
+            if(FAILED(buffer->Lock(0,0,&vertices,D3DLOCK_READONLY)))throw std::runtime_error("Mesh vertex buffer lock failed");
+            struct Unlock {IDirect3DVertexBuffer9* Buffer;~Unlock(){Buffer->Unlock();}} unlock{buffer};
+            auto* storage=static_cast<Mesh_Snapshot*>(foundation::Allocate(sizeof(Mesh_Snapshot)));
+            Initialize_Mesh_Snapshot(storage);
+            try {Decode_Mesh_Snapshot(storage,vertices,self->Vertices,self->Format);}
+            catch(...){Clear_Mesh_Snapshot(storage);foundation::Deallocate(storage);throw;}
+            self->Snapshot=storage;
+        }
+        Draw_Mesh_Snapshot(self->Snapshot,self->Indices,static_cast<std::uint32_t>(self->Primitives));
+        return 0; // Void tail callee's residual RAX is not a result (rule 5).
+    }
+    auto level=self->Levels;
+    const bool multiple=level>1;
+    if(multiple && self->Scale_Level) {
+        float value=static_cast<float>(level)* *Mesh_Level_Scale();
+        auto integer=_mm_cvttss_si32(_mm_set_ss(value));
+        if(integer!=std::numeric_limits<std::int32_t>::min() && static_cast<float>(integer)!=value)
+            value=static_cast<float>(integer-((_mm_movemask_ps(_mm_set1_ps(value)))&1));
+        level=_mm_cvttss_si32(_mm_set_ss(value));
+        if(level<1) return 0;
+    }
+    leaf::Set_Cached_Indices_LY(self->Indices);
+    leaf::Set_Stream_Source_MS(0,self->Vertices_Buffer,0,self->Stride);
+    Device()->SetVertexDeclaration(model::Vertex_Declaration(static_cast<std::size_t>(self->Format)));
+    std::int32_t vertices,primitives;
+    if(!multiple) { vertices=self->Vertices; primitives=self->Primitives; }
+    else {
+        auto count=static_cast<std::int32_t>(self->Primitive_Levels.Last-self->Primitive_Levels.First);
+        if(count<1) { primitives=(self->Primitives/self->Levels)*level; vertices=(self->Vertices/self->Levels)*level; }
+        else { auto i=std::min(level,count-1); primitives=self->Primitive_Levels.First[i]; vertices=self->Vertex_Levels.First[i]; }
+    }
+    return static_cast<std::uint32_t>(leaf::Draw_Indexed_Primitive_NA(4,0,0,static_cast<std::uint32_t>(vertices),0,static_cast<std::uint32_t>(primitives)));
+}
+
+}
+REIMPL_REPLACE(0x14015e0d0,engine::graphics::Construct_Mesh_Render_Task);
+REIMPL_REPLACE(0x14015e1a0,engine::graphics::Draw_Mesh_Render_Task);
+REIMPL_REPLACE(0x14013d800,engine::graphics::Bind_Mesh_Transforms_If_Present);
+REIMPL_REPLACE(0x140187b10,engine::graphics::Bind_Mesh_Transforms);
+REIMPL_REPLACE(0x140187b30,engine::graphics::Draw_Mesh_Level);
+
+namespace engine::graphics {
+std::uintptr_t Draw_Primitive_Mesh(void* mesh,unsigned mode,int alternate,int cull,int quality) {
+    if(!mesh)return 0;
+    detail::Primitive_Draw_Scope scope(mode,alternate,cull,quality);
+    if(FAILED(scope.Status))return static_cast<std::uint32_t>(scope.Finish(scope.Status));
+    return static_cast<std::uint32_t>(scope.Finish(static_cast<HRESULT>(Draw_Mesh_Level(mesh,0))));
+}
+std::uintptr_t Draw_Effect_Mesh(void* mesh,void* effect) {
+    if(!mesh)return 0;if(!effect)return static_cast<std::uint32_t>(E_POINTER);
+    detail::Effect_Draw_Scope scope(effect);
+    for(int pass=0;pass<scope.Count;++pass){
+        auto result=scope.Begin_Pass(pass);if(FAILED(result))return static_cast<std::uint32_t>(result);
+        result=static_cast<HRESULT>(Draw_Mesh_Level(mesh,0));const auto end=scope.End_Pass();
+        if(FAILED(result))return static_cast<std::uint32_t>(result);
+        if(FAILED(end))return static_cast<std::uint32_t>(end);
+    }
+    return scope.Finish();
+}
+}

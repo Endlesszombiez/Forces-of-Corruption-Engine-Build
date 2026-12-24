@@ -1,0 +1,512 @@
+{
+  "original_path": "Original/corruption/StarWarsG.exe",
+  "original_sha256": "07daeeaec9d1e751383b1db3f5847b6c66f68785440a6c52c87b85f723d018a4",
+  "method": "Exact offline PE ranges; no code execution",
+  "fonts": [
+    {
+      "file": "EmpireAtWar-Bold.ttf",
+      "original_va": "0x1409dfa60",
+      "original_file_offset": 10344544,
+      "bytes": 65684,
+      "sha256": "3df279cf0063098dcd54156878bc7dc0a3c1010a30c790ffc55695cd799c5aec",
+      "windows_names": [
+        {
+          "id": 1,
+          "text": "Empire At War Bold"
+        },
+        {
+          "id": 2,
+          "text": "Regular"
+        },
+        {
+          "id": 4,
+          "text": "EmpireAtWar-Bold"
+        },
+        {
+          "id": 6,
+          "text": "EmpireAtWar-Bold"
+        },
+        {
+          "id": 16,
+          "text": "Empire At War"
+        },
+        {
+          "id": 17,
+          "text": "Bold"
+        }
+      ],
+      "tables": {
+        "LTSH": {
+          "offset": 1560,
+          "length": 266,
+          "checksum": "0x56aac651"
+        },
+        "OS/2": {
+          "offset": 424,
+          "length": 86,
+          "checksum": "0x7e89a96a"
+        },
+        "VDMX": {
+          "offset": 64180,
+          "length": 1504,
+          "checksum": "0x6f2976ae"
+        },
+        "cmap": {
+          "offset": 10020,
+          "length": 1084,
+          "checksum": "0xd4a1485"
+        },
+        "cvt ": {
+          "offset": 12704,
+          "length": 40,
+          "checksum": "0x23c06e8"
+        },
+        "fpgm": {
+          "offset": 11104,
+          "length": 1416,
+          "checksum": "0x641813b2"
+        },
+        "gasp": {
+          "offset": 64172,
+          "length": 8,
+          "checksum": "0xffff0004"
+        },
+        "glyf": {
+          "offset": 12744,
+          "length": 47296,
+          "checksum": "0x37466dea"
+        },
+        "hdmx": {
+          "offset": 1828,
+          "length": 8192,
+          "checksum": "0x559b5d88"
+        },
+        "head": {
+          "offset": 300,
+          "length": 54,
+          "checksum": "0xe38a5d7a"
+        },
+        "hhea": {
+          "offset": 356,
+          "length": 36,
+          "checksum": "0x7ad04ec"
+        },
+        "hmtx": {
+          "offset": 512,
+          "length": 1048,
+          "checksum": "0xe12549f7"
+        },
+        "kern": {
+          "offset": 60568,
+          "length": 2046,
+          "checksum": "0x708770a0"
+        },
+        "loca": {
+          "offset": 60040,
+          "length": 526,
+          "checksum": "0xa9f47b00"
+        },
+        "maxp": {
+          "offset": 392,
+          "length": 32,
+          "checksum": "0x3350602"
+        },
+        "name": {
+          "offset": 62616,
+          "length": 879,
+          "checksum": "0xb30d5b2a"
+        },
+        "post": {
+          "offset": 63496,
+          "length": 675,
+          "checksum": "0xaddee65"
+        },
+        "prep": {
+          "offset": 12520,
+          "length": 182,
+          "checksum": "0xb1c5353b"
+        }
+      }
+    },
+    {
+      "file": "EmpireAtWar-Light.ttf",
+      "original_va": "0x1409cf410",
+      "original_file_offset": 10277392,
+      "bytes": 67148,
+      "sha256": "6ea18fea12c6536f7ce151ea42bda0a03a03451919fa239af2bb8a31012ce0aa",
+      "windows_names": [
+        {
+          "id": 1,
+          "text": "Empire At War Light"
+        },
+        {
+          "id": 2,
+          "text": "Regular"
+        },
+        {
+          "id": 4,
+          "text": "EmpireAtWar-Light"
+        },
+        {
+          "id": 6,
+          "text": "EmpireAtWar-Light"
+        },
+        {
+          "id": 16,
+          "text": "Empire At War"
+        },
+        {
+          "id": 17,
+          "text": "Light"
+        }
+      ],
+      "tables": {
+        "LTSH": {
+          "offset": 1560,
+          "length": 266,
+          "checksum": "0xb931a20f"
+        },
+        "OS/2": {
+          "offset": 424,
+          "length": 86,
+          "checksum": "0x7d9ba932"
+        },
+        "VDMX": {
+          "offset": 65644,
+          "length": 1504,
+          "checksum": "0x6f2976ae"
+        },
+        "cmap": {
+          "offset": 10020,
+          "length": 1104,
+          "checksum": "0x34a331d5"
+        },
+        "cvt ": {
+          "offset": 12320,
+          "length": 32,
+          "checksum": "0x4f50094"
+        },
+        "fpgm": {
+          "offset": 11124,
+          "length": 1062,
+          "checksum": "0x3c59a53f"
+        },
+        "gasp": {
+          "offset": 65636,
+          "length": 8,
+          "checksum": "0xffff0004"
+        },
+        "glyf": {
+          "offset": 12352,
+          "length": 49372,
+          "checksum": "0x749a03d0"
+        },
+        "hdmx": {
+          "offset": 1828,
+          "length": 8192,
+          "checksum": "0xfad76d9b"
+        },
+        "head": {
+          "offset": 300,
+          "length": 54,
+          "checksum": "0xe3da5d28"
+        },
+        "hhea": {
+          "offset": 356,
+          "length": 36,
+          "checksum": "0x7fc0532"
+        },
+        "hmtx": {
+          "offset": 512,
+          "length": 1048,
+          "checksum": "0xcb5a5138"
+        },
+        "kern": {
+          "offset": 62252,
+          "length": 1812,
+          "checksum": "0x5d475d05"
+        },
+        "loca": {
+          "offset": 61724,
+          "length": 526,
+          "checksum": "0xdf13adbe"
+        },
+        "maxp": {
+          "offset": 392,
+          "length": 32,
+          "checksum": "0x32b04b7"
+        },
+        "name": {
+          "offset": 64064,
+          "length": 894,
+          "checksum": "0x669c94fe"
+        },
+        "post": {
+          "offset": 64960,
+          "length": 675,
+          "checksum": "0xbceeedf"
+        },
+        "prep": {
+          "offset": 12188,
+          "length": 130,
+          "checksum": "0x14a2e76d"
+        }
+      }
+    },
+    {
+      "file": "EmpireAtWar-Medium.ttf",
+      "original_va": "0x1409efb00",
+      "original_file_offset": 10410240,
+      "bytes": 66580,
+      "sha256": "24a5c0bad551c136f2d0ef045ae319104cee0bc9df411acb088ad3c25459ae3c",
+      "windows_names": [
+        {
+          "id": 1,
+          "text": "Empire At War Medium"
+        },
+        {
+          "id": 2,
+          "text": "Regular"
+        },
+        {
+          "id": 4,
+          "text": "EmpireAtWar-Medium"
+        },
+        {
+          "id": 6,
+          "text": "EmpireAtWar-Medium"
+        },
+        {
+          "id": 16,
+          "text": "Empire At War"
+        },
+        {
+          "id": 17,
+          "text": "Medium"
+        }
+      ],
+      "tables": {
+        "LTSH": {
+          "offset": 1564,
+          "length": 267,
+          "checksum": "0x3b01aea4"
+        },
+        "OS/2": {
+          "offset": 424,
+          "length": 86,
+          "checksum": "0x7deda443"
+        },
+        "VDMX": {
+          "offset": 65076,
+          "length": 1504,
+          "checksum": "0x71107897"
+        },
+        "cmap": {
+          "offset": 10148,
+          "length": 1120,
+          "checksum": "0x33aa41ef"
+        },
+        "cvt ": {
+          "offset": 12852,
+          "length": 38,
+          "checksum": "0x5fd0190"
+        },
+        "fpgm": {
+          "offset": 11268,
+          "length": 1416,
+          "checksum": "0x641813b2"
+        },
+        "gasp": {
+          "offset": 65068,
+          "length": 8,
+          "checksum": "0xffff0004"
+        },
+        "glyf": {
+          "offset": 12892,
+          "length": 48244,
+          "checksum": "0x4077d1a2"
+        },
+        "hdmx": {
+          "offset": 1832,
+          "length": 8316,
+          "checksum": "0x2d39f084"
+        },
+        "head": {
+          "offset": 300,
+          "length": 54,
+          "checksum": "0xe3da5d0c"
+        },
+        "hhea": {
+          "offset": 356,
+          "length": 36,
+          "checksum": "0x7fc0533"
+        },
+        "hmtx": {
+          "offset": 512,
+          "length": 1052,
+          "checksum": "0xd3b14bd4"
+        },
+        "kern": {
+          "offset": 61664,
+          "length": 1812,
+          "checksum": "0x5d355cf3"
+        },
+        "loca": {
+          "offset": 61136,
+          "length": 528,
+          "checksum": "0x1db34c04"
+        },
+        "maxp": {
+          "offset": 392,
+          "length": 32,
+          "checksum": "0x3360603"
+        },
+        "name": {
+          "offset": 63476,
+          "length": 909,
+          "checksum": "0xa6f6f29"
+        },
+        "post": {
+          "offset": 64388,
+          "length": 677,
+          "checksum": "0xef9d2bc4"
+        },
+        "prep": {
+          "offset": 12684,
+          "length": 166,
+          "checksum": "0x22084177"
+        }
+      }
+    },
+    {
+      "file": "EmpireAtWar-Stencil.ttf",
+      "original_va": "0x1409fff20",
+      "original_file_offset": 10476832,
+      "bytes": 67632,
+      "sha256": "3086766b3daee145a7d5c3f9f39ec9dbd49ac66bfe739201424af919553251fc",
+      "windows_names": [
+        {
+          "id": 1,
+          "text": "Empire At War Stencil"
+        },
+        {
+          "id": 2,
+          "text": "Regular"
+        },
+        {
+          "id": 4,
+          "text": "EmpireAtWar-Stencil"
+        },
+        {
+          "id": 6,
+          "text": "EmpireAtWar-Stencil"
+        },
+        {
+          "id": 16,
+          "text": "Empire At War"
+        },
+        {
+          "id": 17,
+          "text": "Stencil"
+        }
+      ],
+      "tables": {
+        "GPOS": {
+          "offset": 64664,
+          "length": 1464,
+          "checksum": "0x2a1637a2"
+        },
+        "LTSH": {
+          "offset": 1516,
+          "length": 251,
+          "checksum": "0x773cac34"
+        },
+        "OS/2": {
+          "offset": 440,
+          "length": 86,
+          "checksum": "0x7eb5a443"
+        },
+        "VDMX": {
+          "offset": 66128,
+          "length": 1504,
+          "checksum": "0x71107897"
+        },
+        "cmap": {
+          "offset": 9588,
+          "length": 968,
+          "checksum": "0xd7c22268"
+        },
+        "cvt ": {
+          "offset": 11424,
+          "length": 34,
+          "checksum": "0x5e9017c"
+        },
+        "fpgm": {
+          "offset": 10556,
+          "length": 708,
+          "checksum": "0xe1e3b9b1"
+        },
+        "gasp": {
+          "offset": 64656,
+          "length": 8,
+          "checksum": "0xffff0004"
+        },
+        "glyf": {
+          "offset": 11460,
+          "length": 49160,
+          "checksum": "0x5b933ccd"
+        },
+        "hdmx": {
+          "offset": 1768,
+          "length": 7820,
+          "checksum": "0xd751f4c3"
+        },
+        "head": {
+          "offset": 316,
+          "length": 54,
+          "checksum": "0xe3d92bdc"
+        },
+        "hhea": {
+          "offset": 372,
+          "length": 36,
+          "checksum": "0x7fc0523"
+        },
+        "hmtx": {
+          "offset": 528,
+          "length": 988,
+          "checksum": "0xa345472f"
+        },
+        "kern": {
+          "offset": 61116,
+          "length": 2046,
+          "checksum": "0x708770a0"
+        },
+        "loca": {
+          "offset": 60620,
+          "length": 496,
+          "checksum": "0xf8e82760"
+        },
+        "maxp": {
+          "offset": 408,
+          "length": 32,
+          "checksum": "0x3120341"
+        },
+        "name": {
+          "offset": 63164,
+          "length": 924,
+          "checksum": "0xa1ee8f09"
+        },
+        "post": {
+          "offset": 64088,
+          "length": 567,
+          "checksum": "0x9948f223"
+        },
+        "prep": {
+          "offset": 11264,
+          "length": 158,
+          "checksum": "0xb2080f21"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,14 @@
+# Generated builds and local IDE files
+/build/
+/hunt/
+/.vs/
+__pycache__/
+*.pyc
+*.user
+*.suo
+
+# Private FoC inputs
+/dependencies/
+/resources/fonts/*.ttf
+*.PetroglyphFoC64Save
+*.dmp

@@ -1,0 +1,348 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Engine Builder  /  Forces of Corruption" Width="1020" Height="684"
+        MinWidth="830" MinHeight="626" WindowStartupLocation="CenterScreen"
+        Background="#111C23" Foreground="#EDF4F5" FontFamily="Segoe UI" FontSize="14"
+        UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+    <Window.Resources>
+        <SolidColorBrush x:Key="Muted" Color="#ABC0C9"/>
+        <SolidColorBrush x:Key="Cyan" Color="#8CE2EE"/>
+        <SolidColorBrush x:Key="Gold" Color="#FFBD61"/>
+        <SolidColorBrush x:Key="Edge" Color="#3B505A"/>
+        <Style TargetType="Button">
+            <Setter Property="Background" Value="#253641"/>
+            <Setter Property="Foreground" Value="#DBE8EC"/>
+            <Setter Property="BorderBrush" Value="#46606D"/>
+            <Setter Property="Padding" Value="13,7"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Surface" Background="{TemplateBinding Background}" BorderThickness="1"
+                                Padding="{TemplateBinding Padding}" CornerRadius="3" BorderBrush="{TemplateBinding BorderBrush}">
+                            <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Surface" Property="BorderBrush" Value="White"/>
+                                <Setter TargetName="Surface" Property="Opacity" Value="0.86"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Surface" Property="Opacity" Value="0.65"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Surface" Property="BorderBrush" Value="White"/>
+                                <Setter TargetName="Surface" Property="BorderThickness" Value="2"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Surface" Property="Opacity" Value="0.5"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style TargetType="RadioButton">
+            <Setter Property="Foreground" Value="#D0DDE1"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Padding" Value="10,8"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Tile" Background="#142129" Padding="{TemplateBinding Padding}"
+                                BorderBrush="{StaticResource Edge}" BorderThickness="1" CornerRadius="2">
+                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Tile" Property="Background" Value="#203F4A"/>
+                                <Setter TargetName="Tile" Property="BorderBrush" Value="#6CBBCB"/>
+                                <Setter Property="Foreground" Value="{StaticResource Cyan}"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Tile" Property="BorderBrush" Value="{StaticResource Cyan}"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Tile" Property="BorderBrush" Value="White"/>
+                                <Setter TargetName="Tile" Property="BorderThickness" Value="2"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Tile" Property="Opacity" Value="0.65"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="Heading" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="18"/>
+            <Setter Property="FontFamily" Value="Bahnschrift, Segoe UI"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style x:Key="Glyph" TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="0,0,9,0"/>
+        </Style>
+        <DrawingBrush x:Key="GridPaper" TileMode="Tile" Viewport="0,0,18,18" ViewportUnits="Absolute"
+                      Viewbox="0,0,18,18" ViewboxUnits="Absolute">
+            <DrawingBrush.Drawing>
+                <GeometryDrawing Geometry="M0,18 V0 H18">
+                    <GeometryDrawing.Pen><Pen Brush="#345466" Thickness="1.2"/></GeometryDrawing.Pen>
+                </GeometryDrawing>
+            </DrawingBrush.Drawing>
+        </DrawingBrush>
+        <DrawingBrush x:Key="Hatch" TileMode="Tile" Viewport="0,0,12,9" ViewportUnits="Absolute"
+                      Viewbox="0,0,12,9" ViewboxUnits="Absolute">
+            <DrawingBrush.Drawing>
+                <GeometryDrawing Brush="#FFBD61" Geometry="M-6,9 L0,0 H6 L0,9 Z M6,9 L12,0 H18 L12,9 Z"/>
+            </DrawingBrush.Drawing>
+        </DrawingBrush>
+    </Window.Resources>
+    <Grid x:Name="Deck" Background="#111C23">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="0.32*" MinHeight="90" MaxHeight="162"/>
+            <RowDefinition Height="*" MinHeight="384"/>
+            <RowDefinition Height="72"/>
+        </Grid.RowDefinitions>
+        <Grid Background="#182B36" ClipToBounds="True">
+            <Rectangle Fill="{StaticResource GridPaper}" Opacity="0.65">
+                <Rectangle.OpacityMask>
+                    <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                        <GradientStop Color="Transparent" Offset="0.26"/>
+                        <GradientStop Color="Black" Offset="0.65"/>
+                    </LinearGradientBrush>
+                </Rectangle.OpacityMask>
+            </Rectangle>
+            <!-- Side elevation and aft section of the drive assembly. -->
+            <Viewbox Margin="355,2,16,5" HorizontalAlignment="Right">
+                <Canvas Width="605" Height="144">
+                    <Canvas.Resources>
+                        <Style TargetType="Path">
+                            <Setter Property="Stroke" Value="#81C5D6"/>
+                            <Setter Property="StrokeThickness" Value="1.1"/>
+                            <Setter Property="StrokeLineJoin" Value="Round"/>
+                        </Style>
+                    </Canvas.Resources>
+                    <Path Opacity=".5" StrokeDashArray="8 4 2 4" Data="M0,72 H603 M533,1 V143 M141,8 V136 M30,24 H485 M30,120 H485"/>
+                    <Path Opacity=".55" Data="M44,42 V12 H168 M43,102 V132 H168 M53,8 V136 M48,17 L58,7 M48,137 L58,127
+                        M234,22 V8 H312 M234,122 V136 H312 M417,12 H452 V132 H417 M447,17 L457,7 M447,137 L457,127"/>
+                    <Path Fill="#1B3541" Data="M65,54 H82 L99,42 H119 V36 H135 V28 H164 L174,37 H215 V28 H244 L254,34 H276 V41 H302
+                        L319,51 H345 L421,22 H432 V122 H421 L345,93 H319 L302,103 H276 V110 H254 L244,116 H215 V107 H174
+                        L164,116 H135 V108 H119 V102 H99 L82,90 H65 Z"/>
+                    <Path Data="M72,54 V90 M83,54 V90 M90,49 V95 M99,42 V102 M105,42 V102 M119,42 V102 M125,36 V108
+                        M135,36 V108 M141,28 V116 M159,28 V116 M164,28 V116 M174,37 V107 M180,37 V107 M209,37 V107
+                        M215,37 V107 M221,28 V116 M239,28 V116 M244,28 V116 M254,34 V110 M271,34 V110 M276,41 V103
+                        M283,41 V103 M301,41 V103 M306,44 V100 M318,51 V93 M325,51 V93 M344,51 V93
+                        M350,49 V95 M421,22 V122 M426,22 V122 M65,63 H119 M65,81 H119 M99,51 H119 M99,93 H119
+                        M180,44 H209 M180,100 H209 M180,55 H209 M180,89 H209 M254,48 H271 M254,96 H271
+                        M283,48 H301 M283,96 H301 M283,59 H306 M283,85 H306"/>
+                    <Path Fill="#203F4D" Data="M113,65 H291 V79 H113 Z M127,55 V48 H165 L175,57 H212 L222,48 H251 V55 H226 L216,64 H171 L161,55 Z
+                        M127,89 V96 H165 L175,87 H212 L222,96 H251 V89 H226 L216,80 H171 L161,89 Z
+                        M149,28 V19 H186 L198,31 H220 V37 H194 L181,25 H155 V28 Z M149,116 V125 H186 L198,113 H220 V107 H194 L181,119 H155 V116 Z"/>
+                    <Path Data="M114,69 H291 M114,75 H291 M134,65 V79 M141,65 V79 M229,65 V79 M236,65 V79
+                        M146,33 H154 V43 H146 Z M146,101 H154 V111 H146 Z M226,33 H234 V43 H226 Z M226,101 H234 V111 H226 Z
+                        M260,38 V46 M265,38 V46 M260,98 V106 M265,98 V106 M305,65 H345 M305,79 H345
+                        M350,54 L421,30 M350,60 L421,46 M350,66 L421,59 M350,78 L421,85 M350,84 L421,98 M350,90 L421,114
+                        M360,46 V98 M366,43 V101 M403,29 V115 M409,27 V117"/>
+                    <Path Stroke="#FFBD61" StrokeThickness="2" Data="M331,54 V90 M337,54 V90 M415,27 V117 M148,38 H152 M228,38 H232 M148,106 H152 M228,106 H232"/>
+                    <Path Opacity=".8" Data="M262,34 L281,15 H350 M287,103 L310,126 H353 M84,54 L64,34 H22 M105,99 L90,113 H23"/>
+                    <Path Stroke="#FFBD61" StrokeThickness="3" Data="M350,15 H361 M353,126 H364 M22,34 H33 M23,113 H34"/>
+                    <Canvas Canvas.Left="533" Canvas.Top="72">
+                        <Ellipse Width="114" Height="114" Canvas.Left="-57" Canvas.Top="-57" Stroke="#6194A5" StrokeDashArray="3 4"/>
+                        <Ellipse Width="96" Height="96" Canvas.Left="-48" Canvas.Top="-48" Stroke="#93CDDA" StrokeThickness="1.5"/>
+                        <Ellipse Width="86" Height="86" Canvas.Left="-43" Canvas.Top="-43" Stroke="#92C7D3"/>
+                        <Ellipse Width="69" Height="69" Canvas.Left="-34.5" Canvas.Top="-34.5" Stroke="#70A6B8" StrokeThickness="13" StrokeDashArray=".14 .9"/>
+                        <Ellipse Width="48" Height="48" Canvas.Left="-24" Canvas.Top="-24" Stroke="#FFBD61" StrokeThickness="2" StrokeDashArray="13 3"/>
+                        <Ellipse Width="33" Height="33" Canvas.Left="-16.5" Canvas.Top="-16.5" Stroke="#87C9DA"/>
+                        <Path Data="M-5,-54 H5 V-42 H-5 Z M-5,54 H5 V42 H-5 Z M-54,-5 V5 H-42 V-5 Z M54,-5 V5 H42 V-5 Z
+                            M-37,-37 L-14,-14 M37,-37 L14,-14 M-37,37 L-14,14 M37,37 L14,14 M-8,0 L-4,-7 H4 L8,0 L4,7 H-4 Z"/>
+                    </Canvas>
+                </Canvas>
+            </Viewbox>
+            <StackPanel Orientation="Horizontal" Margin="28,0,0,0" VerticalAlignment="Center">
+                <Viewbox Width="59" Height="65" Margin="0,0,17,0">
+                    <Canvas Width="60" Height="66">
+                        <Path x:Name="Insignia" Fill="{StaticResource Gold}" Data="M0,16 L27,0 V8 L7,20 V46 L27,58 V66 L0,50 Z M60,16 L33,0 V8 L53,20 V46 L33,58 V66 L60,50 Z
+                            M12,23 L28,14 V24 L20,29 V37 L28,42 V52 L12,43 Z M48,23 L32,14 V24 L40,29 V37 L32,42 V52 L48,43 Z
+                            M24,30 L30,27 L36,30 V36 L30,39 L24,36 Z"/>
+                    </Canvas>
+                </Viewbox>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock FontFamily="Bahnschrift, Segoe UI" FontWeight="Bold" FontSize="35" Text="Engine Builder"/>
+                    <TextBlock FontSize="16" Foreground="{StaticResource Muted}" Text="Forces of Corruption   /   x64"/>
+                </StackPanel>
+            </StackPanel>
+            <Border VerticalAlignment="Bottom" Height="4" Background="#385363">
+                <Rectangle Fill="{StaticResource Hatch}" Width="128" HorizontalAlignment="Left"/>
+            </Border>
+        </Grid>
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="312"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Border Background="#1A2831" BorderBrush="{StaticResource Edge}" BorderThickness="0,0,1,0">
+                <Grid Margin="24,20">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="48"/>
+                    </Grid.RowDefinitions>
+                    <StackPanel x:Name="Settings">
+                        <TextBlock Style="{StaticResource Heading}" Text="Build target" Margin="0,0,0,12"/>
+                        <RadioButton x:Name="DropIn" GroupName="Target" IsChecked="True" Padding="13,9"
+                                     HorizontalContentAlignment="Left" AutomationProperties.Name="FoC drop-in">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Style="{StaticResource Glyph}" FontSize="21" Margin="0,0,14,0" Text="&#xE7B8;"/>
+                                <StackPanel>
+                                    <TextBlock FontWeight="SemiBold" FontSize="15" Text="FoC drop-in"/>
+                                    <TextBlock FontFamily="Consolas" Foreground="{StaticResource Muted}" Margin="0,3,0,0" Text="StarWarsG.exe"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </RadioButton>
+                        <RadioButton x:Name="Native" GroupName="Target" Margin="0,7,0,0" Padding="13,9"
+                                     HorizontalContentAlignment="Left" AutomationProperties.Name="Native only">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock Style="{StaticResource Glyph}" FontSize="21" Margin="0,0,14,0" Text="&#xE943;"/>
+                                <StackPanel>
+                                    <TextBlock FontWeight="SemiBold" FontSize="15" Text="Native only"/>
+                                    <TextBlock FontFamily="Consolas" Foreground="{StaticResource Muted}" Margin="0,3,0,0" Text="starwars_engine.exe"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </RadioButton>
+                        <TextBlock Text="Parallel jobs" FontWeight="SemiBold" Margin="0,17,0,9"/>
+                        <UniformGrid Columns="3" Height="37">
+                            <RadioButton x:Name="One" GroupName="Jobs" Content="1" Margin="0,0,3,0"/>
+                            <RadioButton x:Name="Two" GroupName="Jobs" Content="2" Margin="3,0"/>
+                            <RadioButton x:Name="Four" GroupName="Jobs" Content="4" IsChecked="True" Margin="3,0,0,0"/>
+                        </UniformGrid>
+                        <Button x:Name="Toolchain" Margin="0,13,0,0" Padding="9,6" AutomationProperties.Name="Choose Visual Studio folder">
+                            <DockPanel Width="238">
+                                <Path DockPanel.Dock="Right" Stroke="{StaticResource Muted}" StrokeThickness="1.4"
+                                      VerticalAlignment="Center" Data="M1,10 L10,1 L13,4 L4,13 L0,14 Z M8,3 L11,6"/>
+                                <TextBlock x:Name="Studio" FontWeight="Normal" TextTrimming="CharacterEllipsis"/>
+                            </DockPanel>
+                        </Button>
+                    </StackPanel>
+                    <Button Grid.Row="2" x:Name="Build" Background="{StaticResource Gold}" Foreground="#251C0C"
+                            BorderBrush="#FFD69D" AutomationProperties.Name="Build engine" ToolTip="Build engine (F5)">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Fill="#332410" Data="M0,0 L13,8 L0,16 Z" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                            <TextBlock x:Name="BuildLabel" Text="Build engine" Style="{StaticResource Heading}"/>
+                        </StackPanel>
+                    </Button>
+                </Grid>
+            </Border>
+            <Grid Grid.Column="1" Margin="24,21,24,20">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <DockPanel>
+                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                        <TextBlock Style="{StaticResource Glyph}" Foreground="{StaticResource Muted}" Text="&#xE916;"/>
+                        <TextBlock x:Name="Clock" FontFamily="Consolas" FontSize="16" Text="00:00" VerticalAlignment="Center"/>
+                    </StackPanel>
+                    <StackPanel Orientation="Horizontal">
+                        <Ellipse x:Name="Light" Fill="{StaticResource Cyan}" Width="9" Height="9" Margin="0,0,10,0"/>
+                        <TextBlock x:Name="Status" Style="{StaticResource Heading}" FontSize="21" Text="Ready to build"/>
+                    </StackPanel>
+                </DockPanel>
+                <Grid Grid.Row="1" Height="10" Margin="0,15,0,0" Background="#30434E">
+                    <ProgressBar x:Name="Progress" Foreground="{StaticResource Cyan}" AutomationProperties.Name="Current stage progress">
+                        <ProgressBar.Template>
+                            <ControlTemplate TargetType="ProgressBar">
+                                <Grid x:Name="PART_Track">
+                                    <Border x:Name="PART_Indicator" HorizontalAlignment="Left" Background="{TemplateBinding Foreground}"/>
+                                </Grid>
+                            </ControlTemplate>
+                        </ProgressBar.Template>
+                    </ProgressBar>
+                    <Rectangle>
+                        <Rectangle.Fill>
+                            <DrawingBrush TileMode="Tile" Viewport="0,0,14,10" ViewportUnits="Absolute"
+                                          Viewbox="0,0,14,10" ViewboxUnits="Absolute">
+                                <DrawingBrush.Drawing>
+                                    <GeometryDrawing Brush="#111C23" Geometry="M12,0 H14 V10 H12 Z"/>
+                                </DrawingBrush.Drawing>
+                            </DrawingBrush>
+                        </Rectangle.Fill>
+                    </Rectangle>
+                </Grid>
+                <DockPanel Grid.Row="2" Margin="0,23,0,11">
+                    <Button x:Name="Copy" DockPanel.Dock="Right" Padding="11,5" Margin="8,0,0,0"
+                            AutomationProperties.Name="Copy log" ToolTip="Copy the build log">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Stroke="#DBE8EC" StrokeThickness="1.3" Margin="0,0,9,0" VerticalAlignment="Center"
+                                  Data="M4,4 H14 V15 H4 Z M1,11 H0 V0 H10 V2"/>
+                            <TextBlock x:Name="CopyLabel" Text="Copy log"/>
+                        </StackPanel>
+                    </Button>
+                    <Button x:Name="Logs" DockPanel.Dock="Right" Padding="11,5" AutomationProperties.Name="Open logs">
+                        <StackPanel Orientation="Horizontal">
+                            <Path Stroke="#DBE8EC" StrokeThickness="1.3" Margin="0,0,9,0" VerticalAlignment="Center"
+                                  Data="M1,0 H9 L13,4 V15 H1 Z M9,0 V4 H13 M4,7 H10 M4,11 H10"/>
+                            <TextBlock Text="Open logs"/>
+                        </StackPanel>
+                    </Button>
+                    <TextBlock Style="{StaticResource Heading}" VerticalAlignment="Center" Text="Build log"/>
+                </DockPanel>
+                <Border Grid.Row="3" BorderBrush="#354954" BorderThickness="1" Background="#091318">
+                    <TextBox x:Name="Log" FontFamily="Cascadia Mono, Consolas" FontSize="13" Padding="13,12"
+                             Background="Transparent" BorderThickness="0" Foreground="#BED2DB" IsReadOnly="True"
+                             TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" AutomationProperties.Name="Build log"
+                             TextBlock.LineHeight="21" SelectionBrush="#69CBDC">
+                        <TextBox.Resources>
+                            <Style TargetType="ScrollBar">
+                                <Setter Property="Width" Value="12"/>
+                                <Setter Property="Template">
+                                    <Setter.Value>
+                                        <ControlTemplate TargetType="ScrollBar">
+                                            <Track x:Name="PART_Track" IsDirectionReversed="True">
+                                                <Track.DecreaseRepeatButton>
+                                                    <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0"/>
+                                                </Track.DecreaseRepeatButton>
+                                                <Track.Thumb>
+                                                    <Thumb>
+                                                        <Thumb.Template>
+                                                            <ControlTemplate TargetType="Thumb">
+                                                                <Border Background="#597480" Margin="2" CornerRadius="2"/>
+                                                            </ControlTemplate>
+                                                        </Thumb.Template>
+                                                    </Thumb>
+                                                </Track.Thumb>
+                                                <Track.IncreaseRepeatButton>
+                                                    <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0"/>
+                                                </Track.IncreaseRepeatButton>
+                                            </Track>
+                                        </ControlTemplate>
+                                    </Setter.Value>
+                                </Setter>
+                            </Style>
+                        </TextBox.Resources>
+                    </TextBox>
+                </Border>
+            </Grid>
+        </Grid>
+        <Border Grid.Row="2" Background="#18262E" BorderThickness="0,1,0,0" BorderBrush="{StaticResource Edge}">
+            <DockPanel Margin="24,0">
+                <Button x:Name="Open" DockPanel.Dock="Right" VerticalAlignment="Center" AutomationProperties.Name="Open output folder">
+                    <StackPanel Orientation="Horizontal">
+                        <Path Stroke="#DBE8EC" StrokeThickness="1.3" Margin="0,0,10,0" VerticalAlignment="Center"
+                              Data="M0,13 V0 H6 L8,2 H15 V5 M0,13 L3,5 H18 L15,13 Z"/>
+                        <TextBlock Text="Open output folder"/>
+                    </StackPanel>
+                </Button>
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock x:Name="Destination" FontFamily="Consolas" FontSize="16" Foreground="{StaticResource Cyan}"/>
+                    <TextBlock x:Name="FileInfo" Margin="0,3,0,0" FontSize="13" Foreground="{StaticResource Muted}"/>
+                </StackPanel>
+            </DockPanel>
+        </Border>
+    </Grid>
+</Window>

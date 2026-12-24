@@ -1,0 +1,115 @@
+#include "scene_frame.hpp"
+#include "simple_scene_membership.hpp"
+#include "task_context.hpp"
+#include "queued_geometry.hpp"
+#include "queued_passes.hpp"
+#include "camera_fitting.hpp"
+#include "light_context.hpp"
+#include "scene_render_settings.hpp"
+#include "terrain_source.hpp"
+#include "render_features.hpp"
+#include "render_state.hpp"
+#include "effect_lifecycle.hpp"
+#include "polygon_geometry.hpp"
+#include "game/net/packet_pool.hpp"
+#include "game/leaf/leaf_qp/leaf_api_qp.hpp"
+#include "game/leaf/leaf_kj/leaf_api_kj.hpp"
+#include "game/leaf/leaf_qi/leaf_api_qi.hpp"
+#include "game/leaf/leaf_rc/leaf_api_rc.hpp"
+#include "game/leaf/leaf_sq/leaf_api_sq.hpp"
+#include "game/leaf/leaf_td/leaf_api_td.hpp"
+#include <bit>
+#include <new>
+#include <cmath>
+#include <cstring>
+namespace engine::graphics {
+namespace {
+template<class F> F Slot(void* p,unsigned i){return reinterpret_cast<F>((*static_cast<void***>(p))[i]);}
+struct Context_Lifetime {
+ Render_Task_Context& Value;
+ ~Context_Lifetime(){Clear_Render_Tasks(&Value);Destroy_Render_Task_Context(&Value);}
+};
+struct Box_Vectors {
+ game_stl::Vector<Renderable_Bounds*> Full{},Partial{};
+ ~Box_Vectors(){if(Partial.First)game_stl::Free_Storage(&Partial);if(Full.First)game_stl::Free_Storage(&Full);}
+};
+// 1b4120 consumes its vector. Keep classified vectors borrowed and transfer an
+// exact-size copy, including the original allocation-overflow checks.
+void Draw_Boxes(const game_stl::Vector<Renderable_Bounds*>& source,std::uint8_t r,std::uint8_t g,std::uint8_t b){
+ game_stl::Vector<Renderable_Bounds*> copy{};
+ const auto count=source.size();
+ if(count>0x1fffffffffffffffULL)throw std::bad_array_new_length();
+ if(count){copy.First=static_cast<Renderable_Bounds**>(game_stl::Allocate_Bytes(count*sizeof(void*)));copy.Last=copy.End=copy.First+count;std::memcpy(copy.First,source.First,count*sizeof(void*));}
+ try{Draw_And_Clear_Cull_Boxes(&copy,r,g,b,1);}catch(...){if(copy.First)game_stl::Free_Storage(&copy);throw;}
+}
+}
+float& Scene_Debug_Camera_Height() noexcept {static float height=1500;return height;}
+void Set_Render_Context_Flags(void* p,std::uint32_t flags){auto& context=*static_cast<Render_Task_Context*>(p);context.Mask=flags;if(!(Render_Features().Distortion&0xff)||!context.Defaults.Storage[0])context.Mask&=~0x800u;}
+void Accumulate_Queued_Task_Bounds(void* p,float* out){
+ auto& context=*static_cast<Render_Task_Context*>(p);float low[3]={1.e18f,1.e18f,1.e18f},high[3]={-1.e18f,-1.e18f,-1.e18f};
+ for(auto& list:context.Lists)for(auto* n=list.Sentinel.Prev;n!=&list.Sentinel;n=n->Prev){
+  auto* task=static_cast<std::byte*>(n->Links[1]);auto* box=*reinterpret_cast<Renderable_Bounds**>(task+0x20);
+  for(unsigned a=0;a<3;++a){const float x=box->Center[a]-box->Extent[a],y=box->Center[a]+box->Extent[a];low[a]=x<low[a]?x:low[a];high[a]=y>high[a]?y:high[a];}
+ }
+ out[0]=(low[0]+high[0])*.5f;out[3]=std::fabs(high[0]-low[0]);out[2]=(high[2]+low[2])*.5f;out[1]=(low[1]+high[1])*.5f;
+ out[4]=std::fabs(high[1]-low[1]);out[3]*=.5f;out[5]=std::fabs(high[2]-low[2]);out[5]*=.5f;out[4]*=.5f;
+}
+std::uintptr_t Drain_Scene_Pending(void* p){
+ auto& scene=*static_cast<Scene*>(p);std::uintptr_t result=0;
+ while(scene.Objects.Sentinel.RingNext!=&scene.Objects.Sentinel){
+  void* removed=nullptr;auto* member=static_cast<MultiLinkedListMember*>(net::Take_Membership(&scene.Objects,&removed));
+  auto* object=member&&reinterpret_cast<std::uintptr_t>(member)!=0x10?static_cast<Renderable*>(member):nullptr;
+  if(object){object->AddRef();try{Slot<std::uintptr_t(*)(void*,void*)>(p,22)(p,object);}catch(...){object->Release();throw;}result=object->Release();}
+  else result=Slot<std::uintptr_t(*)(void*,void*)>(p,22)(p,nullptr);
+ }return result;
+}
+void Build_Scene_Debug_Camera(Camera_Geometry& debug,const Camera_Geometry& camera,float height){
+ leaf::Copy_View_State_QI(&debug,&camera);
+ const float x=camera.Transform[3],y=camera.Transform[7],z=camera.Transform[11];
+ const float angle=std::atan2(camera.Transform[6],camera.Transform[2])+1.5707963705062866f;
+ const bool trig=(std::bit_cast<std::uint32_t>(angle)&0x7f800000u)>0x1d000000u;
+ const float sine=trig?std::sin(angle):angle,cosine=trig?std::cos(angle):1.f;
+ debug.Near=10;debug.Far=10000;Update_Camera_Projection(debug);leaf::Update_Camera_Frusta_QP(&debug);
+ const float matrix[]={cosine,-sine,0,-sine*500+x,sine,cosine,0,cosine*500+y,0,0,1,z+height};std::memcpy(debug.Transform,matrix,sizeof matrix);
+ leaf::Invert_Affine_Matrix_RC(&debug,debug.Inverse);leaf::Update_Camera_Frusta_QP(&debug);
+}
+namespace {
+float Min(float a,float b){return a<b?a:b;}float Max(float a,float b){return a>b?a:b;}
+template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Quality quality,Terrain terrain,float debug_height){
+ auto& scene=*static_cast<Scene*>(p);auto& members=*static_cast<Simple_Scene_Members*>(p);
+ Render_Task_Context context;Construct_Render_Task_Context(&context,scene.Camera,p);Context_Lifetime lifetime{context};context.Enabled=flags;
+ Apply_Scene_Render_Settings(p);
+ *Lighting_Field<float,0x140a704d8>()=scene.Time;const float clock[]={scene.Time,scene.Time,scene.Time,scene.Time};std::memcpy(Lighting_Field<void,0x140a701f0>(),clock,sizeof clock);
+ Stage_Light_Context(members.Light);auto& light=*reinterpret_cast<Light_Context*>(members.Light);context.QueueB[context.QueueB_Count++]=light.Coefficients;
+ Camera_Geometry fitted;leaf::Construct_Float_Defaults_KJ(&fitted);const auto direction=light.Directions[0];
+ if(flags&6){Initialize_Render_Context_Defaults(&context.Defaults);*reinterpret_cast<std::uint16_t*>(context.Defaults.Storage)=0;Set_Render_Context_Flags(&context,0x12b);}
+ else{std::memcpy(&context.Defaults,&scene.Defaults,sizeof scene.Defaults);Set_Render_Context_Flags(&context,0xbbf);}
+ if(scene.Terrain)terrain(scene.Terrain,&context);
+ Renderable_Bounds bounds; // Original leaves this unwritten when Submit==false.
+ if(members.Submit){
+  Slot<void(*)(void*,void*)>(p,8)(p,&context);Accumulate_Queued_Task_Bounds(&context,bounds.Center);
+  if(scene.Terrain){
+   float t[6];Terrain_Height_Bounds(scene.Terrain,t);float bottom=t[2]-t[5],old=bounds.Center[2]-bounds.Extent[2];
+   if(bottom>old){bottom=Max(old,bottom);const float top=Min((t[5]+t[2])*1.5f,bounds.Extent[2]+bounds.Center[2]);
+    for(unsigned a=0;a<2;++a){const float lo=Max(t[a]-t[a+3],bounds.Center[a]-bounds.Extent[a]),hi=Min(t[a+3]+t[a],bounds.Extent[a]+bounds.Center[a]);bounds.Center[a]=(hi+lo)*.5f;bounds.Extent[a]=std::fabs(hi-lo)*.5f;}
+    bounds.Center[2]=(top+bottom)*.5f;bounds.Extent[2]=std::fabs(top-bottom)*.5f;
+   }
+  }
+  if(members.Fit_Camera&&!(context.Enabled&6)){const bool fit=Fit_Camera_To_Box(&fitted,&direction.X,&bounds,scene.Camera,0);if(members.Fit_Camera&&fit&&!(context.Enabled&6)){context.Context=&fitted;Set_Render_Context_Flags(&context,0x40);Slot<void(*)(void*,void*)>(p,8)(p,&context);}}
+ }
+ Camera_Geometry debug;leaf::Construct_Float_Defaults_KJ(&debug);
+ if(members.Debug_Camera){Build_Scene_Debug_Camera(debug,*static_cast<Camera_Geometry*>(scene.Camera),debug_height);context.Context=&debug;Set_Fog_Enable(0);}else context.Context=scene.Camera;
+ Render_Queued_Passes(&context,0xbff,quality);Clear_Render_Tasks(&context);
+ if(members.Debug_Camera){
+  constexpr std::uint32_t identity[]={0x3f800000,0,0,0,0,0x3f800000,0,0,0,0,0x3f800000,0};leaf::Set_Matrix_And_Enable_SQ(identity);leaf::Apply_Camera_Range_TD(&debug);
+  Fit_Camera_To_Box(&fitted,&direction.X,&bounds,scene.Camera,1);
+  if(members.Static_Tree){Box_Vectors boxes;Classify_Cull_Owner_Frustum(members.Static_Tree,static_cast<Camera_Geometry*>(scene.Camera)->Frustum,&boxes.Full,&boxes.Partial);Draw_Boxes(boxes.Full,0,255,255);Draw_Boxes(boxes.Partial,255,0,255);}
+ }
+ context.QueueB[context.QueueB_Count]=nullptr;--context.QueueB_Count;Drain_Scene_Pending(p);
+}
+}
+void Render_Simple_Scene(void* p,std::uint32_t flags,const Scene_Frame_Options& options){
+ Frame(p,flags,options.Shader_Level,[&](void* t,void* c){if(static_cast<Render_Task_Context*>(c)->Enabled&1)Submit_Visible_Terrain(static_cast<Terrain_Source*>(t)->Renderer,c,options.Terrain);},options.Debug_Height);
+}
+void Render_Simple_Scene_With_Services(void* p,std::uint32_t flags,const Scene_Frame_Services& services){Frame(p,flags,services.Shader_Level,services.Submit_Terrain,services.Debug_Height);}
+}

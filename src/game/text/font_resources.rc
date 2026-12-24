@@ -1,0 +1,5 @@
+#include <windows.h>
+40120 RCDATA "resources/fonts/EmpireAtWar-Bold.ttf"
+40121 RCDATA "resources/fonts/EmpireAtWar-Light.ttf"
+40122 RCDATA "resources/fonts/EmpireAtWar-Medium.ttf"
+40123 RCDATA "resources/fonts/EmpireAtWar-Stencil.ttf"

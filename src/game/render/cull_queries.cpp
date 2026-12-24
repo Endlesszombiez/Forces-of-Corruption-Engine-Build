@@ -1,0 +1,116 @@
+#include "cull_queries.hpp"
+#include "camera_geometry.hpp"
+#include "mesh_queries.hpp"
+#include "renderable.hpp"
+#include <xmmintrin.h>
+#include "game/foundation/array_storage.hpp"
+namespace engine::graphics {
+namespace {
+using Entries=game_stl::Vector<Cull_Query_Entry*>;
+struct Temporary_Entries {Entries Values{};~Temporary_Entries(){if(Values.First)game_stl::Free_Storage(&Values);}};
+void Append(void* vector,void* value){foundation::Append_Qword(vector,reinterpret_cast<std::uintptr_t>(value));}
+Renderable* Object(void* cull){return cull?reinterpret_cast<Renderable*>(static_cast<std::byte*>(cull)-0x20):nullptr;}
+}
+std::uint32_t& Spatial_Prefetch_Mode() noexcept{static std::uint32_t mode=1;return mode;}
+void Prefetch_Spatial_NTA(const void* p) noexcept{if(Spatial_Prefetch_Mode()==1)_mm_prefetch(static_cast<const char*>(p),_MM_HINT_NTA);}
+void Prefetch_Spatial_T0(const void* p) noexcept{if(Spatial_Prefetch_Mode()==1)_mm_prefetch(static_cast<const char*>(p),_MM_HINT_T0);}
+Cull_Query_Statistics& Cull_Statistics() noexcept{static Cull_Query_Statistics statistics{};return statistics;}
+namespace {
+// Visit root, left, right once. Prepending each accepted entry builds the
+// same reverse chain as the old collect-then-link pass without a scratch vector.
+// Only link or append here. Render and intersection callbacks can mutate the
+// scene, so they must still run after traversal on the completed result.
+struct Prepend {
+ Cull_Query_Owner& Owner;
+ void operator()(Cull_Query_Entry* entry) const {
+  entry->Query_Next=Owner.Results;
+  Owner.Results=entry;
+ }
+};
+struct Append_Entry {
+ void* Output;
+ void operator()(Cull_Query_Entry* entry) const {Append(Output,entry);}
+};
+
+template<class Emit>
+void Visit_Frustum(Cull_Query_Node& node,const void* planes,std::uint32_t mask,bool inside,const Emit& emit){
+ if(!node.Embedded)for(auto offset:{0x50,0x70,0xa0,0xc0})Prefetch_Spatial_NTA(reinterpret_cast<const std::byte*>(&node)+offset);
+ if(node.Entries.First==node.Entries.Last&&!node.Left&&!node.Right)return;
+ const auto classification=inside?2:Classify_Frustum_Box(planes,&node,&mask);
+ if(classification==1)return;
+ if(classification==2){
+  for(auto** it=node.Entries.First;it!=node.Entries.Last;++it)emit(*it);
+ }else{
+  for(auto** it=node.Entries.First;it!=node.Entries.Last;++it){
+   auto* entry=*it;
+   if(it+1!=node.Entries.Last)Prefetch_Spatial_NTA(it[1]->Bounds);
+   auto local=mask;
+   if(Classify_Frustum_Box(planes,entry->Bounds,&local)!=1)emit(entry);
+  }
+ }
+ if(node.Left)Visit_Frustum(*node.Left,planes,mask,classification==2,emit);
+ if(node.Right)Visit_Frustum(*node.Right,planes,mask,classification==2,emit);
+}
+
+template<class Emit>
+void Visit_Ray(Cull_Query_Node& node,const float* ray,const Emit& emit){
+ if(node.Entries.First==node.Entries.Last&&!node.Left&&!node.Right)return;
+ Query_Hit broad;
+ broad.Want_Normal=0;
+ if(!Query_Ray_Box(ray,node.Bounds,&broad))return;
+ for(auto** it=node.Entries.First;it!=node.Entries.Last;++it){
+  auto* entry=*it;
+  if(it+1!=node.Entries.Last)Prefetch_Spatial_NTA(it[1]->Bounds);
+  Query_Hit hit;
+  if(Query_Ray_Box(ray,entry->Bounds,&hit))emit(entry);
+ }
+ if(node.Left)Visit_Ray(*node.Left,ray,emit);
+ if(node.Right)Visit_Ray(*node.Right,ray,emit);
+}
+}
+void Collect_Cull_Frustum(void* p,const void* planes,std::uint32_t mask,void* output,std::uint8_t inside){
+ Visit_Frustum(*static_cast<Cull_Query_Node*>(p),planes,mask,inside!=0,Append_Entry{output});
+}
+void Collect_Cull_Ray(void* p,const float* ray,void* output){
+ Visit_Ray(*static_cast<Cull_Query_Node*>(p),ray,Append_Entry{output});
+}
+void Build_Cull_Frustum_Chain(void* p,const void* planes){
+ auto& owner=*static_cast<Cull_Query_Owner*>(p);
+ owner.Results=nullptr;
+ Visit_Frustum(*owner.Root,planes,0,false,Prepend{owner});
+ ++Cull_Statistics().Frustum_Queries;
+}
+void Build_Cull_Ray_Chain(void* p,const void* ray){
+ auto& owner=*static_cast<Cull_Query_Owner*>(p);
+ owner.Results=nullptr;
+ Visit_Ray(*owner.Root,static_cast<const float*>(ray),Prepend{owner});
+ ++Cull_Statistics().Ray_Queries;
+}
+void Append_Cull_Ray_Objects(void* p,const void* ray,void* output){
+ auto& owner=*static_cast<Cull_Query_Owner*>(p);
+ Visit_Ray(*owner.Root,static_cast<const float*>(ray),[output](Cull_Query_Entry* entry){Append(output,entry->Object);});
+ ++Cull_Statistics().Ray_Queries;
+}
+void Classify_Cull_Frustum(void* p,const void* planes,void* full,void* partial){auto& node=*static_cast<Cull_Query_Node*>(p);if(node.Entries.First==node.Entries.Last&&!node.Left&&!node.Right)return;std::uint32_t mask=0;auto classification=Classify_Frustum_Box(planes,&node,&mask);if(classification==2){Append(full,p);return;}if(classification==1)return;if(!node.Left&&!node.Right)Append(partial,p);if(node.Left)Classify_Cull_Frustum(node.Left,planes,full,partial);if(node.Right)Classify_Cull_Frustum(node.Right,planes,full,partial);}
+void Classify_Cull_Owner_Frustum(void* p,const void* planes,void* full,void* partial){Classify_Cull_Frustum(static_cast<Cull_Query_Owner*>(p)->Root,planes,full,partial);}
+std::uintptr_t Queue_Cull_Frustum_Objects(void*,void* context,const void* planes,void* p){
+ Build_Cull_Frustum_Chain(p,planes);std::uintptr_t result=0;const auto mask=*reinterpret_cast<const std::uint32_t*>(static_cast<std::byte*>(context)+0x1c);
+ for(auto* entry=static_cast<Cull_Query_Owner*>(p)->Results;entry;entry=entry->Query_Next){auto* object=Object(entry->Object);result=object->State&mask;if(result==mask){using Queue=std::uintptr_t(*)(void*,void*);result=reinterpret_cast<Queue>((*reinterpret_cast<void***>(object))[8])(object,context);}}return result;
+}
+std::uint32_t Intersect_Cull_Ray_Objects(void*,void* p,void* query){
+ Temporary_Entries objects;Append_Cull_Ray_Objects(p,static_cast<std::byte*>(query)+0x18,&objects.Values);std::uint8_t result=0;
+ for(std::uint32_t i=0;i<objects.Values.size();++i){auto* object=Object(objects.Values.First[i]);if(!(object->Flags[1]&0x40))result|=static_cast<std::uint8_t>(object->Intersect(query));}return result;
+}
+}
+#include "core/hook.hpp"
+REIMPL_REPLACE(0x1402100a0,engine::graphics::Collect_Cull_Frustum);
+REIMPL_REPLACE(0x1402102d0,engine::graphics::Collect_Cull_Ray);
+REIMPL_REPLACE(0x14020e9f0,engine::graphics::Build_Cull_Frustum_Chain);
+REIMPL_REPLACE(0x14020eac0,engine::graphics::Build_Cull_Ray_Chain);
+REIMPL_REPLACE(0x14020ec90,engine::graphics::Append_Cull_Ray_Objects);
+REIMPL_REPLACE(0x140210500,engine::graphics::Classify_Cull_Frustum);
+REIMPL_REPLACE(0x14020eb90,engine::graphics::Classify_Cull_Owner_Frustum);
+REIMPL_REPLACE(0x1401b3f00,engine::graphics::Queue_Cull_Frustum_Objects);
+REIMPL_REPLACE(0x1401b4010,engine::graphics::Intersect_Cull_Ray_Objects);
+REIMPL_REPLACE(0x140216840,engine::graphics::Prefetch_Spatial_NTA);
+REIMPL_REPLACE(0x140216820,engine::graphics::Prefetch_Spatial_T0);

@@ -1,0 +1,57 @@
+#pragma once
+#include <cstdint>
+namespace engine::story {
+void Install_Event_Table(void*) noexcept;
+void* New_Trigger_Event();
+void* New_Movie_Done_Event();
+void* Construct_Fog_Event(void*,std::uint32_t type);
+void* New_Fog_Event(std::uint32_t type);
+void* Construct_Load_Tactical_Event(void*);
+void* New_Load_Tactical_Event();
+void* Construct_Faction_Event(void*,std::uint32_t type);
+void* New_Faction_Event(std::uint32_t type);
+void* Delete_Check_Destroyed_Event(void*,std::uint32_t);
+void* New_String_Event(std::uint32_t type);
+void* Delete_String_Event(void*,std::uint32_t);
+void* New_Difficulty_Event();
+void* New_Retreat_Event();
+void* New_Conquer_Count_Event();
+void* New_Accumulate_Event();
+void* New_Elapsed_Event();
+void* New_Flag_Event();
+void* New_Object_Counts_Event(std::uint32_t type);
+void* New_Destroy_Event(std::uint32_t type);
+void* New_Hero_Move_Event(std::uint32_t type);
+void* New_Enter_Event(std::uint32_t type);
+void* New_Start_Tactical_Event(std::uint32_t type);
+void* New_AI_Notification_Event();
+void* New_Select_Planet_Event(std::uint32_t type);
+void* New_Corruption_Event(std::uint32_t type);
+void* New_Guard_Unit_Event();
+void* Construct_Destroy_Base_Event(void*);
+void* New_Destroy_Base_Event();
+void* Delete_Destroy_Base_Event(void*,std::uint32_t);
+void* Construct_Win_Battles_Event(void*);
+void* New_Win_Battles_Event(std::uint32_t type);
+void* Delete_Win_Battles_Event(void*,std::uint32_t);
+void Destroy_Win_Battles_Enums(void*);
+void* Delete_Win_Battles_Enums(void*,std::uint32_t);
+void* Construct_Paired_Name_Event(void*,bool proximity);
+void* New_Paired_Name_Event(std::uint32_t type);
+void* Delete_Paired_Name_Event(void*,std::uint32_t);
+void Install_Select_Planet_Table(void*) noexcept;
+void* Construct_Hero_Move_Event(void*);
+void* Delete_Hero_Move_Event(void*,std::uint32_t);
+void* New_Construct_Level_Event();
+void* Delete_Construct_Level_Event(void*,std::uint32_t);
+void* Delete_Flag_Event(void*,std::uint32_t);
+void* New_Objective_Timeout_Event();
+void* Delete_Objective_Timeout_Event(void*,std::uint32_t);
+void* Delete_Elapsed_Event(void*,std::uint32_t);
+void* New_Era_Event(std::uint32_t type);
+void* Delete_Difficulty_Event(void*,std::uint32_t);
+void Install_Event_Nested_Vector(void*,bool prerequisites) noexcept;
+void* Delete_Event_Strings(void*,std::uint32_t);
+void* Delete_Event_Prerequisites(void*,std::uint32_t);
+void* Delete_Event(void*,std::uint32_t);
+}

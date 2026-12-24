@@ -1,0 +1,149 @@
+#include "sorted_tasks.hpp"
+#include "task_sort.hpp"
+#include "queued_geometry.hpp"
+#include "render_features.hpp"
+#include "postprocess_resources.hpp"
+#include "effect_instance.hpp"
+#include "effect_cache.hpp"
+#include "effect_bindings.hpp"
+#include "game/foundation/array_storage.hpp"
+#include "game/net/packet_pool.hpp"
+#include "game/leaf/leaf_xr/leaf_api_xr.hpp"
+#include "game/leaf/leaf_xv/leaf_api_xv.hpp"
+#include "game/leaf/leaf_tz/leaf_api_tz.hpp"
+#include "core/hook.hpp"
+#include <cstddef>
+namespace engine::graphics {
+namespace {
+// Scratch entries borrow tasks owned by their original context memberships.
+// A throwing draw must discard scratch before retry can collect those tasks.
+template<class T>struct Clear_Task_Scratch {
+ game_stl::Vector<T>* Entries;
+ ~Clear_Task_Scratch() noexcept {Entries->Last=Entries->First;}
+};
+#define FIELD(T,M,O) static_assert(offsetof(T,M)==O)
+struct Sort_Camera_XR { std::uint8_t Pad00[0xc]; float X; std::uint8_t Pad10[0xc]; float Y; std::uint8_t Pad20[0xc]; float Z; std::uint8_t Pad30[0x14]; std::int32_t Projection; std::uint8_t Pad48[0x5c]; float Plane[4]; };
+FIELD(Sort_Camera_XR,X,0xc); FIELD(Sort_Camera_XR,Y,0x1c); FIELD(Sort_Camera_XR,Z,0x2c); FIELD(Sort_Camera_XR,Projection,0x44); FIELD(Sort_Camera_XR,Plane,0xa4);
+struct Sort_Entry_XR { void** Vtable; std::uint8_t Pad08[0x18]; const float* Position; float Distance; };
+FIELD(Sort_Entry_XR,Vtable,0); FIELD(Sort_Entry_XR,Position,0x20); FIELD(Sort_Entry_XR,Distance,0x28);
+struct Sort_List_Node_XR { void* Unused; Sort_List_Node_XR* Next; void* Previous; Sort_Entry_XR* Value; };
+FIELD(Sort_List_Node_XR,Next,8); FIELD(Sort_List_Node_XR,Value,0x18);
+struct Sort_List_XR { void* Unused; Sort_List_Node_XR Sentinel; };
+FIELD(Sort_List_XR,Sentinel,8);
+struct Key_Processor_XR { void** Vtable; std::uint8_t Pad08[0x1b8]; void** First; void** Last; };
+FIELD(Key_Processor_XR,Vtable,0); FIELD(Key_Processor_XR,First,0x1c0); FIELD(Key_Processor_XR,Last,0x1c8);
+
+struct Render_Material_YA {void** Vtable;std::uint8_t Reserved08[0x28];void* Object_List;};
+static_assert(offsetof(Render_Material_YA,Object_List)==0x30);
+void Render_One_Task(Queued_Render_Task* task,void* context){reinterpret_cast<void(*)(void*,void*)>(task->Vtable[2])(task,context);}
+}
+void Append_Effect_Task(void* effect,std::uint64_t task){foundation::Append_Qword(&static_cast<alD3dEffect*>(effect)->Cached,task);}
+void Process_Sorted_Effect_Tasks(void* self,void* context) {
+    auto* p=static_cast<Key_Processor_XR*>(self);
+    if((reinterpret_cast<std::uintptr_t>(p->Last)-reinterpret_cast<std::uintptr_t>(p->First)) & ~std::uintptr_t{7}) {
+        constexpr std::uint8_t predicate=0;
+        Sort_Object_Keys(p->First,p->Last,p->Last-p->First,predicate);
+        *engine::graphics::Alternate_Effect_Bindings_Storage()=1;
+        // Signatures from call sites 0x1401b0442/45b/491/4b5/4ca:
+        // RCX receiver throughout; EDX=0,R8D=0 for slot 8, EDX=index for
+        // slot 9, RDX=context for child slot 2. Other registers are volatile.
+        const auto passes=reinterpret_cast<std::int32_t(*)(void*,std::uint32_t,std::uint32_t)>(p->Vtable[8])(p,0,0);
+        for(std::int32_t pass=0;pass<passes;++pass) {
+            reinterpret_cast<void(*)(void*,std::int32_t)>(p->Vtable[9])(p,pass);
+            for(std::uint32_t i=0;i<static_cast<std::uint64_t>(p->Last-p->First);++i) {
+                void* item=p->First[i];
+                (*reinterpret_cast<void(** const*)(void*,void*)>(item))[2](item,context);
+            }
+            reinterpret_cast<void(*)(void*)>(p->Vtable[10])(p);
+        }
+        reinterpret_cast<void(*)(void*)>(p->Vtable[11])(p);
+        *engine::graphics::Alternate_Effect_Bindings_Storage()=0;
+        if(p->Last-p->First) p->Last=p->First;
+    }
+}
+
+void Process_All_Sorted_Effect_Tasks(void* context){
+ auto& registry=Effect_Cache_Registry();
+ for(auto* node=registry.Sentinel.RingNext;node!=&registry.Sentinel;node=node->RingNext){
+  auto* owner=node->Reserved18?static_cast<std::uint8_t*>(node->Reserved18)-0x10:nullptr;
+  Process_Sorted_Effect_Tasks(owner,context);
+ }
+}
+std::uint64_t Draw_Depth_Sorted_Tasks(void* self,void* list) {
+    auto* camera=*static_cast<Sort_Camera_XR**>(self);
+    auto* input=static_cast<Sort_List_XR*>(list);
+    auto* entries=engine::graphics::Postprocess_Pending<Sort_Entry_XR*>();
+    Clear_Task_Scratch<Sort_Entry_XR*> clear_scratch{entries};
+    Sort_Entry_XR* entry;
+    const float x=camera->X,y=camera->Y,z=camera->Z;
+    const bool projected=camera->Projection!=0;
+    for(auto* node=input->Sentinel.Next;node!=&input->Sentinel;node=node->Next) {
+        entry=node->Value; const auto* position=entry->Position;
+        if(!projected) {
+            const float dx=position[0]-x,dy=position[1]-y,dz=position[2]-z;
+            entry->Distance=(dy*dy+dx*dx)+dz*dz;
+        } else {
+            entry->Distance=-((position[1]*camera->Plane[1]+camera->Plane[0]*position[0])+(position[2]*camera->Plane[2]+camera->Plane[3]));
+        }
+        foundation::Append_Qword(entries,reinterpret_cast<std::uintptr_t>(entry));
+    }
+    constexpr std::uint8_t predicate=0;
+    Sort_Descending_Objects(entries->First,entries->Last,entries->Last-entries->First,predicate);
+    for(std::uint32_t i=0;i<static_cast<std::uint64_t>(entries->Last-entries->First);++i) {
+        entry=entries->First[i];
+        // Signature from call site 0x1401819ca: RCX=entry,RDX=self.
+        reinterpret_cast<void(*)(void*,void*)>(entry->Vtable[2])(entry,self);
+        entry=entries->First[i];
+        if(entry) {
+            // Slot 0 deleting destructor; 0x1401819e8, EDX=1, R8=entry.
+            reinterpret_cast<void*(*)(void*,std::uint32_t,void*)>(entry->Vtable[0])(entry,1,entry);
+        }
+    }
+    const auto count=static_cast<std::uint64_t>(entries->Last-entries->First);
+    if(count) entries->Last=entries->First;
+    return count;
+}
+
+void Draw_Queued_Bucket(void* context,void* list,bool depth_sorted){
+ auto& bucket=*static_cast<net::MembershipListLayout*>(list);
+            if(depth_sorted) Draw_Depth_Sorted_Tasks(context,list);
+            else {
+                const auto sorted=engine::graphics::Render_Features().Sort;
+                auto* node=bucket.Sentinel.RingNext;
+                if(!sorted) {
+                    for(;node!=&bucket.Sentinel;node=node->RingNext) Render_One_Task(static_cast<Queued_Render_Task*>(node->Reserved18),context);
+                } else {
+                    auto* pending=engine::graphics::Postprocess_Pending<Queued_Render_Task*>();
+                    Clear_Task_Scratch<Queued_Render_Task*> clear_scratch{pending};
+                    for(;node!=&bucket.Sentinel;node=node->RingNext) {
+                        auto* task=static_cast<Queued_Render_Task*>(node->Reserved18); auto* material=static_cast<Render_Material_YA*>(task->Material);
+                        // Signature from call site 0x1401811bb: rcx material only,
+                        // slot 4 returns the type descriptor compared with 140a12a70.
+                        if(material && reinterpret_cast<void*(*)(void*)>(material->Vtable[4])(material)==engine::graphics::Effect_Instance_Type())
+                            Append_Effect_Task(material->Object_List,reinterpret_cast<std::uint64_t>(task));
+                        else foundation::Append_Qword(pending,reinterpret_cast<std::uintptr_t>(task));
+                    }
+                    Process_All_Sorted_Effect_Tasks(context);
+                    for(std::uint32_t n=0;n<pending->size();++n) {
+                        Render_One_Task(pending->First[n],context);
+                        if(auto* task=pending->First[n]) {
+                            // Signature from call site 0x140181278: rcx task, edx=1;
+                            // r8 duplicates the task pointer and is defined at the call.
+                            reinterpret_cast<void*(*)(void*,std::uint32_t,void*)>(task->Vtable[0])(task,1,task);
+                        }
+                    }
+                    if(pending->size()) pending->Last=pending->First;
+                }
+            }
+}
+}
+namespace leaf {
+void Append_Object_Qword_TZ(void* effect,std::uint64_t task){engine::graphics::Append_Effect_Task(effect,task);}
+void Process_Sorted_Object_Keys_XR(void* effect,void* context){engine::graphics::Process_Sorted_Effect_Tasks(effect,context);}
+void Process_All_Sorted_Object_Keys_XV(void* context){engine::graphics::Process_All_Sorted_Effect_Tasks(context);}
+std::uint64_t Draw_Sorted_Entries_XR(void* context,void* list){return engine::graphics::Draw_Depth_Sorted_Tasks(context,list);}
+}
+REIMPL_REPLACE(0x1401b03a0,leaf::Append_Object_Qword_TZ);
+REIMPL_REPLACE(0x1401b03e0,leaf::Process_Sorted_Object_Keys_XR);
+REIMPL_REPLACE(0x14018a6c0,leaf::Process_All_Sorted_Object_Keys_XV);
+REIMPL_REPLACE(0x140181800,leaf::Draw_Sorted_Entries_XR);

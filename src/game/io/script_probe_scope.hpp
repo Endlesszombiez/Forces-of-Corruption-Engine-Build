@@ -1,0 +1,50 @@
+#pragma once
+
+#include <optional>
+#include <vector>
+#include <string>
+#include <unordered_map>
+
+namespace engine::io {
+// Only Lua's private open hook can consume an in-memory member in place of a
+// disk stream. Other FileClass users may request the underlying OS handle.
+class ScriptArchiveRead final {
+public:
+    explicit ScriptArchiveRead(bool enabled) noexcept : previous(active) { active = enabled; }
+    ~ScriptArchiveRead() { active = previous; }
+    ScriptArchiveRead(const ScriptArchiveRead&) = delete;
+    ScriptArchiveRead& operator=(const ScriptArchiveRead&) = delete;
+    static bool Enabled() noexcept { return active; }
+
+private:
+    inline static thread_local bool active = false;
+    bool previous;
+};
+
+// One player update can start dozens of Lua states with identical search
+// paths. Remember only definite loose-file misses for this synchronous pass.
+// Archive matches, live handles, script bytes and Lua state are never cached.
+class ScriptProbeScope final {
+public:
+    ScriptProbeScope() noexcept;
+    ~ScriptProbeScope();
+    ScriptProbeScope(const ScriptProbeScope&) = delete;
+    ScriptProbeScope& operator=(const ScriptProbeScope&) = delete;
+
+    unsigned long Lookup(const std::string& path) const;
+    void Remember(const std::string& path, unsigned long error);
+    // Model loading can probe all 119 animation groups for a single type.
+    // A complete directory listing can rule out absent loose animations.
+    bool Animation_Missing(const std::string& path);
+    void Invalidate();
+
+private:
+    struct Directory {
+        bool complete = false;
+        std::vector<std::wstring> names;
+    };
+    std::optional<std::unordered_map<std::string, Directory>> animations;
+    ScriptProbeScope* previous;
+    std::optional<std::unordered_map<std::string, unsigned long>> misses;
+};
+}
