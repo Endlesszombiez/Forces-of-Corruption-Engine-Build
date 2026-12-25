@@ -2,13 +2,31 @@
 
 Build the standalone Windows x64 replacement for `corruption\StarWarsG.exe` from this repository root. The build does not launch the game or change the installation.
 
-See the [feature roadmap](POST_TRANSLATION_ROADMAP.md) for remaining graphics validation, the Model Viewer, model imports and optional HD art.
+See the [feature roadmap](POST_TRANSLATION_ROADMAP.md) for remaining graphics validation and planned enhancements.
 
 ## Enhancements
 
 Open **Options → Enhancements** from the main menu or the in-game Options screen. Turn on **Enable enhancements**, choose individual features and select **Apply**. **Cancel** or **Esc** discards pending changes. Switching the master control off keeps your choices. **Restore defaults** followed by **Apply** clears them. New profiles start with everything off.
 
 The frame rate counter displays FPS in the upper right. Rows marked **Planned** are unavailable in this build. Use the mouse or move between controls with Tab or the arrow keys and press Space or Enter to select. The game stores the applied choices in `%LOCALAPPDATA%\EngineFork\FoC\enhancements.ini` separately from saves.
+
+### Model Viewer
+
+Enable **Model Viewer**, apply the change, then reopen **Options → Enhancements** and select **Open** on its row. The lightbox shows the selected model in its bind pose. Type part of a filename to search. Use the mouse or ↑ and ↓ to select a result. Delete clears the search.
+
+Drag to turn the model in any direction, right-drag or middle-drag to move it, and use the wheel over the preview to zoom. Double-click or choose **Reset view** to fit it again. Esc returns to Enhancements. The viewer lists model files, including scenery and effects. Some files contain only emitters or external attachments and have no local mesh to display.
+
+### HD units
+
+Select **Readme** on the HD units row for the in-game guide. Enable **HD units** and select **Apply** to create `HD3D` beside `corruption\StarWarsG.exe`. The game needs write access there. Each installed ALO gets a folder named after its file without the extension. Put one compatible replacement in the folder for the model you want to change, then restart the game. No changes to game archives are needed.
+
+For example, `HD3D\Tartan_cruiser\my ship.alo` replaces the Tartan. Its normal model folder, `HD3D\ev_tartancruiser`, takes priority if both contain replacements. The game tries regular `.alo` files in filename order and skips unrelated files, nested folders and malformed candidates. Removing the replacement or disabling HD units restores normal game and mod lookup. Neither control deletes user files.
+
+For artists, keep the original ALO structure, units, local pivots, material slots and bone palettes. In at least one submesh, write three **little-endian unsigned 32-bit indices** per triangle in chunk `0x10004` (12 bytes per triangle). The triangle count in `0x10001` determines the width. Other surfaces may still use 16-bit indices. Files are limited to 256 MiB each. Match surface names for partial upgrades. Full replacements can also match by surface order. A single unmatched surface goes to the first visible body surface.
+
+Gameplay reuses the original materials, skeleton, attachments, collision, targeting and shadow snapshots. The replacement supplies visual geometry. Missing files, invalid indices, incompatible meshes and failed uploads leave the original geometry available. Direct3D 9 supports 32-bit indices directly. Vulkan remains optional.
+
+Run `python -B tools/test_models.py "<Steam game directory>"` to exercise the controls and model selection against a temporary copy of both Data trees. The test creates its own mesh with an index above 65,535 from local content.
 
 ### Renderer and UI scale
 

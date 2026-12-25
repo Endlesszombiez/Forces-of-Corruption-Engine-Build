@@ -5,7 +5,7 @@
 
 namespace engine::enhancements {
 // Stable keys belong to the profile, never to the serialized player or save ABI.
-enum class Feature { Frame_Rate, Vulkan, Native_4K, UI_Scaling, Model_Viewer, Model_Import, HD_Art, Count };
+enum class Feature { Frame_Rate, Vulkan, Native_4K, UI_Scaling, Model_Viewer, HD_Art, Enemy_AI, Count };
 struct Entry {
     Feature Id;
     const char* Key;
@@ -18,9 +18,9 @@ inline constexpr std::array<Entry, static_cast<size_t>(Feature::Count)> Catalog{
     {Feature::Vulkan, "Vulkan", L"Vulkan renderer", L"Off uses Direct3D 9. Restart the game to switch renderers.", true},
     {Feature::Native_4K, "Native4K", L"Native 4K", L"Use 3840 × 2160 on a 4K display after restart. Requires Vulkan.", true},
     {Feature::UI_Scaling, "UIScaling", L"HD UI scaling", L"Resize menus, text and HUD after restart. Requires Vulkan.", true},
-    {Feature::Model_Viewer, "ModelViewer", L"Model Viewer", L"Inspect installed units and animations from the main menu.", false},
-    {Feature::Model_Import, "ModelImport", L"Model imports", L"Use imported models as reversible unit replacements.", false},
-    {Feature::HD_Art, "HDArt", L"HD unit art", L"Use higher-detail models and textures from optional packs.", false},
+    {Feature::Model_Viewer, "ModelViewer", L"Model Viewer", L"Rotate, move and zoom in on installed models.", true},
+    {Feature::HD_Art, "HDArt", L"HD units", L"Load 32-bit meshes from HD3D after restart.", true},
+    {Feature::Enemy_AI, "EnhancedEnemyAI", L"Enhanced Enemy AI", L"Improved computer opponents.", false},
 }};
 static_assert([] {
     for (size_t i = 0; i < Catalog.size(); ++i) {

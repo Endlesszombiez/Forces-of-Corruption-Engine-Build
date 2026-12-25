@@ -1,5 +1,6 @@
 #include "game/render/draw_scope.hpp"
 #include "mesh_render.hpp"
+#include "unit_models.hpp"
 #include "mesh_snapshot.hpp"
 #include "transform_state.hpp"
 #include "irradiance.hpp"
@@ -127,6 +128,7 @@ std::uintptr_t Draw_Mesh_Level(void* object,std::uint8_t snapshot) {
         Draw_Mesh_Snapshot(self->Snapshot,self->Indices,static_cast<std::uint32_t>(self->Primitives));
         return 0; // Void tail callee's residual RAX is not a result (rule 5).
     }
+    if (units::Draw_HD(object)) return 0;
     auto level=self->Levels;
     const bool multiple=level>1;
     if(multiple && self->Scale_Level) {

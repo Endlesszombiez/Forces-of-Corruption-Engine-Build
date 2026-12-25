@@ -6,7 +6,10 @@ namespace engine::ui::enhancements {
 namespace settings = engine::enhancements;
 inline constexpr int Width = 900, Height = 640, Rows = 6, RowHeight = 62, ListTop = 186;
 inline constexpr int Count = static_cast<int>(settings::Catalog.size());
-enum Action { None = -1, Master, First, Defaults = First + Count, Cancel, Apply, Up, Down, Smaller, Larger };
+enum Action { None = -1, Master, First, Defaults = First + Count, Cancel, Apply, Up, Down, Smaller, Larger, View, Guide, Back, Fit };
+enum class Page { Options, Viewer, Readme };
+inline constexpr int ViewerRow = First + static_cast<int>(settings::Feature::Model_Viewer);
+inline constexpr int HDRow = First + static_cast<int>(settings::Feature::HD_Art);
 inline constexpr int ScalingRow = First + static_cast<int>(settings::Feature::UI_Scaling);
 struct Box {
     int X, Y, W, H;
@@ -16,6 +19,8 @@ inline constexpr Box MasterBox{30, 96, 840, 74}, ResetBox{30, 579, 184, 40},
     CancelBox{585, 579, 125, 40}, ApplyBox{724, 579, 146, 40},
     UpBox{845, ListTop, 28, 36}, DownBox{845, ListTop + Rows * RowHeight - 36, 28, 36};
 inline Box Row(int index) { return {30, ListTop + index * RowHeight, Count > Rows ? 802 : 840, RowHeight}; }
+inline constexpr Box BackBox{748,25,122,40}, FitBox{736,580,134,38}, StageBox{283,110,587,450};
+inline Box MoreBox(Box row) { return {row.X+row.W-262,row.Y+13,105,36}; }
 inline Box ScaleButton(Box row, int id) {
     return {row.X + row.W - (id == Smaller ? 269 : 181), row.Y + 14, 32, 34};
 }
@@ -26,9 +31,12 @@ struct Layout {
 };
 struct Panel {
     settings::Preferences Draft;
+    Page Screen = Page::Options;
     bool Open = false, Dirty = true, Failed = false;
     int Focus = None, Pressed = None, Scroll = 0;
     bool Selectable(int action) const {
+        if (action == View) return Draft.Enabled(settings::Feature::Model_Viewer) && settings::Enabled(settings::Feature::Model_Viewer);
+        if (action == Guide) return true;
         if (action >= First && action < Defaults)
             return Draft.Selectable(settings::Catalog[action - First].Id);
         if (action == Smaller || action == Larger)
@@ -48,6 +56,10 @@ struct Panel {
         if (Count > Rows && DownBox.Contains(x, y)) return Down;
         for (int i = 0; i < Rows && Scroll + i < Count; ++i)
             if (Row(i).Contains(x, y)) {
+                if (MoreBox(Row(i)).Contains(x,y)) {
+                    if (First + Scroll + i == ViewerRow && Selectable(View)) return View;
+                    if (First + Scroll + i == HDRow) return Guide;
+                }
                 if (First + Scroll + i == ScalingRow && Draft.Enabled(settings::Feature::UI_Scaling)) {
                     for (int id : {Smaller, Larger})
                         if (ScaleButton(Row(i), id).Contains(x,y)) return id;
