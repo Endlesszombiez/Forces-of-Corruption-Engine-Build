@@ -5,7 +5,7 @@
 
 namespace engine::enhancements {
 // Stable keys belong to the profile, never to the serialized player or save ABI.
-enum class Feature { Frame_Rate, Native_4K, UI_Scaling, Model_Viewer, Model_Import, HD_Art, Count };
+enum class Feature { Frame_Rate, Vulkan, Native_4K, UI_Scaling, Model_Viewer, Model_Import, HD_Art, Count };
 struct Entry {
     Feature Id;
     const char* Key;
@@ -15,8 +15,9 @@ struct Entry {
 };
 inline constexpr std::array<Entry, static_cast<size_t>(Feature::Count)> Catalog{{
     {Feature::Frame_Rate, "FrameRate", L"Frame rate counter", L"Show frames per second in the upper right corner.", true},
-    {Feature::Native_4K, "Native4K", L"Native 4K", L"Render the scene at 3840 × 2160 on supported displays.", false},
-    {Feature::UI_Scaling, "UIScaling", L"Interface scaling", L"Resize menus and the HUD independently of resolution.", false},
+    {Feature::Vulkan, "Vulkan", L"Vulkan renderer", L"Off uses Direct3D 9. Restart the game to switch renderers.", true},
+    {Feature::Native_4K, "Native4K", L"Native 4K", L"Use 3840 × 2160 on a 4K display after restart. Requires Vulkan.", true},
+    {Feature::UI_Scaling, "UIScaling", L"HD UI scaling", L"Resize menus, text and HUD after restart. Requires Vulkan.", true},
     {Feature::Model_Viewer, "ModelViewer", L"Model Viewer", L"Inspect installed units and animations from the main menu.", false},
     {Feature::Model_Import, "ModelImport", L"Model imports", L"Use imported models as reversible unit replacements.", false},
     {Feature::HD_Art, "HDArt", L"HD unit art", L"Use higher-detail models and textures from optional packs.", false},
@@ -31,8 +32,19 @@ static_assert([] {
 }());
 
 struct Preferences {
+    static constexpr int MinScale = 80, MaxScale = 115, ScaleStep = 5;
+    int ScalePercent = 110;
     bool Master = false;
     std::array<bool, Catalog.size()> Selected{};
+    bool Selectable(Feature feature) const noexcept {
+        const auto i = static_cast<size_t>(feature);
+        if (!Master || i >= Catalog.size() || !Catalog[i].Available) return false;
+        return (feature != Feature::Native_4K && feature != Feature::UI_Scaling)
+            || Selected[static_cast<size_t>(Feature::Vulkan)];
+    }
+    bool Enabled(Feature feature) const noexcept {
+        return Selectable(feature) && Selected[static_cast<size_t>(feature)];
+    }
     bool operator==(const Preferences&) const = default;
 };
 const Preferences& Applied() noexcept;

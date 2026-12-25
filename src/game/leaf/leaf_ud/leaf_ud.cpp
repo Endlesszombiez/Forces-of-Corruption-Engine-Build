@@ -899,11 +899,8 @@ void Append_Rect_UD(game_stl::Vector<Texture_Rect_UD>* vector,Texture_Rect_UD* r
  else {leaf::TextureRectClass_Copy_NT(vector->Last,r);++vector->Last;}
 }
 void Screen_Size_UD(float& width,float& height) {
- width=1024.0f;height=768.0f;
- if(engine::ui::Layout_Mode()) {
-  width=static_cast<float>(leaf::Read_First_Of_Zeroed_Pair());
-  if(engine::ui::Layout_Mode())height=static_cast<float>(leaf::Read_Second_Of_Zeroed_Pair());
- }
+ width=engine::ui::Layout_Width();
+ height=engine::ui::Layout_Height();
 }
 void Vertical_Rectangles_UD(game_stl::String* name,game_stl::Vector<Texture_Rect_UD>* tiles,Texture_Rect_UD* top,Texture_Rect_UD* bottom,Texture_Rect_UD* thumb,float x,float& y,float& width,float height,float sw,float sh,void* texture,Pixel_Rect_UD* top_pixels,Pixel_Rect_UD* bottom_pixels,Pixel_Rect_UD* tile_pixels,Pixel_Rect_UD* thumb_pixels,std::int32_t first_id,void* self,float(*thumb_y)(void*),bool measured_second=false) {
  const float iw=1.0f/sw,ih=1.0f/sh;

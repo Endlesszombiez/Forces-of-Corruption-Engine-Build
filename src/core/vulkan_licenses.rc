@@ -1,0 +1,3 @@
+// Include the third-party notices in the standalone executable.
+"DXVK_LICENSE" RCDATA "dxvk-license.txt"
+"LIBDISPLAY_INFO_LICENSE" RCDATA "display-license.txt"

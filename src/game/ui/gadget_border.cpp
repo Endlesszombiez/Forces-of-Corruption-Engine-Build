@@ -28,8 +28,8 @@ void Build_Gadget_Border(Gadget_Border_Stage &staged, const Dialog &dialog, cons
     const auto &atlas = *reinterpret_cast<const atlas::Index *>(owner + 0xa0);
     auto *texture = *reinterpret_cast<TextureClass *const *>(owner + 0xb0);
     const std::string_view name(gadget.Name.c_str(), gadget.Name.Size);
-    const float iw = 1.f / (Layout_Mode() ? static_cast<float>(Layout_Render_Width()) : 1024.f);
-    const float ih = 1.f / (Layout_Mode() ? static_cast<float>(Layout_Render_Height()) : 768.f);
+    const float iw = 1.f / Layout_Width();
+    const float ih = 1.f / Layout_Height();
     const float left = dialog.X + gadget.Geometry[0], top = dialog.Y + gadget.Geometry[1];
     const float right = left + gadget.Geometry[2], bottom = top + gadget.Geometry[3];
     std::uint32_t uv[4]{};

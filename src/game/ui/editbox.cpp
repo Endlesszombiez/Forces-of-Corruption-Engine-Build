@@ -74,11 +74,11 @@ void Rebuild_Editbox(void* raw){
     g::Require_Draw_Queue_Mutation();auto& p=*static_cast<Editbox*>(raw);if(!p.Base.Parent)throw std::logic_error("Editbox requires dialog");const auto& dialog=*static_cast<const Dialog*>(p.Base.Parent);if(!dialog.Owner)throw std::logic_error("Editbox requires GUI owner");auto& scene=Scene();
     std::unique_ptr<void,Delete> owned(Clone_Editbox(raw));auto& stage=*static_cast<Editbox*>(owned.get());stage.Base.Parent=p.Base.Parent;
     auto* style=leaf::Find_Override_Record_KW(dialog.Owner,dialog.Id,&p.Base.Name,p.Base.Style);Assign_Dialog_Style(&stage.Style,style);
-    const float sw=Layout_Mode()?static_cast<float>(Layout_Render_Width()):1024.f,sh=Layout_Mode()?static_cast<float>(Layout_Render_Height()):768.f;
+    const float sw=Layout_Width(),sh=Layout_Height();
     if(!std::isfinite(sw)||!std::isfinite(sh)||sw<=0||sh<=0)throw std::invalid_argument("Invalid editbox dimensions");const float sx=1.f/sw,sy=1.f/sh;
     struct Pixels {std::uint32_t X,Y,Width,Height;} pixels{};auto read=[&](int id){leaf::Read_Override_Values_KW(dialog.Owner,&p.Base.Name,id,&pixels.X);};read(0x4a);
     stage.TextHeight=leaf::Field_Over_Probe_Ratio(stage.Style.Font,stage.Style.Flag4c,stage.Style.Flag4d);const float width=p.Base.Geometry[2],height=(pixels.Height*4.f)*sy+stage.TextHeight;
-    stage.Base.Geometry[3]=height;stage.Base.Pixels[3]=_mm_cvttss_si32(_mm_set_ss(height*768.f));const float x=dialog.X+p.Base.Geometry[0],y=dialog.Y+p.Base.Geometry[1],right=width+x,bottom=height+y;
+    stage.Base.Geometry[3]=height;stage.Base.Pixels[3]=_mm_cvttss_si32(_mm_set_ss(height*Reference_Height()));const float x=dialog.X+p.Base.Geometry[0],y=dialog.Y+p.Base.Geometry[1],right=width+x,bottom=height+y;
     auto* texture=*reinterpret_cast<void**>(static_cast<unsigned char*>(dialog.Owner)+0xb0);auto* memory=static_cast<g::Texture_Rect*>(game_stl::Allocate_Bytes(9*sizeof(g::Texture_Rect)));stage.Tiles={memory,memory,memory+9};
     auto append=[&](float tx,float ty,float w,float h){auto* tile=stage.Tiles.Last;g::Construct_Texture_Rect_Resource(tile,tx,ty,w,h,texture);++stage.Tiles.Last;g::Set_Texture_Rect_Pixels(tile,pixels.X,pixels.Y,pixels.Width,pixels.Height);};
     read(0x4d);append(x,y,width,height);read(0x4b);append(x,y,pixels.Width*sx,pixels.Height*sy);const float ltx=pixels.Width*sx+x,lty=pixels.Height*sy+y;

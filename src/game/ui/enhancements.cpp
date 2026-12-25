@@ -33,6 +33,10 @@ void Activate(int action) {
         if (panel.Draft == settings::Applied() || settings::Apply(panel.Draft)) Close();
         else panel.Failed = true;
         break;
+    case Smaller: case Larger:
+        panel.Draft.ScalePercent += (action == Larger ? 1 : -1) * settings::Preferences::ScaleStep;
+        panel.Focus = ScalingRow;
+        break;
     case Up: Scroll_By(-1); break;
     case Down: Scroll_By(1); break;
     default:
@@ -43,6 +47,7 @@ void Activate(int action) {
 
 void Move_Focus(int step) {
     auto& focus = panel.Focus;
+    if (focus == Smaller || focus == Larger) focus = ScalingRow;
     if (focus == None) focus = step > 0 ? Apply : Master;
     do { focus = (focus + step + Apply + 1) % (Apply + 1); } while (!panel.Selectable(focus));
     if (focus >= First && focus < Defaults)
@@ -61,8 +66,13 @@ bool Handle_Input(HWND window, UINT message, WPARAM key, LPARAM point) {
         switch (key) {
         case VK_ESCAPE: Close(); break;
         case VK_TAB: Move_Focus(GetKeyState(VK_SHIFT) < 0 ? -1 : 1); break;
-        case VK_DOWN: case VK_RIGHT: Move_Focus(1); break;
-        case VK_UP: case VK_LEFT: Move_Focus(-1); break;
+        case VK_LEFT: case VK_RIGHT:
+            if (panel.Focus == ScalingRow && panel.Draft.Enabled(settings::Feature::UI_Scaling))
+                Activate(key == VK_LEFT ? Smaller : Larger);
+            else Move_Focus(key == VK_LEFT ? -1 : 1);
+            break;
+        case VK_DOWN: Move_Focus(1); break;
+        case VK_UP: Move_Focus(-1); break;
         case VK_RETURN: case VK_SPACE: Activate(panel.Focus); break;
         case VK_NEXT: Scroll_By(Rows); break;
         case VK_PRIOR: Scroll_By(-Rows); break;

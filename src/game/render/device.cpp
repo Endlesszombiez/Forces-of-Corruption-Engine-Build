@@ -2,6 +2,9 @@
 #include "game/ui/enhancements.hpp"
 #include "game/application/development_session.hpp"
 #include <cstdio>
+#include "vulkan_display.hpp"
+#include <wrl/client.h>
+#include "game/profile/enhancements.hpp"
 #include "game/render/device.hpp"
 #include "core/hook.hpp"
 #include "game/render/render_thread.hpp"
@@ -18,9 +21,46 @@ IDirect3DDevice9** Device_Storage() noexcept { return &device; }
 IDirect3DDevice9* Device() noexcept { return device; }
 REIMPL_REPLACE(0x1401771a0,engine::graphics::Device);
 REIMPL_REPLACE(0x14013f260,engine::graphics::Device);
+IDirect3D9* Create_Vulkan_Api() noexcept;
+namespace {
+Microsoft::WRL::ComPtr<IDirect3D9> pending;
+bool vulkan = false, native_4k = false;
+float interface_scale = 1.f;
+}
+float Interface_Scale() noexcept { return interface_scale; }
+bool Vulkan_Active() noexcept { return vulkan; }
+bool Native_4K_Active() noexcept { return vulkan && native_4k; }
+
+void Prepare_Renderer() noexcept {
+    if (!enhancements::Enabled(enhancements::Feature::Vulkan)) return;
+    SetEnvironmentVariableW(L"DXVK_LOG_PATH", development::Current().Root.c_str());
+    pending.Attach(Create_Vulkan_Api());
+    vulkan = pending != nullptr;
+    if (!vulkan) {
+        std::fputs("Vulkan unavailable. Falling back to Direct3D 9.\n", stderr);
+        return;
+    }
+    if (enhancements::Enabled(enhancements::Feature::UI_Scaling)) {
+        interface_scale = enhancements::Applied().ScalePercent / 100.f;
+        std::fprintf(stderr, "HD UI scale: %d%%\n", enhancements::Applied().ScalePercent);
+    }
+    // Monitor bounds and the client rectangle must both be physical pixels.
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+}
+
+void Select_Native_4K(const RECT& monitor) noexcept {
+    if (!vulkan || !enhancements::Enabled(enhancements::Feature::Native_4K)) return;
+    // A hidden window can host a full-sized surface independent of scanout.
+    native_4k = development::Background() ||
+        (monitor.right - monitor.left >= UHD_Width && monitor.bottom - monitor.top >= UHD_Height);
+    if (!native_4k) std::fputs("Vulkan 4K unavailable on this display. Keeping the selected size.\n", stderr);
+}
+
 bool Initialize_Api() noexcept {
     if(api) return true;
-    api=Direct3DCreate9(D3D_SDK_VERSION);
+    if (vulkan) api = pending ? pending.Detach() : Create_Vulkan_Api();
+    else api = Direct3DCreate9(D3D_SDK_VERSION);
+    std::fprintf(stderr, "Graphics backend: %s\n", vulkan ? "Vulkan (DXVK)" : "Direct3D 9");
     return api!=nullptr;
 }
 HRESULT Create_Device(UINT adapter,D3DDEVTYPE type,HWND focus,DWORD flags,D3DPRESENT_PARAMETERS* parameters) noexcept {

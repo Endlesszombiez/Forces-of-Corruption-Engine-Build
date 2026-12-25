@@ -1,6 +1,8 @@
 #include "game/application/launch_display.hpp"
 #include "game/profile/player_profile.hpp"
 #include <bit>
+#include "game/render/vulkan_display.hpp"
+#include "game/render/window_platform.hpp"
 
 namespace engine::application
 {
@@ -27,6 +29,13 @@ void Launch_Display_Settings::Resolve(const PlayerProfileClass &profile, bool wi
     Mode.Height = Overrides.Height ? Overrides.Height
                                    : std::bit_cast<std::int32_t>(windowed ? profile.WindowHeight
                                                                           : profile.ScreenHeight);
+    graphics::Prepare_Renderer();
+    graphics::Enumerate_Startup_Monitors();
+    graphics::Select_Native_4K(graphics::Monitor_Selection().Bounds);
+    if (graphics::Native_4K_Active()) {
+        Mode.Width = graphics::UHD_Width;
+        Mode.Height = graphics::UHD_Height;
+    }
     Mode.Refresh =
         Overrides.Refresh ? Overrides.Refresh : std::bit_cast<std::int32_t>(profile.ScreenRefresh);
 }

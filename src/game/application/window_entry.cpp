@@ -14,7 +14,7 @@ LRESULT CALLBACK Engine_Procedure(HWND window,UINT message,WPARAM wparam,LPARAM 
 }
 }
 bool Create_Engine_Window(void* instance,std::int32_t show){
-    graphics::Enumerate_Startup_Monitors();const auto& monitor=graphics::Monitor_Selection();
+    const auto& monitor=graphics::Monitor_Selection();
     Window_Request request{static_cast<HINSTANCE>(instance),&Engine_Procedure,
         engine::application::Launch_Display().Mode.Width,engine::application::Launch_Display().Mode.Height};
     request.Show=show;

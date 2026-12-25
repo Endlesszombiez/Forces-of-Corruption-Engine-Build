@@ -71,8 +71,8 @@ void Reserve_Scene(g::Scene2D& scene,std::size_t extra){
 }
 void Append(g::Scene2D& scene,g::Texture_Rect& p){foundation::append_trivial_vector(&scene.Layers[4],static_cast<void*>(&p));p.Base.Owner=&scene;}
 void Stage(Slider& stage,const Slider& p,const Dialog& dialog){
-    const float sw=Layout_Mode()?static_cast<float>(Layout_Render_Width()):1024.f;
-    const float sh=Layout_Mode()?static_cast<float>(Layout_Render_Height()):768.f;
+    const float sw=Layout_Width();
+    const float sh=Layout_Height();
     if(!std::isfinite(sw)||!std::isfinite(sh)||sw<=0||sh<=0)throw std::invalid_argument("Invalid slider layout dimensions");
     const float iw=1.f/sw,ih=1.f/sh;
     const float x=dialog.X+p.Base.Geometry[0],y=dialog.Y+p.Base.Geometry[1];

@@ -1098,8 +1098,7 @@ void Build_Listbox_Frame_TR(void* self) {
     }
     Remove_From_Six_Render_Lists_CE(manager(),&frame->First);Remove_From_Six_Render_Lists_CE(manager(),&frame->Second);
     auto* gui=reinterpret_cast<engine::ui::Dialog*>(frame->Template)->Owner;auto* texture=*reinterpret_cast<void**>(static_cast<unsigned char*>(gui)+0xb0);std::uint32_t rectangle[4]{};
-    float screen_width=1024.0f,screen_height=768.0f;
-    if(engine::ui::Layout_Mode()) { screen_width=static_cast<float>(Read_First_Of_Zeroed_Pair());if(engine::ui::Layout_Mode()) screen_height=static_cast<float>(Read_Second_Of_Zeroed_Pair()); }
+    const float screen_width=engine::ui::Layout_Width(),screen_height=engine::ui::Layout_Height();
     const float original_width=frame->Width;const float original_height=frame->Height;
     const float x=frame->Template->X+frame->X,y=frame->Template->Y+frame->Y;
     const float right=original_width+x,bottom=original_height+y;

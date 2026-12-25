@@ -1,4 +1,6 @@
 #include "font_manager.hpp"
+#include "game/render/vulkan_display.hpp"
+#include <cmath>
 #include "raster_font.hpp"
 #include "game/foundation/string_case.hpp"
 #include "game/render/window_state.hpp"
@@ -49,7 +51,11 @@ bool Load_Windows_Font(void* raw,int category,const void* requested,int height,s
  try {
  const auto render_height=Render_Height();
  const auto scaled=_mm_cvttss_si32(_mm_set_ss(static_cast<float>(static_cast<std::int32_t>(static_cast<std::uint32_t>(render_height)*96))*0.0016666667070239782f));
- const int actual=pixels?height:static_cast<std::int32_t>(static_cast<std::uint32_t>(scaled)*static_cast<std::uint32_t>(height))/72;
+ int actual=pixels?height:static_cast<std::int32_t>(static_cast<std::uint32_t>(scaled)*static_cast<std::uint32_t>(height))/72;
+ // Rasterize directly at the selected size. Keep explicit pixel fonts and
+ // the stored request unchanged so resize/reload cannot compound the scale.
+ if (!pixels && graphics::Interface_Scale() != 1.f)
+  actual = static_cast<int>(std::round(actual * graphics::Interface_Scale()));
  if(!Contains_Font(Font_Manager(),effective.c_str()))effective=policy.Default_Name;
  unsigned charset=ANSI_CHARSET;
  if(category==8 || category==5){

@@ -275,11 +275,11 @@ void Rebuild_Custom_Image(void *raw)
             g::Set_Texture_Rect_UV(
                 &background.Value, 0,
                 background.Value.Base.Width *
-                    (Layout_Mode() ? static_cast<float>(Layout_Render_Width()) : 1024.f) /
+                    Layout_Width() /
                     static_cast<float>(background.Value.Texture->Width),
                 0,
                 background.Value.Base.Height *
-                    (Layout_Mode() ? static_cast<float>(Layout_Render_Height()) : 768.f) /
+                    Layout_Height() /
                     static_cast<float>(background.Value.Texture->Height));
         background.Value.Base.Blend = 1;
     }

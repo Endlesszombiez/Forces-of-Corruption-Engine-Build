@@ -2,13 +2,22 @@
 
 Build the standalone Windows x64 replacement for `corruption\StarWarsG.exe` from this repository root. The build does not launch the game or change the installation.
 
-See the [feature roadmap](POST_TRANSLATION_ROADMAP.md) for planned 4K and UI scaling, the Model Viewer, model imports and optional HD art.
+See the [feature roadmap](POST_TRANSLATION_ROADMAP.md) for remaining graphics validation, the Model Viewer, model imports and optional HD art.
 
 ## Enhancements
 
 Open **Options → Enhancements** from the main menu or the in-game Options screen. Turn on **Enable enhancements**, choose individual features and select **Apply**. **Cancel** or **Esc** discards pending changes. Switching the master control off keeps your choices. **Restore defaults** followed by **Apply** clears them. New profiles start with everything off.
 
 The frame rate counter displays FPS in the upper right. Rows marked **Planned** are unavailable in this build. Use the mouse or move between controls with Tab or the arrow keys and press Space or Enter to select. The game stores the applied choices in `%LOCALAPPDATA%\EngineFork\FoC\enhancements.ini` separately from saves.
+
+### Renderer and UI scale
+
+Direct3D 9 is the default. Enable **Vulkan renderer** to unlock **Native 4K** and **HD UI scaling**. Select **Apply**, then restart the game. The renderer, resolution and interface scale are selected together at startup. Switching Vulkan off preserves the two choices for the next time Vulkan is enabled.
+
+- Vulkan uses [DXVK 2.7.1](https://github.com/doitsujin/dxvk/tree/v2.7.1), statically linked into the executable. It translates the engine’s existing graphics calls and shaders to Vulkan. Use a Vulkan 1.3 capable graphics driver. The SDK is only needed for building. The driver log is stored in the profile as `StarWarsG_vulkan.log`. If the Vulkan API cannot initialize, startup falls back to Direct3D 9 with both dependent features inactive.
+- Native 4K requests 3840 × 2160. In the default windowed mode it uses a borderless window on a desktop at least that size. A smaller desktop keeps the previous resolution. The 4K setting takes precedence over launch dimensions on supported displays.
+- HD UI scaling works independently of 4K. Use **−** and **+** or the left and right arrows on the selected row to adjust the scale from 80% to 115% in steps of five percentage points. It starts at 110%. The scene keeps its original resolution.
+- To recover from an unusable display setting, close the game and set `Vulkan=0` in the profile’s `enhancements.ini`.
 
 ### Adding an engine feature
 
@@ -18,6 +27,7 @@ Give each new enhancement its own stable key and entry in [the feature catalog](
 
 - Windows x64, Python 3.14 and .NET Framework 4.8 with WPF.
 - Visual Studio 18 Community with the x64 C++ tools, MASM, Windows SDK, CMake and Ninja. The GUI can select another Visual Studio installation containing `VC` and `Common7`.
+- The x64 Vulkan SDK with Vulkan and SPIR-V headers and glslangValidator. The first CMake configure downloads SHA-256 pinned DXVK and libdisplay-info source archives into the build tree. CMake also accepts local source directories through FETCHCONTENT_SOURCE_DIR_DXVK and FETCHCONTENT_SOURCE_DIR_DISPLAY. Third-party license notices are embedded in the executable.
 - Private local inputs listed below. They are present in the migrated working folder and ignored by Git. Restore them locally after a fresh clone.
 
 | Folder | Required local files |
@@ -54,6 +64,14 @@ The build uses C++20 and RelWithDebInfo. Choose 1, 2 or 4 jobs. Omitting `--drop
 | `build/EngineBuilder.exe` | Locally compiled GUI |
 
 A failed or native-only build can leave an older drop-in in place. Compare `Get-FileHash .\build\drop-in\StarWarsG.exe` with the latest successful drop-in record's `artifacts["starwars_engine.exe"]`.
+
+## Renderer checks
+
+With Steam signed in and a verified drop-in, run the following from the source root. Supply the stock installation containing both Data trees. The runner copies them under the build directory, so allow several GB of free space. It uses only hidden windows and a new test profile. Logs and backbuffer captures stay in the check-render-* folder.
+
+~~~powershell
+python -B tools/test_vulkan.py "C:\Program Files (x86)\Steam\steamapps\common\Star Wars Empire at War"
+~~~
 
 ## Use and rollback
 

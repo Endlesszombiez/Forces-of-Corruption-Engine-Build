@@ -6,6 +6,12 @@ namespace engine::ui {
 std::uint8_t& Layout_Mode() noexcept;
 std::int32_t Layout_Render_Width();
 std::int32_t Layout_Render_Height();
+// Convert stock resource pixels to normalized geometry and back. The renderer
+// and mouse both stay in physical client pixels, including for world picking.
+float Reference_Width() noexcept;
+float Reference_Height() noexcept;
+float Layout_Width();
+float Layout_Height();
 // Recovered static quotients, available before any GUI initialization.
 inline constexpr float Button_Press_X=1.f/1024.f;
 inline constexpr float Button_Press_Y=1.f/768.f;

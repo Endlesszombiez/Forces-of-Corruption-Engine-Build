@@ -1,4 +1,7 @@
 #include "scene_frame.hpp"
+#include "vulkan_display.hpp"
+#include "device.hpp"
+#include "game/application/development_session.hpp"
 #include "simple_scene_membership.hpp"
 #include "task_context.hpp"
 #include "queued_geometry.hpp"
@@ -79,6 +82,22 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  auto& scene=*static_cast<Scene*>(p);auto& members=*static_cast<Simple_Scene_Members*>(p);
  Render_Task_Context context;Construct_Render_Task_Context(&context,scene.Camera,p);Context_Lifetime lifetime{context};context.Enabled=flags;
  Apply_Scene_Render_Settings(p);
+ if (development::Background() && Vulkan_Active()) {
+  // Inspect the bound scene surface and viewport before composition or overlays.
+  static bool reported = false;
+  IDirect3DSurface9* target = nullptr;
+  if (!reported && Device() && SUCCEEDED(Device()->GetRenderTarget(0, &target))) {
+   D3DSURFACE_DESC desc{};
+   D3DVIEWPORT9 viewport{};
+   if (SUCCEEDED(target->GetDesc(&desc)) && SUCCEEDED(Device()->GetViewport(&viewport)) &&
+       desc.Width == viewport.Width && desc.Height == viewport.Height &&
+       (!Native_4K_Active() || (desc.Width == UHD_Width && desc.Height == UHD_Height))) {
+    std::fprintf(stderr, "Scene target: %ux%u viewport=%ux%u\n", desc.Width, desc.Height, viewport.Width, viewport.Height);
+    reported = true;
+   }
+   target->Release();
+  }
+ }
  *Lighting_Field<float,0x140a704d8>()=scene.Time;const float clock[]={scene.Time,scene.Time,scene.Time,scene.Time};std::memcpy(Lighting_Field<void,0x140a701f0>(),clock,sizeof clock);
  Stage_Light_Context(members.Light);auto& light=*reinterpret_cast<Light_Context*>(members.Light);context.QueueB[context.QueueB_Count++]=light.Coefficients;
  Camera_Geometry fitted;leaf::Construct_Float_Defaults_KJ(&fitted);const auto direction=light.Directions[0];

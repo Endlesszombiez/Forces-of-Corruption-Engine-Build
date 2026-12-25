@@ -1,5 +1,6 @@
 #include "game/render/display_enumeration.hpp"
 #include "game/render/window_state.hpp"
+#include "vulkan_display.hpp"
 #include "game/render/device_state.hpp"
 #include "game/leaf/leaf_ni/leaf_api_ni.hpp"
 #include "game/leaf/leaf_nj/leaf_api_nj.hpp"
@@ -88,14 +89,17 @@ bool Select_Fullscreen_Combo_NJ(std::uint8_t requireHAL,std::uint8_t requireREF,
     }
 chosen:
     if(!selected) return false;
-    D3DDISPLAYMODE mode{}; D3DDISPLAYMODE fallback{};
+    D3DDISPLAYMODE mode{}; D3DDISPLAYMODE fallback{}, uhd{};
     for(std::uint32_t i=0;i<selectedAdapter->Modes->Count;++i) {
         auto* candidate=Element<D3DDISPLAYMODE>(selectedAdapter->Modes,i);
         if(candidate->Format!=selected->Adapter_Format) continue;
+        if (g::Native_4K_Active() && candidate->Width == g::UHD_Width && candidate->Height == g::UHD_Height &&
+            (!uhd.Width || candidate->RefreshRate == selectedMode.RefreshRate)) uhd = *candidate;
         if(candidate->Width==g::Requested_Mode().Width && candidate->Height==g::Requested_Mode().Height && candidate->RefreshRate==g::Requested_Mode().Refresh) { mode=*candidate; break; }
         // The original tests height but both height paths copy the candidate.
         if(candidate->Width==selectedMode.Width || fallback.Width==0) { mode=*candidate; fallback=mode; }
     }
+    if (uhd.Width && (mode.Width != g::UHD_Width || mode.Height != g::UHD_Height)) mode = uhd;
     if(!mode.Width || !mode.Height)return false;
     *engine::graphics::Fullscreen_Field<D3DDISPLAYMODE,0x0>()=mode;
     *engine::graphics::Display_Field<g::Display_Adapter*,0x50>()=selectedAdapter; *engine::graphics::Display_Field<g::Display_Device*,0x58>()=selectedDevice; *engine::graphics::Display_Field<g::Display_Combination*,0x60>()=selected;
