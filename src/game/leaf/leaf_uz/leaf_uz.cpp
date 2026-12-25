@@ -913,14 +913,27 @@ std::uint32_t Create_Named_Dialog_UZ(void* self,const void* input,void* context,
  dialog->Rectangle[2]=static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<float>(static_cast<std::int32_t>(dialog->Rectangle[2]))*scale));dialog->Height=scale*dialog->Height;dialog->Rectangle[3]=static_cast<std::uint32_t>(static_cast<std::int32_t>(static_cast<float>(static_cast<std::int32_t>(dialog->Rectangle[3]))*scale));dialog->Width=scale*dialog->Width;dialog->Position=position;Resize_Dialog_Layout_TU(dialog,0);
  std::int32_t x=0,y=0;switch(position){
  case 1:dialog->X=dialog->Left+0.008f;dialog->Y=dialog->Top+0.006f;break;
- case 2:dialog->X=1.0f-dialog->Width;dialog->Y=dialog->Top;break;
+ case 2:
+  dialog->X=1.0f-dialog->Width;
+  dialog->Y=dialog->Top;
+  // Front-end templates place their button columns in the bottom third
+  // of a 768-unit canvas, sometimes outside the declared frame rectangle.
+  if(!engine::ui::Layout_Mode() && engine::ui::Reference_Height()!=768.f) {
+   for(auto* node=source->Children.Head->Next;node!=source->Children.Head;node=node->Next) {
+    if(static_cast<Dialog_Child_UZ*>(node->Value)->Y>=512) {
+     dialog->Y+=1.f-768.f/engine::ui::Reference_Height();
+     break;
+    }
+   }
+  }
+  break;
  case 3:dialog->X=dialog->Left+0.008f;dialog->Y=0.994f-dialog->Height;break;
  case 4:dialog->X=0.992f-dialog->Width;dialog->Y=0.994f-dialog->Height;break;
  case 5:dialog->X=(1.0f-dialog->Width)*0.5f;dialog->Y=(dialog->Top+0.006f)+0.02625f;break;
  case 6:dialog->X=(1.0f-dialog->Width)*0.5f;dialog->Y=0.994f-dialog->Height;break;
  case 7:dialog->X=dialog->Left+0.008f;dialog->Y=(1.0f-dialog->Height)*0.5f;break;
  case 8:dialog->X=0.992f-dialog->Width;dialog->Y=(1.0f-dialog->Height)*0.5f;break;
- case 9:{dialog->X=0;dialog->Y=0;float w=dialog->Width,h=dialog->Height;dialog->Width=1;dialog->Height=1;x=static_cast<std::int32_t>((1.0f-w)*512.0f);y=static_cast<std::int32_t>((1.0f-h)*384.0f);break;}
+ case 9:{dialog->X=0;dialog->Y=0;float w=dialog->Width,h=dialog->Height;dialog->Width=1;dialog->Height=1;x=static_cast<std::int32_t>((1.0f-w)*engine::ui::Reference_Width()*.5f);y=static_cast<std::int32_t>((1.0f-h)*engine::ui::Reference_Height()*.5f);break;}
  default:dialog->X=(1.0f-dialog->Width)*0.5f;dialog->Y=(1.0f-dialog->Height)*0.5f;break;}
  const bool fitted=engine::ui::Fit_Loading_Dialog(*owned);
  dialog->FlagF0=flag;Rebuild_Dialog_Frame_TQ(dialog);

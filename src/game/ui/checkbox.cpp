@@ -95,8 +95,8 @@ void* Clone_Checkbox(void* raw) {
 void Rebuild_Checkbox(void* raw) {
     g::Require_Draw_Queue_Mutation();auto& p=*static_cast<Checkbox*>(raw);if(!p.Base.Enabled)return;
     const auto& dialog=*static_cast<const Dialog*>(p.Base.Parent);auto& scene=Scene();
-    const float width=Layout_Mode()?static_cast<float>(Layout_Render_Width()):1024.f;
-    const float height=Layout_Mode()?static_cast<float>(Layout_Render_Height()):768.f;
+    const float width=Layout_Width();
+    const float height=Layout_Height();
     leaf::Read_Override_Values_KW(dialog.Owner,&p.Base.Name,13,p.Selected);
     leaf::Read_Override_Values_KW(dialog.Owner,&p.Base.Name,12,p.Normal);
     g::Texture_Rect staged;
@@ -105,8 +105,8 @@ void Rebuild_Checkbox(void* raw) {
     const auto* pixels=p.Checked?p.Selected:p.Normal;g::Set_Texture_Rect_Pixels(&staged,pixels[0],pixels[1],pixels[2],pixels[3]);
     Reserve(scene,1);g::Assign_Texture_Rect(&p.Image,&staged);Detach(p.Image.Base);Append(scene,p.Image.Base);
     p.Base.Geometry[2]=static_cast<float>(p.Normal[2])/width;p.Base.Geometry[3]=static_cast<float>(p.Normal[3])/height;
-    p.Base.Pixels[2]=static_cast<std::int32_t>(_mm_cvttss_si64(_mm_set_ss(p.Base.Geometry[2]*1024.f)));
-    p.Base.Pixels[3]=static_cast<std::int32_t>(_mm_cvttss_si64(_mm_set_ss(p.Base.Geometry[3]*768.f)));
+    p.Base.Pixels[2]=static_cast<std::int32_t>(_mm_cvttss_si64(_mm_set_ss(p.Base.Geometry[2]*Reference_Width())));
+    p.Base.Pixels[3]=static_cast<std::int32_t>(_mm_cvttss_si64(_mm_set_ss(p.Base.Geometry[3]*Reference_Height())));
 }
 void Activate_Checkbox(void* raw) {
     auto& p=*static_cast<Checkbox*>(raw);const auto& dialog=*static_cast<const Dialog*>(p.Base.Parent);
@@ -128,7 +128,7 @@ void Set_Checkbox_Caption(void* raw,const void* text) {
     g::Draw_Text staged;g::Construct_Draw_Text_Positioned(&staged,text,0,0,style.Foreground,style.Font,style.Flag4c,style.Flag4d);
     struct Cleanup{g::Draw_Text& Value;~Cleanup(){g::Destroy_Draw_Text(&Value);}} cleanup{staged};
     g::Set_Draw_Text_Top_Color(&staged,style.Foreground);g::Set_Draw_Text_Bottom_Color(&staged,style.Background);
-    const float width=Layout_Mode()?static_cast<float>(Layout_Render_Width()):1024.f;
+    const float width=Layout_Width();
     g::Set_Draw_Text_Position(&staged,dialog.X+p.Base.Geometry[0]+p.Image.Base.Width+7.f/width,dialog.Y+p.Base.Geometry[1]+p.Image.Base.Height*.5f-g::Draw_Text_Height(&staged)*.5f);
     Reserve(scene,1);
     auto* previous=static_cast<g::Scene2D*>(p.Caption.Base.Owner);

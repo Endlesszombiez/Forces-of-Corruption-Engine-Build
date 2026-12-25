@@ -1,6 +1,7 @@
 #include "enhancements.hpp"
 #include "enhancement_panel.hpp"
 #include "game/render/device.hpp"
+#include "game/render/vulkan_display.hpp"
 #include "game/render/device_cache.hpp"
 #include <wrl/client.h>
 #include <objidl.h>
@@ -66,6 +67,9 @@ struct Drawing {
             Line(x-12,y+7,x-12,y-1,ink,3); Line(x-5,y+7,x-5,y-7,ink,3);
             Line(x+2,y+7,x+2,y+1,ink,3); Line(x+9,y+7,x+9,y-11,ink,3);
             Line(x-15,y+11,x+13,y+11,ink); break;
+        case settings::Feature::Vulkan:
+            Line(x-14,y-10,x,y+11,ink,3); Line(x,y+11,x+14,y-10,ink,3);
+            Line(x-6,y-10,x,y-1,ink,2); Line(x,y-1,x+6,y-10,ink,2); break;
         case settings::Feature::Native_4K:
             g.DrawRectangle(&pen,x-14,y-10,28,18);
             Line(x,y+8,x,y+12,ink); Line(x-8,y+12,x+8,y+12,ink,2); break;
@@ -127,15 +131,29 @@ struct Drawing {
             const int index = panel.Scroll+i;
             auto& entry = settings::Catalog[index];
             Box b = Row(i);
-            bool active = entry.Available && panel.Draft.Master;
+            bool active = panel.Selectable(First+index);
             if (panel.Focus == First+index) {
                 Fill(b,0xff143047);
                 Stroke(b,0xff4188a9);
             }
-            Icon(entry.Id, b.X+30, b.Y+30, entry.Available ? Blue : Muted);
-            Text(entry.Label, {b.X+61,b.Y+3,547,28}, 18, entry.Available ? White : 0xffc0d1e3, true);
-            Text(entry.Description, {b.X+62,b.Y+29,612,25}, 15, Subtle);
-            if (entry.Available) Toggle(b,panel.Draft.Selected[index],active);
+            Icon(entry.Id, b.X+30, b.Y+30, active ? Blue : Muted);
+            Text(entry.Label, {b.X+61,b.Y+3,547,28}, 18, active ? White : 0xffc0d1e3, true);
+            const bool scaling = First + index == ScalingRow && panel.Draft.Enabled(entry.Id);
+            Text(entry.Description, {b.X+62,b.Y+29,scaling ? 458 : 592,25}, 15, Subtle);
+            if (scaling) {
+                auto left = ScaleButton(b,Smaller);
+                for (int id : {Smaller, Larger}) {
+                    auto box = ScaleButton(b,id);
+                    Stroke(box, panel.Focus == id ? Gold : Rule);
+                    Text(id == Smaller ? L"−" : L"+", box, 21, panel.Selectable(id) ? Blue : Muted, true, StringAlignmentCenter);
+                }
+                wchar_t percent[12];
+                swprintf_s(percent,L"%d%%",panel.Draft.ScalePercent);
+                Text(percent, {left.X+32,left.Y,56,34}, 15, White, true, StringAlignmentCenter);
+            }
+            if (entry.Available && panel.Draft.Master && !active)
+                Text(L"NEEDS VULKAN",{b.X+b.W-150,b.Y,125,b.H},13,Muted,true,StringAlignmentFar);
+            else if (entry.Available) Toggle(b,panel.Draft.Selected[index],active);
             else Text(L"PLANNED",{b.X+b.W-150,b.Y,125,b.H},13,Muted,true,StringAlignmentFar);
             if (i+1<Rows) Line(b.X,b.Y+b.H,b.X+b.W,b.Y+b.H,Rule);
         }
@@ -148,7 +166,16 @@ struct Drawing {
         Button(Cancel,CancelBox,L"Cancel");
         Button(Apply,ApplyBox,L"Apply");
         if (panel.Failed) Text(L"Could not save. Check profile access.",{227,579,352,40},16,0xffff987d);
-        else if (panel.Draft != settings::Applied()) Text(L"Unsaved changes",{227,579,346,40},15,Gold);
+        else {
+            const bool restart = panel.Draft.Enabled(settings::Feature::Vulkan) != graphics::Vulkan_Active()
+                || panel.Draft.Enabled(settings::Feature::Native_4K) != graphics::Native_4K_Active()
+                || (panel.Draft.Enabled(settings::Feature::UI_Scaling) ? panel.Draft.ScalePercent : 100)
+                    != int(graphics::Interface_Scale() * 100 + .5f);
+            if (panel.Draft != settings::Applied())
+                Text(restart ? L"Apply and restart to use display changes" : L"Unsaved changes",{227,579,346,40},15,Gold);
+            else if (restart)
+                Text(L"Display settings pending or unsupported",{227,579,346,40},15,Gold);
+        }
         Stroke({1,1,Width-2,Height-2},0xff598ba4);
         for (int x : {1,Width-33}) for (int y : {1,Height-2}) Line(x,y,x+31,y,Blue,2);
     }
@@ -275,7 +302,7 @@ void Draw() {
         Quad(d,sheet.Get(),vp.X+layout.X,vp.Y+layout.Y,Width*layout.Scale,Height*layout.Scale);
     }
     if (showCounter) {
-        const float size = std::max(.85f,layout.Scale);
+        const float size = std::max(.85f,layout.Scale) * graphics::Interface_Scale();
         Quad(d,counter.Get(),vp.X+w-112*size,vp.Y+10*size,100*size,30*size);
     }
     if (FAILED(state->Apply())) graphics::Invalidate_Device_Bindings();

@@ -1,5 +1,7 @@
 #include "pushbutton.hpp"
 #include "enhancements.hpp"
+#include "menu_control_names.hpp"
+#include "game/render/vulkan_display.hpp"
 #include "dialog_styles.hpp"
 #include "ui_scenes.hpp"
 #include "layout.hpp"
@@ -350,11 +352,19 @@ void Rebuild_Pushbutton(void *raw)
         throw std::logic_error("Pushbutton requires primary UI scene");
     for (auto &strip : p.Strips)
         Detach(strip.Base);
-    const float screenWidth = Layout_Mode() ? static_cast<float>(Layout_Render_Width()) : 1024.f;
-    const float screenHeight = Layout_Mode() ? static_cast<float>(Layout_Render_Height()) : 768.f;
+    const std::string_view name(p.Base.Name.c_str(), p.Base.Name.Size);
+    // This clickable image sits over matching artwork in the full-screen
+    // backdrop. Keep the resource position and hit rectangle on that canvas.
+    const float scale = graphics::Interface_Scale();
+    const bool fixed = scale != 1.f && dialog.Position == 2 && name == main_menu::Petroglyph_Logo;
+    if (fixed) {
+        p.Base.Geometry[0] = 1.f - dialog.X + (p.Base.Pixels[0] - float(dialog.Rectangle[2])) / 1024.f;
+        p.Base.Geometry[1] = (dialog.Y - 1.f + scale) / scale - dialog.Y + p.Base.Pixels[1] / 768.f;
+    }
+    const float screenWidth = fixed ? 1024.f : Layout_Width();
+    const float screenHeight = fixed ? 768.f : Layout_Height();
     const float y = dialog.Y + p.Base.Geometry[1];
     float x = dialog.X + p.Base.Geometry[0];
-    const std::string_view name(p.Base.Name.c_str(), p.Base.Name.Size);
     auto &textures = gui::Texture_Storage(owner);
     auto update = [&](unsigned index, int id)
     {
@@ -396,8 +406,8 @@ void Rebuild_Pushbutton(void *raw)
         update(3, 10);
         p.Base.Geometry[2] = static_cast<float>(p.Images[0]->Width) / screenWidth;
         p.Base.Geometry[3] = static_cast<float>(p.Images[0]->Height) / screenHeight;
-        p.Base.Pixels[2] = _mm_cvtt_ss2si(_mm_set_ss(p.Base.Geometry[2] * 1024.f));
-        p.Base.Pixels[3] = _mm_cvtt_ss2si(_mm_set_ss(p.Base.Geometry[3] * 768.f));
+        p.Base.Pixels[2] = _mm_cvtt_ss2si(_mm_set_ss(p.Base.Geometry[2] * (fixed ? 1024.f : Reference_Width())));
+        p.Base.Pixels[3] = _mm_cvtt_ss2si(_mm_set_ss(p.Base.Geometry[3] * (fixed ? 768.f : Reference_Height())));
         assign(1, x, y, p.Base.Geometry[2], p.Base.Geometry[3], p.Images[0]);
         add(1);
         return;
@@ -442,7 +452,7 @@ void Rebuild_Pushbutton(void *raw)
     rect(10, 1, 3);
     rect(11, 2, 3);
     p.Base.Geometry[3] = static_cast<float>(p.Rectangles[1][0][3]) * ih;
-    p.Base.Pixels[3] = _mm_cvtt_ss2si(_mm_set_ss(p.Base.Geometry[3] * 768.f));
+    p.Base.Pixels[3] = _mm_cvtt_ss2si(_mm_set_ss(p.Base.Geometry[3] * (fixed ? 768.f : Reference_Height())));
 }
 void Set_Pushbutton_Caption(void *raw, const void *words)
 {

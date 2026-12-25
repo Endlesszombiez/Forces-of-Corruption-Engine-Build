@@ -107,10 +107,13 @@ void Refresh_Dialog_Child(Dialog &d, void *child, bool fitted, std::uint8_t noti
     if (!fitted)
         return;
     auto &gadget = *static_cast<Gadget *>(child);
-    gadget.Geometry[0] *= d.Width;
-    gadget.Geometry[1] *= d.Height;
-    gadget.Geometry[2] *= d.Width;
-    gadget.Geometry[3] *= d.Height;
+    // Loading artwork uses fixed cutouts. Undo the interface scale first.
+    const float sx = d.Width * (Reference_Width() / 1024.f);
+    const float sy = d.Height * (Reference_Height() / 768.f);
+    gadget.Geometry[0] *= sx;
+    gadget.Geometry[1] *= sy;
+    gadget.Geometry[2] *= sx;
+    gadget.Geometry[3] *= sy;
     if (notify)
         Slot<void (*)(void *)>(child, 9)(child);
 }
@@ -134,8 +137,8 @@ void Rebuild_Dialog_Frame(void *raw)
     const auto &atlas = *reinterpret_cast<const atlas::Index *>(owner + 0xa0);
     auto *texture = *reinterpret_cast<TextureClass *const *>(owner + 0xb0);
     const std::string_view name(d.Name.c_str(), d.Name.Size);
-    const float rw = 1.f / (Layout_Mode() ? static_cast<float>(Layout_Render_Width()) : 1024.f);
-    const float rh = 1.f / (Layout_Mode() ? static_cast<float>(Layout_Render_Height()) : 768.f);
+    const float rw = 1.f / Layout_Width();
+    const float rh = 1.f / Layout_Height();
     float left = d.X, top = d.Y, right = left + d.Width, bottom = top + d.Height;
     std::uint32_t pixels[4]{};
     Stage staged;
@@ -281,7 +284,7 @@ void Rebuild_Dialog_Frame(void *raw)
         base.Geometry[3] = pixels[3] * rh;
         base.Geometry[0] = d.Width - base.Geometry[2];
         base.Geometry[1] = 0;
-        base.Pixels[0] = static_cast<std::int32_t>(base.Geometry[0] * 1024.f);
+        base.Pixels[0] = static_cast<std::int32_t>(base.Geometry[0] * Reference_Width());
         base.Pixels[1] = 0;
         base.Pixels[2] = pixels[2];
         base.Pixels[3] = pixels[3];
@@ -355,8 +358,8 @@ void Resize_Dialog_Layout(void *raw, std::uint8_t notify)
     float oldBounds[4];
     std::memcpy(oldBounds, &d.BoundsA, sizeof oldBounds);
     const float x = d.X + d.Width * .5f, y = d.Y + d.Height * .5f;
-    const float width = Layout_Mode() ? static_cast<float>(Layout_Render_Width()) : 1024.f;
-    const float height = Layout_Mode() ? static_cast<float>(Layout_Render_Height()) : 768.f;
+    const float width = Layout_Width();
+    const float height = Layout_Height();
     d.Width = static_cast<float>(static_cast<std::int32_t>(d.Rectangle[2])) / width;
     d.Height = static_cast<float>(static_cast<std::int32_t>(d.Rectangle[3])) / height;
     d.X = x - d.Width * .5f;

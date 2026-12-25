@@ -1,5 +1,6 @@
 #include "game/application/development_session.hpp"
 #include "game/application/runtime.hpp"
+#include "game/render/vulkan_display.hpp"
 #include <climits>
 #include <cstdlib>
 namespace engine::application {
@@ -57,7 +58,8 @@ bool Create_Window(Runtime& state,const Window_Request& request){
     }else state.Owns_Class=true;
     state.Instance=request.Instance;state.Procedure=request.Procedure;
     RECT rectangle{0,0,request.Width,request.Height};
-    constexpr DWORD style=0xcf0000;
+    const bool borderless = graphics::Native_4K_Active() && state.Windowed;
+    const DWORD style = borderless ? WS_POPUP : WS_OVERLAPPEDWINDOW;
     if(!AdjustWindowRect(&rectangle,style,FALSE)){const auto error=GetLastError();Destroy_Window(state);SetLastError(error);return false;}
     const auto width=static_cast<std::int64_t>(rectangle.right)-rectangle.left;
     const auto height=static_cast<std::int64_t>(rectangle.bottom)-rectangle.top;
@@ -72,7 +74,7 @@ bool Create_Window(Runtime& state,const Window_Request& request){
     state.Window=CreateWindowExA(background?(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW):0,Window_Class,title.c_str(),style,static_cast<int>(x),static_cast<int>(y),
         static_cast<int>(width),static_cast<int>(height),nullptr,nullptr,request.Instance,nullptr);
     if(!state.Window){const auto error=GetLastError();Destroy_Window(state);SetLastError(error);return false;}
-    ShowWindow(state.Window,background?SW_HIDE:request.Show);UpdateWindow(state.Window);return true;
+    ShowWindow(state.Window,background?SW_HIDE:borderless?SW_SHOWNORMAL:request.Show);UpdateWindow(state.Window);return true;
 }
 std::uint32_t Pump_Messages(Runtime& state){
     MSG message{};std::uint32_t dispatched=0;

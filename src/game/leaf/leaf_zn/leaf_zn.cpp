@@ -51,6 +51,7 @@
 #include "core/hook.hpp"
 #include "game/ui/named_control.hpp"
 #include "game/leaf/leaf_zn/leaf_api_zn.hpp"
+#include "game/render/vulkan_display.hpp"
 #include "game/leaf/leaf_api.hpp"
 #include "game/leaf/leaf_ta/leaf_api_ta.hpp"
 #include "game/leaf/leaf_zg/leaf_api_zg.hpp"
@@ -472,6 +473,13 @@ void Refresh_Tactical_Viewport_ZN(void* self,std::uint8_t force) {
  // Constants verified at 14084e0ac (1024) and 14085d698 (768).
  if(1024.0f/768.0f>aspect) { ui->Height=(pixels_y*ui->Width)/pixels_x; ui->Scale.Y=ui->Height/768.0f; }
  else if(aspect>1024.0f/768.0f) { ui->Width=(pixels_x*ui->Height)/pixels_y; ui->Scale.X=ui->Width/1024.0f; }
+ // Zoom only the command-bar cameras. The same projection supplies corner
+ // rays, radar bounds, widget picking and the pixel-to-layout conversion.
+ const float scale=engine::graphics::Interface_Scale();
+ if(scale!=1.f) {
+  ui->Width/=scale;
+  ui->Height/=scale;
+ }
  const float half_x=ui->Width/2.0f, half_y=ui->Height/2.0f;
 
  Set_Camera_Orthographic_FB(ui->Camera,-half_x,half_x,-half_y,half_y,0.1f,40.0f);

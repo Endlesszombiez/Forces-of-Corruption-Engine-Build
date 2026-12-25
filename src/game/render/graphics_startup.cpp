@@ -1,5 +1,6 @@
 #include "game/application/development_session.hpp"
 #include "graphics_startup.hpp"
+#include "vulkan_display.hpp"
 #include "game/profile/player_profile.hpp"
 #include "core/hook.hpp"
 #include <bit>
@@ -44,6 +45,10 @@ Startup_Display_Mode Apply_Startup_Display_Profile(PlayerProfileClass& p,Startup
     if(preserve_requested_mode)mode.Fullscreen=requested_mode;
     // Development background sessions retain real rendering in a hidden window.
     if(engine::development::Background()){mode.Fullscreen=1;p.Windowed=true;}
+    if (Native_4K_Active() && !Graphics_Startup().Forced_Fallback) {
+        mode.Width = UHD_Width;
+        mode.Height = UHD_Height;
+    }
     return mode;
 }
 Graphics_Detail Apply_Startup_Detail_Profile(PlayerProfileClass& p,const Graphics_Detail& current) {

@@ -90,8 +90,8 @@ void* Clone_Radio(void* raw) {
 void Rebuild_Radio(void* raw) {
     g::Require_Draw_Queue_Mutation();auto& p=*static_cast<Radio*>(raw);
     const auto& dialog=*static_cast<const Dialog*>(p.Base.Parent);auto& scene=Scene();
-    const float width=Layout_Mode()?static_cast<float>(Layout_Render_Width()):1024.f;
-    const float height=Layout_Mode()?static_cast<float>(Layout_Render_Height()):768.f;
+    const float width=Layout_Width();
+    const float height=Layout_Height();
     std::uint32_t pixels[4][4]{};constexpr int ids[4]={42,41,43,44};
     for(unsigned i=0;i<4;++i)leaf::Read_Override_Values_KW(dialog.Owner,&p.Base.Name,ids[i],pixels[i]);
     const float iw=1.f/width,ih=1.f/height;
@@ -101,7 +101,7 @@ void Rebuild_Radio(void* raw) {
     Reserve(scene,1);g::Assign_Texture_Rect(&p.Image,&staged);Detach(p.Image.Base);Append(scene,p.Image.Base);
     std::memcpy(p.SelectedPixels,pixels,sizeof pixels);
     p.Base.Geometry[2]=pixels[1][2]*iw;p.Base.Geometry[3]=pixels[1][3]*ih;
-    p.Base.Pixels[2]=_mm_cvttss_si32(_mm_set_ss(p.Base.Geometry[2]*1024.f));p.Base.Pixels[3]=_mm_cvttss_si32(_mm_set_ss(p.Base.Geometry[3]*768.f));
+    p.Base.Pixels[2]=_mm_cvttss_si32(_mm_set_ss(p.Base.Geometry[2]*Reference_Width()));p.Base.Pixels[3]=_mm_cvttss_si32(_mm_set_ss(p.Base.Geometry[3]*Reference_Height()));
 }
 void Activate_Radio(void* raw) {
     auto& p=*static_cast<Radio*>(raw);Pixels(p);p.Base.Active=1;

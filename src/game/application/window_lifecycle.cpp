@@ -16,6 +16,7 @@
 #include "game/timing/clock.hpp"
 #include "game/video/playback.hpp"
 #include "window_lifecycle.hpp"
+#include "game/render/vulkan_display.hpp"
 #include "menu_text.hpp"
 #include "game/render/window_activity.hpp"
 #include "game/profile/player_profile.hpp"
@@ -66,7 +67,7 @@ bool Handle_Window_Lifecycle(Runtime& state,HWND window,UINT message,WPARAM wpar
   if(graphics::Process_Activation(wparam))operations.Resize();
   WINDOWPLACEMENT placement{};placement.length=sizeof placement;
   const bool valid=GetWindowPlacement(window,&placement)!=FALSE;
-  if(state.Windowed&&valid){
+  if(state.Windowed&&valid&&!graphics::Native_4K_Active()){
    auto& profile=player_profile::Global();
    if(placement.showCmd==SW_SHOWMAXIMIZED)profile.Maximized=true;
    else{

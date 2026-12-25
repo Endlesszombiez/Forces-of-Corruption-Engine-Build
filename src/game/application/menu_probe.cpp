@@ -261,7 +261,7 @@ void Probe_Menu_Input() {
     static Menu_Settings before_gameplay{};
     static ULONGLONG due = 0, started = 0;
     static std::string scenario, battle_map;
-    const bool enhancements_test = request == "enhancements" || request == "enhancements_reload";
+    const bool enhancements_test = request == "renderer" || request == "enhancements" || request == "enhancements_reload";
     const bool settings = request == "settings";
     const bool keyboard = request == "keyboard";
     const bool resize = request == "custom" && engine::development::Environment("EAW_FORK_MENU_RESIZE")=="1";
@@ -495,7 +495,33 @@ void Probe_Menu_Input() {
             Require_Menu(ui::Is_Open(), "Enhancements did not reopen");
         };
         auto fps = [] { return prefs::Enabled(prefs::Feature::Frame_Rate); };
-        if (request == "enhancements") {
+        if (request == "renderer") {
+            using Feature = prefs::Feature;
+            auto row = [](Feature feature) { return ui::Row(static_cast<int>(feature)); };
+            Require_Menu(!prefs::Applied().Master, "Renderer probe requires defaults");
+            click(ui::MasterBox);
+            click(row(Feature::Frame_Rate));
+            const auto before = ui::panel.Draft;
+            click(row(Feature::Native_4K));
+            click(row(Feature::UI_Scaling));
+            Require_Menu(ui::panel.Draft == before, "Direct3D 9 accepted Vulkan-only controls");
+            click(row(Feature::Vulkan));
+            click(row(Feature::Native_4K));
+            click(row(Feature::UI_Scaling));
+            click(ui::ScaleButton(row(Feature::UI_Scaling),ui::Smaller));
+            Require_Menu(ui::panel.Draft.ScalePercent == 105, "UI scale decrement failed");
+            SendMessageA(window,WM_KEYDOWN,VK_RIGHT,1);
+            SendMessageA(window,WM_KEYUP,VK_RIGHT,0xc0000001);
+            click(row(Feature::Vulkan));
+            Require_Menu(!ui::panel.Draft.Enabled(Feature::Native_4K) &&
+                         !ui::panel.Draft.Enabled(Feature::UI_Scaling), "Dependent settings still active");
+            click(row(Feature::Vulkan));
+            click(ui::ApplyBox);
+            Require_Menu(fps() && prefs::Enabled(Feature::Vulkan) && prefs::Enabled(Feature::Native_4K) &&
+                         prefs::Enabled(Feature::UI_Scaling) && prefs::Applied().ScalePercent == 110,
+                         "Renderer settings not saved");
+            reopen();
+        } else if (request == "enhancements") {
             Require_Menu(!fps() && !prefs::Applied().Master, "Expected a fresh profile");
             click(ui::MasterBox);
             click(ui::Row(0));
