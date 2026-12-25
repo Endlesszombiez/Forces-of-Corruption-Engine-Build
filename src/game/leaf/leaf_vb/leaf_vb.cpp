@@ -4,6 +4,8 @@
 #include "game/modes/planet_connections.hpp"
 #include "game/ui/dialog_storage.hpp"
 #include "game/ui/main_options.hpp"
+#include "game/ui/enhancements.hpp"
+#include "game/leaf/leaf_tc/leaf_api_tc.hpp"
 #include "game/leaf/leaf_abi/leaf_api_abi.hpp"
 #include "game/ai/perceptual_wrappers.hpp"
 #include "game/leaf/leaf_q/leaf_api_q.hpp"
@@ -280,6 +282,14 @@ void Initialize_Options_Dialog_VB() {
     // network settings still require original-image state and callbacks.
     if(main) Disable_Control_VB(*id,"IDC_MAIN_OPTIONS_MODS");
     Disable_Control_VB(*id,main ? "IDC_MAIN_OPTIONS_NETWORK" : "IDC_IN_GAME_OPTIONS_NETWORK");
+    const std::string button(engine::ui::enhancements::ButtonName);
+    if (engine::ui::Find_Named_Control(UI_Manager_VB(), *id, &button)) {
+        game_stl::WString caption{};
+        caption.Capacity = 7;
+        Assign_Wide_Text_TC(&caption, L"Enhancements", 12);
+        Set_Gadget_Text_NY(UI_Manager_VB(), *id, &button, &caption);
+        game_stl::Tidy(&caption);
+    }
     text=Heap_Text_VB("IDC_MENU_PETRO_LOGO");
     leaf::Take_Value_90_And_Mark_Q(UI_Manager_VB(),*id,reinterpret_cast<const std::string*>(&text));
     game_stl::Tidy(&text);

@@ -5,6 +5,7 @@
 #include "startup_log.hpp"
 #include "game/io/logging.hpp"
 #include "game/profile/player_profile.hpp"
+#include "game/profile/enhancements.hpp"
 #include "game/application/runtime.hpp"
 #include "game/application/background_cursor.hpp"
 #include "game/application/native_debugger_query.hpp"
@@ -54,6 +55,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE previous,LPSTR command_line,int 
     try {
         engine::development::Configure(command_line);
         if (!engine::development::Current().Enabled) Open_Installed_Profile();
+        engine::enhancements::Load(engine::development::Current().Root);
     } catch (const std::exception& error) {
         OutputDebugStringA(error.what());
         std::fprintf(stderr,"Engine profile configuration failed: %s\n",error.what());

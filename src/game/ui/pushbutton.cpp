@@ -1,4 +1,5 @@
 #include "pushbutton.hpp"
+#include "enhancements.hpp"
 #include "dialog_styles.hpp"
 #include "ui_scenes.hpp"
 #include "layout.hpp"
@@ -448,8 +449,15 @@ void Set_Pushbutton_Caption(void *raw, const void *words)
     auto &p = *static_cast<Pushbutton *>(raw);
     Require_Mutation(p);
     auto &dialog = *static_cast<Dialog *>(p.Base.Parent);
+    // The new Options row shares Back's typeface, including mod overrides.
+    const void *styleName = &p.Base.Name;
+    if (std::string_view(p.Base.Name.c_str(), p.Base.Name.Size) == enhancements::ButtonName)
+    {
+        static const std::string mainBack("IDC_OK_MAIN"), gameBack("IDC_OK_IN_GAME");
+        styleName = dialog.Position == 2 ? &mainBack : &gameBack;
+    }
     auto &style = *static_cast<Dialog_Style *>(
-        leaf::Find_Override_Record_KW(dialog.Owner, dialog.Id, &p.Base.Name, p.Base.Style));
+        leaf::Find_Override_Record_KW(dialog.Owner, dialog.Id, styleName, p.Base.Style));
     auto *scene = Primary_UI_Scene_Pointer();
     if (!scene)
         throw std::logic_error("Pushbutton requires primary UI scene");

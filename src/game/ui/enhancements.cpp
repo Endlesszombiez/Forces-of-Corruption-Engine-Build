@@ -1,0 +1,89 @@
+#include "enhancements.hpp"
+#include "enhancement_panel.hpp"
+#include "game/application/runtime.hpp"
+
+namespace engine::ui::enhancements {
+Panel panel;
+
+void Open() {
+    panel = {};
+    panel.Open = true;
+    panel.Draft = settings::Applied();
+}
+
+bool Is_Open() { return panel.Open; }
+void Close() { panel = {}; }
+
+namespace {
+void Scroll_By(int step) {
+    panel.Scroll = std::clamp(panel.Scroll + step, 0, std::max(0, Count - Rows));
+    panel.Focus = panel.Pressed = None;
+    panel.Dirty = true;
+}
+
+void Activate(int action) {
+    if (!panel.Selectable(action)) return;
+    panel.Dirty = true;
+    panel.Failed = false;
+    switch (action) {
+    case Master: panel.Draft.Master = !panel.Draft.Master; break;
+    case Defaults: panel.Draft = {}; break;
+    case Cancel: Close(); break;
+    case Apply:
+        if (panel.Draft == settings::Applied() || settings::Apply(panel.Draft)) Close();
+        else panel.Failed = true;
+        break;
+    case Up: Scroll_By(-1); break;
+    case Down: Scroll_By(1); break;
+    default:
+        auto& value = panel.Draft.Selected[action - First];
+        value = !value;
+    }
+}
+
+void Move_Focus(int step) {
+    auto& focus = panel.Focus;
+    if (focus == None) focus = step > 0 ? Apply : Master;
+    do { focus = (focus + step + Apply + 1) % (Apply + 1); } while (!panel.Selectable(focus));
+    if (focus >= First && focus < Defaults)
+        panel.Scroll = std::clamp(panel.Scroll, focus - First - Rows + 1, focus - First);
+    panel.Dirty = true;
+}
+}
+
+bool Handle_Input(HWND window, UINT message, WPARAM key, LPARAM point) {
+    if (message == WM_KILLFOCUS || message == WM_CANCELMODE) panel.Pressed = None;
+    const bool mouse = message >= WM_MOUSEFIRST && message <= WM_MOUSELAST;
+    if (!mouse && message != WM_KEYDOWN && message != WM_KEYUP && message != WM_CHAR) return false;
+    if (!application::Current().Input_Enabled) return true;
+    if (message == WM_KEYDOWN) {
+        if (point & 0x40000000) return true;
+        switch (key) {
+        case VK_ESCAPE: Close(); break;
+        case VK_TAB: Move_Focus(GetKeyState(VK_SHIFT) < 0 ? -1 : 1); break;
+        case VK_DOWN: case VK_RIGHT: Move_Focus(1); break;
+        case VK_UP: case VK_LEFT: Move_Focus(-1); break;
+        case VK_RETURN: case VK_SPACE: Activate(panel.Focus); break;
+        case VK_NEXT: Scroll_By(Rows); break;
+        case VK_PRIOR: Scroll_By(-Rows); break;
+        }
+    } else if (message == WM_MOUSEWHEEL) {
+        Scroll_By(GET_WHEEL_DELTA_WPARAM(key) > 0 ? -1 : 1);
+    } else if (mouse) {
+        RECT rect{};
+        if (!GetClientRect(window, &rect) || rect.right <= 0 || rect.bottom <= 0) return true;
+        const Layout layout(static_cast<float>(rect.right), static_cast<float>(rect.bottom));
+        int action = panel.Hit((static_cast<short>(LOWORD(point)) - layout.X) / layout.Scale,
+                               (static_cast<short>(HIWORD(point)) - layout.Y) / layout.Scale);
+        if (!panel.Selectable(action)) action = None;
+        if (panel.Focus != action) { panel.Focus = action; panel.Dirty = true; }
+        if (message == WM_LBUTTONDOWN || message == WM_LBUTTONDBLCLK) panel.Pressed = action;
+        if (message == WM_LBUTTONUP) {
+            const int pressed = panel.Pressed;
+            panel.Pressed = None;
+            if (action == pressed) Activate(action);
+        }
+    }
+    return true;
+}
+}

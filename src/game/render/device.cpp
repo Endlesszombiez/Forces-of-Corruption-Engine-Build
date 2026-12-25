@@ -1,4 +1,5 @@
 #include "game/render/device_cache.hpp"
+#include "game/ui/enhancements.hpp"
 #include "game/application/development_session.hpp"
 #include <cstdio>
 #include "game/render/device.hpp"
@@ -44,6 +45,7 @@ HRESULT Reset_Device(D3DPRESENT_PARAMETERS* parameters) noexcept {
     return result;
 }
 ULONG Release_Device() noexcept {
+    engine::ui::enhancements::Release_Textures();
     auto* previous=std::exchange(device,nullptr);
     Reset_Device_Cache();
     return previous ? previous->Release() : 0;

@@ -1,4 +1,5 @@
 #include "game/modes/collision_scratch.hpp"
+#include "game/ui/enhancements.hpp"
 #include "game/net/packet_port.hpp"
 #include "game/ui/story_summary.hpp"
 #include "game/lua/script/string_value.hpp"
@@ -929,6 +930,9 @@ std::uint32_t Create_Named_Dialog_UZ(void* self,const void* input,void* context,
   auto destroyChild=[](Dialog_Child_UZ* p){if(p)Slot_UZ<void*(*)(void*,std::uint32_t)>(p,0)(p,1);};
   std::unique_ptr<Dialog_Child_UZ,decltype(destroyChild)> childOwner(child,destroyChild);child->X+=x;child->Y+=y;engine::ui::Refresh_Dialog_Child(*owned,child,fitted,0);Append_Dialog_Node_UZ(&dialog->Children,child);childOwner.release();Slot_UZ<void(*)(void*,void*)>(child,6)(child,dialog);
  }
+ if (std::strcmp(name->c_str(),"IDD_MAIN_OPTIONS_DIALOG") == 0 ||
+     std::strcmp(name->c_str(),"IDD_IN_GAME_OPTIONS_DIALOG") == 0)
+     engine::ui::enhancements::Add_Button(*owned);
  dialog->D8=nullptr;dialog->FlagE0=0;dialog->Context=context;dialog->Scale=scale;dialog->FlagF0=flag;Append_Dialog_Node_UZ(&manager->Dialogs,dialog);owned.release();
  dialog=static_cast<Dialog_UZ*>(engine::ui::Find_Open_Dialog(self,input));if(!dialog)return 0xffffffff;
  for(auto* node=dialog->Children.Head->Next;node!=dialog->Children.Head;node=node->Next){auto* child=static_cast<Dialog_Child_UZ*>(node->Value);

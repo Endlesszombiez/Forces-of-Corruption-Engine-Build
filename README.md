@@ -2,6 +2,18 @@
 
 Build the standalone Windows x64 replacement for `corruption\StarWarsG.exe` from this repository root. The build does not launch the game or change the installation.
 
+See the [feature roadmap](POST_TRANSLATION_ROADMAP.md) for planned 4K and UI scaling, the Model Viewer, model imports and optional HD art.
+
+## Enhancements
+
+Open **Options → Enhancements** from the main menu or the in-game Options screen. Turn on **Enable enhancements**, choose individual features and select **Apply**. **Cancel** or **Esc** discards pending changes. Switching the master control off keeps your choices. **Restore defaults** followed by **Apply** clears them. New profiles start with everything off.
+
+The frame rate counter displays FPS in the upper right. Rows marked **Planned** are unavailable in this build. Use the mouse or move between controls with Tab or the arrow keys and press Space or Enter to select. The game stores the applied choices in `%LOCALAPPDATA%\EngineFork\FoC\enhancements.ini` separately from saves.
+
+### Adding an engine feature
+
+Give each new enhancement its own stable key and entry in [the feature catalog](src/game/profile/enhancements.hpp). The catalog supplies the panel, defaults and persistence. Keep the entry unavailable until its implementation is ready. Use `engine::enhancements::Enabled(Feature::…)` at the point where the behavior changes so the master switch and the individual choice both apply. Keep the existing path when disabled. Verify both settings, a fresh launch, and the return to stock behavior before shipping.
+
 ## Prerequisites
 
 - Windows x64, Python 3.14 and .NET Framework 4.8 with WPF.

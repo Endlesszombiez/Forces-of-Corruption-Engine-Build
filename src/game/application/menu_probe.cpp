@@ -29,6 +29,8 @@
 #include "game/ui/control_images.hpp"
 #include "game/leaf/leaf_yn/leaf_api_yn.hpp"
 #include "game/ui/main_options.hpp"
+#include "game/ui/enhancements.hpp"
+#include "game/ui/enhancement_panel.hpp"
 #include "game/saves/dialog_state.hpp"
 #include "game/saves/dialog_target.hpp"
 #include "game/saves/metadata_storage.hpp"
@@ -253,19 +255,21 @@ void Probe_Menu_Input() {
     if (!engine::development::Background()) return;
     static const auto request = engine::development::Environment("EAW_FORK_MENU_INPUT");
     if (request.empty()) return;
-    enum class Step { Start, Options, Settings, Keyboard, ResizeBack, GameplayOpen, GameplayChanged, GameplayDefaults,
+    enum class Step { Start, Options, Enhancements, Settings, Keyboard, ResizeBack, GameplayOpen, GameplayChanged, GameplayDefaults,
                       GameplayCancel, GameplayReopen, GameplayAccept, GameplaySaved, Load, LoadCancel, Multiplayer, Tutorial, Single, Staging, Factions, CustomHard, SelectMode, Advanced, AdvancedReturn, Battle, Fighting, Campaign, Easy, Hard, Cancel, Back, Galaxy, PauseTest, Credits, Escape, Return, Done };
     static Step step = Step::Start;
     static Menu_Settings before_gameplay{};
     static ULONGLONG due = 0, started = 0;
     static std::string scenario, battle_map;
+    const bool enhancements_test = request == "enhancements" || request == "enhancements_reload";
     const bool settings = request == "settings";
     const bool keyboard = request == "keyboard";
     const bool resize = request == "custom" && engine::development::Environment("EAW_FORK_MENU_RESIZE")=="1";
     const bool deleting = request=="delete_save";
     const bool reload_survivor = request=="delete_reload";
     const bool load_delete = reload_survivor || request=="delete_load";
-    const bool resume = deleting || request=="conquest_keys" || request=="conquest_resume";
+    const bool pause_enhancements = request == "enhancements_pause";
+    const bool resume = pause_enhancements || deleting || request=="conquest_keys" || request=="conquest_resume";
     const bool custom = resume || request == "custom" || request == "conquest";
     const bool skirmish = request == "skirmish" || request == "battle" || request == "space" || request == "control";
     const int requested_mode = request == "space" ? 3 : request == "control" ? 4 : 2;
@@ -274,7 +278,7 @@ void Probe_Menu_Input() {
     static int story_dialog = -1;
     if (step == Step::Done || GetTickCount64() < due) return;
     Require_Menu(Current().Windowed && !Current().Active, "Menu input requires windowed Background");
-    Require_Menu(load_delete || settings || keyboard || custom || skirmish || request == "single" || request == "credits" || request == "story" ||
+    Require_Menu(load_delete || enhancements_test || settings || keyboard || custom || skirmish || request == "single" || request == "credits" || request == "story" ||
                  request == "campaign" || request == "tutorial" || request == "suggest" ||
                  request == "options" || request == "gameplay" || request == "multiplayer", "Invalid menu input selection");
     if (resume || load_delete) {
@@ -285,7 +289,7 @@ void Probe_Menu_Input() {
                      "Conquest menu probe requires a private hidden window");
     }
     static const bool camera_soak = request == "custom" && engine::development::Environment("EAW_FORK_MENU_CAMERA_SOAK") == "1";
-    if (settings || keyboard || resize || camera_soak || request == "gameplay") {
+    if (enhancements_test || settings || keyboard || resize || camera_soak || request == "gameplay") {
         Require_Menu(engine::development::Current().ID.starts_with("check-") &&
                      engine::development::Environment("EAW_FORK_CAMPAIGN").empty() &&
                      (!*engine::modes::Manager_Field<void*,0x38>() ||
@@ -403,7 +407,7 @@ void Probe_Menu_Input() {
     // Wait for the real fade and dialog stack to settle before sending input.
     if (step == Step::Start && !due) { due = GetTickCount64() + 3000; return; }
     static ULONGLONG deadline=GetTickCount64()+120000;
-    if(keyboard || settings || resize) Require_Menu(GetTickCount64()<deadline,"Timed out waiting for menu transitions");
+    if(enhancements_test || keyboard || settings || resize) Require_Menu(GetTickCount64()<deadline,"Timed out waiting for menu transitions");
     due = GetTickCount64() + 1100;
     switch (step) {
     case Step::Start:
@@ -420,7 +424,7 @@ void Probe_Menu_Input() {
             step = Step::Tutorial;
             return;
         }
-        if (settings || keyboard || request == "options" || request == "gameplay") {
+        if (enhancements_test || settings || keyboard || request == "options" || request == "gameplay") {
             Click_Menu_Control(engine::ui::Main_Menu_Dialog_Id(), "IDC_OPTIONS");
             step = Step::Options;
             return;
@@ -440,6 +444,13 @@ void Probe_Menu_Input() {
         Require_Menu(!main() && options.Active && visible(options.Id), "Options did not open");
         Render_Menu_Input();
         std::fprintf(stderr, "Menu input verified: Options rendered\n");
+        if (enhancements_test) {
+            engine::graphics::Request_Development_Stage_Capture();
+            Render_Menu_Input();
+            Click_Menu_Control(options.Id,engine::ui::enhancements::ButtonName);
+            step = Step::Enhancements;
+            return;
+        }
         if (settings) {
             Click_Menu_Control(options.Id,"IDC_MAIN_OPTIONS_AUDIO");
             step=Step::Settings;
@@ -460,6 +471,67 @@ void Probe_Menu_Input() {
         }
         Click_Menu_Control(options.Id, "IDC_OK_MAIN");
         step = Step::Load;
+        return;
+    }
+    case Step::Enhancements: {
+        namespace ui = engine::ui::enhancements;
+        namespace prefs = engine::enhancements;
+        const auto id = engine::ui::Main_Options().Id;
+        Require_Menu(ready(id) && ui::Is_Open(), "Enhancements button did not open the panel");
+        const auto window = Current().Window;
+        RECT rect{};
+        Require_Menu(GetClientRect(window,&rect) && !IsWindowVisible(window) &&
+                     (GetWindowLongPtrW(window,GWL_EXSTYLE)&WS_EX_NOACTIVATE), "Unsafe panel probe window");
+        const ui::Layout layout(float(rect.right),float(rect.bottom));
+        auto click = [&](ui::Box box) {
+            const auto point = MAKELPARAM(int(layout.X+(box.X+box.W/2)*layout.Scale),
+                                          int(layout.Y+(box.Y+box.H/2)*layout.Scale));
+            SendMessageA(window,WM_LBUTTONDOWN,MK_LBUTTON,point);
+            SendMessageA(window,WM_LBUTTONUP,0,point);
+        };
+        auto reopen = [&] {
+            Require_Menu(!ui::Is_Open() && ready(id), "Enhancements did not return to Options");
+            Click_Menu_Control(id,ui::ButtonName);
+            Require_Menu(ui::Is_Open(), "Enhancements did not reopen");
+        };
+        auto fps = [] { return prefs::Enabled(prefs::Feature::Frame_Rate); };
+        if (request == "enhancements") {
+            Require_Menu(!fps() && !prefs::Applied().Master, "Expected a fresh profile");
+            click(ui::MasterBox);
+            click(ui::Row(0));
+            click(ui::CancelBox);
+            Require_Menu(!fps() && !prefs::Applied().Master, "Cancel changed the profile");
+            reopen();
+            click(ui::MasterBox);
+            click(ui::Row(0));
+            click(ui::ApplyBox);
+            Require_Menu(fps(), "Counter was not applied");
+            reopen();
+            click(ui::MasterBox);
+            click(ui::ApplyBox);
+            Require_Menu(!fps() && prefs::Applied().Selected[0], "Master lost the feature choice");
+            reopen();
+            click(ui::MasterBox);
+            click(ui::ApplyBox);
+            Require_Menu(fps(), "Master did not restore the feature choice");
+            reopen();
+        } else {
+            Require_Menu(fps(), "Fresh process did not restore the counter");
+        }
+        engine::graphics::Request_Development_Stage_Capture();
+        Render_Menu_Input();
+        Require_Menu(ui::Is_Open(), "Enhancements renderer failed");
+        if (request == "enhancements_reload") {
+            click(ui::ResetBox);
+            click(ui::ApplyBox);
+            Require_Menu(prefs::Applied() == prefs::Preferences{}, "Defaults did not clear selections");
+        } else {
+            SendMessageA(window,WM_KEYDOWN,VK_ESCAPE,1);
+            SendMessageA(window,WM_KEYUP,VK_ESCAPE,0xc0000001);
+        }
+        Require_Menu(!ui::Is_Open() && ready(id), "Panel dismissed the underlying dialog");
+        Click_Menu_Control(id,"IDC_OK_MAIN");
+        step = Step::Return;
         return;
     }
     case Step::Settings: {
@@ -1050,6 +1122,22 @@ void Probe_Menu_Input() {
             return;
         } else if(action==2) {
             if(!ready(options.Id)) return;
+            if (pause_enhancements) {
+                namespace panel = engine::ui::enhancements;
+                const std::string network("IDC_IN_GAME_OPTIONS_NETWORK");
+                Require_Menu(engine::ui::Find_Named_Control(gui,options.Id,&network) != nullptr,
+                             "Network is missing from in-game Options");
+                engine::graphics::Request_Development_Stage_Capture();
+                Render_Menu_Input();
+                Click_Menu_Control(options.Id,panel::ButtonName);
+                Require_Menu(panel::Is_Open() && pause.Audio_Paused,"Enhancements lost campaign pause");
+                engine::graphics::Request_Development_Stage_Capture();
+                Render_Menu_Input();
+                press(VK_ESCAPE);
+                Require_Menu(!panel::Is_Open() && ready(options.Id),"Escape did not return to Options");
+                action = 14;
+                return;
+            }
             Click_Menu_Control(options.Id,"IDC_IN_GAME_OPTIONS_KEYBOARD");
         } else if(action==3) {
             if(!ready(keys)) return;
@@ -1084,7 +1172,7 @@ void Probe_Menu_Input() {
         } else if(action==16) {
             if(!ready(pause.Dialog)) return;
             Require_Menu(activity.Game_Options && pause.Audio_Paused,"Pause lost on return from settings");
-            if(!deleting) verify(live);
+            if(!deleting && !pause_enhancements) verify(live);
             before=frame;
             Click_Menu_Control(pause.Dialog,"IDC_GAME_OPTIONS_RESUME");
         } else {
@@ -1092,9 +1180,12 @@ void Probe_Menu_Input() {
                frame<=before+5) return;
             Require_Menu(pause.Dialog==-1 && !pause.Audio_Paused && !options.Active && keys==-1 &&
                          !prompt.Active,"Conquest still paused");
-            if(!deleting) verify(live);
+            if(!deleting && !pause_enhancements) verify(live);
             Render_Menu_Input();
-            if(deleting) std::fprintf(stderr,"Delete resumed: before=%u after=%u\n",before,frame);
+            if(pause_enhancements) {
+                std::fprintf(stderr,"Enhancements resumed: before=%u after=%u dialogs=0 audio_paused=0\n",before,frame);
+                PostMessageA(Current().Window,WM_CLOSE,0,0);
+            } else if(deleting) std::fprintf(stderr,"Delete resumed: before=%u after=%u\n",before,frame);
             else std::fprintf(stderr,"Conquest resumed: before=%u after=%u WASD=1 dialogs=0 audio_paused=0\n",before,frame);
             std::fprintf(stderr,"Menu input complete: %s galaxy rendered\n",request.c_str());
             std::fflush(stderr);
@@ -1152,6 +1243,7 @@ void Probe_Menu_Input() {
                      "Menu input did not return to main menu");
         Render_Menu_Input();
         std::fprintf(stderr, "Menu input complete: %s returned to main menu\n", request.c_str());
+        if (enhancements_test) PostMessageA(Current().Window,WM_CLOSE,0,0);
         std::fflush(stderr);
         step = Step::Done;
         return;

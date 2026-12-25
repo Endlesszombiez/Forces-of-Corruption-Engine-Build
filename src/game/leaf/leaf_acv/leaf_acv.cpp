@@ -1,4 +1,5 @@
 #include "game/saves/slot_layout.hpp"
+#include "game/ui/enhancements.hpp"
 #include "game/saves/space_visibility.hpp"
 #include "game/application/tactical_controls.hpp"
 #include "game/application/space_restore_trace.hpp"
@@ -1498,6 +1499,7 @@ std::intptr_t Main_Window_Procedure_ACV(void* window, std::uint32_t message, std
         if(message==WM_CLOSE)engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::CloseLifecycleHandled);
         return lifecycle_result;
     }
+    if(engine::ui::enhancements::Is_Open() && engine::ui::enhancements::Handle_Input(hwnd,message,wparam,lparam)) return 1;
     const auto packed=static_cast<std::uint32_t>(lparam);
     const auto low=static_cast<std::int16_t>(packed);
     const auto high=static_cast<std::int16_t>(packed>>16);

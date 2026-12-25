@@ -5,6 +5,7 @@
 #include "game/ui/audio_options.hpp"
 #include "game/ui/video_options.hpp"
 #include "game/ui/main_options.hpp"
+#include "game/ui/enhancements.hpp"
 #include "game/foundation/trigonometry.hpp"
 #include "game/io/dynamic_vector.hpp"
 #include "game/gameobject/lifetime_resources.hpp"
@@ -812,6 +813,7 @@ void Handle_Internet_Menu_ABI(void* self,void* event_pointer) {
 REIMPL_REPLACE(0x140026220, leaf::Handle_Internet_Menu_ABI);
 void Handle_Main_Options_ABI(void* event_pointer) {
     auto* event=static_cast<Binding_Event_ABI*>(event_pointer);
+    if(engine::ui::enhancements::Is_Open()) return;
     if(Back_Entry_Has_Id(engine::ui::Primary_GUI_Field<void,0>(),engine::ui::Main_Options().Id)!=1)return;
     const auto kind=static_cast<std::uint32_t>(event->Kind);
     if(!kind){Return_From_Options_ABI();return;}
@@ -825,6 +827,10 @@ void Handle_Main_Options_ABI(void* event_pointer) {
     if(Event_Name_ABI(event,"IDC_MAIN_OPTIONS_VIDEO",22)||Event_Name_ABI(event,"IDC_IN_GAME_OPTIONS_VIDEO",25)) {
         engine::ui::Close_Main_Options();
         if(!engine::ui::Video_Options().Active){Initialize_Video_Options_WD();return;}
+    }
+    if(Event_Name_ABI(event,engine::ui::enhancements::ButtonName,sizeof(engine::ui::enhancements::ButtonName)-1)) {
+        engine::ui::enhancements::Open();
+        return;
     }
     // Keep Options open if a queued event targets an unavailable dialog.
     if(Event_Name_ABI(event,"IDC_MAIN_OPTIONS_MODS",21) ||
@@ -1349,6 +1355,7 @@ REIMPL_REPLACE(0x14042a7b0, leaf::Update_Tactical_Superweapon_ABI);
 namespace engine::ui {
 void Close_Main_Options(){
  auto& state=Main_Options();
+ enhancements::Close();
  if(!state.Active)return;
  leaf::Disable_Entry_By_Id_BP(Primary_GUI_Field<void,0>(),state.Id,1);
  state.Id=-1;state.Active=0;

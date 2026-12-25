@@ -1,5 +1,6 @@
 #include "game/application/development_session.hpp"
 #include "game/application/demo_timer.hpp"
+#include "game/ui/enhancements.hpp"
 #include "game/leaf/leaf_fg/leaf_api_fg.hpp"
 #include "game/video/frame_capture_state.hpp"
 #include "game/render/render_features.hpp"
@@ -291,6 +292,7 @@ void Render_Frame_ACQ(std::uint8_t allow_capture) {
     if (FrameTiming_Should_Update(timing) && !*engine::video::Field<std::uint8_t,0x140b3069b>()) Render_Primary_Scenes_NY();
     Update_Text_Draw_XP(engine::console::Get());
     Draw_All_Group_Members_UB(engine::ui::Overlay_UI_Scene<void*>());
+    engine::ui::enhancements::Draw();
     if (FrameTiming_Should_Update(timing) && !*engine::video::Field<std::uint8_t,0x140b3069b>()) Update_Active_Cursor_QW(engine::input::Get_Cursor_Manager(), elapsed);
     if (FrameTiming_Should_Update(timing) && !*engine::video::Field<std::uint8_t,0x140b3069b>()) {
         Update_Postprocess_And_Clear_UQ(0.025f); // checked 0.025f
