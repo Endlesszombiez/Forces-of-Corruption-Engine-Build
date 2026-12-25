@@ -30,7 +30,7 @@
 #include "game/leaf/leaf_yn/leaf_api_yn.hpp"
 #include "game/ui/main_options.hpp"
 #include "game/ui/enhancements.hpp"
-#include "game/ui/enhancement_panel.hpp"
+#include "game/ui/model_viewer.hpp"
 #include "game/saves/dialog_state.hpp"
 #include "game/saves/dialog_target.hpp"
 #include "game/saves/metadata_storage.hpp"
@@ -261,7 +261,7 @@ void Probe_Menu_Input() {
     static Menu_Settings before_gameplay{};
     static ULONGLONG due = 0, started = 0;
     static std::string scenario, battle_map;
-    const bool enhancements_test = request == "renderer" || request == "enhancements" || request == "enhancements_reload";
+    const bool enhancements_test = request == "models" || request == "renderer" || request == "enhancements" || request == "enhancements_reload";
     const bool settings = request == "settings";
     const bool keyboard = request == "keyboard";
     const bool resize = request == "custom" && engine::development::Environment("EAW_FORK_MENU_RESIZE")=="1";
@@ -495,7 +495,63 @@ void Probe_Menu_Input() {
             Require_Menu(ui::Is_Open(), "Enhancements did not reopen");
         };
         auto fps = [] { return prefs::Enabled(prefs::Feature::Frame_Rate); };
-        if (request == "renderer") {
+        if (request == "models") {
+            using Feature = prefs::Feature;
+            if (!prefs::Applied().Master) {
+                click(ui::MasterBox);
+                click(ui::Row(int(Feature::Model_Viewer)));
+                click(ui::Row(int(Feature::HD_Art)));
+                click(ui::ApplyBox);
+                reopen();
+            }
+            Require_Menu(prefs::Enabled(Feature::Model_Viewer) &&
+                         !prefs::Applied().Selectable(Feature::Enemy_AI),"Invalid model settings");
+            click(ui::MoreBox(ui::Row(int(Feature::HD_Art))));
+            Require_Menu(ui::panel.Screen==ui::Page::Readme,"HD readme did not open");
+            engine::graphics::Request_Development_Stage_Capture();
+            Render_Menu_Input();
+            click(ui::BackBox);
+            click(ui::MoreBox(ui::Row(int(Feature::Model_Viewer))));
+            Require_Menu(ui::panel.Screen==ui::Page::Viewer,"Viewer did not open");
+            auto& viewer=ui::viewer;
+            auto key=[&](int code) {
+                SendMessageA(window,WM_KEYDOWN,code,1);
+                SendMessageA(window,WM_KEYUP,code,0xc0000001);
+            };
+            auto search=[&](const char* name) {
+                key(VK_DELETE);
+                for (; *name; ++name) SendMessageA(window,WM_CHAR,*name,1);
+                Render_Menu_Input();
+                Require_Menu(viewer.Drawn && viewer.Triangles,"Model did not render");
+                std::fprintf(stderr,"Viewer rendered: %s HD=%d triangles=%u\n",
+                             viewer.Results[viewer.Index].c_str(),int(viewer.HD),viewer.Triangles);
+            };
+            search("ev_at-at");
+            search("ev_tartancruiser");
+            auto drag=[&](bool right) {
+                auto point=[&](int x,int y){return MAKELPARAM(int(layout.X+x*layout.Scale),int(layout.Y+y*layout.Scale));};
+                SendMessageA(window,right?WM_RBUTTONDOWN:WM_LBUTTONDOWN,right?MK_RBUTTON:MK_LBUTTON,point(420,300));
+                SendMessageA(window,WM_MOUSEMOVE,right?MK_RBUTTON:MK_LBUTTON,point(540,340));
+                SendMessageA(window,right?WM_RBUTTONUP:WM_LBUTTONUP,0,point(540,340));
+            };
+            drag(false);
+            drag(true);
+            POINT mouse{int(layout.X+500*layout.Scale),int(layout.Y+300*layout.Scale)};
+            ClientToScreen(window,&mouse);
+            SendMessageA(window,WM_MOUSEWHEEL,MAKEWPARAM(0,WHEEL_DELTA),MAKELPARAM(mouse.x,mouse.y));
+            Require_Menu(viewer.Zoom>1 && viewer.Yaw>2 && viewer.PanX>100,"Viewer controls failed");
+            Render_Menu_Input();
+            click(ui::FitBox);
+            Require_Menu(viewer.Zoom==1 && viewer.PanX==0,"Viewer reset failed");
+            engine::graphics::Request_Development_Stage_Capture();
+            Render_Menu_Input();
+            key(VK_ESCAPE);
+            Require_Menu(ui::panel.Screen==ui::Page::Options,"Viewer escape failed");
+            click(ui::MoreBox(ui::Row(int(Feature::Model_Viewer))));
+            Render_Menu_Input();
+            Require_Menu(viewer.Drawn,"Viewer reopen failed");
+            click(ui::BackBox);
+        } else if (request == "renderer") {
             using Feature = prefs::Feature;
             auto row = [](Feature feature) { return ui::Row(static_cast<int>(feature)); };
             Require_Menu(!prefs::Applied().Master, "Renderer probe requires defaults");

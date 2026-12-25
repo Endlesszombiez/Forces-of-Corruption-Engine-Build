@@ -1,5 +1,6 @@
 #include "enhancements.hpp"
-#include "enhancement_panel.hpp"
+#include "model_viewer.hpp"
+#include "game/render/unit_models.hpp"
 #include "game/application/runtime.hpp"
 
 namespace engine::ui::enhancements {
@@ -12,7 +13,7 @@ void Open() {
 }
 
 bool Is_Open() { return panel.Open; }
-void Close() { panel = {}; }
+void Close() { viewer.Release(); panel = {}; }
 
 namespace {
 void Scroll_By(int step) {
@@ -26,11 +27,16 @@ void Activate(int action) {
     panel.Dirty = true;
     panel.Failed = false;
     switch (action) {
+    case View: viewer.Open(); panel.Screen = Page::Viewer; panel.Focus = None; break;
+    case Guide: panel.Screen = Page::Readme; panel.Focus = None; break;
     case Master: panel.Draft.Master = !panel.Draft.Master; break;
     case Defaults: panel.Draft = {}; break;
     case Cancel: Close(); break;
     case Apply:
-        if (panel.Draft == settings::Applied() || settings::Apply(panel.Draft)) Close();
+        if (panel.Draft == settings::Applied() || settings::Apply(panel.Draft)) {
+            graphics::units::Prepare_Folders();
+            Close();
+        }
         else panel.Failed = true;
         break;
     case Smaller: case Larger:
@@ -47,6 +53,8 @@ void Activate(int action) {
 
 void Move_Focus(int step) {
     auto& focus = panel.Focus;
+    if (focus == Guide) focus = HDRow;
+    if (focus == View) focus = ViewerRow;
     if (focus == Smaller || focus == Larger) focus = ScalingRow;
     if (focus == None) focus = step > 0 ? Apply : Master;
     do { focus = (focus + step + Apply + 1) % (Apply + 1); } while (!panel.Selectable(focus));
@@ -57,20 +65,39 @@ void Move_Focus(int step) {
 }
 
 bool Handle_Input(HWND window, UINT message, WPARAM key, LPARAM point) {
-    if (message == WM_KILLFOCUS || message == WM_CANCELMODE) panel.Pressed = None;
+    if (message == WM_KILLFOCUS || message == WM_CANCELMODE) { panel.Pressed = None; viewer.Drag = 0; }
     const bool mouse = message >= WM_MOUSEFIRST && message <= WM_MOUSELAST;
     if (!mouse && message != WM_KEYDOWN && message != WM_KEYUP && message != WM_CHAR) return false;
     if (!application::Current().Input_Enabled) return true;
+    if (panel.Screen != Page::Options) {
+        RECT bounds{};
+        if (!GetClientRect(window,&bounds) || bounds.right<=0 || bounds.bottom<=0) return true;
+        const Layout layout(float(bounds.right),float(bounds.bottom));
+        POINT cursor{short(LOWORD(point)),short(HIWORD(point))};
+        if (message == WM_MOUSEWHEEL) ScreenToClient(window,&cursor);
+        float x=(cursor.x-layout.X)/layout.Scale, y=(cursor.y-layout.Y)/layout.Scale;
+        if ((message==WM_KEYDOWN && key==VK_ESCAPE && !(point&0x40000000)) ||
+            (message==WM_LBUTTONDOWN && BackBox.Contains(x,y))) {
+            viewer.Release();
+            panel.Screen=Page::Options;
+            panel.Focus=panel.Pressed=None;
+            panel.Dirty=true;
+        } else if (panel.Screen==Page::Viewer) viewer.Input(message,key,x,y);
+        return true;
+    }
     if (message == WM_KEYDOWN) {
         if (point & 0x40000000) return true;
         switch (key) {
         case VK_ESCAPE: Close(); break;
         case VK_TAB: Move_Focus(GetKeyState(VK_SHIFT) < 0 ? -1 : 1); break;
         case VK_LEFT: case VK_RIGHT:
-            if (panel.Focus == ScalingRow && panel.Draft.Enabled(settings::Feature::UI_Scaling))
+            if (key == VK_RIGHT && panel.Focus == ViewerRow && panel.Selectable(View)) Activate(View);
+            else if (key == VK_RIGHT && panel.Focus == HDRow) Activate(Guide);
+            else if (panel.Focus == ScalingRow && panel.Draft.Enabled(settings::Feature::UI_Scaling))
                 Activate(key == VK_LEFT ? Smaller : Larger);
             else Move_Focus(key == VK_LEFT ? -1 : 1);
             break;
+        case VK_F1: Activate(Guide); break;
         case VK_DOWN: Move_Focus(1); break;
         case VK_UP: Move_Focus(-1); break;
         case VK_RETURN: case VK_SPACE: Activate(panel.Focus); break;

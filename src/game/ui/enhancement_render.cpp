@@ -1,5 +1,5 @@
 #include "enhancements.hpp"
-#include "enhancement_panel.hpp"
+#include "model_viewer.hpp"
 #include "game/render/device.hpp"
 #include "game/render/vulkan_display.hpp"
 #include "game/render/device_cache.hpp"
@@ -83,10 +83,6 @@ struct Drawing {
             for (int i : {1,3,5}) g.DrawLine(&pen,x,y,points[i].X,points[i].Y);
             break;
         }
-        case settings::Feature::Model_Import:
-            g.DrawLine(&pen,x,y-13,x,y+4); g.DrawLine(&pen,x-7,y-3,x,y+4); g.DrawLine(&pen,x+7,y-3,x,y+4);
-            g.DrawLine(&pen,x-12,y+4,x-12,y+11); g.DrawLine(&pen,x+12,y+4,x+12,y+11);
-            g.DrawLine(&pen,x-12,y+11,x+12,y+11); break;
         default:
             for (int offset : {-6,0,6}) {
                 g.DrawLine(&pen,x-13,y+offset,x,y+offset+6);
@@ -116,11 +112,68 @@ struct Drawing {
         g.DrawEllipse(&marker,777,49,20,20);
         g.ResetClip();
         Text(L"OPTIONS    /    ENGINE", {30,10,390,24}, 13, Gold, true);
-        Text(L"Enhancements", {27,29,450,53}, 36, White, true);
+        Text(panel.Screen==Page::Viewer ? L"Model Viewer" : panel.Screen==Page::Readme ? L"HD units guide" : L"Enhancements", {27,29,450,53}, 36, White, true);
+    }
+    void GuidePage() {
+        Button(Back,BackBox,L"Back   Esc");
+        int y=106;
+        auto section=[&](const wchar_t* title, const wchar_t* a, const wchar_t* b) {
+            Text(title,{36,y,826,30},20,Blue,true);
+            Text(a,{36,y+33,826,26},17,White);
+            Text(b,{36,y+60,826,26},17,Subtle);
+            y+=110;
+        };
+        section(L"1    Enable HD units and select Apply",
+            L"The game creates HD3D beside StarWarsG.exe with one folder per installed model.",
+            L"If no folders appear, check write access to the corruption folder. Vulkan is optional.");
+        section(L"2    Pick the unit by folder",
+            L"Use the model name shown in Model Viewer. For the Tartan, either folder works.",
+            L"HD3D\\ev_tartancruiser\\   or   HD3D\\Tartan_cruiser\\");
+        section(L"3    Add a compatible .alo file with any filename",
+            L"Use 32-bit triangle indices and the original mesh slots, bone palette and materials.",
+            L"Keep one replacement per folder. The game checks .alo files in filename order.");
+        section(L"4    Restart the game after changing models",
+            L"Missing, damaged or incompatible meshes fall back to the original unit.",
+            L"Remove the file or turn off HD units to restore the original art. Saves are unchanged.");
+        Fill({30,555,840,55},0xff112d41);
+        Text(L"Mesh format     ALO  •  0x10004  •  three little-endian uint32 indices per triangle",
+             {45,555,812,55},16,Gold,true);
+    }
+    void ViewerPage() {
+        Button(Back,BackBox,L"Back   Esc");
+        auto wide=[](const std::string& name){return std::wstring(name.begin(),name.end());};
+        Fill({26,110,241,38},0xff143047);
+        Stroke({26,110,241,38},Rule);
+        Text(viewer.Query.empty() ? L"Type to search…" : wide(viewer.Query).c_str(),{37,110,222,38},16,White);
+        for (int i=0; i<Viewer::Rows && viewer.Top+i<int(viewer.Results.size()); ++i) {
+            const int item=viewer.Top+i, y=155+i*35;
+            const bool chosen=item==viewer.Index;
+            if (chosen) { Fill({26,y,241,35},0xff1a4054); Fill({26,y,3,35},Gold); }
+            Text(wide(viewer.Results[item]).c_str(),{36,y,224,35},15,chosen ? Gold : Subtle,chosen);
+        }
+        const auto count=std::to_wstring(viewer.Results.size())+L" models    /    Del clears search";
+        Text(count.c_str(),{28,538,245,28},14,Subtle);
+        LinearGradientBrush wash(Point(0,110),Point(0,560),Color(0xff193b51),Color(0xff0c1e31));
+        g.FillRectangle(&wash,StageBox.X,StageBox.Y,StageBox.W,StageBox.H);
+        Stroke(StageBox,Rule);
+        if (!viewer.Triangles)
+            Text(viewer.Results.empty() ? L"No matching models" : L"No displayable geometry",
+                StageBox,21,Subtle,true,StringAlignmentCenter);
+        else {
+            Text(wide(viewer.Results[viewer.Index]).c_str(),{297,118,445,25},17,White,true);
+            auto label=std::to_wstring(viewer.Triangles)+L" triangles";
+            Text(label.c_str(),{297,143,335,24},14,Subtle);
+            Text(viewer.HD ? L"HD  /  32 BIT" : L"ORIGINAL",{734,118,119,25},14,Gold,true,StringAlignmentFar);
+        }
+        Text(L"Drag to rotate     •     Right-drag to move     •     Scroll to zoom     •     ↑ ↓ select",
+             {28,580,702,38},16,White);
+        Button(Fit,FitBox,L"Reset view");
     }
     void Paint() {
         g.Clear(Color(Surface));
         Header();
+        if (panel.Screen==Page::Viewer) { ViewerPage(); return; }
+        if (panel.Screen==Page::Readme) { GuidePage(); return; }
         Fill(MasterBox, panel.Focus == Master ? 0xff1a4054 : 0xff112d41);
         Stroke(MasterBox, panel.Focus == Master ? Gold : 0xff315c78);
         Fill({30,96,4,74}, panel.Draft.Master ? Blue : Muted);
@@ -140,6 +193,8 @@ struct Drawing {
             Text(entry.Label, {b.X+61,b.Y+3,547,28}, 18, active ? White : 0xffc0d1e3, true);
             const bool scaling = First + index == ScalingRow && panel.Draft.Enabled(entry.Id);
             Text(entry.Description, {b.X+62,b.Y+29,scaling ? 458 : 592,25}, 15, Subtle);
+            if (First+index==ViewerRow && panel.Selectable(View)) Button(View,MoreBox(b),L"Open");
+            if (First+index==HDRow) Button(Guide,MoreBox(b),L"Readme");
             if (scaling) {
                 auto left = ScaleButton(b,Smaller);
                 for (int id : {Smaller, Larger}) {
@@ -246,7 +301,7 @@ bool Update_Counter() {
 }
 }
 
-void Release_Textures() noexcept { sheet.Reset(); counter.Reset(); }
+void Release_Textures() noexcept { sheet.Reset(); counter.Reset(); viewer.Release(); }
 
 void Draw() {
     const bool fps = settings::Enabled(settings::Feature::Frame_Rate);
@@ -257,6 +312,7 @@ void Draw() {
     auto* d = graphics::Device();
     D3DVIEWPORT9 vp{};
     if (!d || FAILED(d->GetViewport(&vp)) || !vp.Width || !vp.Height) return;
+    if (panel.Open && panel.Screen==Page::Viewer) viewer.Load();
     if (panel.Open && (panel.Dirty || !sheet)) {
         if (!Rasterize(sheet,Width,Height,[](Drawing& draw) { draw.Paint(); })) {
             std::fputs("Enhancements panel could not be rendered.\n",stderr);
@@ -305,6 +361,7 @@ void Draw() {
         const float size = std::max(.85f,layout.Scale) * graphics::Interface_Scale();
         Quad(d,counter.Get(),vp.X+w-112*size,vp.Y+10*size,100*size,30*size);
     }
+    if (panel.Open && panel.Screen==Page::Viewer) viewer.Draw(layout,float(vp.X),float(vp.Y));
     if (FAILED(state->Apply())) graphics::Invalidate_Device_Bindings();
 }
 }

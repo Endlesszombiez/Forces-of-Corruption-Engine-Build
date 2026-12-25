@@ -1,4 +1,5 @@
 #include "mesh_object.hpp"
+#include "unit_models.hpp"
 #include "memory_usage.hpp"
 #include "callback_queue.hpp"
 #include "game/foundation/dynamic_vector_storage.hpp"
@@ -47,6 +48,7 @@ alD3dMesh::alD3dMesh() noexcept:
  Primitive_Levels{},Vertex_Levels{},Indices(nullptr),Vertex_Buffer(nullptr),
  Collision(nullptr),Snapshot(nullptr),Centre{},Half_Extent{1,1,1},CPU{},Deferred(nullptr){}
 alD3dMesh::~alD3dMesh(){
+ engine::graphics::units::Forget(this);
  engine::graphics::Release_Mesh_Storage(this);engine::graphics::Clear_Mesh_CPU_Arrays(&CPU);Bones.Clear();
  if(Vertex_Levels.First)game_stl::Free_Storage(&Vertex_Levels);
  if(Primitive_Levels.First)game_stl::Free_Storage(&Primitive_Levels);

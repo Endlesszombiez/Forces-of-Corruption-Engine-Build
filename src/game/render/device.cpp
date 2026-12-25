@@ -1,5 +1,6 @@
 #include "game/render/device_cache.hpp"
 #include "game/ui/enhancements.hpp"
+#include "game/ui/model_viewer.hpp"
 #include "game/application/development_session.hpp"
 #include <cstdio>
 #include "vulkan_display.hpp"
@@ -80,6 +81,7 @@ HRESULT Create_Device(UINT adapter,D3DDEVTYPE type,HWND focus,DWORD flags,D3DPRE
 HRESULT Reset_Device(D3DPRESENT_PARAMETERS* parameters) noexcept {
     if(!device || !parameters) return D3DERR_INVALIDCALL;
     if(engine::development::Background() && (!parameters->Windowed || IsWindowVisible(parameters->hDeviceWindow))) return D3DERR_INVALIDCALL;
+    engine::ui::enhancements::viewer.Drop_Depth();
     const auto result=device->Reset(parameters);
     if(SUCCEEDED(result))Reset_Device_Cache();
     return result;

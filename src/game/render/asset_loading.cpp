@@ -1,5 +1,6 @@
 #include "asset_registration.hpp"
 #include "asset_loading.hpp"
+#include "unit_models.hpp"
 #include "renderable_mesh.hpp"
 #include "render_thread.hpp"
 #include "game/foundation/trivial_vector_storage.hpp"
@@ -76,6 +77,7 @@ void Publish_Load_Context(Asset_Manager& manager,const Asset_Load_Context& conte
  // Reserve every affected array before changing any active count or reference.
  if(renderable)Reserve_Reference(manager.Renderables);if(emitter)Reserve_Reference(manager.Emitters);if(animation)Reserve_Reference(manager.Animations);
  if(renderable)Append(manager.Renderables,renderable);if(emitter)Append(manager.Emitters,emitter);if(animation)Append(manager.Animations,animation);
+ units::Attach(context);
 }
 void* Clone_Asset_Renderable(void* p,const char* name){
  if(!name)return nullptr;auto& manager=*static_cast<Asset_Manager*>(p);for(auto* array:{&manager.Renderables,&manager.Emitters})for(int i=0;i<array->ActiveCount;++i){auto* object=array->Vector[i];if(!object)continue;const auto* text=Name(object);if(text&&_stricmp(name,text)==0)return Slot<void*(*)(void*)>(object,5)(object);}return nullptr;

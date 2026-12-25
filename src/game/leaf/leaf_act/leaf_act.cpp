@@ -103,6 +103,7 @@
 #include "game/render/callback_queue.hpp"
 #include "game/localization/database.hpp"
 #include "game/io/content.hpp"
+#include "game/render/unit_models.hpp"
 #include "game/io/archive_manager.hpp"
 #include "game/net/firewall.hpp"
 #include "game/profile/registry_profile.hpp"
@@ -1128,6 +1129,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
     auto* root=(&engine_io::Base_Game_Path());
     const auto content=engine_io::Initialize_Content(*The_Archive_Manager(),std::string(root->c_str(),root->Size));
     if(!content.Success){OutputDebugStringA("Engine content initialization failed: invalid archive manifest\n");return 0;}
+    engine::graphics::units::Prepare_Folders();
     if(!localization::Initialize_Master_Text(Detect_Language_ST())){OutputDebugStringA("Engine master text initialization failed\n");return 0;}
     S font;font.Pointer=nullptr;font.Size=0;font.Capacity=15;Assign_String_TA(&font,"Arial Unicode MS",16);Append_Global_Name_TX(&font);
     S application;application.Size=11;application.Capacity=15;std::memcpy(application.Buffer,"EmpireAtWar\000",12);Append_Global_Name_TX(&application);

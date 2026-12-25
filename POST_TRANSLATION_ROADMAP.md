@@ -1,6 +1,6 @@
 # Forces of Corruption feature roadmap
 
-**Goal.** A player who has FoC and both Data trees installed can launch the enhanced executable against the files they already own, choose native 3840 × 2160 with readable controls, inspect any installed unit model from the main menu, and opt into imported or HD art. The base installation remains the source of game data. Steam, Miles and Bink retain their existing roles.
+**Goal.** A player who has FoC and both Data trees installed can launch the enhanced executable against the files they already own, choose native 3840 × 2160 with readable controls, inspect any installed unit model from the main menu, and opt into HD unit meshes. The base installation remains the source of game data. Steam, Miles and Bink retain their existing roles.
 
 **Status.** Proposed milestones from the original EngineFork roadmap. Translation sign-off and feature acceptance are still to be verified for this checkout. Preserve the single drop-in `corruption\StarWarsG.exe` and default stock behavior. Keep optional packs separate from installed data. Follow [the engine compatibility and testing rules](AGENTS.md).
 
@@ -26,35 +26,21 @@ Build a repeatable test set from a clean stock install, representative older sup
 
 **Exit test.** A player can set 4K, resize the HUD independently, restart, and complete a galactic-to-tactical round trip using stock art. Render-target captures demonstrate native scene resolution and readable composition. Automated probes follow this repository's hidden, non-activating, windowed Background policy.
 
-## 3. Build the main-menu Model Viewer on stock content
+## 3. Model Viewer
 
-Add **Model Viewer** to the main menu. Enumerate unit definitions using the active game's content search order, follow variants and model dependencies, and offer a secondary browse-by-model list for installed unit art without a direct unit entry. Show which archive or loose file supplied each selection. Reuse gameplay's model, material, animation and level-of-detail (LOD) loading so the viewer can diagnose the models the game actually selects.
+Open the 3D lightbox from Options → Enhancements. Browse installed ALO names, search, rotate, pan, zoom and reset the view. The current viewer shows local mesh geometry in the bind pose with base textures and studio lighting.
 
-Start with orbit, pan, zoom and frame-to-fit. Add solid, wireframe and solid-with-wireframe modes, animation selection and manual LOD selection. Display triangles for the selected LOD and visible meshes, with a per-mesh breakdown. Count geometry once, independently of repeated material or wireframe draw passes.
+**Validation.** Check ground and space models, search and model switching, full rotation, pan, zoom and reset. Reopen the viewer and return to the menu. Check that device resources are released on exit.
 
-**Exit test.** Batch-enumerate the installed catalog, resolve every shipped unit model and record any failures by unit and path. Check counts against a known mesh at each LOD. Visually inspect an animated ground unit and a multi-part space unit. Repeat entry, model switching and return to menu, then launch a battle to catch leaked resources or render state.
+## 4. HD units
 
-## 4. Import a model and use it in-game
+Use the per-model HD3D folders described in [the player guide](README.md#hd-units). The extension uses 32-bit triangle indices while keeping existing CPU geometry and gameplay state intact. Direct3D 9 and the optional Vulkan backend share the index-buffer path.
 
-Start with native ALO import and its referenced textures and animations. From the viewer, select a model, preview it in staging, list missing or unsupported dependencies and validate scale, skeleton, material bindings, LODs and named attachments. Save valid imports to a separate user pack. Allow a preview-only model to stay in the library, or explicitly bind it as the visual replacement for a named unit from a named content source. Apply the binding after normal asset lookup so a same-name mod override keeps its own art unless selected. Commit a pack only after validation succeeds. A failed import leaves the last working pack available.
+**Validation.** Exercise missing, truncated, out-of-range, 16-bit-only and valid high-index replacements. Check both enabled and disabled profiles after restart. Compare the viewer and live scene with the same replacement. Verify loose-file mods, saves, battle transitions and device reset before release.
 
-**Exit test.** Import a model through the menu, restart, inspect it in the viewer, and field its assigned unit in a real battle. Try a missing texture, unsupported mesh and competing mod override. Disable the pack and verify that the original resolved art returns. A modern interchange format such as GLB can follow once this route is proven.
+## 5. Enhanced Enemy AI
 
-## 5. Produce and qualify HD unit art
-
-Pilot one animated ground unit and one space unit with hardpoints. Author higher-detail meshes, textures and distance LODs. Preserve the original pivot, scale, skeleton, animation names, attachment points and damage states used by each unit. Keep selection, collision, targeting, projectile origins and gameplay state tied to their established contracts. Package the art through the same viewer/import pipeline players use. Supply stock fallback per unit so partial packs are usable.
-
-**Exit test.** Review stock and HD captures side by side in the viewer and at normal tactical zoom. Replay the same command sequence and compare movement, targeting, firing origins, casualties and save/load with HD on and off. Measure frame times, load times and memory at 4K in a representative large battle. Set budgets against a named hardware target before committing to fleet-wide asset production.
-
-## Release sequence
-
-First release candidate: compatible executable with stock art, 4K and scalable UI. Second: stock viewer, native import and one reversible in-game replacement. Third: optional HD pilot pack. Expand the HD catalog only after the pilot meets its visual, gameplay and performance criteria. Run the stock-only compatibility set for every candidate, including after removing all optional packs.
-
-## Longer-term graphics proposals
-
-The December 17 fidelity discussion also proposed backward-compatible 32-bit mesh indices for high-detail models. Test legacy meshes and large meshes together in the viewer and in battle, including fallback when an enhanced asset cannot load.
-
-Keep Direct3D 9 as the baseline. Benchmark optional DXVK separately before considering a native Vulkan backend. Neither experiment may introduce a required runtime DLL. Compare the same scenes for visual differences, frame times and memory use. Consider independent controls for HD models, textures, lighting, shadows, reflections and original color grading. Verify that disabling every enhancement restores the stock presentation.
+Planned only. The entry is unavailable and the current AI behavior is unchanged.
 
 ## Implementation landmarks
 
