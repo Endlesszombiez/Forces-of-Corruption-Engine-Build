@@ -36,6 +36,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <immintrin.h>
+#include <cstring>
+#include <type_traits>
 
 float Wrap_Degrees_180(float angle);
 namespace collision { void* Find_Object_By_Id(void* registry, std::uint32_t id); }
@@ -310,6 +312,23 @@ void* Move_Plan_Records_LB(void* first, void* last, void* destination) {
     auto* source = static_cast<PlanRecord*>(first);
     auto* end = static_cast<PlanRecord*>(last);
     auto* out = static_cast<PlanRecord*>(destination);
+    // Erasing a rejected candidate shifts all following rows left by one.
+    // Only the erased row owns displaced buffers. Transfer the tail as a
+    // block, then disarm the duplicate row before the caller destroys it.
+    static_assert(std::is_trivially_copyable_v<PlanRecord>);
+    if (source != end && out + 1 == source) {
+        if (out->Words20.First) game_stl::Free_Storage(&out->Words20);
+        if (out->Pointers60.First) game_stl::Free_Storage(&out->Pointers60);
+        if (out->Words78.First) game_stl::Free_Storage(&out->Words78);
+        if (out->Pointers98.First) game_stl::Free_Storage(&out->Pointers98);
+        std::memmove(out, source, (end - source) * sizeof(PlanRecord));
+        auto* tail = end - 1;
+        tail->Words20 = {};
+        tail->Pointers60 = {};
+        tail->Words78 = {};
+        tail->Pointers98 = {};
+        return tail;
+    }
     for (; source != end; ++source, ++out) {
         for (unsigned i = 0; i != 7; ++i) out->Values00[i] = source->Values00[i];
         Move_Dword_Vector_LB_Entry(&out->Words20, &source->Words20);

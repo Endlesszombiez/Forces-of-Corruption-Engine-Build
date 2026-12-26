@@ -21,6 +21,7 @@ struct Surface {
     std::vector<Vertex> Vertices;
     std::vector<uint32_t> Indices;
     ComPtr<IDirect3DTexture9> Texture;
+    models::Preview_Blend Blend;
 };
 std::vector<Surface> surfaces;
 ComPtr<IDirect3DSurface9> depth;
@@ -41,11 +42,11 @@ ComPtr<IDirect3DTexture9> Texture(const std::string& name) {
 }
 void Build(models::Model& parts) {
     XMVECTOR low=XMVectorReplicate(FLT_MAX), high=XMVectorReplicate(-FLT_MAX);
-    const bool visible=std::any_of(parts.begin(),parts.end(),[](const auto& p){return !p.Hidden;});
     for (auto& part:parts) {
-        if (visible && part.Hidden) continue;
+        if (part.Hidden) continue;
         auto& surface=surfaces.emplace_back();
         surface.Texture=Texture(part.Texture);
+        surface.Blend=part.Blend;
         surface.Indices=std::move(part.Indices);
         surface.Vertices.reserve(part.Vertices.size());
         XMFLOAT3X4 m;
@@ -64,6 +65,10 @@ void Build(models::Model& parts) {
         }
         viewer.Triangles+=static_cast<unsigned>(surface.Indices.size()/3);
     }
+    if (surfaces.empty()) return;
+    std::stable_sort(surfaces.begin(),surfaces.end(),[](const Surface& a, const Surface& b) {
+        return a.Blend<b.Blend;
+    });
     auto centre=XMVectorScale(XMVectorAdd(low,high),.5f);
     const float radius=XMVectorGetX(XMVector3Length(XMVectorSubtract(high,low)))*.5f;
     if (!std::isfinite(radius) || radius<1e-6f) throw std::runtime_error("Invalid model bounds");
@@ -226,9 +231,17 @@ void Viewer::Draw(const Layout& layout, float left, float top) {
     d->SetSamplerState(0,D3DSAMP_ADDRESSV,D3DTADDRESS_WRAP);
     d->SetTextureStageState(0,D3DTSS_COLORARG1,D3DTA_DIFFUSE);
     d->SetTextureStageState(0,D3DTSS_COLORARG2,D3DTA_TEXTURE);
-    d->SetTextureStageState(0,D3DTSS_ALPHAOP,D3DTOP_DISABLE);
+    d->SetTextureStageState(0,D3DTSS_ALPHAARG1,D3DTA_TEXTURE);
     bool ok=true;
     for (auto& s:surfaces) {
+        // Damage decals, exposed girders and lights overlay opaque hulls.
+        const bool blend=s.Texture && s.Blend!=models::Preview_Blend::Opaque;
+        const bool add=s.Blend==models::Preview_Blend::Additive;
+        d->SetRenderState(D3DRS_ZWRITEENABLE,!blend);
+        d->SetRenderState(D3DRS_ALPHABLENDENABLE,blend);
+        d->SetRenderState(D3DRS_SRCBLEND,add ? D3DBLEND_ONE : D3DBLEND_SRCALPHA);
+        d->SetRenderState(D3DRS_DESTBLEND,add ? D3DBLEND_ONE : D3DBLEND_INVSRCALPHA);
+        d->SetTextureStageState(0,D3DTSS_ALPHAOP,blend ? D3DTOP_SELECTARG1 : D3DTOP_DISABLE);
         d->SetTexture(0,s.Texture.Get());
         d->SetTextureStageState(0,D3DTSS_COLOROP,s.Texture ? D3DTOP_MODULATE : D3DTOP_SELECTARG1);
         if (FAILED(d->DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST,0,UINT(s.Vertices.size()),UINT(s.Indices.size()/3),

@@ -24,7 +24,9 @@ alD3dTexture2D* Fallback_Texture(){auto& storage=Storage();if(!storage.Texture){
 void Release_Fallback_Texture(){auto& storage=Storage();auto* texture=storage.Texture;storage.Texture=nullptr;if(texture)texture->Release();}
 alD3dTexture2D* Load_Texture_2D(const char* name,bool fallback,bool mipmaps){
     std::string path(name),normalized(name);
-    if(!Resolve_Asset_Path(name,path,normalized)){const auto candidate=Texture_DDS_Path(name);path=candidate;normalized=candidate;if(!Resolve_Asset_Path(candidate.c_str(),path,normalized)){Debug_Printf("*** WARNING *** alGraphicsDriver::Load_Texture - Failed to find texture (tga/dds) %s\n",name);return fallback?Fallback_Texture():nullptr;}}
+    if(!Resolve_Asset_Path(name,path,normalized)){const auto candidate=Texture_DDS_Path(name);path=candidate;normalized=candidate;if(!Resolve_Asset_Path(candidate.c_str(),path,normalized)){
+        verbose::Log("texture", "missing %s fallback=%d", name, fallback);
+        Debug_Printf("*** WARNING *** alGraphicsDriver::Load_Texture - Failed to find texture (tga/dds) %s\n",name);return fallback?Fallback_Texture():nullptr;}}
     return New_Texture<alD3dTexture2D>([&](void* storage){return leaf::Construct_Texture2D_YI(storage,normalized.c_str(),path.c_str(),quality,mipmaps);});
 }
 alD3dTextureCube* Load_Texture_Cube(const char* name){const auto candidate=Texture_DDS_Path(name);std::string path(candidate),normalized(candidate);if(!Resolve_Asset_Path(candidate.c_str(),path,normalized))return nullptr;

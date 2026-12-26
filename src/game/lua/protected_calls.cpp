@@ -1,3 +1,4 @@
+#include "game/io/verbose_log.hpp"
 #include "game/lua/protected_calls.hpp"
 #include "core/hook.hpp"
 #include "game/lua/cleanup.hpp"
@@ -42,6 +43,15 @@ int luaD_rawrunprotected(lua50::lua_State* L, void (*function)(lua50::lua_State*
 REIMPL_REPLACE(0x1407bc0d0, luaD_rawrunprotected);
 
 [[noreturn]] void luaD_throw(lua50::lua_State* L, int status) {
+    if (engine::verbose::Enabled()) {
+        // Only observe a string already on the stack. No conversion, allocation
+        // in the VM, or installation of a debugger callback.
+        const char* message = "(no string error)";
+        if ((status == lua50::LUA_ERRRUN || status == lua50::LUA_ERRSYNTAX) &&
+            L->top > L->base && L->top[-1].tt == lua50::LUA_TSTRING)
+            message = lua50::getstr(reinterpret_cast<lua50::TString*>(L->top[-1].value.gc));
+        engine::verbose::Log("lua", "status=%d protected=%d %s", status, L->errorJmp != nullptr, message);
+    }
     if (auto* recovery = L->errorJmp) {
         auto* target=recoveries;
         while(target && (target->State!=L || target->Recovery!=recovery))target=target->Previous;

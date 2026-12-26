@@ -1,3 +1,5 @@
+#include "game/io/verbose_log.hpp"
+#include "game/ai/decision_trace.hpp"
 #include "game/ui/keyboard_options.hpp"
 #include <stdexcept>
 #include "game/ui/campaign_menu.hpp"
@@ -33,6 +35,7 @@
 #include "game/leaf/leaf_lk/leaf_api_lk.hpp"
 #include "game/ui/menu_background.hpp"
 #include "game/players/deferred_players.hpp"
+#include "game/players/registry_access.hpp"
 #include "game/ui/dialog_activity.hpp"
 #include "game/leaf/leaf_acx/leaf_api_acx.hpp"
 #include "game/net/broadcaster.hpp"
@@ -736,6 +739,7 @@ static_assert(offsetof(Game_Mode_ACT,Audio)==0x9a);
 using Loading_Thread_ACT=engine::threading::Battle_Load_Thread;
 Game_Mode_ACT* Current_Mode_ACT(){return *engine::modes::Manager_Field<Game_Mode_ACT*,0x38>();}
 void Trace_Tactical_Load_ACT(const char* phase){
+    engine::verbose::Log("battle", "%s", phase);
     if(!engine::development::Background()||(engine::development::Environment("EAW_FORK_SPACE_TACTICAL")!="1"&&engine::development::Environment("EAW_FORK_LAND_TACTICAL")!="1"))return;
     auto label=[](void* object){
         if(!object)return "null";
@@ -1157,7 +1161,9 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
     DWORD length=259;(*reimpl::at<BOOL(*)(LPSTR,LPDWORD)>(reimpl::Import::ADVAPI32_GetUserNameA))(directory,&length);
     length=259;(*reimpl::at<BOOL(*)(LPSTR,LPDWORD)>(reimpl::Import::KERNEL32_GetComputerNameA))(drive,&length);
     Debug_Printf("     %s\012\012",engine::application::Window_Title);
-    Debug_Printf("     Version : %s\012",Format_Version_String_Once());
+    const auto* version = Format_Version_String_Once();
+    engine::verbose::Log("startup", "version=%s", version);
+    Debug_Printf("     Version : %s\012",version);
     const char* timestamp=Format_Game_Build_Timestamp_CU(0,0);const char* author=engine::build::Current().Author();const I32 number=std::bit_cast<I32>(engine::build::Current().Build());
     Debug_Printf("     Build   : %d by %s at %s\012",number,author,timestamp);
     (*reimpl::at<HRESULT(*)(LPVOID)>(reimpl::Import::ole32_CoInitialize))(nullptr);
@@ -1214,13 +1220,19 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                     // Measure only work inside the real update and render branches, excluding pacing sleeps.
                     using ScaleClock=std::chrono::steady_clock;
                     const bool measure_scale=engine::development::Background()&&engine::development::Environment("EAW_FORK_SCALE_TIMING")=="1";
-                    auto scale_stamp=[measure_scale] { return measure_scale?ScaleClock::now():ScaleClock::time_point{}; };
+                    const bool all_phases=measure_scale && engine::development::Environment("EAW_FORK_SCALE_ALL_PHASES")=="1";
+                    bool time_work = measure_scale;
+                    auto scale_stamp=[&time_work] { return time_work?ScaleClock::now():ScaleClock::time_point{}; };
                     // Keep trace I/O outside this interval and phase clocks off in normal play.
                     auto scale_ns=[](auto duration) {
                         return static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count());
                     };
                     U32 last_advance=0,last_render_cost=0;U8 previously_advanced=0;
+                    ULONGLONG next_status = 0;
+                    void* last_mode = nullptr;
+                    int last_flags = -1;
                     do {
+                        time_work = measure_scale || engine::verbose::Enabled();
                         if(engine::ui::Splash_Control().Requested==1) {
                             engine::ui::Splash_Control().Requested=0;
                             if(!engine::ui::Splash_Control().Active) {
@@ -1245,6 +1257,26 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                         Refill_Lua_Array_Pool_UP();engine::lua::Service_Connection_Debugger();
                         engine::application::Trace_Fork_Campaign_Loop("LuaServicesReturned");
                         const U32 frame=*engine::simulation::Synchronizer_Field<U32,0x0>();
+                        if (engine::verbose::Enabled()) {
+                            auto* mode = Current_Mode_ACT();
+                            const auto tick = GetTickCount64();
+                            const int flags = (engine::application::Current().Active ? 1 : 0) |
+                                (engine::application::Current().Input_Enabled ? 2 : 0) |
+                                (*engine::simulation::Synchronizer_Field<U8,0x34>() ? 4 : 0) |
+                                (*engine::simulation::Synchronizer_Field<U8,0x35>() ? 8 : 0) |
+                                (*engine::modes::Manager_Field<I32,0x2c>() ? 16 : 0);
+                            if (tick >= next_status || mode != last_mode || flags != last_flags) {
+                                const auto kind = *engine::modes::Manager_Field<I32,0x1c>();
+                                const char* name = !mode ? "menu" : kind == 0 ? "galactic" :
+                                    kind == 1 ? "land" : kind == 2 ? "space" : "other";
+                                engine::verbose::Log("loop", "mode=%s frame=%d sync=%u renders=%u players=%d active=%d input=%d sync_paused=%d sync_error=%d mode_paused=%d",
+                                    name, mode ? mode->Frame : 0, frame, engine::graphics::Completed_Render_Frames(),
+                                    ::players::Primary_Count(), flags & 1, (flags >> 1) & 1, (flags >> 2) & 1, (flags >> 3) & 1, flags >> 4);
+                                last_mode = mode;
+                                last_flags = flags;
+                                next_status = tick + 1000;
+                            }
+                        }
                         Service_Global_Connection_Group_WB();Drain_Event_Queue_RH(events::Outgoing_Field<void>());Dispatch_Received_Events_QN(events::Scheduled_Field<void,0x0>());
                         if(Current_Mode_ACT()&&!Skirmish_Mode_ACT()&&!*events::Scheduled_Field<U8,0xbe>())Process_Frame_Events_SK(events::Scheduled_Field<void,0x0>(),static_cast<I32>(frame));
                         Poll_Dialog_Votes_SY(engine::modes::Global_Dialog_Votes());Drain_Remote_Packets_QI();
@@ -1273,7 +1305,13 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 if(!movie.empty())Play_Movie_WI(engine::video::Field<void,0x140b306dd>(),movie.c_str(),0,nullptr,1,0);
                             }
                             engine::application::Trace_Fork_Campaign_Loop("CampaignUIBegin");
+                            const auto ui_start=scale_stamp();
                             Update_Campaign_Screen_ACA(engine::ui::Command_Bar_At<void,0x140b27f60>(),now);
+                            if(time_work) {
+                                const auto ns=scale_ns(ScaleClock::now()-ui_start);
+                                if(ns>=10000000) engine::verbose::Log("slow campaign UI","elapsed_us=%lld",ns/1000);
+                                if(measure_scale && ns>=1000000) std::fprintf(stderr,"Fork scale campaign UI: ns=%lld\n",ns);
+                            }
                             engine::application::Trace_Fork_Campaign_Loop("CampaignUIReturned");
                             const bool probe_mouse=engine::development::Background()&&engine::development::Environment("EAW_FORK_MOUSE_INPUT")=="1";
                             if(engine::application::Current().Active||probe_mouse){Update_Mouse_Interface_ACX(engine::ui::HUD_Field<void,0x0>(),static_cast<I32>(now));if(probe_mouse){std::fprintf(stderr,"Fork mouse update returned: frame=%u application_active=%u\n",frame,unsigned(engine::application::Current().Active));std::fflush(stderr);}}
@@ -1345,10 +1383,18 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                     }
                                 }
                                 Advance_Current_Mode_Counter_LY(engine::modes::Manager_Field<void,0x0>());Publish_Frame_Checksum_AAC(engine::simulation::Synchronizer_Field<void,0x0>());
-                                if(measure_scale) {
+                                if(engine::ai::Trace_Decisions())
+                                    std::fprintf(stderr,"AI trace frame=%u rng=%u\n",new_frame,engine::simulation::Random_State());
+                                if(time_work) {
                                     const auto end=ScaleClock::now();
                                     const auto ns=scale_ns(end-update_start);
                                     if(ns>=30000000) {
+                                        engine::verbose::Log("slow update", "frame=%u us=%lld events=%lld cull=%lld mode=%lld models=%lld players=%lld script=%lld story=%lld finish=%lld",
+                                            new_frame, ns/1000, scale_ns(events_done-update_start)/1000, scale_ns(cull_done-events_done)/1000,
+                                            scale_ns(mode_done-cull_done)/1000, scale_ns(models_done-mode_done)/1000, scale_ns(players_done-models_done)/1000,
+                                            scale_ns(script_done-players_done)/1000, scale_ns(story_done-script_done)/1000, scale_ns(end-story_done)/1000);
+                                    }
+                                    if(measure_scale && (all_phases || ns>=30000000)) {
                                         ULONG64 cycles=0;
                                         if(!cycles_before || !QueryThreadCycleTime(GetCurrentThread(),&cycles) || cycles<cycles_before)
                                             cycles=cycles_before;
@@ -1357,7 +1403,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                             scale_ns(mode_done-cull_done),scale_ns(models_done-mode_done),scale_ns(players_done-models_done),
                                             scale_ns(script_done-players_done),scale_ns(story_done-script_done),scale_ns(end-story_done));
                                     }
-                                    std::fprintf(stderr,"Fork scale update: ns=%lld\n",ns);
+                                    if(measure_scale)std::fprintf(stderr,"Fork scale update: ns=%lld\n",ns);
                                 }
                                 engine::application::Trace_Fork_Campaign_Loop("UpdateReturned",true);
                                 if(::players::Deferred_Players().ActiveCount>0)Process_Leaving_Players_ABX(1);last_advance=now;
@@ -1374,7 +1420,11 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 Update_Mode_Elapsed_PE(engine::modes::Manager_Field<void,0x0>(),delta);Broadcast_Effect_Value_CV(delta);Update_GUI_Elements_ZG(engine::ui::Command_Bar_At<void,0x140b27f60>(),delta);
                                 const auto fork_render_before=engine::development::Background()?engine::graphics::Completed_Render_Frames():0;
                                 engine::ui::Update_Targeting_HUD(engine::ui::HUD_Field<void,0x0>());Update_Scene_Primitives_PO(engine::ui::Primary_UI_Scene<void*>(),static_cast<float>(elapsed)/1000.0f);Render_Frame_ACQ(static_cast<U8>(delta!=0.0f));
-                                if(measure_scale)std::fprintf(stderr,"Fork scale render: ns=%lld\n",scale_ns(ScaleClock::now()-render_start));
+                                if (time_work) {
+                                    const auto ns = scale_ns(ScaleClock::now()-render_start);
+                                    if (ns >= 50000000) engine::verbose::Log("slow render", "frame=%u elapsed_us=%lld", current_frame, ns/1000);
+                                    if (measure_scale) std::fprintf(stderr,"Fork scale render: ns=%lld\n",ns);
+                                }
                                 if(engine::development::Background()&&engine::graphics::Completed_Render_Frames()==fork_render_before+1)engine::application::Trace_Fork_Campaign_Loop("RenderReturned",true);
                             }
                             engine::simulation::Sample_Render_Frame(engine::simulation::Synchronizer_Field<void,0x0>(),render_now);
@@ -1385,8 +1435,10 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                     // Complete the live game before CRT-owned player/resource registries
                     // disappear. AI cancellation still needs their indexed player lookup.
                     Clear_All_Game_Modes_WP(engine::modes::Manager_Field<void,0>());
+                    engine::verbose::Log("shutdown", "modes cleared");
                     std::fprintf(stderr,"Fork shutdown: modes cleared\n");std::fflush(stderr);
                     Shutdown_Game_Resources_AAB();
+                    engine::verbose::Log("shutdown", "resources released");
                     std::fprintf(stderr,"Fork shutdown: resources released\n");std::fflush(stderr);
                 }
             }

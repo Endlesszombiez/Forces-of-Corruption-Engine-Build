@@ -91,7 +91,7 @@ struct Drawing {
             g.DrawLine(&pen,x-13,y-6,x,y-12); g.DrawLine(&pen,x,y-12,x+13,y-6);
         }
     }
-    void Header() {
+    void Header(UINT width, UINT height) {
         LinearGradientBrush wash(Point(0,0), Point(Width,92), Color(0xff153954), Color(0xff091726));
         g.FillRectangle(&wash, 0, 0, Width, 90);
         g.SetClip(Rect(430, 1, Width-432, 88));
@@ -111,7 +111,11 @@ struct Drawing {
         Pen marker(Gold,1.5f);
         g.DrawEllipse(&marker,777,49,20,20);
         g.ResetClip();
-        Text(L"OPTIONS    /    ENGINE", {30,10,390,24}, 13, Gold, true);
+        wchar_t status[96];
+        swprintf_s(status,L"ACTIVE    %ls    •    %u × %u    •    UI %d%%",
+                   graphics::Vulkan_Active() ? L"Vulkan" : L"Direct3D 9", width, height,
+                   int(graphics::Interface_Scale() * 100 + .5f));
+        Text(status, {30,10,400,24}, 13, Gold, true);
         Text(panel.Screen==Page::Viewer ? L"Model Viewer" : panel.Screen==Page::Readme ? L"HD units guide" : L"Enhancements", {27,29,450,53}, 36, White, true);
     }
     void GuidePage() {
@@ -157,7 +161,7 @@ struct Drawing {
         g.FillRectangle(&wash,StageBox.X,StageBox.Y,StageBox.W,StageBox.H);
         Stroke(StageBox,Rule);
         if (!viewer.Triangles)
-            Text(viewer.Results.empty() ? L"No matching models" : L"No displayable geometry",
+            Text(viewer.Results.empty() ? L"No matching models" : L"No visible mesh in this file",
                 StageBox,21,Subtle,true,StringAlignmentCenter);
         else {
             Text(wide(viewer.Results[viewer.Index]).c_str(),{297,118,445,25},17,White,true);
@@ -169,9 +173,9 @@ struct Drawing {
              {28,580,702,38},16,White);
         Button(Fit,FitBox,L"Reset view");
     }
-    void Paint() {
+    void Paint(UINT width, UINT height) {
         g.Clear(Color(Surface));
-        Header();
+        Header(width,height);
         if (panel.Screen==Page::Viewer) { ViewerPage(); return; }
         if (panel.Screen==Page::Readme) { GuidePage(); return; }
         Fill(MasterBox, panel.Focus == Master ? 0xff1a4054 : 0xff112d41);
@@ -222,14 +226,18 @@ struct Drawing {
         Button(Apply,ApplyBox,L"Apply");
         if (panel.Failed) Text(L"Could not save. Check profile access.",{227,579,352,40},16,0xffff987d);
         else {
-            const bool restart = panel.Draft.Enabled(settings::Feature::Vulkan) != graphics::Vulkan_Active()
-                || panel.Draft.Enabled(settings::Feature::Native_4K) != graphics::Native_4K_Active()
-                || (panel.Draft.Enabled(settings::Feature::UI_Scaling) ? panel.Draft.ScalePercent : 100)
-                    != int(graphics::Interface_Scale() * 100 + .5f);
+            using graphics::Display_Status;
+            const auto state = graphics::Display_State(panel.Draft);
+            const wchar_t* message = nullptr;
             if (panel.Draft != settings::Applied())
-                Text(restart ? L"Apply and restart to use display changes" : L"Unsaved changes",{227,579,346,40},15,Gold);
-            else if (restart)
-                Text(L"Display settings pending or unsupported",{227,579,346,40},15,Gold);
+                message = state == Display_Status::Restart ? L"Apply and restart to use display changes" : L"Unsaved changes";
+            else if (state == Display_Status::Restart)
+                message = L"Restart the game to use display changes";
+            else if (state == Display_Status::Vulkan_Unavailable)
+                message = L"Vulkan unavailable. Using Direct3D 9.";
+            else if (state == Display_Status::UHD_Unavailable)
+                message = L"Native 4K needs a 3840 × 2160 display.";
+            if (message) Text(message,{227,579,346,40},15,Gold);
         }
         Stroke({1,1,Width-2,Height-2},0xff598ba4);
         for (int x : {1,Width-33}) for (int y : {1,Height-2}) Line(x,y,x+31,y,Blue,2);
@@ -314,7 +322,7 @@ void Draw() {
     if (!d || FAILED(d->GetViewport(&vp)) || !vp.Width || !vp.Height) return;
     if (panel.Open && panel.Screen==Page::Viewer) viewer.Load();
     if (panel.Open && (panel.Dirty || !sheet)) {
-        if (!Rasterize(sheet,Width,Height,[](Drawing& draw) { draw.Paint(); })) {
+        if (!Rasterize(sheet,Width,Height,[&](Drawing& draw) { draw.Paint(vp.Width,vp.Height); })) {
             std::fputs("Enhancements panel could not be rendered.\n",stderr);
             Close();
             return;

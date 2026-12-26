@@ -1,8 +1,9 @@
 #pragma once
 #include <array>
+#include "game/ai/travel_pairs.hpp"
 #include <cstddef>
 #include <cstring>
-#include <vector>
+#include <memory>
 #include <new>
 #include <cstdint>
 #include <emmintrin.h>
@@ -52,38 +53,44 @@ inline void Relax_Travel_Paths(double* values, std::uint32_t* hops, std::uint32_
 // so a change to any route is visible immediately even within one update.
 class Travel_Path_Cache {
     struct Entry {
-        std::vector<double> costs, distances;
-        std::vector<std::uint32_t> initial, result;
+        std::unique_ptr<double[]> costs, distances;
+        std::unique_ptr<std::uint32_t[]> initial, result;
         std::size_t cells = 0;
     };
     std::array<Entry,8> entries{};
     std::size_t cursor = 0;
 public:
     void Resolve(double* values, std::uint32_t* hops, std::uint32_t n) noexcept {
-        // Limit retained data to 8 * 320^2 * 24 bytes per simulation thread.
-        if (n < 64 || n > 320) return Relax_Travel_Paths(values, hops, n);
+        // Limit retained data to 8 * 350^2 * 24 bytes per simulation thread.
+        if (n < 50 || n > Max_Travel_Nodes) return Relax_Travel_Paths(values, hops, n);
         const std::size_t cells = n*n;
         const auto costs_bytes = cells*sizeof(*values), hops_bytes = cells*sizeof(*hops);
         for (const auto& e : entries) {
-            if (e.cells != cells || std::memcmp(values,e.costs.data(),costs_bytes) ||
-                std::memcmp(hops,e.initial.data(),hops_bytes)) continue;
-            std::memcpy(values,e.distances.data(),costs_bytes);
-            std::memcpy(hops,e.result.data(),hops_bytes);
+            if (e.cells != cells || std::memcmp(values,e.costs.get(),costs_bytes) ||
+                std::memcmp(hops,e.initial.get(),hops_bytes)) continue;
+            std::memcpy(values,e.distances.get(),costs_bytes);
+            std::memcpy(hops,e.result.get(),hops_bytes);
             return;
         }
         auto& e = entries[cursor++ % entries.size()];
-        e.cells = 0;
-        try {
-            e.costs.assign(values,values+cells);
-            e.initial.assign(hops,hops+cells);
-            e.distances.resize(cells);
-            e.result.resize(cells);
-        } catch (const std::bad_alloc&) {
-            return Relax_Travel_Paths(values, hops, n);
+        if (e.cells != cells) {
+            e = {};
+            try {
+                e.costs.reset(new double[cells]);
+                e.initial.reset(new std::uint32_t[cells]);
+                e.distances.reset(new double[cells]);
+                e.result.reset(new std::uint32_t[cells]);
+            } catch (const std::bad_alloc&) {
+                e = {};
+                return Relax_Travel_Paths(values, hops, n);
+            }
         }
+        e.cells = 0;
+        std::memcpy(e.costs.get(),values,costs_bytes);
+        std::memcpy(e.initial.get(),hops,hops_bytes);
         Relax_Travel_Paths(values, hops, n);
-        std::memcpy(e.distances.data(),values,costs_bytes);
-        std::memcpy(e.result.data(),hops,hops_bytes);
+        std::memcpy(e.distances.get(),values,costs_bytes);
+        std::memcpy(e.result.get(),hops,hops_bytes);
         e.cells = cells;
     }
 };

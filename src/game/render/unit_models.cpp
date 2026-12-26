@@ -1,5 +1,6 @@
 #include "unit_models.hpp"
 #include "asset_paths.hpp"
+#include "mesh_support.hpp"
 #include "game/io/content.hpp"
 #include "game/model/vertex_types.hpp"
 #include "game/profile/enhancements.hpp"
@@ -70,7 +71,8 @@ Matrix Compose(const Matrix& a, const Matrix& b) {
     }
     return out;
 }
-void Skeleton(Bytes data, std::vector<Matrix>& bones) {
+struct Bone { Matrix Bind; bool Enabled; };
+void Skeleton(Bytes data, std::vector<Bone>& bones) {
     unsigned count = 0;
     Chunks(data,[&](unsigned id, Bytes b) {
         if (id==0x201) count=Value(b);
@@ -82,7 +84,8 @@ void Skeleton(Bytes data, std::vector<Matrix>& bones) {
             const auto parent=Value(bone);
             auto local=Value<Matrix>(bone,bone.size()-48);
             Check(!index || parent<index);
-            bones.push_back(index ? Compose(bones[parent],local) : local);
+            const bool enabled=kind==0x204 || Value(bone,4)!=0;
+            bones.push_back({index ? Compose(bones[parent].Bind,local) : local,enabled});
         });
         Check(bones.size()==index+1);
     });
@@ -160,21 +163,30 @@ void Match(Model& parts, const std::vector<std::string_view>& slots) {
 }
 Model Decode(Bytes data, bool hd) {
     Model result;
-    std::vector<Matrix> bones;
+    std::vector<Bone> bones;
     bool wide=false;
     unsigned slot=0;
     Chunks(data,[&](unsigned id, Bytes b) {
         if (id==0x200) Skeleton(b,bones);
         if (id==0x400) {
-            std::string name, texture;
+            std::string name, texture, effect;
+            bool hidden=false;
             unsigned expected=0;
             const size_t begin=result.size();
             Chunks(b,[&](unsigned kind, Bytes c) {
                 if (kind==0x401) name=Text(c);
-                if (kind==0x402) { Check(c.size()==128); expected=Value(c); }
+                if (kind==0x402) {
+                    Check(c.size()==128);
+                    expected=Value(c);
+                    // Same flag as model_loading.cpp. The next word marks
+                    // queryable geometry, including visible hardpoints.
+                    hidden=Value(c,32)==1;
+                }
                 if (kind==0x10100) {
                     texture.clear();
+                    effect.clear();
                     Chunks(c,[&](unsigned field, Bytes param) {
+                        if (field==0x10101) effect=Asset_Basename(Text(param).c_str());
                         if (field!=0x10105) return;
                         std::string key;
                         Chunks(param,[&](unsigned x, Bytes v) {
@@ -189,8 +201,10 @@ Model Decode(Bytes data, bool hd) {
                 part.Name=name;
                 part.Slot=slot;
                 part.Texture=Safe_Name(texture) ? texture : "";
-                const auto lower=Asset_Basename(name.c_str());
-                part.Hidden=Helper(lower);
+                part.Hidden=hidden || effect.ends_with("shadowvolume") || effect=="meshcollision" ||
+                    effect=="meshshield" || Parse_Mesh_Alternate(name.c_str())>0;
+                if (effect=="meshalpha" || effect=="rskinalpha") part.Blend=Preview_Blend::Alpha;
+                if (effect=="meshadditive" || effect=="rskinadditive") part.Blend=Preview_Blend::Additive;
                 Geometry(part,c,wide);
             });
             Check(!name.empty() && result.size()-begin==expected);
@@ -205,7 +219,10 @@ Model Decode(Bytes data, bool hd) {
                 if (field==3) bone=Value(v);
             },true);
             Check(index<slot && bone<bones.size());
-            for (auto& part:result) if (part.Slot==index && part.Bones.empty()) part.Transform=bones[bone];
+            for (auto& part:result) if (part.Slot==index && part.Bones.empty()) {
+                part.Transform=bones[bone].Bind;
+                part.Hidden |= !bones[bone].Enabled;
+            }
         });
     });
     Check(!result.empty() && (!hd || wide));
@@ -261,7 +278,17 @@ Model Read_Stock(const std::string& name) {
     std::vector<unsigned char> data(size);
     Check(stream.Read(data.data(),size)==static_cast<int>(size));
     stream.Close();
-    return Decode(data,false);
+    auto parts=Decode(data,false);
+    // Full detail uses the highest numbered LOD. Keep every slot for
+    // matching HD replacements, including meshes that the viewer skips.
+    int detail=0;
+    for (const auto& part:parts) if (!part.Hidden)
+        detail=std::max(detail,Parse_Mesh_LOD(part.Name.c_str()));
+    for (auto& part:parts) {
+        const auto lod=Parse_Mesh_LOD(part.Name.c_str());
+        if (lod>=0 && lod!=detail) part.Hidden=true;
+    }
+    return parts;
 }
 Model Read_HD(const std::string& name, const std::vector<std::string_view>& slots) {
     if (!enhancements::Enabled(enhancements::Feature::HD_Art) || !Safe_Name(name)) return {};

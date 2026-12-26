@@ -1,3 +1,4 @@
+#include "game/io/verbose_log.hpp"
 #include "enhancements.hpp"
 #include <Windows.h>
 #include <fstream>
@@ -40,6 +41,7 @@ void Load(const std::filesystem::path& root) {
                 applied.Selected[static_cast<size_t>(entry.Id)] = value;
     }
     if (input.bad()) applied = {};
+    verbose::Configure();
 }
 
 bool Apply(const Preferences& draft) {
@@ -62,6 +64,7 @@ bool Apply(const Preferences& draft) {
         return false;
     }
     applied = next;
+    verbose::Configure();
     return true;
 }
 }

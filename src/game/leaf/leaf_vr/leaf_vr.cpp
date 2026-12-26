@@ -1,3 +1,4 @@
+#include "game/io/verbose_log.hpp"
 #include "game/modes/mode_vectors.hpp"
 #include "game/core/frame_profiling.hpp"
 #include "game/gameobject/go_a/go_a.hpp"
@@ -254,6 +255,7 @@ void Kick_Lobby_Player_VR(void* self,void* player) {
 REIMPL_REPLACE(0x140073870,leaf::Kick_Lobby_Player_VR);
 void Script_Error_VR(void* self,const char* format,...) {
  if(!format)return;auto* s=static_cast<ScriptErrorOwner*>(self);
+ if(engine::verbose::Enabled())engine::verbose::Log("lua error", "%s | %s", s->Name.c_str(), format);
  if(!engine::lua::Callbacks().Error){s->Error=1;return;}
  char buffer[1032];va_list args;va_start(args,format);
  auto* options=(&foundation::formatting::Printf_Options());

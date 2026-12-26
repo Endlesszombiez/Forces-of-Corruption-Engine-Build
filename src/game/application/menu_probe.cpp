@@ -1,5 +1,7 @@
 #include "game/ui/command_bar_runtime.hpp"
 #include "game/leaf/leaf_bw/leaf_api_bw.hpp"
+#include "game/leaf/leaf_aao/leaf_api_aao.hpp"
+#include "game/leaf/leaf_kr/leaf_api_kr.hpp"
 #include "game/leaf/leaf_xp/leaf_api_xp.hpp"
 #include "game/ui/ingame_options_state.hpp"
 #include "game/ui/dialog_query.hpp"
@@ -10,6 +12,7 @@
 #include "game/ui/advanced_video_options.hpp"
 #include "game/ui/keyboard_options.hpp"
 #include "game/render/frame_diagnostic_capture.hpp"
+#include "game/render/vulkan_display.hpp"
 #include "game/ui/gameplay_options.hpp"
 #include "game/profile/player_profile.hpp"
 #include "game/profile/registry_profile.hpp"
@@ -159,6 +162,15 @@ void Click_Menu_Control(int id, const char* name, int row_id = -1) {
     SendMessageA(window, WM_LBUTTONUP, 0, point);
 }
 
+void Report_Display_State() {
+    using namespace engine::graphics;
+    const auto state=Display_State(engine::ui::enhancements::panel.Draft);
+    std::fprintf(stderr,"Enhancements display: %s\n",
+        state==Display_Status::Restart ? "restart" :
+        state==Display_Status::Vulkan_Unavailable ? "vulkan-unavailable" :
+        state==Display_Status::UHD_Unavailable ? "4k-unavailable" : "active");
+}
+
 void Render_Menu_Input() {
     const auto before = engine::graphics::Completed_Render_Frames();
     leaf::Render_Frame_ACQ(0);
@@ -261,7 +273,7 @@ void Probe_Menu_Input() {
     static Menu_Settings before_gameplay{};
     static ULONGLONG due = 0, started = 0;
     static std::string scenario, battle_map;
-    const bool enhancements_test = request == "models" || request == "renderer" || request == "enhancements" || request == "enhancements_reload";
+    const bool enhancements_test = request == "verbose" || request == "models" || request == "renderer" || request == "enhancements" || request == "enhancements_reload";
     const bool settings = request == "settings";
     const bool keyboard = request == "keyboard";
     const bool resize = request == "custom" && engine::development::Environment("EAW_FORK_MENU_RESIZE")=="1";
@@ -269,7 +281,7 @@ void Probe_Menu_Input() {
     const bool reload_survivor = request=="delete_reload";
     const bool load_delete = reload_survivor || request=="delete_load";
     const bool pause_enhancements = request == "enhancements_pause";
-    const bool resume = pause_enhancements || deleting || request=="conquest_keys" || request=="conquest_resume";
+    const bool resume = request=="planet_keys" || pause_enhancements || deleting || request=="conquest_keys" || request=="conquest_resume";
     const bool custom = resume || request == "custom" || request == "conquest";
     const bool skirmish = request == "skirmish" || request == "battle" || request == "space" || request == "control";
     const int requested_mode = request == "space" ? 3 : request == "control" ? 4 : 2;
@@ -495,7 +507,17 @@ void Probe_Menu_Input() {
             Require_Menu(ui::Is_Open(), "Enhancements did not reopen");
         };
         auto fps = [] { return prefs::Enabled(prefs::Feature::Frame_Rate); };
-        if (request == "models") {
+        if (request == "verbose") {
+            constexpr auto feature = prefs::Feature::Verbose_Logging;
+            const bool before = prefs::Enabled(feature);
+            if (!prefs::Applied().Master) click(ui::MasterBox);
+            click(ui::DownBox);
+            click(ui::Row(int(feature) - ui::panel.Scroll));
+            click(ui::ApplyBox);
+            Require_Menu(prefs::Enabled(feature) != before && engine::verbose::Enabled() == !before,
+                         "Verbose logging did not follow Apply");
+            reopen();
+        } else if (request == "models") {
             using Feature = prefs::Feature;
             if (!prefs::Applied().Master) {
                 click(ui::MasterBox);
@@ -518,15 +540,24 @@ void Probe_Menu_Input() {
                 SendMessageA(window,WM_KEYDOWN,code,1);
                 SendMessageA(window,WM_KEYUP,code,0xc0000001);
             };
-            auto search=[&](const char* name) {
+            auto search=[&](const char* name, bool allow_empty=false) {
                 key(VK_DELETE);
                 for (; *name; ++name) SendMessageA(window,WM_CHAR,*name,1);
                 Render_Menu_Input();
-                Require_Menu(viewer.Drawn && viewer.Triangles,"Model did not render");
+                Require_Menu(!viewer.Results.empty() && viewer.Results[viewer.Index]==viewer.Query,
+                             "Viewer selected the wrong model");
+                Require_Menu((viewer.Drawn && viewer.Triangles) ||
+                             (allow_empty && !viewer.Drawn && !viewer.Triangles),"Model did not render");
                 std::fprintf(stderr,"Viewer rendered: %s HD=%d triangles=%u\n",
                              viewer.Results[viewer.Index].c_str(),int(viewer.HD),viewer.Triangles);
             };
             search("ev_at-at");
+            search("ev_stardestroyer_d");
+            search("ev_stardestroyer_hulk");
+            engine::graphics::Request_Development_Stage_Capture();
+            search("ev_stardestroyer_hp00_b-l");
+            engine::graphics::Request_Development_Stage_Capture();
+            search("ev_stardestroyer_hp00_e",true);
             search("ev_tartancruiser");
             auto drag=[&](bool right) {
                 auto point=[&](int x,int y){return MAKELPARAM(int(layout.X+x*layout.Scale),int(layout.Y+y*layout.Scale));};
@@ -603,6 +634,7 @@ void Probe_Menu_Input() {
         engine::graphics::Request_Development_Stage_Capture();
         Render_Menu_Input();
         Require_Menu(ui::Is_Open(), "Enhancements renderer failed");
+        Report_Display_State();
         if (request == "enhancements_reload") {
             click(ui::ResetBox);
             click(ui::ApplyBox);
@@ -1175,6 +1207,62 @@ void Probe_Menu_Input() {
             if(ready(id)) Click_Menu_Control(id,"IDC_SUMMARY_DIALOG_CLOSE_BUTTON");
             return;
         }
+        if (request=="planet_keys") {
+            if (!Current().Input_Enabled || engine::ui::Has_Dialogs(gui)) return;
+            // D and F cycle within the current ownership group. Start on a
+            // selectable foreign planet so both directions take the non-local path.
+            auto* bar=static_cast<unsigned char*>(engine::ui::Peek_Command_Bar());
+            Require_Menu(bar && live->Vector[13].Keycode=='D' && live->Vector[12].Keycode=='F',
+                         "Planet navigation requires default bindings");
+            auto* rows=*reinterpret_cast<unsigned char**>(bar+0xde0);
+            const int count=*reinterpret_cast<int*>(bar+0xde8);
+            const int local=leaf::Current_Pointer_Field_4C(players::Primary_Field<void>());
+            auto planet=[&](int i) { return *reinterpret_cast<void**>(rows+i*0x188); };
+            auto foreign=[&](void* object) {
+                auto* owner=static_cast<unsigned char*>(leaf::Get_Cached_Owner_Value_KR(object));
+                return *reinterpret_cast<int*>(owner+4)!=local;
+            };
+            auto index=[&] { return *reinterpret_cast<int*>(bar+0xdf8); };
+            static int start=-1, previous=-1;
+            if (action==0) {
+                for (int i=0; i<count; ++i) {
+                    auto* object=planet(i);
+                    if (!object || !foreign(object)) continue;
+                    auto* data=*reinterpret_cast<unsigned char**>(static_cast<unsigned char*>(object)+0xb8);
+                    if (data && data[0x2c9] && leaf::Select_Campaign_Planet_AAO(bar,object,0)) {
+                        start=i;
+                        break;
+                    }
+                }
+                Require_Menu(start>=0 && index()==start,"No foreign planet selected");
+            } else if (action<=4) {
+                const int key=action%2 ? 'D' : 'F';
+                std::fprintf(stderr,"Planet navigation: key=%c from=%d frame=%u\n",key,index(),frame);
+                std::fflush(stderr);
+                press(key);
+                const int current=index();
+                Require_Menu(current>=0 && current<count && planet(current) &&
+                             planet(current)==*reinterpret_cast<void**>(bar+0x2150) && foreign(planet(current)),
+                             "Planet hotkey lost the selection or changed ownership group");
+                if (action==1) previous=current;
+                Require_Menu(previous!=start && current==(action%2 ? previous : start),
+                             "Planet hotkeys did not round-trip");
+                before=frame;
+                engine::graphics::Request_Development_Stage_Capture();
+                Render_Menu_Input();
+            } else {
+                if (frame<=before+5) return;
+                Require_Menu(index()==start,"Planet selection changed after navigation");
+                std::fprintf(stderr,"Menu input complete: planet_keys start=%d previous=%d before=%u after=%u\n",
+                             start,previous,before,frame);
+                std::fflush(stderr);
+                step=Step::Done;
+                PostMessageA(Current().Window,WM_CLOSE,0,0);
+                return;
+            }
+            ++action;
+            return;
+        }
         constexpr const char* fields[]={"IDC_EDIT_SCROLL_UP","IDC_EDIT_SCROLL_DOWN",
                                        "IDC_EDIT_SCROLL_LEFT","IDC_EDIT_SCROLL_RIGHT"};
         constexpr unsigned wasd[]={'W','S','A','D'};
@@ -1213,6 +1301,7 @@ void Probe_Menu_Input() {
                 Render_Menu_Input();
                 Click_Menu_Control(options.Id,panel::ButtonName);
                 Require_Menu(panel::Is_Open() && pause.Audio_Paused,"Enhancements lost campaign pause");
+                Report_Display_State();
                 engine::graphics::Request_Development_Stage_Capture();
                 Render_Menu_Input();
                 press(VK_ESCAPE);

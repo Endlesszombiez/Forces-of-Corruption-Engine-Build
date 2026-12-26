@@ -1,3 +1,5 @@
+#include <memory_resource>
+#include <vector>
 #include "game/saves/damage_tick.hpp"
 #include "game/leaf/leaf_ce/leaf_api_ce.hpp"
 #include "game/modes/mode_vectors.hpp"
@@ -587,7 +589,12 @@ namespace leaf {
 std::uint32_t Choose_Potential_Plan_ZY(void* self,void* context) {
     auto* chooser=static_cast<PlanChooser_ZY*>(self);
     auto* target=static_cast<PlanTarget_ZY*>(context);
-    game_stl::Vector<PlanWeight_ZY> weights{nullptr,nullptr,nullptr};
+    // Private scratch only. No caller retains a weight, and modded lists
+    // larger than the inline buffer grow through the default resource.
+    alignas(PlanWeight_ZY) std::byte local[16*sizeof(PlanWeight_ZY)];
+    std::pmr::monotonic_buffer_resource scratch(local,sizeof(local));
+    std::pmr::vector<PlanWeight_ZY> weights(&scratch);
+    weights.reserve(16);
     const auto key=*target->Key;
     for(auto* node=chooser->Plans->Next;node!=chooser->Plans;node=node->Next) {
         if(node->Count<=0 || !Vector_Contains_Pointer(node->Plan,key))continue;
@@ -595,41 +602,36 @@ std::uint32_t Choose_Potential_Plan_ZY(void* self,void* context) {
         const float weight=score+1.0f;
         // comiss zero,weight; jae skips ordered nonpositive values but accepts NaN.
         if(0.0f>=weight)continue;
-        PlanWeight_ZY entry;
-        entry.Plan=node->Plan;
-        const auto count=static_cast<std::int32_t>(weights.Last-weights.First);
-        entry.Cumulative=(count==0?0.0f:weights.First[count-1].Cumulative)+weight;
-        // The final dword in the movups record is unwritten padding.
-        if(weights.Last==weights.End)Insert_Words16_SW(&weights,weights.Last,&entry);
-        else {weights.Last->Plan=entry.Plan;weights.Last->Cumulative=entry.Cumulative;++weights.Last;}
+        const float previous=weights.empty()?0.0f:weights.back().Cumulative;
+        weights.push_back({node->Plan,previous+weight,0});
     }
     std::uint32_t result=0;
-    if(static_cast<std::int32_t>(weights.Last-weights.First)==0) {
+    if(weights.empty()) {
         if(target->Selected) {Release_Plan_ZY(target->Selected);target->Selected=nullptr;}
     } else {
         auto* storage=game_stl::Game_New(0x210);
         auto* selected=storage?static_cast<PotentialPlan_ZY*>(Construct_PotentialPlan_KT(storage)):nullptr;
         if(selected)Retain_Plan_ZY(selected);
         void* chosen=nullptr;
-        const auto count=static_cast<std::int32_t>(weights.Last-weights.First);
-        if(count!=0 && !(0.0f>=weights.First[count-1].Cumulative) && weights.Last!=weights.First) {
-            const double sample=static_cast<double>(leaf_h::Random_Float_Between(0.0f,weights.First[count-1].Cumulative));
+        const auto count=static_cast<std::int32_t>(weights.size());
+        if(count!=0 && !(0.0f>=weights[count-1].Cumulative)) {
+            const double sample=static_cast<double>(leaf_h::Random_Float_Between(0.0f,weights[count-1].Cumulative));
             std::uint32_t low=0,high=static_cast<std::uint32_t>(count-1),index=0;
             const auto last=high;
             for(;;) {
                 const auto middle=(low+high)>>1;
-                const double previous=middle==0?0.0:static_cast<double>(weights.First[middle-1].Cumulative);
+                const double previous=middle==0?0.0:static_cast<double>(weights[middle-1].Cumulative);
                 if(previous>=sample) {
                     if(middle==0)break;
                     high=middle-1;
                 } else {
                     // jbe also selects this interval for unordered comparisons.
-                    if(!(sample>static_cast<double>(weights.First[middle].Cumulative))) {index=middle;break;}
+                    if(!(sample>static_cast<double>(weights[middle].Cumulative))) {index=middle;break;}
                     if(middle>=last) {index=last;break;}
                     low=middle+1;
                 }
             }
-            chosen=weights.First[index].Plan;
+            chosen=weights[index].Plan;
         }
         selected->Plan=chosen;
         result=static_cast<std::uint8_t>(Initialize_Plan_ZQ(selected,context,chooser->Services->Owner));
@@ -639,7 +641,6 @@ std::uint32_t Choose_Potential_Plan_ZY(void* self,void* context) {
         }
         Release_Plan_ZY(selected);
     }
-    if(weights.First)game_stl::Deallocate_Bytes(weights.First,static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(weights.End)-reinterpret_cast<std::uintptr_t>(weights.First))&~std::uint64_t{15});
     return result;
 }
 REIMPL_REPLACE(0x1406bae50,leaf::Choose_Potential_Plan_ZY);

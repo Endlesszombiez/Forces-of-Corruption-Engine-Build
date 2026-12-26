@@ -60,6 +60,11 @@ def main():
         def verify(case, hd):
             probe(exe, profile, case, "models", "Direct3D 9", (1280, 720))
             log = (profile / f"{case}.log").read_text(errors="replace")
+            # The rear hardpoint has 78 hull and 4 light triangles plus a
+            # hidden 16-triangle collider. The engine file has only a collider.
+            require("ev_stardestroyer_hp00_b-l HD=0 triangles=82\n" in log and
+                    "ev_stardestroyer_hp00_e HD=0 triangles=0\n" in log,
+                    f"Wrong hardpoint visibility in {case}")
             require("Viewer rendered: ev_at-at HD=0" in log and
                     f"Viewer rendered: ev_tartancruiser HD={int(hd)}" in log and
                     "device_refs=0" in log, f"Unexpected model selection or resource leak in {case}")

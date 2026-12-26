@@ -134,12 +134,29 @@ bool Compile(const Expression& expression,Perception_Function& function) {
     }
     Append(function,std::move(node));return true;
 }
-bool Execute(const Perception_Program_Node& node,std::vector<double>& stack,const Perception_Context* context,const char* name) {
+// Every program node pushes at most one operand. Each invocation owns its
+// scratch, including recursive lookups. Large mod expressions remain dynamic.
+class Operand_Stack {
+    double local[32];
+    std::unique_ptr<double[]> large;
+    double* data;
+    std::size_t used=0;
+public:
+    explicit Operand_Stack(std::size_t nodes)
+        : large(nodes>32 ? new double[nodes] : nullptr), data(large ? large.get() : local) {}
+    std::size_t size() const noexcept { return used; }
+    double back() const noexcept { return data[used-1]; }
+    void pop_back() noexcept { --used; }
+    void push_back(double value) noexcept { data[used++]=value; }
+    void consume(unsigned count) noexcept { used-=count; }
+    std::span<const double> values() const noexcept { return {data,used}; }
+};
+bool Execute(const Perception_Program_Node& node,Operand_Stack& stack,const Perception_Context* context,const char* name) {
     if(node.Kind==Expression_Kind::Arithmetic) {
         double value;
-        const auto status=perception_detail::Evaluate_Arithmetic(node.Operator,stack,value,services.Random);
+        const auto status=perception_detail::Evaluate_Arithmetic(node.Operator,stack.values(),value,services.Random);
         if(status!=perception_detail::Arithmetic_Result::Success) {Report_Perception_Error(name,"Invalid perception arithmetic operands");return false;}
-        stack.resize(stack.size()-perception_detail::Operand_Count(node.Operator));stack.push_back(value);return true;
+        stack.consume(perception_detail::Operand_Count(node.Operator));stack.push_back(value);return true;
     }
     if(node.Kind!=Expression_Kind::Lookup) {stack.push_back(node.Value);return true;}
     if(stack.size()<node.Keys.size()) {Report_Perception_Error(name,"Missing perception parameter operand");return false;}
@@ -207,7 +224,7 @@ bool Rebuild_Perception_Function(Perception_Function* function,const std::string
 bool Evaluate_Perception_Function(const Perception_Function* function,const Perception_Context* context,double* output) {
     if(!services.Hash)throw std::logic_error("Perception host callbacks are not bound");
     services.Hash(*context,*function);
-    std::vector<double> stack;
+    Operand_Stack stack(function->Nodes.size());
     for(auto* current=function->Nodes.First;current!=function->Nodes.Last;++current)
         if(!Execute(**current,stack,context,function->Name.c_str()))return false;
     if(stack.size()!=1)return false;

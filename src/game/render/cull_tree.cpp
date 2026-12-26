@@ -154,9 +154,159 @@ bool Restore_Cull_Layouts(const std::vector<Cull_Layout>& layouts) {
     }
     return true;
 }
-void Rebuild_Cull_Tree(void* p){auto& tree=*static_cast<Cull_Tree*>(p);Saved_List saved;Save(tree.Root,saved);Node* working=nullptr;try{working=Allocate_Bank();if(saved.empty())std::memcpy(working->Bounds,tree.Root->Bounds,24);for(auto& entry:saved)Append(&working->Entries,entry.Value);Flatten_Cull_Tree(working);Temporary small,large;for(auto** it=working->Entries.First;it!=working->Entries.Last;++it){auto* e=*it;float yz=e->Bounds[4]>e->Bounds[5]?e->Bounds[4]:e->Bounds[5];float extent=e->Bounds[3]>yz?e->Bounds[3]:(e->Bounds[4]>e->Bounds[5]?e->Bounds[4]:e->Bounds[5]);Append(extent>tree.Threshold?&large.V:&small.V,e);}working->Entries.Last=working->Entries.First;for(unsigned i=0;i<small.V.size();++i){small.V.First[i]->Index=i;Append(&working->Entries,small.V.First[i]);}auto depth=tree.Depth;if(working->Entries.First!=working->Entries.Last)depth=Split_Cull_Tree(working,working,0);for(auto** it=large.V.First;it!=large.V.Last;++it){(*it)->Index=static_cast<unsigned>(working->Entries.size());Append(&working->Entries,*it);}Scale_Cull_Node_Bounds(working,1.1f);
- Publish_Bank(tree,working);working=nullptr;tree.Depth=depth;tree.Relocations=0;tree.Dirty=0;++Cull_Statistics().Rebuilds;
- }catch(...){for(auto& entry:saved){entry.Value->Node=entry.Node;entry.Value->Index=entry.Index;}Free_Bank(working);throw;}}
+namespace {
+// The registered splitter exposes intermediate nodes and indices to diagnostic
+// callbacks. Only batch the ordinary tree whose slot 3 just reads Diagnostics.
+bool Can_Batch(const Cull_Tree& tree, const Entries& entries) {
+    if (tree.Diagnostics || tree.Table != Cull_Tree_Table() ||
+        Cull_Tree_Table()[3] != reinterpret_cast<void*>(Enabled)) return false;
+    for (auto** it = entries.First; it != entries.Last; ++it)
+        if ((*it)->System != &tree) return false;
+    return true;
+}
+
+// Partition_Cull_Entries uses a stable insertion sort below 16 entries.
+// Otherwise concatenate 16 stable buckets, even if a bucket straddles the
+// halfway point. Preserve the two float multiplies and truncation separately.
+void Order_Range(Entry* const* input, Entry** output, unsigned count, unsigned axis) {
+    if (count < 16) {
+        for (unsigned i = 0; i < count; ++i) {
+            auto* entry = input[i];
+            unsigned j = i;
+            while (j && output[j-1]->Bounds[axis] > entry->Bounds[axis]) {
+                output[j] = output[j-1];
+                --j;
+            }
+            output[j] = entry;
+        }
+        return;
+    }
+
+    float minimum = std::numeric_limits<float>::max();
+    float maximum = -minimum;
+    for (unsigned i = 0; i < count; ++i) {
+        const float key = input[i]->Bounds[axis];
+        minimum = minimum < key ? minimum : key;
+        maximum = maximum > key ? maximum : key;
+    }
+    if (minimum >= maximum) maximum = minimum + 1;
+    const float reciprocal = 1.f / (maximum - minimum);
+    unsigned cursor[16]{};
+    for (unsigned i = 0; i < count; ++i) {
+        auto* entry = input[i];
+        const float scaled = ((entry->Bounds[axis] - minimum) * 16.f) * reciprocal;
+        const int index = _mm_cvtt_ss2si(_mm_set_ss(scaled));
+        // Index is scratch during a split. Rebuild restores it on failure.
+        entry->Index = index < 0 ? 0 : index > 15 ? 15 : index;
+        ++cursor[entry->Index];
+    }
+    unsigned offset = 0;
+    for (auto& position : cursor) {
+        const auto size = position;
+        position = offset;
+        offset += size;
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        auto* entry = input[i];
+        output[cursor[entry->Index]++] = entry;
+    }
+}
+
+// Input and scratch are disjoint slices of the two root lists. Exchange
+// their roles on descent. Only leaves need to own persistent entry arrays.
+// Publish_Bank sets the final back-links, including those in embedded nodes.
+int Split_Range(Node& node, const Node& bounds, Entry** input, Entry** scratch,
+                unsigned count, int depth) {
+    if (depth > 16 || count < 4) {
+        foundation::Reallocate_Qwords(&node.Entries, count);
+        for (unsigned i = 0; i < count; ++i) {
+            input[i]->Index = i;
+            *node.Entries.Last++ = input[i];
+        }
+        return 0;
+    }
+    // Deliberately use the parent's extents, including its tie rule.
+    const float* box = bounds.Bounds;
+    const unsigned axis = box[3] > box[4] && box[3] > box[5] ? 0 : box[4] > box[5] ? 1 : 2;
+    Order_Range(input, scratch, count, axis);
+    const unsigned half = count >> 1;
+    int heights[2];
+    for (unsigned side = 0; side < 2; ++side) {
+        auto*& child = side ? node.Right : node.Left;
+        if (node.Embedded) child = Allocate_Bank();
+        else {
+            child = &node + side + 1;
+            child->Embedded = static_cast<std::uint16_t>(side + 1);
+        }
+        child->Parent = &node;
+        const unsigned start = side ? half : 0;
+        const unsigned size = side ? count - half : half;
+        // Match Insert_Cull_Node_Entry, including the first self-union.
+        std::memcpy(child->Bounds, scratch[start]->Bounds, sizeof child->Bounds);
+        for (unsigned i = 0; i < size; ++i)
+            Union_Cull_Box(child->Bounds, scratch[start+i]->Bounds);
+        heights[side] = Split_Range(*child, node, scratch + start, input + start, size, depth + 1);
+    }
+    return 1 + (heights[0] > heights[1] ? heights[0] : heights[1]);
+}
+}
+
+void Rebuild_Cull_Tree(void* p) {
+    auto& tree = *static_cast<Cull_Tree*>(p);
+    Saved_List saved;
+    saved.reserve(tree.Count);
+    Save(tree.Root, saved);
+    Node* working = Allocate_Bank();
+    try {
+        if (saved.empty()) std::memcpy(working->Bounds, tree.Root->Bounds, sizeof working->Bounds);
+        else foundation::Reallocate_Qwords(&working->Entries, saved.size());
+        for (const auto& entry : saved) *working->Entries.Last++ = entry.Value;
+        Flatten_Cull_Tree(working);
+
+        Temporary small, large;
+        if (!saved.empty()) foundation::Reallocate_Qwords(&small.V, saved.size());
+        for (auto** it = working->Entries.First; it != working->Entries.Last; ++it) {
+            auto* e = *it;
+            const float yz = e->Bounds[4] > e->Bounds[5] ? e->Bounds[4] : e->Bounds[5];
+            const float extent = e->Bounds[3] > yz ? e->Bounds[3] : yz;
+            if (extent > tree.Threshold) Append(&large.V, e);
+            else *small.V.Last++ = e;
+        }
+
+        auto depth = tree.Depth;
+        if (small.V.size() >= 4 && Can_Batch(tree, small.V)) {
+            Temporary scratch;
+            scratch.V = working->Entries;
+            working->Entries = {};
+            depth = Split_Range(*working, *working, small.V.First, scratch.V.First,
+                                static_cast<unsigned>(small.V.size()), 0);
+        } else {
+            working->Entries.Last = working->Entries.First;
+            for (unsigned i = 0; i < small.V.size(); ++i) {
+                small.V.First[i]->Index = i;
+                *working->Entries.Last++ = small.V.First[i];
+            }
+            if (small.V.size()) depth = Split_Cull_Tree(working, working, 0);
+        }
+        for (auto** it = large.V.First; it != large.V.Last; ++it) {
+            (*it)->Index = static_cast<unsigned>(working->Entries.size());
+            Append(&working->Entries, *it);
+        }
+        Scale_Cull_Node_Bounds(working, 1.1f);
+        Publish_Bank(tree, working);
+        tree.Depth = depth;
+        tree.Relocations = 0;
+        tree.Dirty = 0;
+        ++Cull_Statistics().Rebuilds;
+    } catch (...) {
+        for (const auto& entry : saved) {
+            entry.Value->Node = entry.Node;
+            entry.Value->Index = entry.Index;
+        }
+        Free_Bank(working);
+        throw;
+    }
+}
 void Refresh_Cull_Trees(float now){auto& registry=Cull_Tree_Registry();auto** end=registry.Last;for(auto** it=registry.First;it!=end;++it){auto* tree=*it;if(tree->Dirty&&(now-tree->Time)>1.f){tree->Time=now;Rebuild_Cull_Tree(tree);if(Cull_Statistics().Maximum_Depth<=tree->Depth)Cull_Statistics().Maximum_Depth=tree->Depth;end=registry.Last;}}}
 }
 #include "core/hook.hpp"

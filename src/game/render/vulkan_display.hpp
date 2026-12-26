@@ -1,7 +1,10 @@
 #pragma once
 #include <Windows.h>
 
+namespace engine::enhancements { struct Preferences; }
 namespace engine::graphics {
+enum class Display_Status { Active, Restart, Vulkan_Unavailable, UHD_Unavailable };
+Display_Status Display_State(const enhancements::Preferences& draft) noexcept;
 inline constexpr int UHD_Width = 3840, UHD_Height = 2160;
 // Select once before window creation. Applied changes take effect on restart.
 void Prepare_Renderer() noexcept;

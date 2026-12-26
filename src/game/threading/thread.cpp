@@ -1,3 +1,4 @@
+#include "game/io/verbose_log.hpp"
 #include "game/threading/thread.hpp"
 #include "game/foundation/owned_trivial_vector.hpp"
 #include "game/foundation/memory.hpp"
@@ -18,9 +19,11 @@ void erase(Registry& r,unsigned id){for(int i=0;i<r.Records.Count();++i)if(r.Rec
 void* delete_thread(void* self,unsigned flags){auto& t=*static_cast<Thread*>(self);if(t.Handle!=INVALID_HANDLE_VALUE && t.Id==GetCurrentThreadId())throw std::logic_error("Cannot destroy active engine thread from its worker");engine::threading::Stop(*static_cast<Thread*>(self));if(flags&1)foundation::Deallocate(self);return self;}
 void** base_table(){static void* slots[]={reinterpret_cast<void*>(delete_thread),reinterpret_cast<void*>(pure_run)};return slots;}
 void run(Thread& t) noexcept {
+    engine::verbose::Log("thread", "started %s", t.Name ? t.Name : "Unnamed");
     try{reinterpret_cast<void(*)(void*)>(t.Vtable[1])(&t);}
-    catch(const std::exception& e){char text[512];std::snprintf(text,sizeof(text),"Engine thread %s stopped after exception: %s\n",t.Name?t.Name:"Unnamed",e.what());OutputDebugStringA(text);std::fputs(text,stderr);}
-    catch(...){OutputDebugStringA("Engine thread stopped after unknown exception\n");}
+    catch(const std::exception& e){char text[512];std::snprintf(text,sizeof(text),"Engine thread %s stopped after exception: %s\n",t.Name?t.Name:"Unnamed",e.what());engine::verbose::Log("exception", "%s", text);OutputDebugStringA(text);std::fputs(text,stderr);}
+    catch(...){engine::verbose::Log("exception", "unknown engine thread failure");OutputDebugStringA("Engine thread stopped after unknown exception\n");}
+    engine::verbose::Log("thread", "stopped");
     engine::threading::Running(t).store(0);engine::threading::Finished(t).store(1);
 }
 struct StartContext {Thread* Object;std::atomic<bool> Ready{false};};

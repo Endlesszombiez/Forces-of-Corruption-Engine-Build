@@ -1,4 +1,5 @@
 #pragma once
+#include "game/io/verbose_log.hpp"
 #include <Windows.h>
 #include <filesystem>
 #include <string>
@@ -23,7 +24,7 @@ struct Session {
 inline Session& Current(){static Session session;return session;}
 inline bool Background(){return Current().Enabled&&Current().Background;}
 
-// Development-only, finite first-occurrence diagnostics. Records establish code
+// Finite first-occurrence diagnostics for probes and opt-in session logs. Records establish code
 // boundaries, never UI, rendering, message causation or gameplay acceptance.
 enum class Startup_Phase : unsigned {
     RunGameEntered,
@@ -74,10 +75,7 @@ enum class Startup_Phase : unsigned {
     Count
 };
 inline void Trace_Startup_Phase(Startup_Phase phase) noexcept {
-    if(!Current().Enabled||!Current().Background)return;
-    const DWORD saved_error=GetLastError();const int saved_errno=errno;
-    unsigned long saved_doserrno=0;(void)_get_doserrno(&saved_doserrno);
-    const auto restore=[&]() noexcept {(void)_set_doserrno(saved_doserrno);errno=saved_errno;SetLastError(saved_error);};
+    if(!Background() && !verbose::Enabled())return;
     constexpr const char* labels[]={
         "RunGameEntered",
         "WindowCreateBegin",
@@ -128,24 +126,31 @@ inline void Trace_Startup_Phase(Startup_Phase phase) noexcept {
     static_assert(sizeof(labels)/sizeof(labels[0])==static_cast<unsigned>(Startup_Phase::Count));
     static_assert(static_cast<unsigned>(Startup_Phase::Count)<=64);
     const unsigned index=static_cast<unsigned>(phase);
-    if(index>=static_cast<unsigned>(Startup_Phase::Count)){restore();return;}
+    if(index>=static_cast<unsigned>(Startup_Phase::Count))return;
     static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
     static std::atomic<std::uint64_t> seen{0};
     const std::uint64_t bit=std::uint64_t{1}<<index;
+    if (seen.load(std::memory_order_relaxed) & bit) return;
     if((seen.fetch_or(bit,std::memory_order_relaxed)&bit)==0){
+        verbose::Log("phase", "%s", labels[index]);
+        if (!Background()) return;
+        const DWORD saved_error=GetLastError();const int saved_errno=errno;
+        unsigned long saved_doserrno=0;(void)_get_doserrno(&saved_doserrno);
         const auto ticks=GetTickCount64();const auto thread=GetCurrentThreadId();
         std::fprintf(stderr,"Development phase: tick_ms=%llu tid=%lu phase=%s\n",
             static_cast<unsigned long long>(ticks),static_cast<unsigned long>(thread),labels[index]);
         std::fflush(stderr);
+        (void)_set_doserrno(saved_doserrno);errno=saved_errno;SetLastError(saved_error);
     }
-    restore();
 }
 
 // The anonymous ABY stage logger supplies trusted literal labels. Emit at
 // most64 completed-stage samples, clipping label text to96 bytes. This is not
 // a stage-entry marker or a guarantee that the following stage completed.
 inline void Trace_Startup_Stage(const char* label) noexcept {
-    if(!Current().Enabled||!Current().Background||!label)return;
+    if (!label) return;
+    verbose::Log("startup", "%.96s", label);
+    if (!Background()) return;
     const DWORD saved_error=GetLastError();const int saved_errno=errno;
     unsigned long saved_doserrno=0;(void)_get_doserrno(&saved_doserrno);
     const auto restore=[&]() noexcept {(void)_set_doserrno(saved_doserrno);errno=saved_errno;SetLastError(saved_error);};

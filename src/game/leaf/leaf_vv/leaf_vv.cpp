@@ -555,8 +555,8 @@ void Collect_GUI_Families_VV(void* owner,void* parent,void* input,I32 start,I32 
                 gameobject::Set_GUI_Index(reinterpret_cast<GameObjectClass*>(object),previous);
             }
         }else {
-            static_cast<GUI_Value_VV*>(Find_Or_Insert_Qword_SV(tree,&key))->Count=1;
-            auto* entry=static_cast<GUI_Value_VV*>(Find_Or_Insert_Qword_SV(tree,&key));++added;entry->Object=object;if(added>=limit)return;
+            auto* entry=static_cast<GUI_Value_VV*>(Find_Or_Insert_Qword_SV(tree,&key));
+            entry->Count=1;++added;entry->Object=object;if(added>=limit)return;
         }
     }
     if(origin!=0x3c6)Assign_GUI_Grid_Recursive_VN(owner,tree,input,limit,origin,0);

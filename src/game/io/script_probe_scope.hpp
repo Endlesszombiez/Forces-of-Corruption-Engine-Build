@@ -31,6 +31,7 @@ public:
     ScriptProbeScope(const ScriptProbeScope&) = delete;
     ScriptProbeScope& operator=(const ScriptProbeScope&) = delete;
 
+    unsigned Hits() const noexcept { return hits; }
     unsigned long Lookup(const std::string& path) const;
     void Remember(const std::string& path, unsigned long error);
     // Model loading can probe all 119 animation groups for a single type.
@@ -44,6 +45,7 @@ private:
         std::vector<std::wstring> names;
     };
     std::optional<std::unordered_map<std::string, Directory>> animations;
+    mutable unsigned hits=0;
     ScriptProbeScope* previous;
     std::optional<std::unordered_map<std::string, unsigned long>> misses;
 };

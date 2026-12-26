@@ -22,7 +22,7 @@ ScriptProbeScope::~ScriptProbeScope() { current = previous; }
 unsigned long ScriptProbeScope::Lookup(const std::string& path) const {
     if (misses) {
         const auto found = misses->find(path);
-        if (found != misses->end()) return found->second;
+        if (found != misses->end()) { ++hits; return found->second; }
     }
     return ERROR_SUCCESS;
 }

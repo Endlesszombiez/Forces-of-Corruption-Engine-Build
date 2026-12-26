@@ -43,6 +43,7 @@
 #include "game/leaf/leaf_api.hpp"
 #include "game/leaf/leaf_aay/leaf_api_aay.hpp"
 #include "game/leaf/leaf_aax/leaf_api_aax.hpp"
+#include "game/leaf/leaf_aao/leaf_api_aao.hpp"
 #include "game/leaf/leaf_aap/leaf_api_aap.hpp"
 #include "game/leaf/leaf_abh/leaf_api_abh.hpp"
 #include "game/leaf/leaf_abi/leaf_api_abi.hpp"
@@ -64,16 +65,11 @@
 #include "game/leaf/leaf_bq/leaf_api_bq.hpp"
 #include "game/leaf/leaf_bv/leaf_api_bv.hpp"
 #include "game/leaf/leaf_bx/leaf_api_bx.hpp"
-#include "game/leaf/leaf_cl/leaf_api_cl.hpp"
 #include "game/leaf/leaf_jj/leaf_api_jj.hpp"
 #include "game/leaf/leaf_kr/leaf_api_kr.hpp"
-#include "game/leaf/leaf_mg/leaf_api_mg.hpp"
-#include "game/leaf/leaf_oz/leaf_api_oz.hpp"
 #include "game/leaf/leaf_rb/leaf_api_rb.hpp"
-#include "game/leaf/leaf_rs/leaf_api_rs.hpp"
 #include "game/leaf/leaf_ur/leaf_api_ur.hpp"
 #include "game/leaf/leaf_vn/leaf_api_vn.hpp"
-#include "game/leaf/leaf_wp/leaf_api_wp.hpp"
 #include "game/leaf/leaf_za/leaf_api_za.hpp"
 #include "game/leaf/leaf_zb/leaf_api_zb.hpp"
 #include <cwchar>
@@ -390,60 +386,17 @@ struct Planet_Record_ABM { Planet_ABM* Object; U8 Unknown08[0x180]; };
 static_assert(sizeof(Planet_Record_ABM)==0x188);
 static_assert(offsetof(Planet_Record_ABM,Object)==0);
 struct Planet_Selection_ABM {
-    U8 Unknown00[0xde0]; Planet_Record_ABM* Planets; I32 Count; U8 Unknowndec[4];
-    Planet_Record_ABM* Current_Record; I32 Index; U8 Unknowndfc[0x314];
-    DynamicVectorClass<void*> Pending; U8 Dirty; U8 Unknown1129[0xff3]; I32 Mode;
-    U8 Unknown2120[0x30]; Planet_ABM* Selected; U8 Unknown2158[0x788];
-    void* Blocker_A; U8 Unknown28e8[0x20]; void* Blocker_B; U8 Unknown2910[0x20]; void* Blocker_C;
+    U8 Unknown00[0xde0]; Planet_Record_ABM* Planets; I32 Count; U8 Unknowndec[0xc];
+    I32 Index; U8 Unknowndfc[0x1320]; I32 Mode;
 };
 static_assert(offsetof(Planet_Selection_ABM,Planets)==0xde0);
 static_assert(offsetof(Planet_Selection_ABM,Count)==0xde8);
-static_assert(offsetof(Planet_Selection_ABM,Current_Record)==0xdf0);
 static_assert(offsetof(Planet_Selection_ABM,Index)==0xdf8);
-static_assert(offsetof(Planet_Selection_ABM,Pending)==0x1110);
-static_assert(offsetof(Planet_Selection_ABM,Dirty)==0x1128);
 static_assert(offsetof(Planet_Selection_ABM,Mode)==0x211c);
-static_assert(offsetof(Planet_Selection_ABM,Selected)==0x2150);
-static_assert(offsetof(Planet_Selection_ABM,Blocker_A)==0x28e0);
-static_assert(offsetof(Planet_Selection_ABM,Blocker_B)==0x2908);
-static_assert(offsetof(Planet_Selection_ABM,Blocker_C)==0x2930);
 struct Owner_Record_ABM { U32 Unknown00; I32 Owner; };
 static_assert(offsetof(Owner_Record_ABM,Owner)==4);
 struct Camera_Mode_ABM { U8 Unknown00[0x44]; U32 Mode; };
 static_assert(offsetof(Camera_Mode_ABM,Mode)==0x44);
-void Select_Planet_ABM(Planet_Selection_ABM* self,Planet_ABM* planet) {
-    self->Selected=planet; self->Current_Record=nullptr; self->Dirty=1;
-    foundation::free_dynamic_vector_storage(&self->Pending);
-    if(!self->Selected) leaf::Remove_Pending_Selection_OZ(self);
-    else {
-        W display; leaf::Copy_Construct_WString(&display,&self->Selected->Type->Display_Name);
-        wchar_t upper[128];
-        const wchar_t* from=display.c_str();
-        std::size_t i=0; do { upper[i]=from[i]; } while(upper[i++]!=0);
-        reimpl::original<wchar_t*(*)(wchar_t*)>(0x140781c2c)(upper);
-        W text; Empty_Wide_ABM(text); leaf::Assign_Wide_Text_TC(&text,upper,std::wcslen(upper));
-        leaf::Set_Component_Text_And_Tidy_MG(3,&text);
-        // 0x140347b20 is an integer tail forward; RDX=0, R8/R9 are
-        // volatile leftovers after the preceding call (rule 9).
-        reimpl::original<UP(*)(I32,UP,UP,UP)>(0x140347b20)(3,0,0,0);
-        Empty_Wide_ABM(text); leaf::Assign_Wide_Text_TC(&text,upper,std::wcslen(upper));
-        leaf::Set_Component_Text_And_Tidy_MG(699,&text);
-        leaf::Update_Selection_Marker_RS(self,self->Selected->Position);
-        S sound; Heap_Text_ABM(sound,0x1408679b0,21);
-        leaf::Play_Named_SFX_XT(audio::Primary_Sound_Manager_Field<void,0x0>(),&sound,0.0f,0,0);
-        game_stl::Tidy(&sound);
-        const I32 count=self->Count;
-        auto* records=self->Planets;
-        for(I32 index=0;index<count;++index) if(records[index].Object==self->Selected) {
-            self->Index=index; self->Current_Record=records+index; break;
-        }
-        auto* camera=engine::graphics::Galactic_Camera<Camera_Mode_ABM>();
-        if(((camera->Mode-1)&0xfffffffd)==0) leaf::Set_Focused_Model_CL(camera,self->Selected);
-        if(display.Capacity>=8) game_stl::Deallocate_Bytes(display.Pointer,display.Capacity*2+2);
-    }
-    leaf::Refresh_Campaign_Planet_ABL(self);
-    leaf::Refresh_Production_Buttons_WP(self);
-}
 bool Navigate_Planet_ABM(void* object,bool forward) {
     auto* self=static_cast<Planet_Selection_ABM*>(object);
     if(self->Mode!=1) return false;
@@ -461,21 +414,13 @@ bool Navigate_Planet_ABM(void* object,bool forward) {
             wide_index=index;
         }
         Planet_ABM* planet=self->Planets[wide_index].Object;
-        auto* owner=static_cast<Owner_Record_ABM*>(leaf::Get_Cached_Owner_Value_KR(planet));
-        if(owner->Owner!=local && self->Mode==1 && !self->Blocker_A && !self->Blocker_C && !self->Blocker_B) {
-            if(planet) {
-                auto* manager=*engine::modes::Manager_Field<Mode_Manager_ABM*,0x38>();
-                reimpl::original<void(*)(void*,void*)>(0x14032f150)(&manager->Story,planet);
-            }
-            if(planet==self->Selected) {
-                float position[3]; std::memcpy(position,planet->Position,sizeof position);
-                leaf::Set_Mode_Camera_Position_RB(engine::tutorial::Field<void>(0x0),position); return true;
-            }
-            if(!planet || !planet->Data || planet->Data->Selectable) {
-                Select_Planet_ABM(self,planet);
-                float position[3]; std::memcpy(position,planet->Position,sizeof position);
-                leaf::Set_Mode_Camera_Position_RB(engine::tutorial::Field<void>(0x0),position); return true;
-            }
+        // Use the same immediate selection path as a planet click. It checks
+        // busy/selectable state, sends the story event once and plays the UI sound.
+        if(planet && static_cast<Owner_Record_ABM*>(leaf::Get_Cached_Owner_Value_KR(planet))->Owner!=local &&
+           leaf::Select_Campaign_Planet_AAO(self,planet,0)) {
+            float position[3]; std::memcpy(position,planet->Position,sizeof position);
+            leaf::Set_Mode_Camera_Position_RB(engine::tutorial::Field<void>(0x0),position);
+            return true;
         }
         if(index==self->Index) {
             auto* manager=*engine::modes::Manager_Field<Mode_Manager_ABM*,0x38>();

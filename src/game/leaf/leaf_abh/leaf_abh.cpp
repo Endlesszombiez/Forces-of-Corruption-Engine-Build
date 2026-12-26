@@ -1,3 +1,4 @@
+#include "game/io/verbose_log.hpp"
 #include "game/saves/slot_write.hpp"
 #include <climits>
 #include "game/ui/battle_summary.hpp"
@@ -614,6 +615,11 @@ REIMPL_REPLACE(0x140078180,leaf::Receive_Lobby_Message_ABH);
 
 namespace engine::saves {
 bool Write_Slot(void* self,const game_stl::WString* title) {
+    struct Save_Report {
+        bool Committed = false;
+        ~Save_Report() { verbose::Log("save", "committed=%d", Committed); }
+    } report;
+    verbose::Log("save", "begin");
     // Metadata field zero includes a UTF-16 terminator within 255 bytes.
     if(!title || !title->Size || title->Size>126)return false;
     const std::wstring_view stem(title->c_str(),title->Size);
@@ -671,7 +677,8 @@ bool Write_Slot(void* self,const game_stl::WString* title) {
         if(writer.Depth || writer.Micro_Active || file.Tell()>INT_MAX)result=0;
     }
     leaf::Test_Save_Pointer_Linkage_TA();
-    return result && file.Commit(!create_only);
+    report.Committed = result && file.Commit(!create_only);
+    return report.Committed;
 }
 }
 namespace {
@@ -1187,6 +1194,7 @@ std::uint8_t Initialize_Campaign_ABH(void* self,void* window,void* config,std::i
     auto* manager=static_cast<Start_Manager_ABH*>(self);
     auto* settings=static_cast<Start_Config_ABH*>(config);
     void* players=::players::Primary_Field<void>();
+    engine::verbose::Log("campaign", "begin mode=%d adjustment=%d", mode, adjustment);
     manager->Starting=1;
     if(mode==0) {
         if(*engine::lua::Debugger_Field<std::uint8_t,0x140b09d30>()) {
@@ -1313,6 +1321,7 @@ std::uint8_t Initialize_Campaign_ABH(void* self,void* window,void* config,std::i
         }
     }
 
+    engine::verbose::Log("campaign", "initialized players=%d", *::players::Primary_Field<std::int32_t, 0x28>());
     return 1;
 }
 REIMPL_REPLACE(0x14028dbe0,leaf::Initialize_Campaign_ABH);

@@ -1,3 +1,6 @@
+#include "game/io/verbose_log.hpp"
+#include "game/ai/decision_trace.hpp"
+#include <chrono>
 #include "game/video/playback.hpp"
 #include "game/leaf/leaf_eg/leaf_api_eg.hpp"
 #include "game/ui/command_bar_runtime.hpp"
@@ -366,6 +369,10 @@ namespace leaf {
 // Rule 15: the update returns only residual rax values.
 void Update_Player_State_ABQ(void* self) {
     auto* player=static_cast<Player_ABQ*>(self);
+    const bool trace = engine::verbose::Enabled();
+    const auto start = trace ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    if(engine::ai::Trace_Decisions())
+        std::fprintf(stderr,"AI trace player=%d credits=%.9g rng=%u\n",player->Id,double(player->Credits),engine::simulation::Random_State());
     if(player->AI) {
         if(player->AI->Context==nullptr) {
             // signature from call site 140287ea6: slot 0 deleting destructor, rcx,edx=1.
@@ -373,7 +380,15 @@ void Update_Player_State_ABQ(void* self) {
             player->AI=nullptr;
         } else leaf::Call_Slot3_Of_Matching_Element_EG(player->AI);
     }
+    const auto ai_done = trace ? std::chrono::steady_clock::now() : start;
     if(player->Production) Update_Production_Queues_ZW(player->Production);
+    if (trace) {
+        using namespace std::chrono;
+        const auto end = steady_clock::now();
+        if (end-start >= milliseconds(10))
+            engine::verbose::Log("slow player", "id=%d ai_us=%lld production_us=%lld", player->Id,
+                duration_cast<microseconds>(ai_done-start).count(), duration_cast<microseconds>(end-ai_done).count());
+    }
     if(player->Unlock_Active) {
         if(leaf_h::Span_Sum_Within_Global_Limit(&player->Unlock_Timer)) {
             if(player->Pending_Unlocks.ActiveCount==0) {
@@ -416,6 +431,7 @@ void Update_Player_State_ABQ(void* self) {
         auto* mode=Current_Mode_ABQ(); // Original reloads after the virtual mode query.
         const I32 frame=mode?mode->Frame:0;
         if(frame%30==0 || frame<3) {
+            const auto stats_start=trace ? std::chrono::steady_clock::now() : start;
             Statistics_Local_ABQ local; auto& record=local.Value;
             record.Frame=frame; record.Credits=player->Credits; record.Resource=player->Resource;
             auto* fleets=static_cast<Fleet_Record_ABQ*>(Record72_At_Index_Entry(mode->Objects,player->Id));
@@ -429,7 +445,13 @@ void Update_Player_State_ABQ(void* self) {
                     record.Fleet_Size+=second+first;
                 }
             }
+            if(engine::ai::Trace_Decisions())
+                std::fprintf(stderr,"AI trace stats frame=%d fleets=%d size=%.9g\n",frame,record.Fleets,double(record.Fleet_Size));
             Append_Statistics_ABQ(player->Statistics,record);
+            if(trace) {
+                const auto us=std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now()-stats_start).count();
+                if(us>=1000) engine::verbose::Log("fleet statistics","player=%d frame=%d fleets=%d elapsed_us=%lld",player->Id,frame,record.Fleets,us);
+            }
         }
         const U32 count=static_cast<U32>(player->Statistics.Last-player->Statistics.First);
         if(count>=100 && (count&1)==0) {

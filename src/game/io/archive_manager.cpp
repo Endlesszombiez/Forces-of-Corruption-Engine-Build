@@ -91,15 +91,32 @@ std::uint32_t ArchiveManagerClass::Read_File(FileClass* stream,void* buffer,std:
 std::uint32_t ArchiveManagerClass::Seek_File(FileClass* stream,std::uint32_t offset,int origin){Guard guard(Lock);for(const auto& member:OpenMembers)if(member.Stream==stream&&member.Mounted)return static_cast<std::uint32_t>(stream->Seek(offset,origin));return UINT32_MAX;}
 std::uint32_t ArchiveManagerClass::File_Size(FileClass* stream){Guard guard(Lock);for(const auto& member:OpenMembers)if(member.Stream==stream&&member.Mounted)return stream->Size();return UINT32_MAX;}
 void* ArchiveManagerClass::File_Handle(FileClass* stream){Guard guard(Lock);for(const auto& member:OpenMembers)if(member.Stream==stream&&member.Mounted)return stream->Get_OS_Handle();return INVALID_HANDLE_VALUE;}
-std::vector<ArchiveMemberInfo> ArchiveManagerClass::Snapshot_Members(){
+std::vector<ArchiveMemberInfo> ArchiveManagerClass::Snapshot_Directory(const std::string& directory){
     Guard guard(Lock);
     std::vector<ArchiveMemberInfo> entries;
     for(auto* mounted:Archives){
         if(!mounted||mounted->Status||mounted->Archive.Mode==-1)continue;
         auto& archive=mounted->Archive;
         for(unsigned i=0;i<archive.RecordCount;++i){
-            std::string name;archive.Get_Member_Name(static_cast<int>(i),name);
-            entries.push_back({std::move(name),archive.Member_Size(static_cast<int>(i))});
+            // Filter while holding the mount lock. No borrowed member views escape.
+            // Most MEG names are canonical. Avoid allocating unrelated paths.
+            const auto& record=archive.Records[i];
+            const auto& raw=archive.Names[record.NameIndex];
+            if(!directory.empty() && !raw.empty() && raw.front()!='.' && raw.front()!='/' &&
+               raw.front()!='\\' && raw.front()!=' ' && raw.front()!='\t' && raw.front()!='\r' && raw.front()!='\n') {
+                if(raw.size()<=directory.size())continue;
+                std::size_t j=0;
+                for(;j<directory.size();++j){
+                    auto c=raw[j];
+                    if(c=='/')c='\\';
+                    else if(c>='a'&&c<='z')c-=32;
+                    if(c!=directory[j])break;
+                }
+                if(j!=directory.size())continue;
+            }
+            auto key=Normalize_Archive_Path(raw);
+            if(key.starts_with(directory) && key.size()>directory.size())
+                entries.push_back({std::move(key),record.Size});
         }
     }
     return entries;

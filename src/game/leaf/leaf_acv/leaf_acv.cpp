@@ -1,3 +1,4 @@
+#include "game/io/verbose_log.hpp"
 #include "game/saves/slot_layout.hpp"
 #include "game/ui/enhancements.hpp"
 #include "game/saves/space_visibility.hpp"
@@ -493,7 +494,9 @@ REIMPL_REPLACE(0x140294e30, Load_Player_List_ACV);
 
 static std::uint32_t Load_Slot_ACV(void* self, std::int32_t slot, const char* forced, const char* base, bool from_dialog) {
     auto* manager = static_cast<Save_Manager_ACV*>(self);
+    engine::verbose::Log("load", "begin slot=%d dialog=%d", slot, from_dialog);
     const auto reject=[]() -> std::uint32_t {
+        engine::verbose::Log("load", "rejected");
         engine::application::Observe_Fork_Save_Load(0);
         return 0;
     };
@@ -527,6 +530,7 @@ static std::uint32_t Load_Slot_ACV(void* self, std::int32_t slot, const char* fo
         FileClass file(path);
         if (!file.FileClass::Open(0,false) || !engine::saves::Read_Slot_Snapshot(file,memory,layout)) return reject();
     }
+    engine::verbose::Log("load","snapshot validated bytes=%u",memory.Size());
     const bool automatic=record ?
         (record->Title.Size==10 && std::memcmp(record->Title.c_str(),engine::saves::Dialog_Wide_Text(0x140802788),20)==0) :
         layout.Title==engine::saves::Dialog_Wide_Text(0x140802788);
@@ -593,7 +597,9 @@ static std::uint32_t Load_Slot_ACV(void* self, std::int32_t slot, const char* fo
         {
             auto* current = *engine::modes::Manager_Field<Mode_ACV*,0x38>();
             engine::saves::Space_Owner_Fixups fixups(success && current && Mode_Kind_ACV(current) == 2);
+            engine::verbose::Log("load","reference fixups begin");
             Complete_Reference_Fixups_PH();
+            engine::verbose::Log("load","reference fixups complete");
         }
         Reset_Mode_Visibility_ABD(engine::modes::Manager_Field<void,0x0>());
         auto* restored=*engine::modes::Manager_Field<Mode_ACV*,0x38>();
@@ -676,6 +682,7 @@ static std::uint32_t Load_Slot_ACV(void* self, std::int32_t slot, const char* fo
         foundation::set_load_flag(0);
         Reset_Pause_State_After_Load();
     }
+    engine::verbose::Log("load", "result=%u", success);
     engine::application::Observe_Fork_Save_Load(success);
     return success;
 }

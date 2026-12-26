@@ -1,3 +1,6 @@
+#include "game/io/verbose_log.hpp"
+#include "game/io/script_probe_scope.hpp"
+#include "game/lua/script/chunk_cache.hpp"
 #include "game/modes/land_pathfinder.hpp"
 #include "game/modes/mode_vectors.hpp"
 #include "game/datapack/dp_f/locomotor_data_pack.hpp"
@@ -460,21 +463,35 @@ std::uintptr_t Dispatch_Tech_Dialog_Event_AAI(void* self){
 }
 REIMPL_REPLACE(0x14011e820, leaf::Dispatch_Tech_Dialog_Event_AAI);
 std::uint32_t Initialize_Perception_System_AAI(){
+ engine::verbose::Log("AI startup", "perception");
  engine::ai::Bind_Perception_Runtime();
  bool ok=true;
  ok=(Load_Perception_Enums_WW()!=0)&&ok;
  ok=(Initialize_Perception_Tokens_XY()!=0)&&ok;
  ok=folded::Return_True()&&ok;
+ engine::verbose::Log("AI startup", "evaluators and hints");
  ok=(Load_Evaluator_Directory_AAD(*&engine::ai::Evaluator_Registry_Slot(),0)!=0)&&ok;
  ok=(Load_AI_Hint_Sets_WW()!=0)&&ok;
  using InitializeManager=bool(*)(void*,void*,std::uint8_t);
+ engine::verbose::Log("AI startup", "perception manager");
  ok=engine::ai::Initialize_Perception_Manager(engine::ai::Perception_Manager_Slot(),The_Archive_Manager(),0)&&ok;
+ engine::verbose::Log("AI startup", "goals");
  ok=(Load_Goal_Directory_WQ(static_cast<void*>(engine::ai::Goal_Registry_Slot()),0)!=0)&&ok;
  ok=(Load_Goal_Functions_WS(engine::ai::Proposal_Registry_Slot(),0)!=0)&&ok;
- ok=Load_Plan_Directories_AAD(static_cast<void*>(engine::ai::Plan_Registry_Slot()),0)&&ok;
+ engine::verbose::Log("AI startup", "Lua plans");
+ {
+  // Initial directory pass only. Never keep closures or misses across reloads.
+  engine::io::ScriptProbeScope probes;
+  engine::lua::ScriptChunkScope chunks;
+  ok=Load_Plan_Directories_AAD(static_cast<void*>(engine::ai::Plan_Registry_Slot()),0)&&ok;
+  engine::verbose::Log("AI startup","reused chunks=%u loose misses=%u",chunks.Hits(),probes.Hits());
+ }
+ engine::verbose::Log("AI startup", "templates");
  ok=(Load_AI_Template_Directory_XB(static_cast<void*>(engine::ai::Template_Registry_Slot()),0)!=0)&&ok;
  void* manager=engine::ai::Get_Personality_Manager();
+ engine::verbose::Log("AI startup", "personalities");
  ok=(Load_AI_Player_Files_XW(manager,0)!=0)&&ok;
+ engine::verbose::Log("AI startup", "functions and terrain");
  ok=(Initialize_Perception_Functions_WV()!=0)&&ok;
  Load_Contrast_Definitions_ZW(engine::ai::Contrast_Field<std::uint64_t,0x140b396a0>(),engine::ai::Contrast_Field<std::uint64_t,0x140b396a8>(),engine::ai::Contrast_Field<void,0x140b396b0>());
  Load_Terrain_Effectiveness_WS();return ok?1u:0u;

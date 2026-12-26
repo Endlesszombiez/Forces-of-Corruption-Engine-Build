@@ -1,4 +1,5 @@
 #include "game/render/render_thread.hpp"
+#include "game/io/verbose_log.hpp"
 #include <stdexcept>
 #include "game/threading/battle_load_thread.hpp"
 #include "game/statics/static_templates.hpp"
@@ -13,7 +14,9 @@ void Install_Battle_Load_Thread_Table(void* thread){
 }
 void Run_Battle_Load_On_Render_Thread(void* thread){
     if(!engine::graphics::Is_Render_Thread())throw std::logic_error("Battle loading requires the renderer thread");
+    engine::verbose::Log("battle","render thread load begin");
     leaf::Handle_Load_Game_ABM(thread);
+    engine::verbose::Log("battle","render thread load complete");
 }
 
 }

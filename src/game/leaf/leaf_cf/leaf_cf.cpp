@@ -95,6 +95,10 @@ void Append_Contained_Objects_CF(void* object, void* output, std::uint8_t includ
     auto& destination = *static_cast<DynamicVectorClass<ObjectCF*>*>(output);
     auto* contents = self->Contents;
     if (!contents) return;
+    // A distinct empty scratch vector needs exactly one slot per direct child.
+    if (!include_attachments && !destination.ActiveCount && contents->Count>10 &&
+        contents->Count>destination.VectorMax && contents->Objects!=destination.Vector)
+        Resize_Pointer_Vector_BV(&destination,static_cast<unsigned>(contents->Count),0,1);
     for (int index = 0; index < contents->Count; ++index) {
         auto* item = contents->Objects[index];
         Append_Object_CF(destination, item);

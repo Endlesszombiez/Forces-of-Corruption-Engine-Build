@@ -5,7 +5,7 @@
 
 namespace engine::enhancements {
 // Stable keys belong to the profile, never to the serialized player or save ABI.
-enum class Feature { Frame_Rate, Vulkan, Native_4K, UI_Scaling, Model_Viewer, HD_Art, Enemy_AI, Count };
+enum class Feature { Frame_Rate, Vulkan, Native_4K, UI_Scaling, Model_Viewer, HD_Art, Verbose_Logging, Enemy_AI, Count };
 struct Entry {
     Feature Id;
     const char* Key;
@@ -20,6 +20,7 @@ inline constexpr std::array<Entry, static_cast<size_t>(Feature::Count)> Catalog{
     {Feature::UI_Scaling, "UIScaling", L"HD UI scaling", L"Resize menus, text and HUD after restart. Requires Vulkan.", true},
     {Feature::Model_Viewer, "ModelViewer", L"Model Viewer", L"Rotate, move and zoom in on installed models.", true},
     {Feature::HD_Art, "HDArt", L"HD units", L"Load 32-bit meshes from HD3D after restart.", true},
+    {Feature::Verbose_Logging, "VerboseLogging", L"Verbose logging", L"Record game activity and errors in a separate log for each launch.", true},
     {Feature::Enemy_AI, "EnhancedEnemyAI", L"Enhanced Enemy AI", L"Improved computer opponents.", false},
 }};
 static_assert([] {

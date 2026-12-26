@@ -58,7 +58,8 @@ void Request_Development_Stage_Capture(){
  // Keep two final requests available for the score and main menu after AI defenses.
  const bool ending=enabled("EAW_FORK_CAMPAIGN_END") &&
                     (engine::ui::Menu_Dialogs().Campaign_Score || engine::ui::Main_Menu_Active());
- const unsigned limit=long_run?48u:extended?32u:(corruption||ending)?6u:4u;
+ const bool models=engine::development::Environment("EAW_FORK_MENU_INPUT")=="models";
+ const unsigned limit=long_run?48u:extended?32u:(corruption||ending||models)?6u:4u;
  if(stage_requests<limit){stage_pending=true;++stage_requests;}
 }
 void Capture_Development_Frame(std::uint32_t frame) noexcept {

@@ -1,3 +1,4 @@
+#include "game/io/verbose_log.hpp"
 #include "game/application/development_session.hpp"
 #include "logging.hpp"
 #include "file_class.hpp"
@@ -49,7 +50,9 @@ void Truncate(const char* filename){
     if(handle!=INVALID_HANDLE_VALUE)CloseHandle(handle);
 }
 void Write(State& state,const char* message){
-    if(!state.Enabled||!message||!*message)return;
+    if(!message||!*message)return;
+    verbose::Log("engine", "%s | %s", state.Filename.empty() ? "_LogFile.txt" : state.Filename.c_str(), message);
+    if(!state.Enabled)return;
     if(state.First_Write){
         if(state.Filename.empty())state.Filename="_LogFile.txt";
         Set_Executable_Working_Directory();

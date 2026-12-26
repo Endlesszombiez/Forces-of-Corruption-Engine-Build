@@ -10,11 +10,17 @@ Open **Options → Enhancements** from the main menu or the in-game Options scre
 
 The frame rate counter displays FPS in the upper right. Rows marked **Planned** are unavailable in this build. Use the mouse or move between controls with Tab or the arrow keys and press Space or Enter to select. The game stores the applied choices in `%LOCALAPPDATA%\EngineFork\FoC\enhancements.ini` separately from saves.
 
+### Verbose logging
+
+Scroll below **HD units**, turn on **Verbose logging** and select **Apply**. Logging starts immediately. Restart the game to capture startup. With both switches on, each launch creates a new file under `%LOCALAPPDATA%\EngineFork\FoC\logs\verbose-*.log`. Turning logging off stops recording immediately. Turning it back on in the same process resumes that file. The setting defaults to off.
+
+For a bug report, reproduce the issue and keep the file whose UTC timestamp matches the session. Review it for private information before sharing. The log includes settings, initialization, graphics, game modes, script and engine diagnostics, saves, loads, slow updates, crashes when caught, and shutdown. During play it samples frame counters about once a second and on state changes. A repeated debug message may show a count. Legacy diagnostic templates can retain placeholders such as `%s` because some original arguments are unsafe to dereference. Long records are truncated and high-volume debug messages are rate limited. Logs stay local until you remove them.
+
 ### Model Viewer
 
 Enable **Model Viewer**, apply the change, then reopen **Options → Enhancements** and select **Open** on its row. The lightbox shows the selected model in its bind pose. Type part of a filename to search. Use the mouse or ↑ and ↓ to select a result. Delete clears the search.
 
-Drag to turn the model in any direction, right-drag or middle-drag to move it, and use the wheel over the preview to zoom. Double-click or choose **Reset view** to fit it again. Esc returns to Enhancements. The viewer lists model files, including scenery and effects. Some files contain only emitters or external attachments and have no local mesh to display.
+Drag to turn the model in any direction, right-drag or middle-drag to move it, and use the wheel over the preview to zoom. Double-click or choose **Reset view** to fit it again. Esc returns to Enhancements. The viewer lists model files, including scenery and effects. The viewer skips hidden collision boxes, shadow volumes and disabled parts. Some files contain only collision geometry, emitters or external attachments. For example, the Star Destroyer’s rear hardpoint `ev_stardestroyer_hp00_b-l` has a visible hull section, while `ev_stardestroyer_hp00_e` contains only a collision box and shows **No visible mesh in this file**.
 
 ### HD units
 
@@ -31,6 +37,8 @@ Run `python -B tools/test_models.py "<Steam game directory>"` to exercise the co
 ### Renderer and UI scale
 
 Direct3D 9 is the default. Enable **Vulkan renderer** to unlock **Native 4K** and **HD UI scaling**. Select **Apply**, then restart the game. The renderer, resolution and interface scale are selected together at startup. Switching Vulkan off preserves the two choices for the next time Vulkan is enabled.
+
+The **Active** line shows the renderer, viewport size and UI scale in use now. The switches show your choices for the next launch. If only Native 4K is unavailable, Vulkan and UI scaling still work. On a smaller desktop, turn off **Native 4K** and select **Apply** to clear that notice. A window can be shorter than the desktop because its borders and the taskbar take space.
 
 - Vulkan uses [DXVK 2.7.1](https://github.com/doitsujin/dxvk/tree/v2.7.1), statically linked into the executable. It translates the engine’s existing graphics calls and shaders to Vulkan. Use a Vulkan 1.3 capable graphics driver. The SDK is only needed for building. The driver log is stored in the profile as `StarWarsG_vulkan.log`. If the Vulkan API cannot initialize, startup falls back to Direct3D 9 with both dependent features inactive.
 - Native 4K requests 3840 × 2160. In the default windowed mode it uses a borderless window on a desktop at least that size. A smaller desktop keeps the previous resolution. The 4K setting takes precedence over launch dimensions on supported displays.
@@ -82,6 +90,14 @@ The build uses C++20 and RelWithDebInfo. Choose 1, 2 or 4 jobs. Omitting `--drop
 | `build/EngineBuilder.exe` | Locally compiled GUI |
 
 A failed or native-only build can leave an older drop-in in place. Compare `Get-FileHash .\build\drop-in\StarWarsG.exe` with the latest successful drop-in record's `artifacts["starwars_engine.exe"]`.
+
+## Verbose logging checks
+
+Run the following with Steam signed in and a verified drop-in. The test uses a private copy of both Data trees and checks the defaults, live toggles, a new process, a paused campaign and the master switch.
+
+~~~powershell
+python -B tools/test_verbose.py "C:\Program Files (x86)\Steam\steamapps\common\Star Wars Empire at War"
+~~~
 
 ## Renderer checks
 

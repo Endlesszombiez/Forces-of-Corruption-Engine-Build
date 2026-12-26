@@ -248,10 +248,10 @@ std::int32_t Sum_Player_Production_PC(void* self,std::int32_t player,std::uint8_
         Object* object=node->Member?reinterpret_cast<Object*>(reinterpret_cast<std::uintptr_t>(node->Member)-offsetof(Object,Link)):nullptr;
         // Recover the containing GameObjectClass from its named Link member.
         if (!object) continue;
-        auto* ancestor=object;
-        while (ancestor && ancestor->CombatInterface==0xff) ancestor=ancestor->Parent;
-        if (ancestor && !info->IsHuman) {
-            if (auto* combat=Interface(ancestor,3)) {
+        if (!info->IsHuman) {
+            auto* ancestor=object;
+            while (ancestor && ancestor->CombatInterface==0xff) ancestor=ancestor->Parent;
+            if (auto* combat=ancestor ? Interface(ancestor,3) : nullptr) {
                 if (!Global_Kind_Or_Owner_Flag_Entry(reinterpret_cast<std::uintptr_t>(combat),ancestor)) continue;
             }
         }

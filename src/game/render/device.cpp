@@ -1,3 +1,4 @@
+#include "game/io/verbose_log.hpp"
 #include "game/render/device_cache.hpp"
 #include "game/ui/enhancements.hpp"
 #include "game/ui/model_viewer.hpp"
@@ -27,13 +28,27 @@ namespace {
 Microsoft::WRL::ComPtr<IDirect3D9> pending;
 bool vulkan = false, native_4k = false;
 float interface_scale = 1.f;
+// Compare effective choices with the launch request. A rejected mode is
+// already processed and another restart with the same settings won't help.
+struct Display_Request {
+    bool Vulkan, UHD;
+    int Scale;
+    bool operator==(const Display_Request&) const = default;
+};
+Display_Request Requested(const enhancements::Preferences& prefs) noexcept {
+    using enhancements::Feature;
+    return {prefs.Enabled(Feature::Vulkan), prefs.Enabled(Feature::Native_4K),
+            prefs.Enabled(Feature::UI_Scaling) ? prefs.ScalePercent : 100};
+}
+Display_Request launch{false, false, 100};
 }
 float Interface_Scale() noexcept { return interface_scale; }
 bool Vulkan_Active() noexcept { return vulkan; }
 bool Native_4K_Active() noexcept { return vulkan && native_4k; }
 
 void Prepare_Renderer() noexcept {
-    if (!enhancements::Enabled(enhancements::Feature::Vulkan)) return;
+    launch = Requested(enhancements::Applied());
+    if (!launch.Vulkan) return;
     SetEnvironmentVariableW(L"DXVK_LOG_PATH", development::Current().Root.c_str());
     pending.Attach(Create_Vulkan_Api());
     vulkan = pending != nullptr;
@@ -42,25 +57,37 @@ void Prepare_Renderer() noexcept {
         return;
     }
     if (enhancements::Enabled(enhancements::Feature::UI_Scaling)) {
-        interface_scale = enhancements::Applied().ScalePercent / 100.f;
-        std::fprintf(stderr, "HD UI scale: %d%%\n", enhancements::Applied().ScalePercent);
+        interface_scale = launch.Scale / 100.f;
+        std::fprintf(stderr, "HD UI scale: %d%%\n", launch.Scale);
     }
     // Monitor bounds and the client rectangle must both be physical pixels.
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 }
 
 void Select_Native_4K(const RECT& monitor) noexcept {
-    if (!vulkan || !enhancements::Enabled(enhancements::Feature::Native_4K)) return;
+    if (!vulkan || !launch.UHD) return;
     // A hidden window can host a full-sized surface independent of scanout.
-    native_4k = development::Background() ||
+    const bool offscreen = development::Background() &&
+        !GetEnvironmentVariableW(L"EAW_FORK_USE_MONITOR_BOUNDS", nullptr, 0);
+    native_4k = offscreen ||
         (monitor.right - monitor.left >= UHD_Width && monitor.bottom - monitor.top >= UHD_Height);
     if (!native_4k) std::fputs("Vulkan 4K unavailable on this display. Keeping the selected size.\n", stderr);
+}
+
+Display_Status Display_State(const enhancements::Preferences& draft) noexcept {
+    const auto request = Requested(draft);
+    const Display_Request active{vulkan, Native_4K_Active(), int(interface_scale * 100 + .5f)};
+    if (request == active) return Display_Status::Active;
+    if (request != launch) return Display_Status::Restart;
+    if (!vulkan) return Display_Status::Vulkan_Unavailable;
+    return Display_Status::UHD_Unavailable;
 }
 
 bool Initialize_Api() noexcept {
     if(api) return true;
     if (vulkan) api = pending ? pending.Detach() : Create_Vulkan_Api();
     else api = Direct3DCreate9(D3D_SDK_VERSION);
+    verbose::Log("graphics", "backend=%s ready=%d scale=%.2f", vulkan ? "Vulkan" : "Direct3D 9", api != nullptr, interface_scale);
     std::fprintf(stderr, "Graphics backend: %s\n", vulkan ? "Vulkan (DXVK)" : "Direct3D 9");
     return api!=nullptr;
 }
@@ -74,6 +101,8 @@ HRESULT Create_Device(UINT adapter,D3DDEVTYPE type,HWND focus,DWORD flags,D3DPRE
     IDirect3DDevice9* created=nullptr;
     const auto status=api->CreateDevice(adapter,type,focus,flags,parameters,&created);
     if(engine::development::Current().Enabled)std::fprintf(stderr,"Development D3D CreateDevice: status=0x%08x adapter=%u type=%u focus=%p flags=0x%08x window=%p size=%ux%u windowed=%d format=%u depth=%u multisample=%u quality=%u swap=%u\n",static_cast<unsigned>(status),adapter,static_cast<unsigned>(type),static_cast<void*>(focus),flags,static_cast<void*>(parameters->hDeviceWindow),parameters->BackBufferWidth,parameters->BackBufferHeight,parameters->Windowed,static_cast<unsigned>(parameters->BackBufferFormat),static_cast<unsigned>(parameters->AutoDepthStencilFormat),static_cast<unsigned>(parameters->MultiSampleType),parameters->MultiSampleQuality,static_cast<unsigned>(parameters->SwapEffect));
+    verbose::Log("graphics", "create status=0x%08x size=%ux%u windowed=%d", unsigned(status),
+                 parameters->BackBufferWidth, parameters->BackBufferHeight, parameters->Windowed);
     if(SUCCEEDED(status)) { device=created; Reset_Device_Cache(); Bind_Render_Thread(); }
     else if(created) created->Release();
     return status;
@@ -83,6 +112,8 @@ HRESULT Reset_Device(D3DPRESENT_PARAMETERS* parameters) noexcept {
     if(engine::development::Background() && (!parameters->Windowed || IsWindowVisible(parameters->hDeviceWindow))) return D3DERR_INVALIDCALL;
     engine::ui::enhancements::viewer.Drop_Depth();
     const auto result=device->Reset(parameters);
+    verbose::Log("graphics", "reset status=0x%08x size=%ux%u", unsigned(result),
+                 parameters->BackBufferWidth, parameters->BackBufferHeight);
     if(SUCCEEDED(result))Reset_Device_Cache();
     return result;
 }

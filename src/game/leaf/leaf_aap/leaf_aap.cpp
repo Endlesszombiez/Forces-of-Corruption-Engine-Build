@@ -1,3 +1,4 @@
+#include "game/io/verbose_log.hpp"
 #include "game/application/content_title.hpp"
 #include "game/saves/metadata_storage.hpp"
 #include "game/leaf/leaf_ax/leaf_api_ax.hpp"
@@ -636,6 +637,7 @@ void Start_Game_Mode_AAP(void* self,std::int32_t modeKind,void* battle) {
  // signature from call site 14028e921: rcx registry, rdx output string,
  // r8 sign-extended mode, full rax string result; slot 2.
  auto* name=Slot_AAP<game_stl::String*(*)(void*,void*,std::int64_t)>(conversion,2)(conversion,&text,modeKind);
+ engine::verbose::Log("mode", "starting %s name=%s", name->c_str(), battleName);
  Debug_Printf("GameModeManagerClass::Start_Game -- Starting %s Mode: %s.\n",name->c_str(),battleName);
  // The original only frees text here; it does not reset the dead local.
  if(text.Capacity>=16) game_stl::Deallocate_Bytes(text.Pointer,text.Capacity+1);

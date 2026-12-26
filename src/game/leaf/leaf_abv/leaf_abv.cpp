@@ -16,6 +16,7 @@
 #include "game/foundation/identity_map.hpp"
 #include "game/io/dynamic_vector.hpp"
 #include "game/io/script_probe_scope.hpp"
+#include "game/io/verbose_log.hpp"
 #include "game/statics/msvc_stl.hpp"
 #include "game/leaf/leaf_aaj/leaf_api_aaj.hpp"
 #include "game/leaf/leaf_aao/leaf_api_aao.hpp"
@@ -531,6 +532,8 @@ void Update_All_Player_States_ABV(void* self) {
         // ASSIGNMENT RULING: 140287e70 takes only RCX.
         Update_Player_State_ABQ(list->Players[i]);
     }
+    if (script_chunks.Hits() || script_probes.Hits())
+        engine::verbose::Log("AI scripts","reused chunks=%u loose misses=%u",script_chunks.Hits(),script_probes.Hits());
 }
 REIMPL_REPLACE(0x140297e30, leaf::Update_All_Player_States_ABV);
 

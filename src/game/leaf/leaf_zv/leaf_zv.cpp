@@ -1452,7 +1452,7 @@ void Populate_Fleet_Icons_ZV(void* self,std::int32_t index,std::int32_t category
    // signature from call sites 1402efce9 and repeated branches: GameObject slot 2, RCX/EDX=4, pointer result.
    auto* selection=static_cast<Fleet_Component_ZV*>(Slot_ZV<void*(*)(void*,std::int32_t)>(object,2)(object,4));
    if(selection && !Selection_Matches_Masks_OW(selection,selection->Selection)) allSelection=false;
-   if(include) { Append_Contained_Objects_CF(object,&contained,0); Collect_GUI_Families_VV(self,object,&contained,0,0x80,&tree,0x3c6,nullptr); Clear_Dynamic_Storage_ZV(&contained); }
+   if(include) { Append_Contained_Objects_CF(object,&contained,0); Collect_GUI_Families_VV(self,object,&contained,0,0x80,&tree,0x3c6,nullptr); contained.Count=0; }
   }
   engine::modes::Install_Vector_Table(&objects,engine::modes::Vector_Kind::Object_Pointers); Clear_Dynamic_Storage_ZV(&objects);
   engine::modes::Install_Vector_Table(&contained,engine::modes::Vector_Kind::Object_Pointers); Clear_Dynamic_Storage_ZV(&contained);
@@ -1481,6 +1481,10 @@ void Populate_Fleet_Icons_ZV(void* self,std::int32_t index,std::int32_t category
    }
   } else if(allGate) Find_Or_Add_Narrow_Localization_UR(localization::Master_As<void>(),"TEXT_STEALTH_FLEET",&label);
   if(allSelection||allGate) Create_Wrapped_Text_YY(self,reinterpret_cast<void*>(leaf_c::Global_Table72_Value(0x1e7)),&label,&owner->Icons,nullptr,1,0,0,0,0);
+  // Each group emits one button. Keep the per-button check for reentrant callbacks.
+  const auto needed=tree.Size+owner->Icons.Count;
+  if(tree.Size>10 && needed<=(INT_MAX>>1) && needed>(owner->Icons.Capacity&0x7fffffffu))
+   Resize_Pointer_Vector_BV(&owner->Icons,static_cast<std::uint32_t>(needed),0,1);
   std::int32_t x=0,column=0;
   for(auto* node=tree.Head->Left;node!=tree.Head;node=Fleet_Next_ZV(node)) {
    void* button=Clone_Component_YP(prototype,0,nullptr,reinterpret_cast<void*>(static_cast<std::intptr_t>(x)));

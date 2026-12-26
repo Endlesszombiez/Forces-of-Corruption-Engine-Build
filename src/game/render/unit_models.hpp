@@ -8,11 +8,13 @@
 namespace engine::graphics {
 struct Asset_Load_Context;
 namespace units {
+enum class Preview_Blend { Opaque, Alpha, Additive };
 struct Part {
     std::string Name, Texture;
     unsigned Slot = 0;
     size_t Target = 0;
     bool Hidden = false;
+    Preview_Blend Blend = Preview_Blend::Opaque;
     std::array<float,12> Transform{1,0,0,0, 0,1,0,0, 0,0,1,0};
     std::vector<std::array<float,36>> Vertices;
     std::vector<std::uint32_t> Indices, Bones;

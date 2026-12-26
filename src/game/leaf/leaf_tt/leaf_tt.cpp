@@ -1,4 +1,6 @@
 #include "game/ai/travel_weight_cache.hpp"
+#include "game/ai/travel_usage.hpp"
+#include "game/io/verbose_log.hpp"
 #include "game/leaf/leaf_l/flag_value_positive.hpp"
 #include "game/modes/collision_scratch.hpp"
 #include "game/ui/land_auto_resolve.hpp"
@@ -1419,6 +1421,7 @@ void Rebuild_Planet_Travel_Weights_TT(void* self) {
         } catch(const std::bad_alloc&) {entry=nullptr;}
     }
     const bool match=entry && entry->Matches(cache.scratch);
+    engine::verbose::Log("AI travel","player=%d symmetric=%u planets=%d hit=%u",weights->Owner,unsigned(weights->Symmetric),list->ActiveCount,unsigned(match));
     if(match && !cache.audit) {
         ++cache.reused;
         Clear_Identity_Map_Node18(self);
@@ -1434,7 +1437,20 @@ void Rebuild_Planet_Travel_Weights_TT(void* self) {
         return;
     }
     ++cache.calculated;
-    game_stl::Vector<Travel_Planet_TT*> planets{nullptr,nullptr,nullptr};Collect_Planets_With_Travel_Pairs_TO(self,input,&planets);
+    game_stl::Vector<Travel_Planet_TT*> planets{};
+    engine::ai::Travel_Pairs pairs;
+    // On an audit hit compare with the original two passes and serial hop walk.
+    const bool captured=!match && pairs.Capture(list->Vector,list->ActiveCount,[&](void* a,void* b) {
+        return Planet_Travel_Distance_PG(self,a,b,owner);
+    });
+    if (captured) {
+        if (pairs.size) {
+            planets.First=static_cast<Travel_Planet_TT**>(game_stl::Allocate_Bytes(pairs.size*sizeof(void*)));
+            planets.Last=planets.End=planets.First+pairs.size;
+            for(unsigned i=0;i<pairs.size;++i)
+                planets.First[i]=static_cast<Travel_Planet_TT*>(list->Vector[pairs.Index(i)]);
+        }
+    } else Collect_Planets_With_Travel_Pairs_TO(self,input,&planets);
     auto* first=planets.First;const auto count=static_cast<std::uint32_t>(planets.Last-first);
     auto* costs=&native_travel_matrices.Costs;auto* distances=&native_travel_matrices.Distances;auto* hops=&native_travel_matrices.Hops;
     const std::uint32_t cells=count*count;
@@ -1443,7 +1459,8 @@ void Rebuild_Planet_Travel_Weights_TT(void* self) {
     for(std::uint32_t i=0;i<count;++i) {
         auto* from=first[i];
         for(std::uint32_t j=0;j<count;++j) {
-            const double cost=j<i && weights->Symmetric?costs->Data[costs->Width*i+j]:Planet_Travel_Distance_PG(self,from,first[j],owner);
+            const double cost=j<i && weights->Symmetric?costs->Data[costs->Width*i+j]:
+                captured ? pairs.Cost(i,j) : Planet_Travel_Distance_PG(self,from,first[j],owner);
             const auto index=costs->Width*j+i;
             if(cost==0.0) {costs->Data[index]=0.0;hops->Data[hops->Width*j+i]=UINT32_MAX;}
             else if(cost<0.0) {costs->Data[index]=-1.0;hops->Data[hops->Width*j+i]=UINT32_MAX;}
@@ -1454,28 +1471,17 @@ void Rebuild_Planet_Travel_Weights_TT(void* self) {
     }
     if(Compute_All_Pairs_Paths_OL(costs,distances,hops)) {
         foundation::clear_identity_map(&weights->Weights);
-        game_stl::Vector<std::uint32_t> usage{nullptr,nullptr,nullptr};
-        if(count) {
-            usage.First=static_cast<std::uint32_t*>(game_stl::Allocate_Bytes(static_cast<std::uint64_t>(count)*4));usage.End=usage.First+count;
-            std::memset(usage.First,0,static_cast<std::uint64_t>(count)*4);usage.Last=usage.End;
-            const std::uint32_t zero=0;
-            for(std::uint32_t i=0;i<count;++i) {if(usage.Last==usage.End) Insert_Dword_Reallocate_TA(&usage,usage.Last,&zero);else *usage.Last++=0;}
-        }
-        for(std::uint32_t i=0;i<count;++i) for(std::uint32_t j=0;j<count;++j) {
-            if(i==j || (weights->Symmetric && i>j)) continue;
-            auto next=hops->Data[hops->Width*j+i];
-            if(next==UINT32_MAX) continue;
-            while(next!=i) {++usage.First[next];next=hops->Data[hops->Width*next+i];}
-        }
-        std::uint32_t maximum=0;for(std::uint32_t i=0;i<count;++i) if(usage.First[i]>maximum) maximum=usage.First[i];
+        std::vector<std::uint32_t> usage(count);
+        engine::ai::Count_Travel_Usage(hops->Data,count,weights->Symmetric!=0,usage.data(),match ? 0 : 2);
+        std::uint32_t maximum=0;for(std::uint32_t i=0;i<count;++i) if(usage[i]>maximum) maximum=usage[i];
         for(auto* node=weights->Head->Next;node!=weights->Head;node=node->Next) {
-            Travel_Weight_TT value;value.Id=node->Id;value.Weight=maximum?static_cast<double>(usage.First[node->Index])/static_cast<double>(maximum):0.0;
+            Travel_Weight_TT value;value.Id=node->Id;value.Weight=maximum?static_cast<double>(usage[node->Index])/static_cast<double>(maximum):0.0;
             std::uint8_t out[16];Insert_Integer_Pointer_QJ(&weights->Weights,out,&value);
         }
         if(match) {
             if(entry->ids.size()!=count) throw std::runtime_error("Travel cache count mismatch");
             for(std::uint32_t i=0;i<count;++i) {
-                const auto score=maximum?static_cast<double>(usage.First[i])/maximum:0.0;
+                const auto score=maximum?static_cast<double>(usage[i])/maximum:0.0;
                 if(entry->ids[i]!=first[i]->Type->Id || entry->weights[i]!=score)
                     throw std::runtime_error("Travel cache result mismatch");
             }
@@ -1489,12 +1495,11 @@ void Rebuild_Planet_Travel_Weights_TT(void* self) {
                 entry->weights.resize(count);
                 for(std::uint32_t i=0;i<count;++i) {
                     entry->ids[i]=first[i]->Type->Id;
-                    entry->weights[i]=maximum?static_cast<double>(usage.First[i])/maximum:0.0;
+                    entry->weights[i]=maximum?static_cast<double>(usage[i])/maximum:0.0;
                 }
                 entry->inputs.words.swap(cache.scratch.words);
             } catch(const std::bad_alloc&) {}
         }
-        if(usage.First) game_stl::Deallocate_Bytes(usage.First,static_cast<std::uint64_t>(usage.End-usage.First)*4);
     }
     if(planets.First) game_stl::Deallocate_Bytes(planets.First,static_cast<std::uint64_t>(planets.End-planets.First)*8);
 }

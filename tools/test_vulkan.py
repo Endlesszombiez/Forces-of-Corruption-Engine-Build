@@ -43,11 +43,13 @@ def stage_install(game, directory, package, digest):
     return exe
 
 
-def probe(exe, profile, name, scenario, expected, size, *, no_gpu=False, scale=None):
+def probe(exe, profile, name, scenario, expected, size, *, no_gpu=False, scale=None, monitor_bounds=False):
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("EAW_FORK_", "EAW_DEV_", "DXVK_"))}
     env.update(LOCALAPPDATA=str(profile), EAW_DEV_BACKGROUND="1", EAW_FORK_MENU_INPUT=scenario,
                EAW_FORK_CAPTURE_FRAME="0")
+    if monitor_bounds:
+        env["EAW_FORK_USE_MONITOR_BOUNDS"] = "1"
     if no_gpu:
         env["DXVK_FILTER_DEVICE_NAME"] = "__no_such_adapter__"
     info = subprocess.STARTUPINFO()
@@ -68,6 +70,12 @@ def probe(exe, profile, name, scenario, expected, size, *, no_gpu=False, scale=N
             f"Startup, guards, input or shutdown failed in {log}")
     if no_gpu:
         require("Vulkan unavailable" in report, "No fallback observed")
+    status = "restart" if scenario == "renderer" else "vulkan-unavailable" if no_gpu else "active"
+    if monitor_bounds and "Vulkan 4K unavailable" in report:
+        status = "4k-unavailable"
+    elif monitor_bounds:
+        size = (3840, 2160)
+    require(f"Enhancements display: {status}" in report, f"Incorrect display status in {log}")
     if scale is None:
         require("HD UI scale:" not in report, "Unexpected UI scaling")
     else:
@@ -108,6 +116,7 @@ def main():
         hd, uhd = (1280, 720), (3840, 2160)
         probe(exe, profile, "select", "renderer", "Direct3D 9", hd)
         probe(exe, profile, "fallback", "enhancements_pause", "Direct3D 9", hd, no_gpu=True)
+        probe(exe, profile, "monitor", "enhancements_pause", "Vulkan", hd, scale=110, monitor_bounds=True)
         probe(exe, profile, "campaign", "enhancements_pause", "Vulkan", uhd, scale=110)
         probe(exe, profile, "reset", "enhancements_reload", "Vulkan", uhd, scale=110)
         probe(exe, profile, "restored", "enhancements", "Direct3D 9", hd)

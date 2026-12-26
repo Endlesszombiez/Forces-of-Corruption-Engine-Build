@@ -1,3 +1,4 @@
+#include "game/io/verbose_log.hpp"
 #include "frame_diagnostic_capture.hpp"
 #include "game/application/development_session.hpp"
 #include "frame_completion.hpp"
@@ -41,6 +42,12 @@ HRESULT Complete_Render_Frame(){
  engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::PresentBegin);
  Capture_Development_Frame(Completed_Render_Frames()+1);
  const auto status=Present_Render_Window();
+ if (verbose::Enabled()) {
+  static HRESULT previous = S_OK;
+  if (!Completed_Render_Frames() || status != previous)
+   verbose::Log("graphics", "present frame=%u status=0x%08x", Completed_Render_Frames()+1, unsigned(status));
+  previous = status;
+ }
  engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::PresentReturned);
  engine::development::Trace_Startup_Present_Status(static_cast<std::int32_t>(status));
  if(status>=0)engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::PresentNonFailure);

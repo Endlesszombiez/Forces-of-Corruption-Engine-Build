@@ -419,14 +419,14 @@ std::int32_t Count_Player_Population_OW(void* self, std::int32_t player_id) {
         auto* object = Population_Object(node);
         if (!object || (object->Flags & 0x42)) continue;
         bool allowed = true;
-        for (auto* current = object; current; current = current->Container) {
-            if (current->FleetId == -1) continue;
-            if (!player->Special) {
+        if (!player->Special) {
+            for (auto* current = object; current; current = current->Container) {
+                if (current->FleetId == -1) continue;
                 if (void* fleet = Interface(current, 3)) {
                     if (!Global_Kind_Or_Owner_Flag_Entry(reinterpret_cast<std::uintptr_t>(fleet), current)) allowed = false;
                 }
+                break;
             }
-            break;
         }
         if (!allowed) continue;
         population += static_cast<std::uint32_t>(object->Type->Population);
