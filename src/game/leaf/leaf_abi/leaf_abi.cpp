@@ -1,3 +1,4 @@
+#include "game/events/imperial_unrest.hpp"
 #include "game/ui/keyboard_options.hpp"
 #include "game/ui/gameplay_options.hpp"
 #include "game/application/space_restore_trace.hpp"
@@ -997,6 +998,7 @@ std::uint8_t Apply_Planet_Effect_ABI(void* self,void* actor_pointer,void* planet
             }
         }
     }
+    engine::unrest::Destroyed(planet);
     Reset_Planet_State_ABC(behavior,planet,1);GameObjectClass_Refresh_Model_YW(planet);
     Apply_Effect_To_Two_Objects_CG(self,actor,planet);return 1;
 }
@@ -1323,7 +1325,10 @@ std::uint32_t Update_Tactical_Superweapon_ABI(void* self,void* input,std::uint32
             }
         }
         // signature from call site 0x14042b252: rcx=planet, edx=3; rax used as a pointer.
-        if(void* planet_behavior=Planet_Behavior_ABI(planet))Reset_Planet_State_ABC(planet_behavior,planet,1);
+        if(void* planet_behavior=Planet_Behavior_ABI(planet)) {
+            engine::unrest::Destroyed(planet);
+            Reset_Planet_State_ABC(planet_behavior,planet,1);
+        }
         break;
     }
     case 10: {

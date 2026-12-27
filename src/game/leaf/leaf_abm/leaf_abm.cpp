@@ -39,6 +39,7 @@
 // Leaf group abm. Original names unknown; layouts follow the assigned disassembly.
 #include "core/hook.hpp"
 #include "game/ui/named_control.hpp"
+#include "game/events/imperial_unrest.hpp"
 #include "game/leaf/leaf_abm/leaf_api_abm.hpp"
 #include "game/leaf/leaf_api.hpp"
 #include "game/leaf/leaf_aay/leaf_api_aay.hpp"
@@ -669,6 +670,7 @@ U32 Update_Planetary_Behavior_ABM(void* self,void* object,I32 frame) {
         }
     }
     Commit_Planet_Corruption_ABH(self,planet,data,static_cast<U32>(frame));
+    engine::unrest::Presence(planet);
     if(data->Model_Source && data->Model_Source->Model) {
         void* renderer=reinterpret_cast<void*>(tiny::Get_Qword_Field<0x48>(data->Model_Source->Model));
         if(renderer) {

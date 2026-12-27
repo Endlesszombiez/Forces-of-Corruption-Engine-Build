@@ -12,6 +12,9 @@ enum class Page { Options, Viewer, Readme, Jump };
 inline constexpr int ViewerRow = First + static_cast<int>(settings::Feature::Model_Viewer);
 inline constexpr int HDRow = First + static_cast<int>(settings::Feature::HD_Art);
 inline constexpr int ScalingRow = First + static_cast<int>(settings::Feature::UI_Scaling);
+inline constexpr int FilterRow = First + static_cast<int>(settings::Feature::Filtering);
+inline constexpr int AARow = First + static_cast<int>(settings::Feature::Antialiasing);
+inline bool Adjustable(int row) { return row==ScalingRow || row==FilterRow || row==AARow; }
 struct Box {
     int X, Y, W, H;
     bool Contains(float x, float y) const { return x >= X && x < X + W && y >= Y && y < Y + H; }
@@ -38,7 +41,17 @@ struct Panel {
     Page Screen = Page::Options;
     bool Open = false, Dirty = true, Failed = false;
     int Focus = None, Pressed = None, Scroll = 0;
+    // Separate button identities allow several adjustable rows in one viewport.
+    static int Adjust(int row,int direction) { return Fit+1+2*(row-First)+(direction==Larger); }
+    static int AdjustRow(int action) { return First+(action-Fit-1)/2; }
     bool Selectable(int action) const {
+        if (action>Fit) {
+            const auto row=AdjustRow(action);
+            const bool more=action==Adjust(row,Larger);
+            if(row==FilterRow) return Draft.Enabled(settings::Feature::Filtering) && (more?Draft.Filtering<16:Draft.Filtering>4);
+            if(row==AARow) return Draft.Enabled(settings::Feature::Antialiasing) && (more?Draft.Samples<8:Draft.Samples>0);
+            return false;
+        }
         if (action == View) return Draft.Enabled(settings::Feature::Model_Viewer) && settings::Enabled(settings::Feature::Model_Viewer);
         if (action == Guide) return true;
         if (action >= First && action < Defaults)
@@ -64,9 +77,10 @@ struct Panel {
                     if (First + Scroll + i == ViewerRow && Selectable(View)) return View;
                     if (First + Scroll + i == HDRow) return Guide;
                 }
-                if (First + Scroll + i == ScalingRow && Draft.Enabled(settings::Feature::UI_Scaling)) {
+                const int row=First+Scroll+i;
+                if (Adjustable(row) && Draft.Enabled(settings::Catalog[row-First].Id)) {
                     for (int id : {Smaller, Larger})
-                        if (ScaleButton(Row(i), id).Contains(x,y)) return id;
+                        if (ScaleButton(Row(i), id).Contains(x,y)) return row==ScalingRow ? id : Adjust(row,id);
                 }
                 return First + Scroll + i;
             }

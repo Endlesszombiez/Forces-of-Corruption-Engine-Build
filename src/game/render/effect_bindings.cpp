@@ -1,4 +1,7 @@
 #include "effect_bindings.hpp"
+#include "vulkan_display.hpp"
+#include "primitive_effects.hpp"
+#include <algorithm>
 #include "effect_parameters.hpp"
 #include "irradiance.hpp"
 #include "render_state.hpp"
@@ -129,7 +132,10 @@ HRESULT Apply_Engine_Parameter(Engine_Parameter_Kind kind,void* handle,void* own
     case K::Fog:return Vector(effect,handle,Lighting_Field<void,0x140a70128>());
     case K::Distance_Fade:return Vector(effect,handle,Lighting_Field<void,0x140a70138>());
     case K::Shadow_Distance:return Float(effect,handle,Shadow_Distance());
-    case K::Resolution:{std::uint32_t width,height;leaf::Query_Render_Dimensions_CT(&width,&height);const auto w=static_cast<float>(static_cast<std::int32_t>(width)),h=static_cast<float>(static_cast<std::int32_t>(height));const float value[]={w,h,0.5f/w,0.5f/h};return Vector(effect,handle,value);}
+    case K::Resolution:{std::uint32_t width,height;leaf::Query_Render_Dimensions_CT(&width,&height);const auto w=static_cast<float>(static_cast<std::int32_t>(width)),h=static_cast<float>(static_cast<std::int32_t>(height));// Scale only the stencil blur kernel. Preserve the texel centers of other passes.
+        const float radius=Enhanced_Lighting() && owner==Get_Primitive_Effect(Primitive_Effect::Stencil_Darken_Blur)
+            ? .5f*std::clamp(h/1080.f,1.f,2.f) : .5f;
+        const float value[]={w,h,radius/w,radius/h};return Vector(effect,handle,value);}
     case K::Light_Scale:{constexpr float defaults[]={1,1,1,1};auto* context=Field<std::byte*>(owner,0x1e0);return Vector(effect,handle,context?reinterpret_cast<const float*>(context+0x2c):defaults);}
     case K::Wind_Bend:case K::Wind_Grass:{
         auto* context=Field<void*>(owner,0x1d8);if(!context)return E_POINTER;auto* wind=Field<std::byte*>(context,8);if(!wind)return E_POINTER;

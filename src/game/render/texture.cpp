@@ -1,3 +1,4 @@
+#include "texture_budget.hpp"
 #include "game/render/texture.hpp"
 #include "game/render/render_thread.hpp"
 #include "game/render/callback_queue.hpp"
@@ -52,7 +53,7 @@ alD3dTexture2D::alD3dTexture2D():Resource(nullptr),Flag80(0) {}
 alD3dTexture2D::alD3dTexture2D(IDirect3DTexture9* texture):alD3dTexture2D() {
     Resource=texture;
     if(Resource) {
-        Resource->AddRef();D3DSURFACE_DESC desc{};
+        Resource->AddRef();g::texture_payload+=g::Texture_Bytes(Resource);D3DSURFACE_DESC desc{};
         if(SUCCEEDED(Resource->GetLevelDesc(0,&desc)))*g::Memory_Usage_Field()+=static_cast<float>(double(desc.Width)*desc.Height*4);
     }
 }
@@ -64,7 +65,7 @@ IDirect3DBaseTexture9* alD3dTexture2D::Native_Texture() const noexcept {return R
 HRESULT alD3dTexture2D::Create_GPU() noexcept {return g::Create_Texture_2D_Resource(Resource_Fields());}
 alD3dTextureCube::alD3dTextureCube():Resource(nullptr) {}
 alD3dTextureCube::alD3dTextureCube(IDirect3DCubeTexture9* texture):alD3dTextureCube() {
-    Resource=texture;if(Resource)Resource->AddRef();
+    Resource=texture;if(Resource){Resource->AddRef();g::texture_payload+=6*g::Texture_Bytes(Resource);}
 }
 alD3dTextureCube::~alD3dTextureCube() {g::Release_Texture_Cube_Storage(Resource_Fields());}
 const g::Texture_Runtime_Type* alD3dTextureCube::Runtime_Type() const noexcept {return g::Texture_Cube_Type();}

@@ -1,3 +1,4 @@
+#include "game/events/imperial_unrest.hpp"
 #include "game/application/development_session.hpp"
 #include "game/statics/tiny_templates.hpp"
 #include "game/players/control_source_query.hpp"
@@ -241,6 +242,8 @@ void GalacticModeClass_Update_ACF(void* self, std::int32_t frame) {
                 ++index;
             } while (index < objects->Count);
         }
+        if (objects && objects->Count > 0)
+            engine::unrest::Day(mode->Objects, reinterpret_cast<void* const*>(objects->Objects), objects->Count, mode->Income_Cycles);
         Set_Component_Flash_ML(engine::ui::Command_Bar_At<void,0x140b27f60>(), 0x3d, 1, 0, 1);
         Post_Player_Story_Events_ACF(mode, 10);
     }

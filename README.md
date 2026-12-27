@@ -8,13 +8,27 @@ See the [feature roadmap](POST_TRANSLATION_ROADMAP.md) for remaining graphics va
 
 Open **Options → Enhancements** from the main menu or the in-game Options screen. Turn on **Enable enhancements**, choose individual features and select **Apply**. **Cancel** or **Esc** discards pending changes. Switching the master control off keeps your choices. **Restore defaults** followed by **Apply** clears them. New profiles start with everything off.
 
-The frame rate counter displays FPS in the upper right. Rows marked **Planned** are unavailable in this build. Use the mouse or move between controls with Tab or the arrow keys and press Space or Enter to select. The game stores the applied choices in `%LOCALAPPDATA%\EngineFork\FoC\enhancements.ini` separately from saves.
+The frame rate counter shows FPS as small text in the upper left corner. Rows marked **Planned** are unavailable in this build. Use the mouse or move between controls with Tab or the arrow keys and press Space or Enter to select. The game stores the applied choices in `%LOCALAPPDATA%\EngineFork\FoC\enhancements.ini` separately from saves.
+
+### Imperial Unrest
+
+This optional rule starts **off**. In single-player Galactic Conquest, enable **Imperial Unrest** and apply the change. Select one of your Imperial worlds to see its unrest, daily change, income loss and suppression. Planet markers turn from green to red as unrest rises. The AI Empire is affected too. Story campaigns, tutorials and multiplayer are excluded.
+
+Each fiscal day starts with 4 points of pressure. An empty surface adds 2, recent conquest adds 4 for five days, and neighboring Rebel worlds add up to 3. Corruption, blockades, mines and local sympathies also matter. Ground companies, military buildings and heroes reduce the daily total and can bring unrest back down.
+
+Station an Acclamator or a standard frigate in orbit to halve incoming pressure. A Victory cuts it by 75%. Multiple ships multiply the remaining pressure. A Star Destroyer stops new growth and holds the uprising countdown while in orbit. Heroes on the surface or in orbit also suppress unrest. **Palpatine immediately clears local unrest, strikes and the countdown** and maintains order while present.
+
+At 40, 60 and 80 unrest, income falls by 10%, 25% and 50%. Crossing 60, 70, 80 or 90 can trigger a strike, theft, sabotage or destruction of ground buildings. Each threshold gets one chance until the score drops below 40. At 100, you have two fiscal days to get below 90 or stop the countdown. A revolt can destroy buildings, force an Imperial withdrawal, transfer the planet and raise pressure on nearby worlds for three days.
+
+The campaign save retains each world's progress. Switching off the enhancement suspends its effects. Lost buildings and changes of ownership persist. Enabling it creates an optional `ImperialUnrest.ini` beside `StarWarsG.exe` if writable. Edit it and select **Apply** again to reload. Under `[General]`, set `EnableBuildingDestruction=0` to protect buildings, `EnablePlanetaryDefection=0` to replace defections with strikes, or `AIAffected=0` to exempt AI worlds. Mod authors can override suppression percentages by XML name under `[Ships]` and `[HeroTypes]`, adjust local pressure under `[Planets]`, and opt ordinary structures into destruction under `[Buildings]` with a value of 1.
+
+Run `python -B tools/test_imperial_unrest.py "<Steam game directory>"` with Steam running to check the toggle, occupation, uprising and save reload in an isolated copy. The standalone rule tests are in `tools/test_imperial_unrest.cpp`.
 
 ### Hyper Jumping 1.o [Experimental]
 
 In a single-player campaign, drag an orbital fleet to a planet that has no normal route, or to an empty orange orbital slot beside it. Review the destination and odds, then choose **Attempt jump** or **Cancel**. Esc cancels. Reachable planets still use the usual lanes.
 
-The whole fleet gets one roll. By default it has a 25% chance to travel directly to the target and a 75% chance to be lost. Arrival can still start a battle. On failure, regular units are gone permanently. Each hero gets one independent 5% chance to return when the faction next conquers a planet. Pending returns travel with the save.
+The whole fleet gets one roll. By default it has a 25% chance to travel directly to the target and a 75% chance to be lost. Arrival can still start a battle. On failure, regular units are gone permanently. Each lost hero has an independent 5% chance to return at every planet your faction conquers. A failed roll leaves that hero eligible for the next conquest. Each hero keeps the percentage shown at confirmation across saves and reloads until they return.
 
 Enabling this option creates `HyperJumping.ini` beside `StarWarsG.exe` if the directory is writable. Edit the file before the next drop. For example, these are the defaults.
 
@@ -25,7 +39,7 @@ HeroReturnPercent=5
 
 Use whole percentages from 0 to 100. Arrival is the remainder. You can use `ArrivalPercent` in place of `LossPercent`. If both are present they must total 100. Missing or invalid settings use the defaults above.
 
-Run `python -B tools/test_hyper_jump.py "<Steam game directory>"` with Steam running to test the toggle, cancellation, both jump outcomes, normal travel and a hero return. The test uses a private copy of both Data trees. It also saves a lost hero before a scripted capture, restarts with the return chance set to zero, and checks that the saved roll still brings the hero back at the conquered planet.
+Run `python -B tools/test_hyper_jump.py "<Steam game directory>"` with Steam running to test the toggle, cancellation, both jump outcomes, normal travel and a hero return. The test uses a private copy of both Data trees. It also saves a lost hero before a scripted capture, restarts with the return chance set to zero, and checks that the saved chance still applies. A separate test checks repeated attempts at different planets.
 
 ### Verbose logging
 
@@ -33,11 +47,38 @@ Scroll below **HD units**, turn on **Verbose logging** and select **Apply**. Log
 
 For a bug report, reproduce the issue and keep the file whose UTC timestamp matches the session. Review it for private information before sharing. The log includes settings, initialization, graphics, game modes, script and engine diagnostics, saves, loads, slow updates, crashes when caught, and shutdown. During play it samples frame counters about once a second and on state changes. A repeated debug message may show a count. Legacy diagnostic templates can retain placeholders such as `%s` because some original arguments are unsafe to dereference. Long records are truncated and high-volume debug messages are rate limited. Logs stay local until you remove them.
 
+### Visual fidelity
+
+Open **Options → Enhancements** and enable the master switch. Each of these five choices starts off. Use the minus and plus buttons or the left and right arrows on a selected row, then choose **Apply**.
+
+- **Anisotropic filtering** applies 4×, 8× or 16× filtering to eligible wrapped, trilinear world materials. The device limit caps the request. Try 8× first.
+- **Anti-aliasing** overrides the video slider after restart. Choose Off, 2×, 4× or 8×. The engine checks supported sample counts and shows the effective mode on the Active line. Disable the override and restart to return to the saved video slider.
+- **Enhanced unit detail** keeps higher mesh detail visible farther away as render height increases. The bias is capped and respects the game’s detail setting.
+- **HD water** requests 1024 × 1024 reflection and refraction targets after restart. It falls back to the map’s normal setting if the targets cannot be allocated.
+- **Lighting and soft shadows** requests local lights and soft stencil shadows after restart. It lifts the key light slightly and scales the blur at high resolutions.
+
+The panel reports estimated texture and HD mesh payloads in MiB. Texture estimates include mip levels and block compression. Driver overhead and extra copies are outside these estimates.
+
+With Steam running, run `python -B tools/test_fidelity.py "<Steam game directory>"` after a build. It requires both renderers, 8× MSAA support, 16× anisotropy and a 4K render target. It uses disposable copies, keeps private captures under `build` and checks model pixels, individual land options, reflection resolution, space combat and a fresh-process campaign reload.
+
 ### Model Viewer
 
 Enable **Model Viewer**, apply the change, then reopen **Options → Enhancements** and select **Open** on its row. The lightbox shows the selected model in its bind pose. Type part of a filename to search. Use the mouse or ↑ and ↓ to select a result. Delete clears the search.
 
 Drag to turn the model in any direction, right-drag or middle-drag to move it, and use the wheel over the preview to zoom. Double-click or choose **Reset view** to fit it again. Esc returns to Enhancements. The viewer lists model files, including scenery and effects. The viewer skips hidden collision boxes, shadow volumes and disabled parts. Some files contain only collision geometry, emitters or external attachments. For example, the Star Destroyer’s rear hardpoint `ev_stardestroyer_hp00_b-l` has a visible hull section, while `ev_stardestroyer_hp00_e` contains only a collision box and shows **No visible mesh in this file**.
+
+The buttons across the bottom also respond to F2 through F7.
+
+| Key | Action |
+| --- | --- |
+| F2 | Compare a compatible HD pack with stock geometry at the same camera pose. The badge counts only visible replacements. |
+| F3 | Cycle authored detail levels. Auto uses the highest visible level. |
+| F4 | Switch between studio lighting and a preview of normal maps, gloss and team color. The preview approximates gameplay materials. |
+| F5 | Cycle neutral, red, blue and green on supported materials. |
+| F6 | Cycle installed animation clips and return to the bind pose. |
+| F7 | Attach rigid `_hp00_` sibling models to matching hull bones. Effects and scripted attachments are excluded. |
+
+The viewer tries the requested texture first, then DDS, and shares textures within a preview. Files over 320 MiB are skipped. The model preview can show missing textures, incompatible clips and hidden or fallback HD matches.
 
 ### HD units
 
@@ -45,7 +86,7 @@ Select **Readme** on the HD units row for the in-game guide. Enable **HD units**
 
 For example, `HD3D\Tartan_cruiser\my ship.alo` replaces the Tartan. Its normal model folder, `HD3D\ev_tartancruiser`, takes priority if both contain replacements. The game tries regular `.alo` files in filename order and skips unrelated files, nested folders and malformed candidates. Removing the replacement or disabling HD units restores normal game and mod lookup. Neither control deletes user files.
 
-For artists, keep the original ALO structure, units, local pivots, material slots and bone palettes. In at least one submesh, write three **little-endian unsigned 32-bit indices** per triangle in chunk `0x10004` (12 bytes per triangle). The triangle count in `0x10001` determines the width. Other surfaces may still use 16-bit indices. Files are limited to 256 MiB each. Match surface names for partial upgrades. Full replacements can also match by surface order. A single unmatched surface goes to the first visible body surface.
+For artists, keep the original ALO structure, units, local pivots, material slots and bone palettes. In at least one submesh, write three **little-endian unsigned 32-bit indices** per triangle in chunk `0x10004` (12 bytes per triangle). The triangle count in `0x10001` determines the width. Other surfaces may still use 16-bit indices. Files are limited to 256 MiB each. Match surface names for partial upgrades. Full replacements can also match by surface order. A single unmatched surface uses the legacy name-based fallback, which can select a hidden helper. Use exact names for reliable results.
 
 Gameplay reuses the original materials, skeleton, attachments, collision, targeting and shadow snapshots. The replacement supplies visual geometry. Missing files, invalid indices, incompatible meshes and failed uploads leave the original geometry available. Direct3D 9 supports 32-bit indices directly. Vulkan remains optional.
 
@@ -57,7 +98,7 @@ The normal texture loader supports 4096 × 4096 and 8192 × 8192 TGA and DDS tex
 
 Use the highest texture quality for full resolution. Lower quality selects smaller mips. Large TGA images follow the same reduction as DDS. If a texture exceeds the device's reported limit, the loader halves both dimensions together until it fits. Uploads verify the actual GPU dimensions and report the source size, selected size and mip count in diagnostics. Existing smaller textures retain their decoder behavior.
 
-Prefer DDS with authored mipmaps and DXT1, DXT3 or DXT5 compression. An uncompressed 8K RGBA texture with a full mip chain takes about 341 MiB of GPU storage; compressed textures reduce that cost. This support loads supplied artwork; it does not upscale stock textures or add modern DDS DX10/BC7 formats.
+Prefer DDS with authored mipmaps and DXT1, DXT3 or DXT5 compression. An uncompressed 8K RGBA texture with a full mip chain takes about 341 MiB of GPU storage; compressed textures reduce that cost. Stock artwork keeps its original resolution. Single 2D DX10 DDS files support RGBA8, BGRA8, BC1, BC2, BC3 and BC7 in UNORM and sRGB variants up to 8192 × 8192. The loader preserves encoded color values. BC7 expands to four bytes per pixel using Windows D3D11 WARP. Arrays, volumes and DX10 cube maps are unsupported.
 
 Run `python -B tools/test_textures.py` after building to check exact dimensions, mip selection and rendered pixels with generated 4K/8K TGA and DDS fixtures on both renderers. Add the stock game directory argument to also check loose texture replacements in a disposable installation with private profiles, Steam startup, advancing campaign frames and clean shutdown. The GPU checks require a device reporting at least 8192 × 8192 support.
 

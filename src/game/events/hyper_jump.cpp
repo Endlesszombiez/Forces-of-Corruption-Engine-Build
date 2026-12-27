@@ -147,10 +147,10 @@ bool Roll(int percent) {
 
 // Story flags are scoped to one campaign and already serialized in chunk 0x1c.
 // Use the native type name CRC, never an object ID or pointer from a prior run.
-void Remember(Type* type, int owner) {
+void Remember(Type* type, int owner, int chance) {
     char key[32];
     Hero_Flag(key,owner,type->Key);
-    leaf::Set_Story_Flag_QB(key,1);
+    leaf::Set_Story_Flag_QB(key,Pending_Hero(chance));
     if (development::Background())
         std::fprintf(stderr,"Hyper jump pending hero=%s owner=%d\n",type->Name.c_str(),owner);
 }
@@ -162,7 +162,7 @@ void Lose(Group& group, int chance) {
             auto* type = static_cast<Type*>(leaf::Hero_Return_Type_ZI(unit));
             // A standalone mod hero may have no company or squadron entry.
             if (!type) type = static_cast<Type*>(unit->Type);
-            if (Roll(chance)) Remember(type,unit->OwnerIndex);
+            Remember(type,unit->OwnerIndex,chance);
             leaf::Hero_Lost_In_Jump_ZI(unit);
         }
         leaf::Destroy_Object_ZI(unit,1);
@@ -254,7 +254,14 @@ void On_Conquest(void* planet, int owner) {
     if (!behavior) return;
     auto& flags = ::story::Get();
     ::story::Operation guard(&flags);
-    Release_Heroes(flags,owner,[&](std::uint32_t key) {
+    auto roll = [&](int chance) {
+        const bool returned = Roll(chance);
+        if (development::Background())
+            std::fprintf(stderr,"Hyper jump hero roll planet=%s chance=%d returned=%d\n",
+                         static_cast<Type*>(static_cast<Object*>(planet)->Type)->Name.c_str(),chance,int(returned));
+        return returned;
+    };
+    Release_Heroes(flags,owner,roll,[&](std::uint32_t key) {
         auto* type = foundation::Find_Type_Directory_Key(foundation::Type_Directory_Data(),key);
         if (!type) return false;
         if (development::Background())

@@ -1,3 +1,4 @@
+#include "texture_budget.hpp"
 #include "game/render/texture_pipeline.hpp"
 #include "game/render/device_state.hpp"
 #include "game/render/memory_usage.hpp"
@@ -65,6 +66,7 @@ HRESULT Create_Texture_2D_Resource(Texture_Resource_Fields& texture) noexcept {
     if(FAILED(status)){if(created)created->Release();return status;}
     if(!created)return E_FAIL;
     auto* previous=static_cast<IDirect3DTexture9*>(texture.Resource);
+    texture_payload+=Texture_Bytes(created)-Texture_Bytes(previous);
     *Memory_Usage_Field()+=Base_Level_Estimate(created)-Base_Level_Estimate(previous);
     texture.Resource=created;if(previous)previous->Release();
     return status;
@@ -77,18 +79,22 @@ HRESULT Create_Texture_Cube_Resource(Texture_Resource_Fields& texture) noexcept 
     const auto status=Decode_Texture_Cube(Device(),source->Data,source->Bytes,&created);
     if(FAILED(status)){if(created)created->Release();return status;}
     if(!created)return E_FAIL;
-    auto* previous=texture.Resource;texture.Resource=created;if(previous)previous->Release();
+    auto* previous=static_cast<IDirect3DCubeTexture9*>(texture.Resource);
+    texture_payload+=6*(Texture_Bytes(created)-Texture_Bytes(previous));
+    texture.Resource=created;if(previous)previous->Release();
     return status;
 }
 void Release_Texture_2D_Storage(Texture_Resource_Fields& texture) noexcept {
     Release_Texture_Source(texture);
     auto* previous=static_cast<IDirect3DTexture9*>(texture.Resource);texture.Resource=nullptr;
+    texture_payload-=Texture_Bytes(previous);
     *Memory_Usage_Field()-=Base_Level_Estimate(previous);
     if(previous)previous->Release();
 }
 void Release_Texture_Cube_Storage(Texture_Resource_Fields& texture) noexcept {
     Release_Texture_Source(texture);
-    auto* previous=texture.Resource;texture.Resource=nullptr;
+    auto* previous=static_cast<IDirect3DCubeTexture9*>(texture.Resource);texture.Resource=nullptr;
+    texture_payload-=6*Texture_Bytes(previous);
     if(previous)previous->Release();
 }
 

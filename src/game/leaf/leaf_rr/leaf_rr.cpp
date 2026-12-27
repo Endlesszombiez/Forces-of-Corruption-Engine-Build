@@ -1,3 +1,4 @@
+#include <cstdio>
 #include "game/modes/perception_grid_lists.hpp"
 #include "game/leaf/leaf_sg/leaf_api_sg.hpp"
 #include "game/gameobject/team_types.hpp"
@@ -350,6 +351,8 @@ std::uintptr_t Render_Terrain_Targets_RR(void* self) {
             Slot<void(*)(void*,U32)>(s->Renderer,10)(s->Renderer,1);
             reimpl::original<void(*)()>(0x14013ce40)();
             engine::graphics::Set_Reflection_Texture(Texture(*engine::graphics::Startup_Target_Storage(engine::graphics::Startup_Target::Reflection)));
+            static bool reported=false;
+            if (!reported) {std::fprintf(stderr,"Water reflection pass rendered\n");reported=true;}
         }
         Set_Flag_Pairs(self,1); reimpl::original<void(*)(void*)>(0x140140500)(&camera);
     }

@@ -1,3 +1,4 @@
+#include "texture_budget.hpp"
 #include "unit_models.hpp"
 #include "asset_manager.hpp"
 #include "device.hpp"
@@ -60,11 +61,16 @@ struct Replacement {
     Model Pending;
     std::vector<Buffer> Parts;
     bool Failed=false, Reported=false;
+    uint64_t Payload=0;
+    ~Replacement() { hd_mesh_payload-=Payload; }
     bool Upload() {
         D3DCAPS9 caps{};
         if (!Device() || FAILED(Device()->GetDeviceCaps(&caps))) return false;
         for (size_t i=0; i<Parts.size(); ++i)
             if (!Parts[i].Upload(Pending[i],caps)) return false;
+        for (const auto& part:Parts)
+            Payload+=uint64_t(part.Count)*part.Original->Stride+uint64_t(part.Triangles)*12;
+        hd_mesh_payload+=Payload;
         Pending.clear();
         return true;
     }

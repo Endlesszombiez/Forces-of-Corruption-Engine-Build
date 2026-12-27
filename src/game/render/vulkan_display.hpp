@@ -11,5 +11,9 @@ void Prepare_Renderer() noexcept;
 void Select_Native_4K(const RECT& monitor) noexcept;
 bool Native_4K_Active() noexcept;
 float Interface_Scale() noexcept;
+unsigned Active_Samples() noexcept;
+float Detail_Bias() noexcept;
+bool Enhanced_Water() noexcept;
+bool Enhanced_Lighting() noexcept;
 bool Vulkan_Active() noexcept;
 }

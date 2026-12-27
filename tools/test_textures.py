@@ -40,9 +40,10 @@ def gpu_checks(root, evidence, vs):
             subprocess.run([evidence / "test_textures.exe", backend], cwd=evidence, env=env,
                            stdout=log, stderr=subprocess.STDOUT, timeout=120, check=True,
                            creationflags=subprocess.CREATE_NO_WINDOW)
-        require("PASS 36 texture cases; device_refs=0" in path.read_text(errors="replace"),
+        report = path.read_text(errors="replace")
+        require("PASS 36 texture cases; device_refs=0" in report and report.count("PASS DX10 format=") == 12,
                 f"Incomplete GPU checks: {path}")
-        print(f"{backend}: 36 texture cases passed", flush=True)
+        print(f"{backend}: 36 legacy and 12 DX10 texture cases passed", flush=True)
     driver = (evidence / "test_textures_vulkan.log").read_text(errors="replace")
     require("err:" not in driver and "unhandled opcode:" not in driver, "Vulkan driver errors")
 
@@ -97,10 +98,12 @@ def main():
     gpu_checks(root, evidence, args.vs_root)
     if args.game:
         installed_checks(root, evidence, args.game)
-    result = dict(gpu_cases_per_backend=36, installed_checks=bool(args.game),
+    result = dict(gpu_cases_per_backend=48, installed_checks=bool(args.game),
                   sources={str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
                            for p in (root / "src/game/render/texture_decode.cpp", root / "src/game/render/texture_conversion.cpp",
-                                     root / "src/game/render/texture_conversion.hpp", root / "tools/test_textures.cpp")})
+                                     root / "src/game/render/texture_conversion.hpp", root / "src/game/render/modern_dds.hpp",
+                                     root / "src/game/render/shader_source.hpp", root / "src/game/render/texture_budget.hpp",
+                                     root / "tools/test_textures.cpp")})
     (evidence / "result.json").write_text(json.dumps(result, indent=2) + "\n")
     print("Texture checks passed.", flush=True)
 

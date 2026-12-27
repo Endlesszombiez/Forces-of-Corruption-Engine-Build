@@ -1,4 +1,5 @@
 #include "hierarchy_model.hpp"
+#include "vulkan_display.hpp"
 #include "hierarchy_pose.hpp"
 #include "model_access.hpp"
 #include "mesh_queries.hpp"
@@ -8,6 +9,7 @@
 #include "core/hook.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
@@ -73,10 +75,17 @@ bool Hierarchy_Model::Remove_Child(Renderable* child){
 void Hierarchy_Model::Update_Visibility(std::uint8_t force){Update_Hierarchy_Visibility(this,force);}
 std::uint32_t Update_Hierarchy_Visibility(void* self,std::uint8_t force){
  auto& m=*static_cast<Hierarchy_Model*>(self);const auto& settings=Hierarchy_Options();float lod=settings.Mesh_Detail;
- if(m.LOD_Enabled&&settings.LOD_Enabled){const float cap=(lod+1.f)*.5f,scaled=m.LOD_Scale*m.Screen_Coverage;lod=scaled<cap?scaled:cap;}
+ if(m.LOD_Enabled&&settings.LOD_Enabled){const float cap=(lod+1.f)*.5f,scaled=m.LOD_Scale*m.Screen_Coverage*Detail_Bias();lod=scaled<cap?scaled:cap;}
  if(!(m.Last_LOD-lod>=.1f)&&!(lod-m.Last_LOD>=.1f)&&m.Last_Variant==m.Index)return static_cast<std::uint32_t>(m.Index);
  int maximum=0;for(auto* p=m.Children.First;p!=m.Children.Last;++p)if(Is(p->Object,Mesh_Renderable_Type()))maximum=std::max(maximum,static_cast<Renderable_Mesh*>(p->Object)->LOD);
  int selected=_mm_cvtt_ss2si(_mm_set_ss(static_cast<float>(static_cast<std::uint32_t>(maximum)+1)*lod));selected=std::clamp(selected,0,maximum);
+ if (selected>0 && Detail_Bias()>1 && m.LOD_Enabled && settings.LOD_Enabled) {
+  static thread_local bool seen=false;
+  if (!seen && float(maximum+1)*(m.LOD_Scale*m.Screen_Coverage)<selected) {
+   std::fprintf(stderr,"Unit detail: promoted to %d of %d coverage=%.4f bias=%.2f\n",selected,maximum,m.Screen_Coverage,Detail_Bias());
+   seen=true;
+  }
+ }
  for(auto* p=m.Children.First;p!=m.Children.Last;++p){auto* c=p->Object;if(Is(c,Mesh_Renderable_Type())){const auto n=static_cast<Renderable_Mesh*>(c)->LOD;c->Flags[0]=static_cast<std::uint8_t>((c->Flags[0]&0xfb)|((n==-1||n==selected)?0:4));}
   bool hidden=(c->Index!=-1&&c->Index!=m.Index)||((c->Flags[1]&0x20)&&m.Index<m.Last_Variant&&(c->Flags[0]&8));if(force&&(c->Flags[1]&0x20))hidden=true;c->Flags[0]=static_cast<std::uint8_t>((c->Flags[0]&0xf7)|(hidden?8:0));}
  m.Last_Variant=m.Index;m.Last_LOD=lod;return static_cast<std::uint32_t>(m.Index);

@@ -7,6 +7,13 @@
 #include "game/statics/static_templates.hpp"
 #include "game/statics/tiny_templates.hpp"
 #include "game/ui/command_bar_runtime.hpp"
+#include "game/ui/corruption_choices.hpp"
+#include "game/leaf/leaf_aq/leaf_api_aq.hpp"
+#include "game/leaf/leaf_cd/leaf_api_cd.hpp"
+#include "game/leaf/leaf_cm/leaf_api_cm.hpp"
+#include "game/leaf/leaf_oo/leaf_api_oo.hpp"
+#include <algorithm>
+#include <cwchar>
 #include "game/factions/database_runtime.hpp"
 #include "game/camera/motion_runtime.hpp"
 #include "game/ui/gameplay_resources.hpp"
@@ -165,14 +172,6 @@ struct FleetRow_ACX {
 static_assert(offsetof(FleetRow_ACX, Object) == 0);
 static_assert(offsetof(FleetRow_ACX, Fleets) == 8);
 static_assert(sizeof(FleetRow_ACX) == 0x188);
-struct CorruptionRow_ACX {
-    std::int32_t Kind;
-    std::uint8_t Pad04[0x44];
-    game_stl::String Text;
-};
-static_assert(offsetof(CorruptionRow_ACX, Kind) == 0);
-static_assert(offsetof(CorruptionRow_ACX, Text) == 0x48);
-static_assert(sizeof(CorruptionRow_ACX) == 0x68);
 struct Interface_ACX {
     std::uint8_t Pad00[8];
     DynamicVectorClass<void*> HelpRows;
@@ -215,7 +214,7 @@ struct Interface_ACX {
     game_stl::String FirstFaction;
     game_stl::String SecondFaction;
     std::uint8_t Pad2748[0x3e8];
-    CorruptionRow_ACX* CorruptionRows;
+    engine::ui::Corruption_Choice* CorruptionRows;
     std::int32_t CorruptionCount;
 };
 #define ACX_FIELD(field, offset) static_assert(offsetof(Interface_ACX, field) == offset)
@@ -238,10 +237,12 @@ struct Player_ACX {
     std::int32_t Id;
     std::uint8_t Pad50[0x18];
     void* Faction;
-    std::uint8_t Pad70[0x330];
+    float Credits;
+    std::uint8_t Pad74[0x32c];
     void* CostModifiers;
 };
 static_assert(offsetof(Player_ACX, Faction) == 0x68);
+static_assert(offsetof(Player_ACX, Credits) == 0x70);
 static_assert(offsetof(Player_ACX, Id) == 0x4c);
 static_assert(offsetof(Player_ACX, CostModifiers) == 0x3a0);
 struct Faction_ACX { std::uint8_t Pad00[0x10b]; std::uint8_t Corrupt; };
@@ -483,6 +484,63 @@ void Build_Economy_ACX(Interface_ACX* self, Control_ACX* control) {
 } // namespace
 
 namespace leaf {
+// The planet badge is informational. Use the same choices and requirement
+// queries as the dialog, without opening it or dispatching a mission.
+void Build_Corruption_Tooltip_ACX(void* object, GameObjectClass* planet) {
+    auto* self = static_cast<Interface_ACX*>(object);
+    auto* player = Current_Player_ACX();
+    if (!player || !planet) return;
+    engine::ui::Planet_Corruption_Choices choices(planet);
+    constexpr float unavailable[] = {1.0f, 0.35f, 0.35f, 1.0f};
+    constexpr float available[] = {0.55f, 1.0f, 0.55f, 1.0f};
+    auto name = [](int kind) -> const game_stl::WString* {
+        auto* key = Corruption_Text_ACX<0x11fa8, 0x11fa0>(kind);
+        return key ? static_cast<const game_stl::WString*>(Localized_Name_ACX(key)) : nullptr;
+    };
+    auto line = [&](const game_stl::WString* label, const wchar_t* suffix, const float* color) {
+        if (!label || !label->Size) return;
+        game_stl::WString text;
+        Copy_Construct_WString(&text, label);
+        Append_WString_ST(&text, suffix, std::wcslen(suffix));
+        Wrapped_ACX(self, 0x1e7, text, &self->DetailRows, color);
+        Free_WString_ACX(text);
+    };
+    auto requirement = [&](const game_stl::WString* label, int present, int needed) {
+        wchar_t count[40];
+        Format_Wide_Counted_IY(count, 40, L"  %d/%d", (std::min)(present, needed), needed);
+        line(label, count, present >= needed ? available : unavailable);
+    };
+    for (int i = 0; i < choices.Count(); ++i) {
+        auto& choice = choices[i];
+        if (choice.Kind < 0 || choice.Kind >= 8) continue;
+        wchar_t price[32];
+        Format_Wide_Counted_IY(price, 32, L"  $ %d", Round_Float_To_Int(choice.Cost));
+        line(name(choice.Kind), price, player->Credits >= choice.Cost ? nullptr : unavailable);
+        if (choice.Mission >= 0 && choice.RequiredMissions > 0)
+            requirement(name(choice.Mission), Get_Dword_Entry_Or_Zero(player, choice.Mission), choice.RequiredMissions);
+        if (auto* unit = static_cast<Type_ACX*>(Select_Type_With_Objects_CD(&choice))) {
+            int present = 0;
+            Check_Required_Object_Count_OO(&choice, player, &present);
+            requirement(&unit->DisplayName, present, choice.RequiredUnits);
+        }
+        if (choice.Planets.Count() > 0) {
+            // Any one of these planets satisfies the group prerequisite.
+            const bool owned = Collect_Group_Player_Objects_CM(&choice, player, nullptr);
+            game_stl::WString planets{};
+            planets.Capacity = 7;
+            for (int j = 0; j < choice.Planets.Count(); ++j) {
+                auto* type = static_cast<Type_ACX*>(choice.Planets[j]);
+                if (!type) continue;
+                if (planets.Size) Append_WString_ST(&planets, L" / ", 3);
+                Append_WString_ST(&planets, type->DisplayName.c_str(), type->DisplayName.Size);
+            }
+            requirement(&planets, owned ? 1 : 0, 1);
+            Free_WString_ACX(planets);
+        }
+    }
+}
+REIMPL_REPLACE(0x1402ed780, leaf::Build_Corruption_Tooltip_ACX);
+
 // Rule 15: all exits return only residual RAX. Original name unknown.
 void Update_Detail_Tooltip_ACX(void* object, void* component) {
     auto* self = static_cast<Interface_ACX*>(object);
@@ -702,7 +760,7 @@ void Update_Detail_Tooltip_ACX(void* object, void* component) {
             Copy_Construct_WString(&text, Localized_ACX("TEXT_CORRUPTION_ENCYCLOPEDIA_TITLE"));
             Detail_ACX(self, icon ? icon->c_str() : nullptr, text);
             const auto index = static_cast<std::int32_t>(Root_Slot_ACX(control, 0));
-            if (index >= 0 && index < self->FleetCount) {
+            if (self->FleetRows && index >= 0 && index < self->FleetCount && self->FleetRows[index].Object) {
                 held::Build_Corruption_Tooltip_HELD(self, reinterpret_cast<GameObjectClass*>(self->FleetRows[index].Object));
                 success = true;
             }

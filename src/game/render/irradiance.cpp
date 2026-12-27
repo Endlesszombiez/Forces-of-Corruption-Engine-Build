@@ -1,4 +1,6 @@
 #include "irradiance.hpp"
+#include "vulkan_display.hpp"
+#include "graphics_detail.hpp"
 #include "render_state.hpp"
 #include "transform_state.hpp"
 #include "game/anim/matrix_math.hpp"
@@ -185,7 +187,11 @@ void Stage_Light_Context(const void* self) {
         const float sr = source->Specular[i].X; g->Specular[i].X = sr;
         const float sg = source->Specular[i].Y; g->Specular[i].Y = sg;
         const float sb = source->Specular[i].Z; g->Specular[i].Z = sb;
-        const float weight = source->Weights[i]; g->Weights[i] = weight;
+        // A small increase to the key light separates surface normals from
+        // ambient fill without changing authored colors or stored light data.
+        const float weight = i==0 && Enhanced_Lighting() && !Reduced_Graphics()
+            ? source->Weights[i]*1.08f : source->Weights[i];
+        g->Weights[i] = weight;
         g->DirectionVectors[i].X = source->Directions[i].X;
         g->DirectionVectors[i].Y = source->Directions[i].Y;
         g->DirectionVectors[i].Z = source->Directions[i].Z;

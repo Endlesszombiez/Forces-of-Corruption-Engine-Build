@@ -1312,6 +1312,31 @@ static void Probe_Requirement_Text(void* bar,int kind,int id,const char* key){
  std::fprintf(stderr,"Fork requirement text: kind=%d widget=%d key=%s lines=%d chars=%zu\n",kind,id,key,lines,body.size());
  leaf::Clear_UI_Entries_BW(bar);
 }
+// Check the real planet badge before opening the dialog. Repeated updates on
+// the same control must reuse the rows, and hovering must not issue an order.
+static std::wstring Probe_Corruption_Badge(void* bar,void* icon) {
+ if(!engine::development::Background()||!Current().Windowed||Current().Active||Read<unsigned char>(bar,0x2b58))
+  throw std::runtime_error("Expected a hidden campaign with the corruption dialog closed");
+ auto* rows=reinterpret_cast<const DynamicVectorClass<void*>*>(static_cast<const char*>(bar)+0x560);
+ leaf::Update_Detail_Tooltip_ACX(bar,icon);
+ const auto count=rows->ActiveCount;
+ leaf::Update_Detail_Tooltip_ACX(bar,icon);
+ if(!count||rows->ActiveCount!=count||Read<void*>(bar,0x590)!=icon||!Read<unsigned char>(bar,0x5a1)||
+    Read<unsigned char>(bar,0x2b58)||Read<int>(bar,0x2b38))
+  throw std::runtime_error("Corruption badge tooltip did not remain open independently");
+ std::wstring body;
+ for(int i=0;i<count;++i){
+  auto* row=rows->Vector[i];
+  if(!row||Read<int>(row,0xa8)!=0x1e7)continue;
+  const auto& text=*reinterpret_cast<const game_stl::WString*>(static_cast<const char*>(row)+0x608);
+  body.append(text.c_str(),text.Size);
+  body+=L' ';
+ }
+ leaf::Clear_UI_Entries_BW(bar);
+ if(body.empty()||body.find(L"TEXT_")!=std::wstring::npos)
+  throw std::runtime_error("Missing localized corruption badge text");
+ return body;
+}
 // Exercise the same row and cancel callbacks used by the galactic command bar.
 static bool Probe_Corruption_Info(unsigned updates) {
  static unsigned opened=0,closed=0,id=0;
@@ -1339,7 +1364,26 @@ static bool Probe_Corruption_Info(unsigned updates) {
    id=Read<unsigned>(planet,0x50);
    credits=Read<float>(player,0x70);
    std::fprintf(stderr,"Fork corruption icon: row=%d planet=%u credits=%.2f update=%u\n",i,id,credits,updates);std::fflush(stderr);
+   const bool check_text=engine::development::Environment("EAW_FORK_REQUIREMENT_TEXT")=="1";
+   const auto body=check_text?Probe_Corruption_Badge(bar,icon):std::wstring{};
+   if(queue->Count!=before||Read<float>(player,0x70)!=credits)
+    throw std::runtime_error("Corruption hover changed credits or queued an order");
    engine::ui::Named_Callback_1403479c0(icon);
+   if(check_text){
+    const auto* choices=Read<const char*>(bar,0x2b30);
+    const int count=Read<int>(bar,0x2b38);
+    if(!choices||count!=2)throw std::runtime_error("Expected two Utapau choices");
+    for(int j=0;j<count;++j){
+     const auto* option=choices+0x68*j;
+     auto* key=static_cast<game_stl::String*>(statics::Element_Or_Null<0x11fa8,0x11fa0,32>(
+       engine::config::Game_Constants_Field<void,0>(),Read<int>(option,0)));
+     auto* label=key?static_cast<game_stl::WString*>(leaf::Find_Localized_Text_UP(localization::Master_As<void>(),key->c_str())):nullptr;
+     if(!label||!label->Size||body.find(label->c_str())==std::wstring::npos||
+        body.find(L"$ "+std::to_wstring(int(Read<float>(option,4))))==std::wstring::npos)
+      throw std::runtime_error("Corruption badge disagrees with dialog choice or price");
+    }
+    std::fprintf(stderr,"Fork corruption badge verified: choices=%d chars=%zu events_added=0\n",count,body.size());
+   }
    if(Read<void*>(bar,0x2b48)!=planet)throw std::runtime_error("Wrong corruption dialog planet");
    opened=updates;
    break;

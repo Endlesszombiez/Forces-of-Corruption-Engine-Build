@@ -25,6 +25,7 @@
 // Original names unknown. Planet ownership and story reward routines.
 #include "game/players/registry_access.hpp"
 #include "core/hook.hpp"
+#include "game/events/imperial_unrest.hpp"
 #include "game/leaf/leaf_aav/leaf_api_aav.hpp"
 #include "game/leaf/leaf_api.hpp"
 #include "game/leaf/leaf_aad/leaf_api_aad.hpp"
@@ -234,6 +235,7 @@ void Update_Planet_Control_AAV(void* self,void* planet,std::int32_t owner,float 
         Change change{engine::production::Ownership_Change_Table(),old->Faction,next->Faction,old,next,object};
         notify();
         Change_Object_Owner_ZH(context->Object,owner,nullptr);
+        engine::unrest::Ownership(object);
         Post_AAV(object,0xe,&change);
         game_stl::String narrow;
         const char* name="noone";

@@ -34,14 +34,37 @@ static void check_returns() {
     unrelated.Value[0] = 'X';
     std::vector<std::uint32_t> returned;
     auto accept = [&](std::uint32_t id) { returned.push_back(id); return true; };
-    hyper_jump::Release_Heroes(flags,3,accept);
-    hyper_jump::Release_Heroes(flags,1,[](auto) { return false; });
+    // An older save already passed the roll. A failed enqueue must be retried.
+    auto no_roll = [](int) -> bool { throw std::runtime_error("Unexpected roll"); };
+    hyper_jump::Release_Heroes(flags,3,no_roll,accept);
+    hyper_jump::Release_Heroes(flags,1,no_roll,[](auto) { return false; });
     if (!returned.empty() || first.Value[32]!=1) throw std::runtime_error("Early hero return");
-    hyper_jump::Release_Heroes(flags,1,accept);
-    hyper_jump::Release_Heroes(flags,1,accept);
-    hyper_jump::Release_Heroes(flags,2,accept);
+    hyper_jump::Release_Heroes(flags,1,no_roll,accept);
+    hyper_jump::Release_Heroes(flags,1,no_roll,accept);
+    hyper_jump::Release_Heroes(flags,2,no_roll,accept);
     if (returned != std::vector<std::uint32_t>{0xdeadbeef,777} || unrelated.Value[32]!=1)
         throw std::runtime_error("Wrong or repeated hero return");
+
+    // Two heroes of one faction. The first misses twice and returns on the
+    // third conquest. The second succeeds immediately and never rolls again.
+    returned.clear();
+    mark(first,1,123);
+    mark(second,1,456);
+    first.Value[32] = hyper_jump::Pending_Hero(5);
+    second.Value[32] = hyper_jump::Pending_Hero(25);
+    std::vector<int> draws{5,24,99,4};
+    size_t index = 0;
+    auto roll = [&](int chance) { return draws.at(index++) < chance; };
+    hyper_jump::Release_Heroes(flags,2,no_roll,accept);
+    hyper_jump::Release_Heroes(flags,1,roll,accept);
+    if (returned != std::vector<std::uint32_t>{456} || index!=2)
+        throw std::runtime_error("Missing independent hero rolls");
+    hyper_jump::Release_Heroes(flags,1,roll,accept);
+    if (returned.size()!=1 || index!=3) throw std::runtime_error("Missing retry");
+    hyper_jump::Release_Heroes(flags,1,roll,accept);
+    hyper_jump::Release_Heroes(flags,1,no_roll,accept);
+    if (returned != std::vector<std::uint32_t>{456,123} || index!=4)
+        throw std::runtime_error("Missing or duplicate return after retries");
 }
 
 int main() {

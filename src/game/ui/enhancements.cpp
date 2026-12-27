@@ -34,6 +34,14 @@ void Activate(int action) {
     if (!panel.Selectable(action)) return;
     panel.Dirty = true;
     panel.Failed = false;
+    if (action>Fit) {
+        const int row=Panel::AdjustRow(action);
+        int& value=row==FilterRow?panel.Draft.Filtering:panel.Draft.Samples;
+        const bool more=action==Panel::Adjust(row,Larger);
+        value=more ? (value?value*2:2) : (value==2?0:value/2);
+        panel.Focus=row;
+        return;
+    }
     switch (action) {
     case View: viewer.Open(); panel.Screen = Page::Viewer; panel.Focus = None; break;
     case Guide: panel.Screen = Page::Readme; panel.Focus = None; break;
@@ -61,6 +69,7 @@ void Activate(int action) {
 
 void Move_Focus(int step) {
     auto& focus = panel.Focus;
+    if (focus > Fit) focus=Panel::AdjustRow(focus);
     if (focus == Guide) focus = HDRow;
     if (focus == View) focus = ViewerRow;
     if (focus == Smaller || focus == Larger) focus = ScalingRow;
@@ -130,6 +139,8 @@ bool Handle_Input(HWND window, UINT message, WPARAM key, LPARAM point) {
         case VK_LEFT: case VK_RIGHT:
             if (key == VK_RIGHT && panel.Focus == ViewerRow && panel.Selectable(View)) Activate(View);
             else if (key == VK_RIGHT && panel.Focus == HDRow) Activate(Guide);
+            else if (panel.Focus==FilterRow || panel.Focus==AARow)
+                Activate(Panel::Adjust(panel.Focus,key==VK_LEFT?Smaller:Larger));
             else if (panel.Focus == ScalingRow && panel.Draft.Enabled(settings::Feature::UI_Scaling))
                 Activate(key == VK_LEFT ? Smaller : Larger);
             else Move_Focus(key == VK_LEFT ? -1 : 1);

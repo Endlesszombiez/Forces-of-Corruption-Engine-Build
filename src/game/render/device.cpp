@@ -11,6 +11,7 @@
 #include "core/hook.hpp"
 #include "game/render/render_thread.hpp"
 #include <atomic>
+#include <algorithm>
 #include <utility>
 
 namespace engine::graphics {
@@ -32,15 +33,55 @@ float interface_scale = 1.f;
 // already processed and another restart with the same settings won't help.
 struct Display_Request {
     bool Vulkan, UHD;
-    int Scale;
+    int Scale, Samples;
+    bool Water, Lighting;
     bool operator==(const Display_Request&) const = default;
 };
 Display_Request Requested(const enhancements::Preferences& prefs) noexcept {
     using enhancements::Feature;
     return {prefs.Enabled(Feature::Vulkan), prefs.Enabled(Feature::Native_4K),
-            prefs.Enabled(Feature::UI_Scaling) ? prefs.ScalePercent : 100};
+            prefs.Enabled(Feature::UI_Scaling) ? prefs.ScalePercent : 100, prefs.Requested_Samples(),
+            prefs.Enabled(Feature::Water), prefs.Enabled(Feature::Lighting)};
 }
-Display_Request launch{false, false, 100};
+Display_Request launch{false, false, 100, -1};
+unsigned active_samples=0;
+float detail_bias=1;
+void Choose_Samples(UINT adapter,D3DDEVTYPE type,D3DPRESENT_PARAMETERS& p) noexcept {
+    if (launch.Samples<0 || !api) return;
+    D3DDISPLAYMODE desktop{};
+    auto fmt=p.BackBufferFormat;
+    if (fmt==D3DFMT_UNKNOWN && SUCCEEDED(api->GetAdapterDisplayMode(adapter,&desktop))) fmt=desktop.Format;
+    p.MultiSampleType=D3DMULTISAMPLE_NONE;
+    p.MultiSampleQuality=0;
+    if (p.SwapEffect!=D3DSWAPEFFECT_DISCARD || fmt==D3DFMT_UNKNOWN) return;
+    for (int n=launch.Samples;n>=2;n/=2) {
+        auto mode=static_cast<D3DMULTISAMPLE_TYPE>(n);
+        auto supports=[&](D3DFORMAT format) {
+            DWORD levels=0;
+            return SUCCEEDED(api->CheckDeviceMultiSampleType(adapter,type,format,p.Windowed,mode,&levels)) && levels;
+        };
+        if (supports(fmt) && (!p.EnableAutoDepthStencil || supports(p.AutoDepthStencilFormat))) {
+            p.MultiSampleType=mode;
+            break;
+        }
+    }
+}
+void Inspect_Backbuffer(IDirect3DDevice9* d) noexcept {
+    D3DSURFACE_DESC desc{};
+    Microsoft::WRL::ComPtr<IDirect3DSurface9> back;
+    if (FAILED(d->GetBackBuffer(0,0,D3DBACKBUFFER_TYPE_MONO,&back)) || FAILED(back->GetDesc(&desc))) return;
+    active_samples=desc.MultiSampleType;
+    // Projected coverage is an area. Cap the bias to avoid forcing a whole fleet to LOD max.
+    detail_bias=std::clamp(float(desc.Height)/864.f,1.f,2.f);
+    std::fprintf(stderr,"Fidelity backbuffer: requested=%d actual=%u quality=%lu bias=%.2f\n",
+                 launch.Samples,active_samples,desc.MultiSampleQuality,detail_bias);
+}
+}
+unsigned Active_Samples() noexcept {return active_samples;}
+bool Enhanced_Water() noexcept {return launch.Water;}
+bool Enhanced_Lighting() noexcept {return launch.Lighting;}
+float Detail_Bias() noexcept {
+    return enhancements::Enabled(enhancements::Feature::Unit_Detail) ? detail_bias : 1.f;
 }
 float Interface_Scale() noexcept { return interface_scale; }
 bool Vulkan_Active() noexcept { return vulkan; }
@@ -76,7 +117,7 @@ void Select_Native_4K(const RECT& monitor) noexcept {
 
 Display_Status Display_State(const enhancements::Preferences& draft) noexcept {
     const auto request = Requested(draft);
-    const Display_Request active{vulkan, Native_4K_Active(), int(interface_scale * 100 + .5f)};
+    const Display_Request active{vulkan, Native_4K_Active(), int(interface_scale * 100 + .5f),launch.Samples,launch.Water,launch.Lighting};
     if (request == active) return Display_Status::Active;
     if (request != launch) return Display_Status::Restart;
     if (!vulkan) return Display_Status::Vulkan_Unavailable;
@@ -99,7 +140,17 @@ HRESULT Create_Device(UINT adapter,D3DDEVTYPE type,HWND focus,DWORD flags,D3DPRE
         flags|=D3DCREATE_NOWINDOWCHANGES;
     }
     IDirect3DDevice9* created=nullptr;
-    const auto status=api->CreateDevice(adapter,type,focus,flags,parameters,&created);
+    auto selected=*parameters;
+    Choose_Samples(adapter,type,selected);
+    auto status=api->CreateDevice(adapter,type,focus,flags,&selected,&created);
+    if (FAILED(status) && launch.Samples>0 && selected.MultiSampleType!=D3DMULTISAMPLE_NONE) {
+        if (created) { created->Release(); created=nullptr; }
+        selected=*parameters;
+        selected.MultiSampleType=D3DMULTISAMPLE_NONE;
+        selected.MultiSampleQuality=0;
+        status=api->CreateDevice(adapter,type,focus,flags,&selected,&created);
+    }
+    if (SUCCEEDED(status)) { *parameters=selected; Inspect_Backbuffer(created); }
     if(engine::development::Current().Enabled)std::fprintf(stderr,"Development D3D CreateDevice: status=0x%08x adapter=%u type=%u focus=%p flags=0x%08x window=%p size=%ux%u windowed=%d format=%u depth=%u multisample=%u quality=%u swap=%u\n",static_cast<unsigned>(status),adapter,static_cast<unsigned>(type),static_cast<void*>(focus),flags,static_cast<void*>(parameters->hDeviceWindow),parameters->BackBufferWidth,parameters->BackBufferHeight,parameters->Windowed,static_cast<unsigned>(parameters->BackBufferFormat),static_cast<unsigned>(parameters->AutoDepthStencilFormat),static_cast<unsigned>(parameters->MultiSampleType),parameters->MultiSampleQuality,static_cast<unsigned>(parameters->SwapEffect));
     verbose::Log("graphics", "create status=0x%08x size=%ux%u windowed=%d", unsigned(status),
                  parameters->BackBufferWidth, parameters->BackBufferHeight, parameters->Windowed);
@@ -111,7 +162,17 @@ HRESULT Reset_Device(D3DPRESENT_PARAMETERS* parameters) noexcept {
     if(!device || !parameters) return D3DERR_INVALIDCALL;
     if(engine::development::Background() && (!parameters->Windowed || IsWindowVisible(parameters->hDeviceWindow))) return D3DERR_INVALIDCALL;
     engine::ui::enhancements::viewer.Drop_Depth();
-    const auto result=device->Reset(parameters);
+    auto selected=*parameters;
+    D3DDEVICE_CREATION_PARAMETERS creation{};
+    if (SUCCEEDED(device->GetCreationParameters(&creation))) Choose_Samples(creation.AdapterOrdinal,creation.DeviceType,selected);
+    auto result=device->Reset(&selected);
+    if (FAILED(result) && result!=D3DERR_DEVICELOST && launch.Samples>0 && selected.MultiSampleType!=D3DMULTISAMPLE_NONE) {
+        selected=*parameters;
+        selected.MultiSampleType=D3DMULTISAMPLE_NONE;
+        selected.MultiSampleQuality=0;
+        result=device->Reset(&selected);
+    }
+    if (SUCCEEDED(result)) { *parameters=selected; Inspect_Backbuffer(device); }
     verbose::Log("graphics", "reset status=0x%08x size=%ux%u", unsigned(result),
                  parameters->BackBufferWidth, parameters->BackBufferHeight);
     if(SUCCEEDED(result))Reset_Device_Cache();

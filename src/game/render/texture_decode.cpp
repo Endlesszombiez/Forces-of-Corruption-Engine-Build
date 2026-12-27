@@ -1,6 +1,7 @@
 #include "game/render/texture_decode.hpp"
 #include "game/render/texture_conversion.hpp"
 #include <algorithm>
+#include "modern_dds.hpp"
 #include <cstdio>
 
 namespace engine::graphics {
@@ -61,6 +62,14 @@ HRESULT Decode_Asset_Texture_2D(IDirect3DDevice9* device,const void* data,UINT b
     *output=nullptr;
     if(!device || !data || !bytes)return D3DERR_INVALIDCALL;
     auto& decoder=Image_Decoder();if(FAILED(decoder.Status))return decoder.Status;
+    std::vector<BYTE> converted;
+    const auto* source=static_cast<const BYTE*>(data);
+    if (bytes>=88 && !std::memcmp(source,"DDS ",4) && !std::memcmp(source+84,"DX10",4)) {
+        try {
+            if (!dds::Convert(source,bytes,converted)) return D3DERR_INVALIDCALL;
+            data=converted.data(); bytes=UINT(converted.size());
+        } catch (...) {return E_OUTOFMEMORY;}
+    }
     Image_Info info{};
     auto status=decoder.Info(data,bytes,&info);
     if(FAILED(status))return status;

@@ -153,6 +153,8 @@ std::int32_t Symbol_Bucket_Index(std::uint32_t key) {
     return index;
 }
 
+}  // namespace
+
 std::uint32_t Lookup_Upper_Name_Value(const char* name) {
     // The original copies the name through its terminator into a 264-byte
     // stack buffer and upper-cases it in place with the CRT _strupr.
@@ -190,6 +192,7 @@ std::uint32_t Lookup_Upper_Name_Value(const char* name) {
     return 0xfa0a1f01u;
 }
 
+namespace {
 // ---- 0x14032e7d0 -----------------------------------------------------------
 // Original name unknown. Appends the flagged entries of an owner and of the
 // owners in its list to a collector (0x14032e5f0 with size 8). Entries are the

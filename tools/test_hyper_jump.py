@@ -22,7 +22,7 @@ def stock_xml(archive, name):
     raise ValueError(f"Missing stock {name}")
 
 
-def hero_fixture(data, delay=14):
+def hero_fixture(data, delay=14, retry=False):
     # The ordinary campaign starts with six ships in the Coruscant badge.
     # Replace one with Piett and schedule a real story ownership change.
     xml = data / "XML"
@@ -38,6 +38,10 @@ def hero_fixture(data, delay=14):
              b'<Event_Param1>%d</Event_Param1><Reward_Type>CHANGE_OWNER</Reward_Type>'
              b'<Reward_Param1>Bothawui</Reward_Param1><Reward_Param2>Empire</Reward_Param2>'
              b'</Event>\r\n') % delay
+    if retry:
+        event += (event.replace(b"Test_Conquest", b"Test_Second_Conquest")
+                  .replace(b"Bothawui", b"Ryloth")
+                  .replace(b"<Event_Param1>%d" % delay, b"<Event_Param1>%d" % (delay + 3)))
     story.write_bytes(stock_xml(data / "config.meg", story.name).replace(b"</Story>", event + b"</Story>"))
 
 
@@ -58,7 +62,9 @@ def campaign(exe, profile, case, settings, marker, odds):
     env.update(LOCALAPPDATA=str(profile), EAW_DEV_BACKGROUND="1", EAW_FORK_CAMPAIGN="SANDBOX_ORIGIN_EMPIRE",
                EAW_FORK_CLICK_PLANETS="1", EAW_FORK_STORY_UPDATES="1", EAW_FORK_CAMPAIGN_FRAMES="0",
                EAW_FORK_SELECT_PLANETS="1", EAW_FORK_DRAG_FLEET="1", EAW_FORK_MOUSE_INPUT="1")
-    if case == "save":
+    if case == "retry":
+        env["EAW_FORK_HYPER_JUMP"] = "loss"
+    elif case == "save":
         env.update(EAW_FORK_HYPER_JUMP="loss", EAW_FORK_SAVE_DIALOG="1", EAW_FORK_SAVE_GAME="1")
     elif case == "restore":
         del env["EAW_FORK_DRAG_FLEET"]
@@ -95,7 +101,12 @@ def campaign(exe, profile, case, settings, marker, odds):
         require(f"Fork jump prompt {odds}" in report and report.count("Fork jump prompt") == 1, log)
     else:
         require("Fork jump prompt" not in report, log)
-    require(report.count("Hyper jump fleet=") == int(case in ("loss", "success", "hero", "save")), log)
+    require(report.count("Hyper jump fleet=") == int(case in ("loss", "success", "hero", "save", "retry")), log)
+    if case == "retry":
+        require("pending hero=ACCUSER_STAR_DESTROYER" in report and "Fork jump loss verified" in report
+                and "hero return scheduled" not in report
+                and report.count("Hyper jump hero roll planet=BOTHAWUI chance=0 returned=0") == 1
+                and report.count("Hyper jump hero roll planet=RYLOTH chance=0 returned=0") == 1, log)
     if case == "save":
         require("pending hero=ACCUSER_STAR_DESTROYER" in report and "hero return scheduled" not in report
                 and "Fork save file verified" in report and "Fork jump loss verified" in report, log)
@@ -131,7 +142,11 @@ def main():
         hero_fixture(exe.parent / "Data")
         campaign(exe, profile, "hero", "LossPercent=100\nHeroReturnPercent=100",
                  "Fork jump hero returned planet=BOTHAWUI", "loss=100 arrival=0 hero=100")
-        # Save before the capture. The next process must honor the original roll
+        # Guarantee misses on both captures. The first must leave Piett eligible.
+        hero_fixture(exe.parent / "Data", retry=True)
+        campaign(exe, profile, "retry", "LossPercent=100\nHeroReturnPercent=0",
+                 "Hyper jump hero roll planet=RYLOTH", "loss=100 arrival=0 hero=0")
+        # Save before the capture. The next process must honor the original rate
         # even with the return rate changed to zero before loading.
         hero_fixture(exe.parent / "Data", delay=50)
         campaign(exe, profile, "save", "LossPercent=100\nHeroReturnPercent=100",

@@ -1,4 +1,5 @@
 #include "game/ui/command_bar_runtime.hpp"
+#include "game/leaf/leaf_nl/leaf_api_nl.hpp"
 #include "game/leaf/leaf_bw/leaf_api_bw.hpp"
 #include "game/leaf/leaf_aao/leaf_api_aao.hpp"
 #include "game/leaf/leaf_kr/leaf_api_kr.hpp"
@@ -146,6 +147,11 @@ void Click_Menu_Control(int id, const char* name, int row_id = -1) {
         const auto& list = *reinterpret_cast<const engine::ui::Listbox*>(button);
         int row = 0;
         while (row < list.Rows.size() && list.Rows.First[row]->Id != row_id) ++row;
+        if (!std::strcmp(name,"IDC_STAGING_MAP_LIST") && row<list.Rows.size() &&
+            (row<list.FirstVisible || row>=list.FirstVisible+list.VisibleCount)) {
+            const int range=int(list.Rows.size())-list.VisibleCount+1;
+            if (range>0) leaf::Set_Listbox_Scroll_Fraction_NL(button,(row+.5f)/float(range));
+        }
         Require_Menu(row < list.Rows.size() && row >= list.FirstVisible && row < list.FirstVisible + list.VisibleCount,
                      "Requested menu row is not visible");
         offset = list.MarginY + (row-list.FirstVisible+.5f) * list.RowHeight;
@@ -273,7 +279,7 @@ void Probe_Menu_Input() {
     static Menu_Settings before_gameplay{};
     static ULONGLONG due = 0, started = 0;
     static std::string scenario, battle_map;
-    const bool enhancements_test = request == "hyper_jump" || request == "verbose" || request == "models" || request == "renderer" || request == "enhancements" || request == "enhancements_reload";
+    const bool enhancements_test = request == "unrest" || request == "hyper_jump" || request == "verbose" || request == "models" || request == "fidelity" || request == "renderer" || request == "enhancements" || request == "enhancements_reload";
     const bool settings = request == "settings";
     const bool keyboard = request == "keyboard";
     const bool resize = request == "custom" && engine::development::Environment("EAW_FORK_MENU_RESIZE")=="1";
@@ -507,14 +513,14 @@ void Probe_Menu_Input() {
             Require_Menu(ui::Is_Open(), "Enhancements did not reopen");
         };
         auto fps = [] { return prefs::Enabled(prefs::Feature::Frame_Rate); };
-        if (request == "hyper_jump") {
-            constexpr auto feature = prefs::Feature::Hyper_Jumping;
+        if (request == "hyper_jump" || request == "unrest") {
+            const auto feature = request == "unrest" ? prefs::Feature::Imperial_Unrest : prefs::Feature::Hyper_Jumping;
             const bool before = prefs::Enabled(feature);
             if (!prefs::Applied().Master) click(ui::MasterBox);
-            for (int n=0; n<ui::Count-ui::Rows; ++n) click(ui::DownBox);
+            while (ui::panel.Scroll + ui::Rows <= int(feature)) click(ui::DownBox);
             click(ui::Row(int(feature) - ui::panel.Scroll));
             click(ui::ApplyBox);
-            Require_Menu(prefs::Enabled(feature) != before, "Hyper Jumping did not follow Apply");
+            Require_Menu(prefs::Enabled(feature) != before, "Gameplay enhancement did not follow Apply");
             reopen();
         } else if (request == "verbose") {
             constexpr auto feature = prefs::Feature::Verbose_Logging;
@@ -526,7 +532,7 @@ void Probe_Menu_Input() {
             Require_Menu(prefs::Enabled(feature) != before && engine::verbose::Enabled() == !before,
                          "Verbose logging did not follow Apply");
             reopen();
-        } else if (request == "models") {
+        } else if (request == "models" || request == "fidelity") {
             using Feature = prefs::Feature;
             if (!prefs::Applied().Master) {
                 click(ui::MasterBox);
@@ -585,12 +591,60 @@ void Probe_Menu_Input() {
             Require_Menu(viewer.Zoom==1 && viewer.PanX==0,"Viewer reset failed");
             engine::graphics::Request_Development_Stage_Capture();
             Render_Menu_Input();
+            if (request=="fidelity") {
+                auto capture=[&](const char* label) {
+                    std::fprintf(stderr,"Fidelity capture: %s\n",label);
+                    engine::graphics::Request_Development_Stage_Capture();
+                    Render_Menu_Input();
+                };
+                capture("hull-material");
+                Require_Menu(viewer.Materials && viewer.Drawn,"Material shader unavailable");
+                click(ui::ViewerControl(2)); capture("hull-studio");
+                Require_Menu(!viewer.Materials && viewer.Drawn,"Studio preview failed");
+                click(ui::ViewerControl(2)); click(ui::ViewerControl(3));capture("hull-team");
+                for (int i=0;i<3;++i) click(ui::ViewerControl(3));
+                click(ui::ViewerControl(0)); capture("hull-stock");
+                Require_Menu(!viewer.AllowHD && !viewer.HD && viewer.Zoom==1,"Stock comparison failed");
+                click(ui::ViewerControl(0));
+                search("rv_xwing"); capture("fighter-high");
+                const auto high=viewer.Triangles;
+                click(ui::ViewerControl(1));capture("fighter-low");
+                Require_Menu(viewer.Level==0 && viewer.Triangles && viewer.Triangles<high,"Viewer LOD failed");
+                search("ev_at-at"); capture("walker-bind");
+                Require_Menu(!viewer.Animations.empty(),"No walker animations");
+                for (const auto& clip:viewer.Animations) {
+                    key(VK_F6);
+                    if (clip=="ev_at-at_move_00") break;
+                }
+                capture("walker-start");
+                Require_Menu(viewer.Playing && viewer.Drawn && viewer.Clip>=0 &&
+                             viewer.Animations[viewer.Clip]=="ev_at-at_move_00","Walk animation did not start");
+                const auto until=GetTickCount64()+450;
+                do { Render_Menu_Input(); } while (GetTickCount64()<until);
+                capture("walker-animation");
+                search("ev_stardestroyer");capture("capital-hull");
+                const auto hull=viewer.Triangles;
+                click(ui::ViewerControl(5));capture("capital-assembled");
+                Require_Menu(viewer.Attached && viewer.Triangles>hull,"Hardpoint assembly failed");
+            }
             key(VK_ESCAPE);
             Require_Menu(ui::panel.Screen==ui::Page::Options,"Viewer escape failed");
             click(ui::MoreBox(ui::Row(int(Feature::Model_Viewer))));
             Render_Menu_Input();
             Require_Menu(viewer.Drawn,"Viewer reopen failed");
             click(ui::BackBox);
+            if (request=="fidelity") {
+                while (ui::panel.Scroll<int(Feature::Filtering) && ui::panel.Selectable(ui::Down)) click(ui::DownBox);
+                auto row=[&](int n){return ui::Row(n-ui::First-ui::panel.Scroll);};
+                for (int n:{ui::FilterRow,ui::AARow}) {
+                    if (!ui::panel.Draft.Selected[n-ui::First]) click(row(n));
+                    click(ui::ScaleButton(row(n),ui::Smaller));
+                    click(ui::ScaleButton(row(n),ui::Larger));
+                }
+                Require_Menu(ui::panel.Draft.Filtering==8 && ui::panel.Draft.Samples==4,"Fidelity controls collided");
+                click(ui::ApplyBox);reopen();
+                while (ui::panel.Selectable(ui::Down)) click(ui::DownBox);
+            }
         } else if (request == "renderer") {
             using Feature = prefs::Feature;
             auto row = [](Feature feature) { return ui::Row(static_cast<int>(feature)); };
@@ -921,6 +975,18 @@ void Probe_Menu_Input() {
             Click_Menu_Control(dialog, "IDC_GAME_TYPE_LIST", requested_mode);
             step = Step::SelectMode;
             return;
+        }
+        if (request=="battle" && engine::development::Environment("EAW_FORK_FIDELITY_MAP")=="dagobah") {
+            int index=0;
+            for (auto* map:lobby.Maps) {
+                if (map && std::strstr(map->Filename.c_str(),"DAGOBAH")) break;
+                ++index;
+            }
+            Require_Menu(index<int(lobby.Maps.size()),"Missing water map");
+            if (lobby.Selected!=lobby.Maps[index]) {
+                Click_Menu_Control(dialog,list.c_str(),index);
+                Require_Menu(lobby.Selected==lobby.Maps[index],"Water map click failed");
+            }
         }
         auto& roster = lobby.Players;
         auto choice = [&](const std::string& key) {

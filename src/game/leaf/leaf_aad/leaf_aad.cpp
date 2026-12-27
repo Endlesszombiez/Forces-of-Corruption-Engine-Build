@@ -1,3 +1,4 @@
+#include "game/events/imperial_unrest.hpp"
 #include "game/gameobject/go_a/go_a.hpp"
 #include "game/application/development_session.hpp"
 #include <cstdio>
@@ -810,6 +811,7 @@ void Fill_Production_Icons_AAD(void** icons,std::int32_t size,std::int32_t maxim
 }
 namespace leaf {
 void Update_Planet_Rows_AAD(void* self){
+ engine::unrest::Begin_Map();
  auto* s=static_cast<Planet_Panel_AAD*>(self);void* camera=(engine::graphics::Galactic_Camera<Planet_View_AAD>())->Camera;if(!camera)return;if(!s->Count)Create_Planet_Rows_YY(self);auto count=s->Count;const auto perFrame=static_cast<std::int32_t>(static_cast<std::uint32_t>(count / *engine::simulation::Synchronizer_Field<std::int32_t,0x20>())+1);const auto update=perFrame<count?perFrame:count;
  for(std::int32_t i=0;i<update;++i){auto index=s->Next_Row;auto* row=s->Rows+index;if(row&&row->Object){Update_Planet_Command_Buttons_WR(self,row,index);index=s->Next_Row;}count=s->Count;index=static_cast<std::int32_t>(static_cast<std::uint32_t>(index)+1);s->Next_Row=index;if(index>=count)s->Next_Row=0;}
  for(std::int32_t index=0;index<s->Count;++index){auto* row=s->Rows+index;if(!row||!row->Object)continue;Update_Fleet_Entry_ZX(self,index);auto* player=static_cast<Planet_Player_AAD*>(collision::Find_Owner_By_Index(::players::Primary_Field<void>(),row->Object->Owner));void* faction=player?player->Faction:nullptr;Color_AAD color;Float4_Set_One(&color.R);
@@ -821,7 +823,9 @@ void Update_Planet_Rows_AAD(void* self){
   Slot_AAD<void(*)(void*,void*,std::uint8_t,std::uint32_t)>(row->Value_Label,41)(row->Value_Label,&label,1,0);Text_Color_AAD(row->Value_Label,color);
   std::int32_t level=0;if(Can_Produce_Ground_QL(row->Object,-1)==1){const auto ground=planet->Ground_Count;if(ground>=*engine::config::Game_Constants_Field<std::int32_t,0x194>())level=ground<*engine::config::Game_Constants_Field<std::int32_t,0x198>()?1:2;}
   // signature from call sites 1403ea520/53d/547/551: RCX label, EDX level, return unused; R8/R9 vtable/target scratch.
-  Slot_AAD<void(*)(void*,std::int32_t)>(row->Ground_Label,56)(row->Ground_Label,level);Text_Color_AAD(row->Ground_Label,color);Hide_Component_AAD(row->Ground_Label,0);Color_Component_AAD(row->Color_Icon,color);
+  Slot_AAD<void(*)(void*,std::int32_t)>(row->Ground_Label,56)(row->Ground_Label,level);Text_Color_AAD(row->Ground_Label,color);Hide_Component_AAD(row->Ground_Label,0);Color_AAD marker=color;
+  engine::unrest::Map_Planet(row->Object,row->Object==s->Selected,&marker.R);
+  Color_Component_AAD(row->Color_Icon,marker);
   Color_AAD selection;Copy_Float4(&selection.R,&color.R);auto* old=static_cast<Color_AAD*>(statics::Field_Subobject_Or_Null<0x80,0x358>(row->Selection));engine::graphics::Set_Color_Alpha(&selection,static_cast<std::uint8_t>(Truncate_AAD(old->A*255.0f)));Color_Component_AAD(row->Selection,selection);Hide_Component_AAD(row->Selection,row->Object==s->Selected?1:0);
   void* type=row->Object->Type;Color_AAD dim;engine::graphics::Color_Constructor<Color_AAD*(*)(void*,std::int32_t,std::int32_t,std::int32_t,std::int32_t)>(&dim,(static_cast<std::uint32_t>(Truncate_AAD(color.R*255.0f))&255)>>1,(static_cast<std::uint32_t>(Truncate_AAD(color.G*255.0f))&255)>>1,(static_cast<std::uint32_t>(Truncate_AAD(color.B*255.0f))&255)>>1,255);
   std::int32_t active=0;if(Can_Produce_Ground_QL(row->Object,-1))active=Get_Value_160_When_Count_130_Positive_Entry(production,row->Object);const auto groundMax=statics::Field_Of_Object_Or_Own<0x230,0x92c>(static_cast<const std::uint8_t*>(type),reinterpret_cast<const std::uint8_t*>(row->Object));Fill_Production_Icons_AAD(row->Ground_Icons,9,groundMax,active,color,dim);

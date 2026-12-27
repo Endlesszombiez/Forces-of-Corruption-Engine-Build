@@ -12,6 +12,7 @@
 #include "game/leaf/leaf_yc/leaf_api_yc.hpp"
 #include "game/lua/script/debugger_state.hpp"
 #include "game/ui/gui_manager_runtime.hpp"
+#include "game/ui/command_bar_runtime.hpp"
 #include "game/simulation/auto_resolve.hpp"
 #include "game/simulation/random_state.hpp"
 #include "game/foundation/modifier_reduction.hpp"
@@ -1163,38 +1164,17 @@ static_assert(offsetof(Selection_Node_TU,Next)==8);
 static_assert(offsetof(Selection_Node_TU,Link)==0x18);
 struct Selection_List_TU { std::uint64_t Pad; Selection_Node_TU Head; };
 static_assert(offsetof(Selection_List_TU,Head)==8);
-void Free_Dynamic_Objects_TU(DynamicVectorClass<void*>& objects) {
-    reimpl::use_original_vtable(&objects,0x140800488);
-    if(objects.Vector) {
-        if(objects.IsAllocated) (*reimpl::at<decltype(&HeapFree)>(reimpl::Import::KERNEL32_HeapFree))((*reimpl::at<decltype(&GetProcessHeap)>(reimpl::Import::KERNEL32_GetProcessHeap))(),0,objects.Vector);
-        else game_stl::Game_Delete(objects.Vector,0); // sized delete ignores the leftover size.
-    }
-}
+
 }
 namespace leaf {
 void Select_Other_Objects_TU(void* unused,void* source) {
     (void)unused; void* selected=reinterpret_cast<void*>(leaf_c::Root_Slot(static_cast<leaf_c::ParentSlotNode*>(source),0));
     // Signature from call site 0x14030d04d: RCX source, R8 vtable scratch; other registers volatile; EAX selection kind.
     const auto kind=(*static_cast<std::int32_t(***)(void*)>(source))[60](source);
-    DynamicVectorClass<void*> objects{}; reimpl::use_original_vtable(&objects,0x140800488);
+    DynamicVectorClass<void*> objects{};
+    engine::ui::Install_Command_Vector(&objects,engine::ui::CommandVector::Objects);
     const auto player=leaf::Current_Pointer_Field_4C(::players::Primary_Field<void>());
     auto* mode=*engine::modes::Manager_Field<Selection_Mode_TU*,0x38>(); auto* list=reinterpret_cast<Selection_List_TU*>(leaf_c::Entry72_At(mode->Objects,player));
-    auto append=[&](void* object) {
-        if(objects.ActiveCount>=objects.VectorMax) {
-            const auto oldCapacity=objects.VectorMax; const auto capacity=oldCapacity+(oldCapacity/10<10?10:oldCapacity/10);
-            if(capacity==0) { if(objects.Vector) { game_stl::Game_Delete(objects.Vector,0); objects.Vector=nullptr; objects.VectorMax=0; objects.ActiveCount=0; } }
-            else {
-                auto** storage=static_cast<void**>(reimpl::call<void*>(0x140769c9c,static_cast<std::uint64_t>(static_cast<std::int64_t>(capacity))*8));
-                if(objects.Vector) {
-                    const auto copied=capacity<oldCapacity?capacity:oldCapacity;
-                    for(std::int32_t i=0;i<copied;++i) storage[i]=objects.Vector[i];
-                    game_stl::Game_Delete(objects.Vector,0); if(objects.ActiveCount>capacity) objects.ActiveCount=capacity;
-                } else objects.ActiveCount=0;
-                objects.Vector=storage; objects.VectorMax=capacity;
-            }
-        }
-        objects.Vector[objects.ActiveCount]=object; ++objects.ActiveCount;
-    };
     if(kind==1) {
         if(static_cast<Movement_Object_TU*>(selected)->Flag348!=-1) {
             // Signature from call site 0x14030d0aa: RCX selected, EDX=0x16, R8 vtable scratch; RAX interface.
@@ -1209,13 +1189,13 @@ void Select_Other_Objects_TU(void* unused,void* source) {
         }
         for(auto* node=list->Head.Next;node!=&list->Head;node=node->Next) {
             void* object=node->Link?reinterpret_cast<Selection_Member_TU*>(reinterpret_cast<std::uint8_t*>(node->Link)-offsetof(Selection_Member_TU,Link)):nullptr;
-            if(object!=selected) append(object);
+            if(object!=selected) foundation::append_trivial_vector(&objects,object);
         }
     } else {
         void* type=selected?GameObject_Get_Effective_Type_OV(selected):nullptr;
         for(auto* node=list->Head.Next;node!=&list->Head;node=node->Next) {
             void* object=node->Link?reinterpret_cast<Selection_Member_TU*>(reinterpret_cast<std::uint8_t*>(node->Link)-offsetof(Selection_Member_TU,Link)):nullptr;
-            void* objectType=object?GameObject_Get_Effective_Type_OV(object):nullptr; if(objectType!=type) append(object);
+            void* objectType=object?GameObject_Get_Effective_Type_OV(object):nullptr; if(objectType!=type) foundation::append_trivial_vector(&objects,object);
         }
     }
     void* storage=game_stl::Game_New(0x248); void* event=storage?Construct_Select_Event_TA(storage):nullptr;
@@ -1223,7 +1203,7 @@ void Select_Other_Objects_TU(void* unused,void* source) {
     auto callback=*engine::simulation::Auto_Resolve_Field<void(*)(void*,std::uint32_t),0x20>();
     // Signature from call site 0x14030d589: RCX vector, EDX=0; other registers volatile; return ignored.
     if(callback) callback(&objects,0);
-    Free_Dynamic_Objects_TU(objects);
+    engine::ui::Destroy_Command_Vector(&objects,engine::ui::CommandVector::Objects);
 }
 REIMPL_REPLACE(0x14030d010,leaf::Select_Other_Objects_TU);
 }

@@ -1,3 +1,5 @@
+#include "game/events/imperial_unrest.hpp"
+#include "game/application/development_session.hpp"
 #include "enhancements.hpp"
 #include "update_notice.hpp"
 #include "dialog_storage.hpp"
@@ -7,6 +9,7 @@
 #include "game/application/update_check.hpp"
 #include "model_viewer.hpp"
 #include "game/render/device.hpp"
+#include "game/render/texture_budget.hpp"
 #include "game/render/vulkan_display.hpp"
 #include "game/render/device_cache.hpp"
 #include <wrl/client.h>
@@ -22,7 +25,7 @@ namespace engine::ui::enhancements {
 namespace {
 using namespace Gdiplus;
 using Microsoft::WRL::ComPtr;
-ComPtr<IDirect3DTexture9> sheet, counter, notice;
+ComPtr<IDirect3DTexture9> sheet, counter, notice, unrestCard;
 constexpr int NoticeWidth = 308, NoticeHeight = 92;
 constexpr Box DownloadBox{14,44,158,34}, LaterBox{182,44,112,34};
 bool dismissed = false, shown = false;
@@ -110,6 +113,11 @@ struct Drawing {
             g.DrawRectangle(&pen,x-12,y-1,13,12);
             Line(x-2,y+1,x+11,y-12,ink,2); Line(x+11,y-12,x+11,y-4,ink,2);
             Line(x+11,y-12,x+3,y-12,ink,2); break;
+        case settings::Feature::Imperial_Unrest:
+            g.DrawEllipse(&pen,x-13,y-13,26,26);
+            Line(x,y-8,x,y+3,ink,3);
+            Line(x,y+6,x,y+9,ink,3);
+            break;
         case settings::Feature::Hyper_Jumping:
             g.DrawEllipse(&pen,x-14,y+4,9,9);
             g.DrawEllipse(&pen,x+5,y-13,9,9);
@@ -155,7 +163,13 @@ struct Drawing {
         swprintf_s(status,L"ACTIVE    %ls    •    %u × %u    •    UI %d%%",
                    graphics::Vulkan_Active() ? L"Vulkan" : L"Direct3D 9", width, height,
                    int(graphics::Interface_Scale() * 100 + .5f));
-        Text(status, {30,10,400,24}, 13, Gold, true);
+        if (settings::Applied().Requested_Samples()>=0) {
+            wchar_t aa[24];
+            if (!graphics::Active_Samples()) wcscpy_s(aa,L"    •    AA off");
+            else swprintf_s(aa,L"    •    AA %u×",graphics::Active_Samples());
+            wcscat_s(status,aa);
+        }
+        Text(status, {30,10,450,24}, 13, Gold, true);
         Text(panel.Screen==Page::Viewer ? L"Model Viewer" : panel.Screen==Page::Readme ? L"HD units guide" : L"Enhancements", {27,29,450,53}, 36, White, true);
     }
     void GuidePage() {
@@ -209,8 +223,18 @@ struct Drawing {
             Text(label.c_str(),{297,143,335,24},14,Subtle);
             Text(viewer.HD ? L"HD  /  32 BIT" : L"ORIGINAL",{734,118,119,25},14,Gold,true,StringAlignmentFar);
         }
-        Text(L"Drag to rotate     •     Right-drag to move     •     Scroll to zoom     •     ↑ ↓ select",
-             {28,580,702,38},16,White);
+        const auto lod=viewer.Highest<0 ? L"Single LOD" : viewer.Level<0 ? std::wstring(L"LOD auto") : L"LOD "+std::to_wstring(viewer.Level);
+        const wchar_t* teams[]={L"Neutral",L"Red",L"Blue",L"Green"};
+        const wchar_t* labels[]={viewer.AllowHD?L"Prefer HD":L"Stock only",lod.c_str(),
+            viewer.Materials?L"Materials":L"Studio",teams[viewer.Team],
+            viewer.Animations.empty()?L"No clips":viewer.Playing?L"Next clip":L"Play clip",
+            viewer.Assemble?L"Assembled":L"Hull only"};
+        for(int i=0;i<6;++i) Button(-2,ViewerControl(i),labels[i]);
+        std::wstring info=wide(viewer.Report);
+        if(viewer.Playing) info=wide(viewer.Animations[viewer.Clip])+L"   /   F6 cycles to bind pose";
+        if(viewer.Assemble) info+=L"   "+std::to_wstring(viewer.Attached)+L" hardpoints";
+        if(info.empty()) info=L"Drag to rotate   •   Right-drag to move   •   Wheel to zoom   •   F2–F7 controls";
+        Text(info.c_str(),{293,526,568,27},14,Subtle);
         Button(Fit,FitBox,L"Reset view");
     }
     void JumpPage() {
@@ -229,9 +253,9 @@ struct Drawing {
         Text(odds,{453,264,302,44},24,Blue,true);
         Line(145,315,755,315,Rule);
         Text(L"If the jump fails, all regular units are lost permanently.",{145,328,620,32},19,White);
-        swprintf_s(odds,L"Each hero has a %d%% chance to return when your faction",offer.Chances.Hero);
+        swprintf_s(odds,L"Each lost hero has a %d%% chance to return on every planet",offer.Chances.Hero);
         Text(odds,{145,361,620,29},19,White);
-        Text(L"next conquers a planet. Heroes who fail this roll are lost.",{145,390,620,29},19,White);
+        Text(L"your faction conquers, until that hero returns.",{145,390,620,29},19,White);
         Button(Cancel,StayBox,L"Cancel   Esc");
         Button(Apply,JumpBox,L"Attempt jump");
     }
@@ -245,7 +269,12 @@ struct Drawing {
         Stroke(MasterBox, panel.Focus == Master ? Gold : 0xff315c78);
         Fill({30,96,4,74}, panel.Draft.Master ? Blue : Muted);
         Text(L"Enable enhancements", {48,104,600,29}, 21, White, true);
-        Text(L"Switch everything off without losing your choices.", {49,132,640,25}, 16, Subtle);
+        if (panel.Scroll>=int(settings::Feature::Filtering)-Rows+1) {
+            wchar_t memory[110];
+            swprintf_s(memory,L"Texture data  %.1f MiB     •     HD mesh buffers  %.1f MiB",
+                       graphics::texture_payload.load()/1048576.,graphics::hd_mesh_payload.load()/1048576.);
+            Text(memory,{49,132,640,25},16,Subtle);
+        } else Text(L"Switch everything off without losing your choices.", {49,132,640,25}, 16, Subtle);
         Toggle(MasterBox,panel.Draft.Master,true);
         for (int i=0; i<Rows && panel.Scroll+i<Count; ++i) {
             const int index = panel.Scroll+i;
@@ -258,7 +287,7 @@ struct Drawing {
             }
             Icon(entry.Id, b.X+30, b.Y+30, active ? Blue : Muted);
             Text(entry.Label, {b.X+61,b.Y+3,547,28}, 18, active ? White : 0xffc0d1e3, true);
-            const bool scaling = First + index == ScalingRow && panel.Draft.Enabled(entry.Id);
+            const bool scaling = Adjustable(First+index) && panel.Draft.Enabled(entry.Id);
             Text(entry.Description, {b.X+62,b.Y+29,scaling ? 458 : 592,25}, 15, Subtle);
             if (First+index==ViewerRow && panel.Selectable(View)) Button(View,MoreBox(b),L"Open");
             if (First+index==HDRow) Button(Guide,MoreBox(b),L"Readme");
@@ -266,11 +295,14 @@ struct Drawing {
                 auto left = ScaleButton(b,Smaller);
                 for (int id : {Smaller, Larger}) {
                     auto box = ScaleButton(b,id);
-                    Stroke(box, panel.Focus == id ? Gold : Rule);
-                    Text(id == Smaller ? L"−" : L"+", box, 21, panel.Selectable(id) ? Blue : Muted, true, StringAlignmentCenter);
+                    const int button=First+index==ScalingRow ? id : Panel::Adjust(First+index,id);
+                    Stroke(box, panel.Focus == button ? Gold : Rule);
+                    Text(id == Smaller ? L"−" : L"+", box, 21, panel.Selectable(button) ? Blue : Muted, true, StringAlignmentCenter);
                 }
                 wchar_t percent[12];
-                swprintf_s(percent,L"%d%%",panel.Draft.ScalePercent);
+                if (First+index==ScalingRow) swprintf_s(percent,L"%d%%",panel.Draft.ScalePercent);
+                else if (First+index==AARow && !panel.Draft.Samples) wcscpy_s(percent,L"Off");
+                else swprintf_s(percent,L"%d×",First+index==FilterRow?panel.Draft.Filtering:panel.Draft.Samples);
                 Text(percent, {left.X+32,left.Y,56,34}, 15, White, true, StringAlignmentCenter);
             }
             if (entry.Available && panel.Draft.Master && !active)
@@ -320,20 +352,23 @@ bool Drawing_Available() {
 }
 
 template<class Paint>
-bool Rasterize(ComPtr<IDirect3DTexture9>& texture, int width, int height, Paint paint) {
+bool Rasterize(ComPtr<IDirect3DTexture9>& texture, int width, int height, Paint paint, float scale=2.f) {
     if (!Drawing_Available()) return false;
-    if (!texture && FAILED(graphics::Device()->CreateTexture(width*2,height*2,1,0,
+    const int w=int(std::ceil(width*scale)), h=int(std::ceil(height*scale));
+    D3DSURFACE_DESC desc{};
+    if (texture && (FAILED(texture->GetLevelDesc(0,&desc)) || desc.Width!=UINT(w) || desc.Height!=UINT(h))) texture.Reset();
+    if (!texture && FAILED(graphics::Device()->CreateTexture(w,h,1,0,
             D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,&texture,nullptr))) return false;
     D3DLOCKED_RECT pixels{};
     if (FAILED(texture->LockRect(0,&pixels,nullptr,0))) return false;
     bool ok = false;
     {
-        Bitmap bitmap(width*2,height*2,pixels.Pitch,PixelFormat32bppARGB,static_cast<BYTE*>(pixels.pBits));
+        Bitmap bitmap(w,h,pixels.Pitch,PixelFormat32bppARGB,static_cast<BYTE*>(pixels.pBits));
         Graphics canvas(&bitmap);
         if (canvas.GetLastStatus() == Ok) {
             canvas.SetSmoothingMode(SmoothingModeAntiAlias);
             canvas.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
-            canvas.ScaleTransform(2,2);
+            canvas.ScaleTransform(float(w)/width,float(h)/height);
             Drawing drawing{canvas};
             paint(drawing);
             ok = canvas.GetLastStatus() == Ok;
@@ -370,6 +405,29 @@ bool Prepare_Notice(std::uint64_t version) {
     });
 }
 
+constexpr int CardWidth=306, CardHeight=108;
+bool Prepare_Unrest(const unrest::Report& r) {
+    static unrest::Report last;
+    if (unrestCard && last==r) return true;
+    const bool ok=Rasterize(unrestCard,CardWidth,CardHeight,[&](Drawing& draw) {
+        draw.g.Clear(Color(0xe6081421));
+        const ARGB accent=r.Level>=60 ? 0xffff856d : r.Level>=20 ? Gold : 0xff76e5b1;
+        draw.Stroke({0,0,CardWidth-1,CardHeight-1},Rule);
+        draw.Text(r.Planet.c_str(),{12,5,189,22},16,White,true);
+        auto score=L"Unrest  "+std::to_wstring(r.Level);
+        draw.Text(score.c_str(),{195,5,99,22},15,accent,true,StringAlignmentFar);
+        draw.Fill({12,32,282,4},Rule);
+        if (r.Level) draw.Fill({12,32,282*r.Level/100,4},accent);
+        draw.Text(r.Status.c_str(),{12,39,282,21},14,accent,true);
+        draw.Text(r.Detail.c_str(),{12,60,282,20},14,White);
+        draw.Text(r.Forecast.c_str(),{12,80,282,21},14,Subtle);
+    });
+    if (ok) last=r;
+    else unrestCard.Reset();
+    return ok;
+}
+
+constexpr int CounterWidth=76, CounterHeight=20;
 bool Update_Counter() {
     static ULONGLONG start = 0;
     static unsigned frames = 0;
@@ -381,15 +439,16 @@ bool Update_Counter() {
     if (now > start) swprintf_s(label,L"%u FPS",unsigned(1000ull*frames/(now-start)));
     start = now;
     frames = 0;
-    return Rasterize(counter,100,30,[&](Drawing& d) {
-        d.g.Clear(Color(0xda081421));
-        d.Text(label,{0,0,100,30},16,Blue,true,StringAlignmentCenter);
+    return Rasterize(counter,CounterWidth,CounterHeight,[&](Drawing& d) {
+        d.g.Clear(Color(0x00000000));
+        d.Text(label,{1,1,CounterWidth-1,CounterHeight-1},13,0xd0000000,true);
+        d.Text(label,{0,0,CounterWidth-1,CounterHeight-1},13,0xefffffff,true);
     });
 }
 }
 
 void Release_Textures() noexcept {
-    sheet.Reset(); counter.Reset(); notice.Reset(); viewer.Release();
+    sheet.Reset(); counter.Reset(); notice.Reset(); unrestCard.Reset(); viewer.Release();
     shown = false;
     pressed = Choice::None;
 }
@@ -400,16 +459,22 @@ void Draw() {
     const auto version = dismissed ? 0 : updates::Available();
     const bool showNotice = version && Menu_Ready();
     if (!showNotice) pressed = Choice::None;
-    if (!panel.Open && !fps && !showNotice) {
-        if (sheet || counter || notice) Release_Textures();
+    const auto* report=unrest::Selection();
+    if (report && (panel.Open || showNotice || Main_Menu_Active() || !application::Current().Input_Enabled)) report=nullptr;
+    if (!panel.Open && !fps && !showNotice && !report) {
+        if (sheet || counter || notice || unrestCard) Release_Textures();
         return;
     }
     auto* d = graphics::Device();
     D3DVIEWPORT9 vp{};
     if (!d || FAILED(d->GetViewport(&vp)) || !vp.Width || !vp.Height) return;
     if (panel.Open && panel.Screen==Page::Viewer) viewer.Load();
-    if (panel.Open && (panel.Dirty || !sheet)) {
-        if (!Rasterize(sheet,Width,Height,[&](Drawing& draw) { draw.Paint(vp.Width,vp.Height); })) {
+    static UINT lastWidth=0,lastHeight=0;
+    if (panel.Open && (panel.Dirty || !sheet || vp.Width!=lastWidth || vp.Height!=lastHeight)) {
+        lastWidth=vp.Width; lastHeight=vp.Height;
+        const auto scale=std::clamp(Layout(float(vp.Width),float(vp.Height)).Scale,2.f,4.f);
+        if (!Rasterize(sheet,Width,Height,[&](Drawing& draw) { draw.Paint(vp.Width,vp.Height); },scale) &&
+            !Rasterize(sheet,Width,Height,[&](Drawing& draw) { draw.Paint(vp.Width,vp.Height); })) {
             std::fputs("Enhancements panel could not be rendered.\n",stderr);
             Close();
             return;
@@ -458,9 +523,18 @@ void Draw() {
         Quad(d,notice.Get(),vp.X+box.X,vp.Y+box.Y,NoticeWidth*box.Scale,NoticeHeight*box.Scale);
         shown = true;
     }
+    if (report && Prepare_Unrest(*report)) {
+        static bool logged=false;
+        if (!logged && development::Background() && development::Environment("EAW_FORK_UNREST")=="1") {
+            std::fprintf(stderr,"Unrest selected planet report rendered\n");
+            logged=true;
+        }
+        const float scale=std::min(w/1280.f,h/720.f);
+        Quad(d,unrestCard.Get(),vp.X+w-(CardWidth+14)*scale,vp.Y+64*scale,CardWidth*scale,CardHeight*scale);
+    }
     if (showCounter) {
         const float size = std::max(.85f,layout.Scale) * graphics::Interface_Scale();
-        Quad(d,counter.Get(),vp.X+w-112*size,vp.Y+10*size,100*size,30*size);
+        Quad(d,counter.Get(),vp.X+6*size,vp.Y+4*size,CounterWidth*size,CounterHeight*size);
     }
     if (panel.Open && panel.Screen==Page::Viewer) viewer.Draw(layout,float(vp.X),float(vp.Y));
     if (FAILED(state->Apply())) graphics::Invalidate_Device_Bindings();

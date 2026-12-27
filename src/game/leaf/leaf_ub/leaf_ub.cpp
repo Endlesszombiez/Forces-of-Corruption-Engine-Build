@@ -1,3 +1,4 @@
+#include "game/events/imperial_unrest.hpp"
 #include "game/application/tactical_controls.hpp"
 #include "game/net/internet_player.hpp"
 #include "game/modes/terrain_grid.hpp"
@@ -1461,6 +1462,7 @@ float Compute_Production_Income_UB(void* self,void* object,std::uint8_t untaxed)
     if(!untaxed){float tax=0.0f;if(p->TaxId!=-1){if(p->TaxState==-1){auto* clock=*engine::modes::Manager_Field<IncomeClock*,0x38>();if(p->TaxTime<(clock?clock->Time:0))reimpl::original<void(*)(void*)>(0x1403ff1f0)(self);}
         if(!(0.0f>p->Rate)&&!(p->Rate>1.0f)){tax=total*p->Rate;p->Tax=tax;}}
         total-=tax;
+        total=engine::unrest::Income(object,total);
     }return total;
 }
 REIMPL_REPLACE(0x1403f68b0,leaf::Compute_Production_Income_UB);

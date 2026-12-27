@@ -1,5 +1,6 @@
 // Compile with texture_decode.cpp and the same Vulkan libraries as the engine.
 #include "game/render/texture_decode.hpp"
+#include "game/render/texture_budget.hpp"
 #include "game/render/texture_conversion.hpp"
 #include <fstream>
 #include <Windows.h>
@@ -48,7 +49,7 @@ std::vector<BYTE> image(UINT width,UINT height,int format,bool chain=true) {
     }
     return data;
 }
-void pixels(IDirect3DDevice9* device,IDirect3DTexture9* texture,UINT rotation) {
+void pixels(IDirect3DDevice9* device,IDirect3DTexture9* texture,UINT rotation,int tolerance=0) {
     struct Vertex {float x,y,z,rhw,u,v;};
     const Vertex quad[]={{-.5f,-.5f,0,1,0,0},{15.5f,-.5f,0,1,1,0},{-.5f,15.5f,0,1,0,1},{15.5f,15.5f,0,1,1,1}};
     check(device->SetTexture(0,texture));
@@ -71,8 +72,10 @@ void pixels(IDirect3DDevice9* device,IDirect3DTexture9* texture,UINT rotation) {
     D3DLOCKED_RECT lock{};check(readback->LockRect(&lock,nullptr,D3DLOCK_READONLY));
     for(UINT q=0;q<4;++q) {
         DWORD actual;std::memcpy(&actual,static_cast<BYTE*>(lock.pBits)+(q/2?13:2)*lock.Pitch+(q%2?13:2)*4,4);
-        if(actual!=colors[(q+rotation)%4])std::fprintf(stderr,"pixel quadrant=%u actual=%08lx expected=%08lx\n",q,actual,colors[(q+rotation)%4]);
-        require(actual==colors[(q+rotation)%4],"rendered texture pixels");
+        bool match=true;
+        for(int shift:{0,8,16,24})match&=std::abs(int((actual>>shift)&255)-int((colors[(q+rotation)%4]>>shift)&255))<=tolerance;
+        if(!match)std::fprintf(stderr,"pixel quadrant=%u actual=%08lx expected=%08lx\n",q,actual,colors[(q+rotation)%4]);
+        require(match,"rendered texture pixels");
     }
     check(readback->UnlockRect());check(device->SetTexture(0,nullptr));
 }
@@ -142,6 +145,130 @@ void conversion_checks(IDirect3DDevice9* device) {
     std::puts("PASS command texture conversions, all mip bytes, content changes and cache failures");
 }
 
+void modern_dds_checks(IDirect3DDevice9* device) {
+    using namespace engine::graphics;
+    require(Level_Bytes(8192,8192,D3DFMT_DXT1)==33554432 && Level_Bytes(1,1,D3DFMT_DXT5)==16 &&
+            Level_Bytes(3,4,D3DFMT_R5G6B5)==24,"payload budget");
+    for (UINT format:{28u,29u,71u,72u,74u,75u,77u,78u,87u,91u,98u,99u}) {
+        constexpr UINT w=1024,h=512;
+        const int legacy=format==71||format==72?1:format==74||format==75?3:5;
+        auto data=image(w,h,legacy,false);
+        data.insert(data.begin()+128,20,0);
+        auto put=[&](int off,UINT v){std::memcpy(data.data()+off,&v,4);};
+        put(84,0x30315844);put(128,format);put(132,3);put(140,1);
+        if (format==28 || format==29 || format==87 || format==91) {
+            data.resize(148+w*h*4);
+            for(UINT y=0;y<h;++y)for(UINT x=0;x<w;++x) {
+                auto c=colors[(y>=h/2)*2+(x>=w/2)];
+                if(format<30)c=(c&0xff00ff00)|((c>>16)&255)|((c&255)<<16);
+                put(148+4*(y*w+x),c);
+            }
+        }
+        if (format>=98) {
+            // Solid BC7 mode 6 blocks, matching both endpoints and zero indices.
+            for (UINT y=0;y<h/4;++y) for(UINT x=0;x<w/4;++x) {
+                auto* block=data.data()+148+16*(y*(w/4)+x);
+                std::memset(block,0,16);
+                auto c=colors[(y>=h/8)*2+(x>=w/8)];
+                int bit=0;
+                auto bits=[&](UINT v,int n){for(int j=0;j<n;++j,++bit)block[bit/8]|=BYTE(((v>>j)&1)<<(bit%8));};
+                bits(64,7);
+                for(int shift:{16,8,0,24})for(int i=0;i<2;++i)bits((c>>(shift+1))&127,7);
+                bits(3,2);
+            }
+        }
+        ComPtr<IDirect3DTexture9> texture;
+        check(Decode_Asset_Texture_2D(device,data.data(),UINT(data.size()),0,true,&texture));
+        pixels(device,texture.Get(),0,format>=98?1:0);
+        require(texture->GetLevelCount()==11 && Texture_Bytes(texture.Get())>Level_Bytes(w,h,D3DFMT_DXT1),"DX10 mips");
+        for (int corrupt:{132,140,128,0}) {
+            auto bad=data;
+            if (corrupt)bad[corrupt]=0;
+            else bad.pop_back();
+            IDirect3DTexture9* rejected=nullptr;
+            require(FAILED(Decode_Asset_Texture_2D(device,bad.data(),UINT(bad.size()),0,true,&rejected)) &&
+                    !rejected,"malformed DX10");
+        }
+        std::printf("PASS DX10 format=%u, rendered quadrants and rejection checks\n",format);
+    }
+}
+void sampling_checks(IDirect3D9* api, IDirect3DDevice9* d, const D3DCAPS9& caps) {
+    ComPtr<IDirect3DTexture9> tex;
+    check(d->CreateTexture(128,128,0,0,D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,&tex,nullptr));
+    for(int i=0;i<8;i++) {
+        D3DLOCKED_RECT lr{};
+        check(tex->LockRect(i,&lr,nullptr,0));
+        for(int y=0;y<(128>>i);y++) for(int x=0;x<(128>>i);x++){
+            DWORD v=i>=2?128:(((y<<i)&2)?255:0);
+            ((DWORD*)((BYTE*)lr.pBits+y*lr.Pitch))[x]=0xff000000|(v*0x010101);
+        }
+        check(tex->UnlockRect(i));
+    }
+    check(d->SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE));
+    check(d->SetRenderState(D3DRS_ZENABLE,FALSE));
+    check(d->SetRenderState(D3DRS_LIGHTING,FALSE));
+    check(d->SetRenderState(D3DRS_MULTISAMPLEANTIALIAS,TRUE));
+    ComPtr<IDirect3DSurface9> dest,cpu;
+    check(d->GetRenderTarget(0,&dest));
+    check(d->CreateOffscreenPlainSurface(16,16,D3DFMT_A8R8G8B8,D3DPOOL_SYSTEMMEM,&cpu,nullptr));
+    auto read=[&](bool edge) {
+        check(d->GetRenderTargetData(dest.Get(),cpu.Get()));
+        D3DLOCKED_RECT lock{};
+        check(cpu->LockRect(&lock,nullptr,D3DLOCK_READONLY));
+        int partial=0;int sums[2]={};
+        for(int y=0;y<16;y++)for(int x=0;x<16;x++) {
+            BYTE v=((BYTE*)lock.pBits)[y*lock.Pitch+x*4];
+            partial+=(v>0 && v<255);
+            sums[(y>>1)&1]+=v;
+        }
+        check(cpu->UnlockRect());
+        return edge ? partial : (sums[1]-sums[0])/128;
+
+    };
+    check(d->SetFVF(D3DFVF_XYZRHW|D3DFVF_TEX1));
+    check(d->SetTexture(0,tex.Get()));
+    check(d->SetTextureStageState(0,D3DTSS_COLOROP,D3DTOP_SELECTARG1));
+    check(d->SetTextureStageState(0,D3DTSS_COLORARG1,D3DTA_TEXTURE));
+    // A horizontal footprint spans several texels. The alternating rows
+    // should remain distinct vertically with enough anisotropic samples.
+    for(int ratio:{4,8,16}) for(int af:{1,ratio}) {
+        if (af>1 && !(caps.TextureFilterCaps&D3DPTFILTERCAPS_MINFANISOTROPIC)) continue;
+        if(af>int(caps.MaxAnisotropy))continue;
+        float u=ratio/8.f;
+        const float q[][6]={{-.5f,-.5f,0,1,0,0},{15.5f,-.5f,0,1,u,0},{-.5f,15.5f,0,1,0,.125f},{15.5f,15.5f,0,1,u,.125f}};
+        check(d->SetSamplerState(0,D3DSAMP_MINFILTER,af==1?D3DTEXF_LINEAR:D3DTEXF_ANISOTROPIC));
+        check(d->SetSamplerState(0,D3DSAMP_MAXANISOTROPY,af));
+        check(d->SetSamplerState(0,D3DSAMP_MAGFILTER,D3DTEXF_LINEAR));
+        check(d->SetSamplerState(0,D3DSAMP_MIPFILTER,D3DTEXF_LINEAR));
+        check(d->BeginScene());check(d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP,2,q,sizeof(q[0])));check(d->EndScene());
+        const int contrast=read(false);
+        require(af==1 ? contrast<32 : contrast>64,"anisotropic strip contrast");
+        std::printf("PASS strip ratio=%d AF=%d contrast=%d\n",ratio,af,contrast);
+    }
+    check(d->SetTexture(0,nullptr));
+    check(d->SetFVF(D3DFVF_XYZRHW|D3DFVF_DIFFUSE));
+    check(d->SetTextureStageState(0,D3DTSS_COLORARG1,D3DTA_DIFFUSE));
+    struct V{float x,y,z,w; DWORD col;};
+    V tri[]={{-.5f,-.5f,0,1,0xffffffff},{15.5f,-.5f,0,1,0xffffffff},{-.5f,14.9f,0,1,0xffffffff}};
+    for(int samples:{0,2,4,8}) {
+        const auto type=D3DMULTISAMPLE_TYPE(samples);
+        DWORD levels=0;
+        if (FAILED(api->CheckDeviceMultiSampleType(0,D3DDEVTYPE_HAL,D3DFMT_A8R8G8B8,TRUE,type,&levels))) continue;
+        ComPtr<IDirect3DSurface9> target;
+        check(d->CreateRenderTarget(16,16,D3DFMT_A8R8G8B8,type,0,FALSE,&target,nullptr));
+        check(d->SetRenderTarget(0,target.Get()));
+        check(d->Clear(0,nullptr,D3DCLEAR_TARGET,0xff000000,1.f,0));
+        check(d->BeginScene());
+        check(d->DrawPrimitiveUP(D3DPT_TRIANGLELIST,1,tri,sizeof(tri[0])));
+        check(d->EndScene());
+        check(d->SetRenderTarget(0,dest.Get()));
+        check(d->StretchRect(target.Get(),nullptr,dest.Get(),nullptr,D3DTEXF_NONE));
+        const int partial=read(true);
+        require(samples ? partial>0 : partial==0,"multisample edge resolve");
+        std::printf("PASS triangle samples=%d intermediate=%d\n",samples,partial);
+    }
+}
+
 int main(int argc,char** argv) {
     D3DCAPS9 limits{};limits.MaxTextureWidth=4096;limits.MaxTextureHeight=2048;
     auto fit=g::Fit_Texture_Dimensions(8192,4096,0,limits);
@@ -160,6 +287,7 @@ int main(int argc,char** argv) {
     D3DCAPS9 caps{};check(device->GetDeviceCaps(&caps));
     std::printf("Backend=%s limits=%lux%lu\n",vulkan?"Vulkan":"Direct3D9",caps.MaxTextureWidth,caps.MaxTextureHeight);
     require(caps.MaxTextureWidth>=8192 && caps.MaxTextureHeight>=8192,"8K hardware support required for validation");
+    modern_dds_checks(device.Get());
     conversion_checks(device.Get());
     UINT cases=0;
     for(UINT extent:{4096u,8192u})for(int format:{0,1,3,5}) {
@@ -188,6 +316,7 @@ int main(int argc,char** argv) {
         IDirect3DTexture9* output=nullptr;
         require(FAILED(g::Decode_Asset_Texture_2D(device.Get(),bytes.data(),UINT(bytes.size()),0,true,&output)) && !output,"malformed texture rejected");++cases;
     }
+    sampling_checks(api.Get(),device.Get(),caps);
     device.Reset();const auto refs=api.Detach()->Release();require(!refs,"graphics references released");
     DestroyWindow(window);std::printf("PASS %u texture cases; device_refs=0\n",cases);
 }
