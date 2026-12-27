@@ -94,7 +94,7 @@ def main():
     parser.add_argument('--progress', action='store_true', help='Show progress bars for the native build')
     parser.add_argument('--drop-in', action='store_true', help='Publish a verified FoC StarWarsG.exe under build/drop-in')
     args = parser.parse_args()
-    build = ROOT / 'build' / 'native'
+    build = ROOT / 'build' / ('release-native' if os.environ.get('FOC_RELEASE_TAG') else 'native')
     build.mkdir(parents=True, exist_ok=True)
     # Lock one byte in a repository-local file; Windows releases the lock on process exit.
     import msvcrt
@@ -143,7 +143,8 @@ def build_locked(args, build):
     commands = [
         [str(cmake), '-S', str(ROOT), '-B', str(build), '-G', 'Ninja',
          f'-DCMAKE_MAKE_PROGRAM={ninja}', '-DCMAKE_BUILD_TYPE=RelWithDebInfo',
-         '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON', '-DREIMPL_EXCLUDE:STRING='],
+         '-DCMAKE_EXPORT_COMPILE_COMMANDS=ON', '-DREIMPL_EXCLUDE:STRING=',
+         '-DFOC_RELEASE_TAG:STRING=' + os.environ.get('FOC_RELEASE_TAG', '')],
         [str(cmake), '--build', str(build), '--target', 'starwars_engine', '-j', str(args.jobs)],
     ]
     result = {'started_utc': datetime.now(timezone.utc).isoformat(), 'source': str(ROOT),

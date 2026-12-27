@@ -21,12 +21,14 @@ private:
     bool previous;
 };
 
-// One player update can start dozens of Lua states with identical search
-// paths. Remember only definite loose-file misses for this synchronous pass.
+// One synchronous load can repeat the same search for every model or Lua
+// state. Remember only definite loose-file misses until this pass ends.
 // Archive matches, live handles, script bytes and Lua state are never cached.
 class ScriptProbeScope final {
 public:
-    ScriptProbeScope() noexcept;
+    enum class Pass { PlayerUpdate, PlanDirectory, CommandBar };
+    explicit ScriptProbeScope(Pass pass = Pass::PlayerUpdate) noexcept;
+    bool Tracks(const std::string& path) const noexcept;
     ~ScriptProbeScope();
     ScriptProbeScope(const ScriptProbeScope&) = delete;
     ScriptProbeScope& operator=(const ScriptProbeScope&) = delete;
@@ -47,6 +49,7 @@ private:
     std::optional<std::unordered_map<std::string, Directory>> animations;
     mutable unsigned hits=0;
     ScriptProbeScope* previous;
+    Pass pass;
     std::optional<std::unordered_map<std::string, unsigned long>> misses;
 };
 }

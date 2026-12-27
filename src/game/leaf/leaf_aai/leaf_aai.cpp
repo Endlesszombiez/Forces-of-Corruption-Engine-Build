@@ -481,7 +481,7 @@ std::uint32_t Initialize_Perception_System_AAI(){
  engine::verbose::Log("AI startup", "Lua plans");
  {
   // Initial directory pass only. Never keep closures or misses across reloads.
-  engine::io::ScriptProbeScope probes;
+  engine::io::ScriptProbeScope probes(engine::io::ScriptProbeScope::Pass::PlanDirectory);
   engine::lua::ScriptChunkScope chunks;
   ok=Load_Plan_Directories_AAD(static_cast<void*>(engine::ai::Plan_Registry_Slot()),0)&&ok;
   engine::verbose::Log("AI startup","reused chunks=%u loose misses=%u",chunks.Hits(),probes.Hits());

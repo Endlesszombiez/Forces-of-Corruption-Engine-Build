@@ -30,7 +30,12 @@ std::span<const std::byte> Embedded_Font_Bytes(Embedded_Font font){
  return data?std::span<const std::byte>(data,size):std::span<const std::byte>{};
 }
 bool Initialize_Embedded_Fonts(){
+#ifdef FOC_SYSTEM_FONTS
+ // The release package uses the enumerated Windows fallback in Load_Windows_Font.
+ return Contains_Font(Font_Manager(),Font_Selection().Default_Name.c_str());
+#else
  Embedded_Font_Data data;for(unsigned i=0;i<4;++i)data[i]=Embedded_Font_Bytes(static_cast<Embedded_Font>(i));return Initialize_Embedded_Fonts(data);
+#endif
 }
 bool Initialize_Embedded_Fonts(const Embedded_Font_Data& data){
  auto& fonts=Fonts();Pending pending;std::array<const char*,4> newlyRegistered{};std::size_t count=0;

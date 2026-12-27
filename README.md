@@ -10,6 +10,23 @@ Open **Options → Enhancements** from the main menu or the in-game Options scre
 
 The frame rate counter displays FPS in the upper right. Rows marked **Planned** are unavailable in this build. Use the mouse or move between controls with Tab or the arrow keys and press Space or Enter to select. The game stores the applied choices in `%LOCALAPPDATA%\EngineFork\FoC\enhancements.ini` separately from saves.
 
+### Hyper Jumping 1.o [Experimental]
+
+In a single-player campaign, drag an orbital fleet to a planet that has no normal route, or to an empty orange orbital slot beside it. Review the destination and odds, then choose **Attempt jump** or **Cancel**. Esc cancels. Reachable planets still use the usual lanes.
+
+The whole fleet gets one roll. By default it has a 25% chance to travel directly to the target and a 75% chance to be lost. Arrival can still start a battle. On failure, regular units are gone permanently. Each hero gets one independent 5% chance to return when the faction next conquers a planet. Pending returns travel with the save.
+
+Enabling this option creates `HyperJumping.ini` beside `StarWarsG.exe` if the directory is writable. Edit the file before the next drop. For example, these are the defaults.
+
+```ini
+LossPercent=75
+HeroReturnPercent=5
+```
+
+Use whole percentages from 0 to 100. Arrival is the remainder. You can use `ArrivalPercent` in place of `LossPercent`. If both are present they must total 100. Missing or invalid settings use the defaults above.
+
+Run `python -B tools/test_hyper_jump.py "<Steam game directory>"` with Steam running to test the toggle, cancellation, both jump outcomes, normal travel and a hero return. The test uses a private copy of both Data trees. It also saves a lost hero before a scripted capture, restarts with the return chance set to zero, and checks that the saved roll still brings the hero back at the conquered planet.
+
 ### Verbose logging
 
 Scroll below **HD units**, turn on **Verbose logging** and select **Apply**. Logging starts immediately. Restart the game to capture startup. With both switches on, each launch creates a new file under `%LOCALAPPDATA%\EngineFork\FoC\logs\verbose-*.log`. Turning logging off stops recording immediately. Turning it back on in the same process resumes that file. The setting defaults to off.
@@ -33,6 +50,16 @@ For artists, keep the original ALO structure, units, local pivots, material slot
 Gameplay reuses the original materials, skeleton, attachments, collision, targeting and shadow snapshots. The replacement supplies visual geometry. Missing files, invalid indices, incompatible meshes and failed uploads leave the original geometry available. Direct3D 9 supports 32-bit indices directly. Vulkan remains optional.
 
 Run `python -B tools/test_models.py "<Steam game directory>"` to exercise the controls and model selection against a temporary copy of both Data trees. The test creates its own mesh with an index above 65,535 from local content.
+
+### 4K and 8K textures
+
+The normal texture loader supports 4096 × 4096 and 8192 × 8192 TGA and DDS textures on both Direct3D 9 and Vulkan. No enhancement switch is required. Supply replacements through the existing loose-file or mod texture paths, using the names referenced by the original materials. The HD3D folders replace geometry; textures continue to use normal asset lookup and precedence.
+
+Use the highest texture quality for full resolution. Lower quality selects smaller mips. Large TGA images follow the same reduction as DDS. If a texture exceeds the device's reported limit, the loader halves both dimensions together until it fits. Uploads verify the actual GPU dimensions and report the source size, selected size and mip count in diagnostics. Existing smaller textures retain their decoder behavior.
+
+Prefer DDS with authored mipmaps and DXT1, DXT3 or DXT5 compression. An uncompressed 8K RGBA texture with a full mip chain takes about 341 MiB of GPU storage; compressed textures reduce that cost. This support loads supplied artwork; it does not upscale stock textures or add modern DDS DX10/BC7 formats.
+
+Run `python -B tools/test_textures.py` after building to check exact dimensions, mip selection and rendered pixels with generated 4K/8K TGA and DDS fixtures on both renderers. Add the stock game directory argument to also check loose texture replacements in a disposable installation with private profiles, Steam startup, advancing campaign frames and clean shutdown. The GPU checks require a device reporting at least 8192 × 8192 support.
 
 ### Renderer and UI scale
 
@@ -62,6 +89,8 @@ Give each new enhancement its own stable key and entry in [the feature catalog](
 | `dependencies/MSS64/` | `mss64.dll`, `mss64dolby.flt`, `mss64ds3d.flt`, `mss64dsp.flt`, `mss64eax.flt`, `mss64midi.dll`, `mss64mp3.asi`, `mss64srs.flt` |
 | `resources/fonts/` | The four private `EmpireAtWar-*.ttf` files listed with hashes in [provenance.json](resources/fonts/provenance.json) |
 
+Local and tagged builds embed the original FoC icon from `dependencies/StarWarsG.ico` for Explorer and the game window. Keep this file out of Git. Local builds without it use the [Engine Builder insignia](resources/EngineFork.ico). Tagged builds require the icon. No separate icon file is needed at runtime.
+
 Keep these local files in a private backup. The resource compiler embeds the fonts. [RuntimeDeployment.cmake](cmake/RuntimeDeployment.cmake) checks and stages the runtime dependencies for the native build.
 
 ## Build
@@ -90,6 +119,51 @@ The build uses C++20 and RelWithDebInfo. Choose 1, 2 or 4 jobs. Omitting `--drop
 | `build/EngineBuilder.exe` | Locally compiled GUI |
 
 A failed or native-only build can leave an older drop-in in place. Compare `Get-FileHash .\build\drop-in\StarWarsG.exe` with the latest successful drop-in record's `artifacts["starwars_engine.exe"]`.
+
+## Modded menu loading
+
+At full texture quality, the engine saves converted copies of large, non-power-of-two DXT3 and DXT5 command bar textures in `%LOCALAPPDATA%\EngineFork\FoC\cache\command-textures`. The first launch after a mod update can take longer. Each load checks the selected source file and the saved pixels. Changed, missing or damaged entries use the normal DirectX conversion.
+
+The cache has 16 slots (up to 171 MiB in total). You can delete the `command-textures` folder while the game is closed. The engine rebuilds it as needed. Saves and mod files stay in their original locations.
+
+## Main menu responsiveness and Windows Page Heap
+
+Keep **Page Heap off for normal play and performance tests**. Use it only when diagnosing heap corruption. The menu runs a live tactical battle. Full Page Heap makes Windows check every heap allocation, which can slow both startup and the battle even with stock assets. This setting follows the executable name across installations and survives a rebuild or reboot.
+
+Close the game first. In an administrator terminal with [GFlags from Debugging Tools for Windows](https://learn.microsoft.com/en-us/windows-hardware/drivers/debugger/gflags-commands), run the command for the action you want. Launch the game again after a change.
+
+| Action | Command |
+| --- | --- |
+| Check which programs have Page Heap enabled | `gflags /p` |
+| Restore normal menu performance after debugging | `gflags /p /disable StarWarsG.exe` |
+| Turn on full Page Heap for a memory investigation | `gflags /p /enable StarWarsG.exe /full` |
+
+The toggle affects every copy named `StarWarsG.exe` on this PC. The engine's native dispatch and original-image guards stay active in either mode.
+
+## GitHub releases
+
+See the [player release guide](RELEASE_README.md) for downloads, verification, installation, updates and rollback. The [release workflow](.github/workflows/release.yml) runs on a pushed stable tag such as `v1.2.3`. Tag the reviewed commit after testing it. The following commands publish a real release when pushed.
+
+```powershell
+git tag -a v1.2.3 -m "Forces of Corruption engine v1.2.3"
+git push origin refs/tags/v1.2.3
+```
+
+Use increasing versions with three decimal components from 0 to 65535 and no leading zeros. Reserve `v0.0.0` for local builds without a release tag. The tag supplies the Windows product version and the in-game update comparison. Ordinary local builds use the nearest matching Git tag and keep the private fonts and runtime staging described above.
+
+The Windows runner restores the original 16, 32 and 48 pixel FoC icon from the repository Actions secret `FOC_ICON_BASE64`. The workflow verifies its SHA-256 before building. The icon is part of the downloadable executable and can be extracted from it. The workflow does not publish a standalone icon file.
+
+To provision the secret for a new repository, run this once from the repository root in PowerShell with GitHub CLI signed in to the target repository.
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes((Resolve-Path .\dependencies\StarWarsG.ico).Path)) | gh secret set FOC_ICON_BASE64 --app actions
+```
+
+The hosted Windows job builds from source with the Windows font fallback and skips private runtime staging. It checks the build record, version, SHA-256 and absence of private font resources. A separate job checks the tag still points to the built commit and publishes the executable, checksum and versioned guide with GitHub's change notes. The build does not run Steam or validate gameplay. Test on a disposable installation before tagging. Do not upload the ordinary local build, private inputs, symbols or build tree.
+
+For a local rehearsal in PowerShell 7, set `$env:FOC_RELEASE_TAG = 'v1.2.3'`, run `.\Build-Engine.bat --no-pause`, then run `.\tools\prepare_release.ps1 -Tag $env:FOC_RELEASE_TAG` after success. Clear the variable with `Remove-Item Env:FOC_RELEASE_TAG` when done. Tagged builds use `build/release-native` and replace the usual verified drop-in. Packaging writes `build/release` without publishing. The workflow also compiles [the release checks](tools/test_updates.cpp) with MSVC and runs them against the drop-in.
+
+The engine requests the latest release from this repository once per launch. The request is anonymous, so private repositories produce no in-game notice. The release link is pinned to this repository. Update both the request path and the allowed release URL in the update checker if the project moves.
 
 ## Verbose logging checks
 

@@ -1,9 +1,41 @@
 #include "game/io/verbose_log.hpp"
 #include "enhancements.hpp"
+#include "hyper_jump_odds.hpp"
 #include <Windows.h>
 #include <fstream>
 #include <charconv>
 #include <string>
+
+namespace engine::hyper_jump {
+static std::filesystem::path Odds_File() {
+    wchar_t path[32768];
+    const auto n = GetModuleFileNameW(nullptr, path, std::size(path));
+    if (!n || n >= std::size(path)) return {};
+    return std::filesystem::path(path).parent_path() / L"HyperJumping.ini";
+}
+
+static void Prepare_Odds() {
+    if (!enhancements::Enabled(enhancements::Feature::Hyper_Jumping)) return;
+    // Optional, including for read-only installations. Never replace user settings.
+    HANDLE file = CreateFileW(Odds_File().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return;
+    constexpr char defaults[] =
+        "; Whole percentages from 0 to 100. Arrival is 100 minus loss.\r\n"
+        "; You can also specify ArrivalPercent instead of LossPercent.\r\n"
+        "LossPercent=75\r\n"
+        "; Each lost hero has one chance to return on the next conquest.\r\n"
+        "HeroReturnPercent=5\r\n";
+    DWORD written;
+    WriteFile(file, defaults, sizeof(defaults)-1, &written, nullptr);
+    CloseHandle(file);
+}
+
+Odds Read_Odds() {
+    std::ifstream input(Odds_File());
+    return Parse_Odds(input);
+}
+}
 
 namespace engine::enhancements {
 namespace {
@@ -41,6 +73,7 @@ void Load(const std::filesystem::path& root) {
                 applied.Selected[static_cast<size_t>(entry.Id)] = value;
     }
     if (input.bad()) applied = {};
+    hyper_jump::Prepare_Odds();
     verbose::Configure();
 }
 
@@ -64,6 +97,7 @@ bool Apply(const Preferences& draft) {
         return false;
     }
     applied = next;
+    hyper_jump::Prepare_Odds();
     verbose::Configure();
     return true;
 }

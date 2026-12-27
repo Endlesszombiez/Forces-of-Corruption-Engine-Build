@@ -4,6 +4,7 @@
 #include "game/foundation/dynamic_vector_storage.hpp"
 #include "game/foundation/trivial_vector_storage.hpp"
 #include <windows.h>
+#include <algorithm>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -24,15 +25,15 @@ bool Remove_First_Vector_Pointer_BV(void* object,const void* value){
     auto* vector=static_cast<PointerVectorBV*>(object);
     if(!vector->Vector||vector->ActiveCount<=0)return false;
     const auto match=*static_cast<const std::uint64_t*>(value);
-    for(int i=0;i<vector->ActiveCount;++i)if(vector->Vector[i]==match){
-        const int remaining=vector->ActiveCount-i-1;
-        if(remaining){
-            if(vector->IsAllocated)std::memmove(vector->Vector+i,vector->Vector+i+1,static_cast<std::size_t>(remaining)*8);
-            else for(int j=0;j<remaining;++j)vector->Vector[i+j]=vector->Vector[i+j+1];
-        }
-        --vector->ActiveCount;return true;
-    }
-    return false;
+    // Large mods can register hundreds of thousands of references. Let the
+    // standard library vectorize the search while retaining first-match order.
+    auto* end=vector->Vector+vector->ActiveCount;
+    auto* found=std::find(vector->Vector,end,match);
+    if(found==end)return false;
+    const auto remaining=end-found-1;
+    if(remaining)std::memmove(found,found+1,remaining*sizeof(*found));
+    --vector->ActiveCount;
+    return true;
 }
 REIMPL_REPLACE(0x1400474a0,Remove_First_Vector_Pointer_BV);
 void Resize_Pointer_Vector_BV(void* vector,std::uint32_t capacity,std::uint8_t activate,std::uint8_t preserve){Resize_BV(static_cast<PointerVectorBV*>(vector),capacity,activate,preserve);}

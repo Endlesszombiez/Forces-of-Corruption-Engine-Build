@@ -1,4 +1,5 @@
 #include "type_database_startup.hpp"
+#include "game/foundation/reference_batch.hpp"
 #include "game/foundation/owned_trivial_vector.hpp"
 #include "game/foundation/name_references.hpp"
 #include "game/foundation/named_reference_registry.hpp"
@@ -71,9 +72,14 @@ bool Track_Type_Database_Script(Type_Directory_Storage& directory,const char* sc
 bool Load_Type_Databases(Type_Directory_Storage& d,const char* manifest){
  Lock lock(d.Lock);if(!Read_Files(d,manifest))return false;
  for(std::int32_t pass=0;pass<10;++pass){
-  for(auto* node=d.Filenames.Head->Next;node!=d.Filenames.Head;node=node->Next){auto& name=reinterpret_cast<Filename*>(node)->Name;
-   if(pass==0)leaf::Load_Game_Object_Database_ABS(&d,&name,0,0);
-   else for(std::int32_t i=0;i<d.Types.Count;++i){auto* type=static_cast<Type_View*>(static_cast<void**>(d.Types.Data)[i]);if(type&&!type->Parsed&&type->Filename.Size==name.Size&&std::memcmp(type->Filename.c_str(),name.c_str(),name.Size)==0)leaf::Load_Game_Object_Database_ABS(&d,&name,0,1);}
+  {
+   ReferenceBatch names(Name_Entry_Registry());
+   ReferenceBatch vectors(Name_Vector_Registry());
+   ReferenceBatch sounds(audio::Sound_References());
+   for(auto* node=d.Filenames.Head->Next;node!=d.Filenames.Head;node=node->Next){auto& name=reinterpret_cast<Filename*>(node)->Name;
+    if(pass==0)leaf::Load_Game_Object_Database_ABS(&d,&name,0,0);
+    else for(std::int32_t i=0;i<d.Types.Count;++i){auto* type=static_cast<Type_View*>(static_cast<void**>(d.Types.Data)[i]);if(type&&!type->Parsed&&type->Filename.Size==name.Size&&std::memcmp(type->Filename.c_str(),name.c_str(),name.Size)==0)leaf::Load_Game_Object_Database_ABS(&d,&name,0,1);}
+   }
   }
   leaf::Call_Entries_Of_Two_Lists();audio::Resolve_SFX_References(*audio::Primary_Sound_Manager_Field<audio::SoundManagerStorage,0>());Resolve_Primary_Speech_References();audio::Resolve_Primary_Music_References();Resolve_Primary_Faction_References();
   const auto count=static_cast<std::int64_t>(d.Types.Count);bool complete=true;

@@ -12,6 +12,14 @@ void Open() {
     panel.Draft = settings::Applied();
 }
 
+void Ask_Jump(hyper_jump::Offer offer) {
+    panel = {};
+    panel.Open = true;
+    panel.Screen = Page::Jump;
+    panel.Focus = Cancel;
+    panel.Jump = std::move(offer);
+}
+
 bool Is_Open() { return panel.Open; }
 void Close() { viewer.Release(); panel = {}; }
 
@@ -69,6 +77,35 @@ bool Handle_Input(HWND window, UINT message, WPARAM key, LPARAM point) {
     const bool mouse = message >= WM_MOUSEFIRST && message <= WM_MOUSELAST;
     if (!mouse && message != WM_KEYDOWN && message != WM_KEYUP && message != WM_CHAR) return false;
     if (!application::Current().Input_Enabled) return true;
+    if (panel.Screen == Page::Jump) {
+        // Never accept the click that released the fleet or input queued before
+        // the risk summary was displayed.
+        if (!panel.JumpShown && !(message == WM_KEYDOWN && key == VK_ESCAPE)) return true;
+        auto finish = [](int action) {
+            if (action == Apply) hyper_jump::Confirm(panel.Jump);
+            Close();
+        };
+        if (message == WM_KEYDOWN && !(point & 0x40000000)) {
+            if (key == VK_ESCAPE) finish(Cancel);
+            else if (key == VK_TAB || key == VK_LEFT || key == VK_RIGHT) {
+                panel.Focus = panel.Focus == Cancel ? Apply : Cancel;
+                panel.Dirty = true;
+            } else if (key == VK_RETURN && panel.Focus != None) finish(panel.Focus);
+        } else if (mouse) {
+            RECT bounds{};
+            if (!GetClientRect(window,&bounds) || bounds.right<=0 || bounds.bottom<=0) return true;
+            const Layout layout(float(bounds.right),float(bounds.bottom));
+            float x = (short(LOWORD(point))-layout.X)/layout.Scale;
+            float y = (short(HIWORD(point))-layout.Y)/layout.Scale;
+            int action = JumpBox.Contains(x,y) ? Apply : StayBox.Contains(x,y) ? Cancel : None;
+            if (message == WM_LBUTTONDOWN) panel.Pressed = action;
+            if (message == WM_LBUTTONUP) {
+                if (action != None && panel.Pressed == action) finish(action);
+                else panel.Pressed = None;
+            }
+        }
+        return true;
+    }
     if (panel.Screen != Page::Options) {
         RECT bounds{};
         if (!GetClientRect(window,&bounds) || bounds.right<=0 || bounds.bottom<=0) return true;

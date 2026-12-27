@@ -8,6 +8,7 @@
 #include "game/profile/player_profile.hpp"
 #include "game/profile/enhancements.hpp"
 #include "game/application/runtime.hpp"
+#include "game/application/update_check.hpp"
 #include "game/application/background_cursor.hpp"
 #include "game/application/native_debugger_query.hpp"
 #include "game/application/native_client_coordinates.hpp"
@@ -64,6 +65,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE previous,LPSTR command_line,int 
             MessageBoxA(nullptr,error.what(),"EngineFork - Forces of Corruption",MB_OK|MB_ICONERROR);
         return 2;
     }
+    engine::updates::Start_Check();
     if(engine::development::Current().Enabled)SetUnhandledExceptionFilter(+[](EXCEPTION_POINTERS* exception)->LONG{engine::standalone::Capture_Crash(exception);return EXCEPTION_EXECUTE_HANDLER;});
     engine::standalone::Startup_Log("EngineFork: entering application startup; campaign playability remains under development.\r\n");
     try {

@@ -273,7 +273,7 @@ void Probe_Menu_Input() {
     static Menu_Settings before_gameplay{};
     static ULONGLONG due = 0, started = 0;
     static std::string scenario, battle_map;
-    const bool enhancements_test = request == "verbose" || request == "models" || request == "renderer" || request == "enhancements" || request == "enhancements_reload";
+    const bool enhancements_test = request == "hyper_jump" || request == "verbose" || request == "models" || request == "renderer" || request == "enhancements" || request == "enhancements_reload";
     const bool settings = request == "settings";
     const bool keyboard = request == "keyboard";
     const bool resize = request == "custom" && engine::development::Environment("EAW_FORK_MENU_RESIZE")=="1";
@@ -507,7 +507,16 @@ void Probe_Menu_Input() {
             Require_Menu(ui::Is_Open(), "Enhancements did not reopen");
         };
         auto fps = [] { return prefs::Enabled(prefs::Feature::Frame_Rate); };
-        if (request == "verbose") {
+        if (request == "hyper_jump") {
+            constexpr auto feature = prefs::Feature::Hyper_Jumping;
+            const bool before = prefs::Enabled(feature);
+            if (!prefs::Applied().Master) click(ui::MasterBox);
+            for (int n=0; n<ui::Count-ui::Rows; ++n) click(ui::DownBox);
+            click(ui::Row(int(feature) - ui::panel.Scroll));
+            click(ui::ApplyBox);
+            Require_Menu(prefs::Enabled(feature) != before, "Hyper Jumping did not follow Apply");
+            reopen();
+        } else if (request == "verbose") {
             constexpr auto feature = prefs::Feature::Verbose_Logging;
             const bool before = prefs::Enabled(feature);
             if (!prefs::Applied().Master) click(ui::MasterBox);

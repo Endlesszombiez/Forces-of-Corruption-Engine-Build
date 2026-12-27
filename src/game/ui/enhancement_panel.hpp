@@ -1,13 +1,14 @@
 #pragma once
 #include "game/profile/enhancements.hpp"
 #include <algorithm>
+#include "game/events/hyper_jump.hpp"
 
 namespace engine::ui::enhancements {
 namespace settings = engine::enhancements;
 inline constexpr int Width = 900, Height = 640, Rows = 6, RowHeight = 62, ListTop = 186;
 inline constexpr int Count = static_cast<int>(settings::Catalog.size());
 enum Action { None = -1, Master, First, Defaults = First + Count, Cancel, Apply, Up, Down, Smaller, Larger, View, Guide, Back, Fit };
-enum class Page { Options, Viewer, Readme };
+enum class Page { Options, Viewer, Readme, Jump };
 inline constexpr int ViewerRow = First + static_cast<int>(settings::Feature::Model_Viewer);
 inline constexpr int HDRow = First + static_cast<int>(settings::Feature::HD_Art);
 inline constexpr int ScalingRow = First + static_cast<int>(settings::Feature::UI_Scaling);
@@ -15,6 +16,7 @@ struct Box {
     int X, Y, W, H;
     bool Contains(float x, float y) const { return x >= X && x < X + W && y >= Y && y < Y + H; }
 };
+inline constexpr Box StayBox{147,444,270,48}, JumpBox{483,444,270,48};
 inline constexpr Box MasterBox{30, 96, 840, 74}, ResetBox{30, 579, 184, 40},
     CancelBox{585, 579, 125, 40}, ApplyBox{724, 579, 146, 40},
     UpBox{845, ListTop, 28, 36}, DownBox{845, ListTop + Rows * RowHeight - 36, 28, 36};
@@ -30,6 +32,8 @@ struct Layout {
         X((width - Width * Scale) / 2), Y((height - Height * Scale) / 2) {}
 };
 struct Panel {
+    hyper_jump::Offer Jump{};
+    bool JumpShown = false;
     settings::Preferences Draft;
     Page Screen = Page::Options;
     bool Open = false, Dirty = true, Failed = false;

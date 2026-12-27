@@ -4,7 +4,7 @@
 #include "game/foundation/dynamic_vector_storage.hpp"
 #include "game/foundation/owned_trivial_vector.hpp"
 #include "game/foundation/string_case.hpp"
-#include "game/leaf/leaf_bv/leaf_api_bv.hpp"
+#include "game/foundation/reference_batch.hpp"
 #include "core/hook.hpp"
 #include <cstdlib>
 #include <cstring>
@@ -16,7 +16,7 @@ struct Registry {foundation::OwnedTrivialVector<void*> Entries,Vectors;Registry(
 Registry& State(){static Registry state;return state;}
 std::int32_t Capacity(std::uint32_t word){return static_cast<std::int32_t>(word<<1)>>1;}
 void Register(void* entry){State().Entries.Append(entry);}
-void Remove(void* entry){leaf::Remove_First_Vector_Pointer_BV(foundation::Name_Entry_Registry(),&entry);}
+void Remove(void* entry){foundation::ReferenceBatch<void>::Remove(State().Entries.Storage(),entry);}
 char* Duplicate(const char* source){auto* result=static_cast<char*>(foundation::Allocate(std::strlen(source)+1));auto* out=result;do{*out++=*source;}while(*source++);return result;}
 void* Delete_Vector(void* vector,std::uint32_t flags){foundation::Destroy_Name_Reference_Vector(vector);if(flags&1)foundation::Deallocate_Sized(vector,0x18);return vector;}
 using Delete=void*(*)(void*,std::uint32_t);Delete Vector_Table[]={Delete_Vector};
@@ -38,8 +38,8 @@ int Initialize(foundation::OwnedTrivialVector<void*>& vector,std::uint32_t capac
 }
 }
 namespace foundation {
-DynamicVectorClass<void*>* Name_Entry_Registry(){return State().Entries.Storage();}
-DynamicVectorClass<void*>* Name_Vector_Registry(){return State().Vectors.Storage();}
+DynamicVectorClass<void*>* Name_Entry_Registry(){return ReferenceBatch<void>::Expose(State().Entries.Storage());}
+DynamicVectorClass<void*>* Name_Vector_Registry(){return ReferenceBatch<void>::Expose(State().Vectors.Storage());}
 int Initialize_Name_Entry_Registry(){return Initialize(State().Entries,0x17318,Clear_Name_Entry_Registry);}
 int Initialize_Name_Vector_Registry(){return Initialize(State().Vectors,0xb3b0,Clear_Name_Vector_Registry);}
 void Clear_Name_Entry_Registry(){State().Entries.Clear();}
@@ -83,7 +83,7 @@ REIMPL_REPLACE(0x1404c4da0,foundation::Clear_Name_Reference_Vector);
 void Destroy_Name_Reference_Vector(void* vector){static_cast<Name_Reference_Vector*>(vector)->Table=Vector_Table;Clear_Name_Reference_Vector(vector);}
 REIMPL_REPLACE(0x1404c45d0,foundation::Destroy_Name_Reference_Vector);
 REIMPL_REPLACE(0x1404c4b70,Delete_Vector);
-void Unregister_Name_Reference_Vector(void* vector){leaf::Remove_First_Vector_Pointer_BV(Name_Vector_Registry(),&vector);Destroy_Name_Reference_Vector(vector);}
+void Unregister_Name_Reference_Vector(void* vector){ReferenceBatch<void>::Remove(State().Vectors.Storage(),vector);Destroy_Name_Reference_Vector(vector);}
 void* Construct_Name_Reference_Vector(void* object,const void* source,bool copy){
     auto* vector=static_cast<Name_Reference_Vector*>(object);vector->Table=Vector_Table;vector->Entries=nullptr;vector->Count=0;vector->CapacityFlags=0;
     // Until Append succeeds this vector is unpublished. Its entries can already

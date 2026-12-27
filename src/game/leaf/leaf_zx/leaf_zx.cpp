@@ -1,3 +1,4 @@
+#include "game/events/hyper_jump.hpp"
 #include "game/modes/formation_order.hpp"
 #include "game/modes/land_pathfinder.hpp"
 #include "game/modes/collision_grid.hpp"
@@ -1643,6 +1644,10 @@ void Update_Fleet_Entry_ZX(void* self,std::int32_t index){
  if(static_cast<Fleet_Widget_ZX*>(ui->SelectedWidget)->Id==0x202){void* destination=entry->Object;void* source=selected->Object;Fleet_Context_ZX context;initializeContext(context,source,destination);context.Allowed=static_cast<Fleet_Player_ZX*>(player)->Data->Enabled!=0;context.First=0;context.Second=0;context.Flag1b=1;Find_Object_Path_WS(manager(),&context,&path);emptyWidgets();}
  else if(selectedObject&&!(static_cast<Fleet_Object_ZX*>(selectedObject)->Flags&2)){void* behavior=static_cast<GameObjectClass*>(selectedObject)->Get_Interface(4);void* destination=entry->Object;void* source=selected->Object;bool isGated=gate(selectedObject);Fleet_Context_ZX context;initializeContext(context,source,destination);context.Allowed=static_cast<Fleet_Player_ZX*>(player)->Data->Enabled||isGated;context.First=isGated;context.Second=isGated;context.Flag1b=1;
   if(Find_Object_Path_WS(manager(),&context,&path)){if((!behavior||static_cast<std::uint8_t>(Containment_Can_Leave_CI(behavior))||selected==entry)&&(!Can_Affect_Contained_Object_PB(self,selectedObject,entry->Object)||gate(selectedObject)))emptyWidgets();Update_Ability_Buttons_WF(self,entry,false);}
+  else if(engine::hyper_jump::Eligible(selectedObject,source,destination,true)) {
+   engine::graphics::Color_Constructor<float*(*)(float*,std::int32_t,std::int32_t,std::int32_t,std::int32_t)>(color,220,137,44,255);
+   emptyWidgets();
+  }
  }
  if(path.First)game_stl::Free_Storage(&path);
 }

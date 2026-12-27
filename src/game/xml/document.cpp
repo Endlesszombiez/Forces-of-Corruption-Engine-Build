@@ -1,13 +1,13 @@
 #include "game/xml/document.hpp"
-#include "game/application/content_title.hpp"
-#include "game/io/content.hpp"
 #include "game/foundation/memory.hpp"
-#include "core/hook.hpp"
+#include <windows.h>
+#include <algorithm>
+#include <system_error>
 #include <objidl.h>
 #include <xmllite.h>
 #include <cstring>
 #include <cstdio>
-#include <limits>
+#include <new>
 #include <memory>
 #include <stdexcept>
 #include <string_view>
@@ -21,20 +21,61 @@ struct Free {void operator()(void* p)const noexcept{foundation::Deallocate(p);}}
 struct Global {HGLOBAL Value;~Global(){if(Value)GlobalFree(Value);}};
 struct Syntax {};
 void check(HRESULT hr){if(hr==E_OUTOFMEMORY)throw std::bad_alloc();if(FAILED(hr))throw Syntax{};}
-std::string value(IXmlReader& r,bool name=false){
-    const wchar_t* text=nullptr;UINT size=0;
-    check(name?r.GetQualifiedName(&text,&size):r.GetValue(&text,&size));
-    return engine_io::detail::Utf8_Path(std::wstring(text,size));
+// XmlLite lends UTF-16 spans until the next reader operation. Most tags and
+// numeric values are ASCII. Copy those once and use strict UTF-8 for the rest.
+void append(std::string& out,IXmlReader& reader,bool name=false){
+    const wchar_t* text=nullptr;
+    UINT count=0;
+    check(name?reader.GetQualifiedName(&text,&count):reader.GetValue(&text,&count));
+    if(!count)return;
+    if(count>INT_MAX)throw std::length_error("XML value");
+    const auto start=out.size();
+    out.resize(start+count);
+    for(UINT i=0;i<count;++i){
+        if(text[i]<128){
+            out[start+i]=static_cast<char>(text[i]);
+            continue;
+        }
+        const auto remaining=static_cast<int>(count-i);
+        const int bytes=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,text+i,remaining,nullptr,0,nullptr,nullptr);
+        if(!bytes)throw std::system_error(GetLastError(),std::system_category(),"XML conversion");
+        out.resize(start+i+bytes);
+        if(!WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,text+i,remaining,out.data()+start+i,bytes,nullptr,nullptr))
+            throw std::system_error(GetLastError(),std::system_category(),"XML conversion");
+        break;
+    }
 }
-std::string trimmed(std::string text){
-    const auto first=text.find_first_not_of(" \t\r\n");
-    if(first==std::string::npos)return {};
-    return text.substr(first,text.find_last_not_of(" \t\r\n")-first+1);
-}
+
+// Preorder records use offsets so growth never invalidates a pending node.
+// Parents precede their children, so no temporary child vectors are needed.
 struct Staged {
-    std::string Name,Text;
-    std::vector<std::pair<std::string,std::string>> Attributes;
-    std::vector<std::size_t> Children;
+    std::size_t Parent,Name,Text;
+    std::size_t Children=0,Attributes=0;
+};
+
+// Only the most recently opened element can still receive leading text.
+// Finish it before its first child, at its closing tag or immediately for <x/>.
+struct Builder {
+    std::vector<Staged> Nodes;
+    std::string Pool,Text,Attributes;
+    bool Trim=false;
+
+    void Finish(){
+        auto& node=Nodes.back();
+        node.Text=Pool.size();
+        std::string_view value=Text;
+        if(Trim){
+            constexpr std::string_view space=" \t\r\n";
+            const auto first=value.find_first_not_of(space);
+            if(first==value.npos)value={};
+            else value=value.substr(first,value.find_last_not_of(space)-first+1);
+        }
+        Pool.append(value);
+        Pool.push_back('\0');
+        Pool.append(Attributes);
+        Text.clear();
+        Attributes.clear();
+    }
 };
 template<class T>void array(DynamicVectorClass<T>& out,std::size_t count){
     if(count>INT_MAX||count>SIZE_MAX/sizeof(T))throw std::bad_array_new_length();
@@ -102,64 +143,6 @@ std::vector<unsigned char> legacy_declaration(const void* bytes,std::size_t size
         result.insert(result.end(),data+p,data+size);return result;
     }return {};
 }
-// Repair only known shipped byte streams in the private read buffer.
-// Modded documents are parsed as provided. FileClass and archive bytes
-// remain unchanged for all readers.
-std::string legacy_document(const char* data,std::size_t size,const std::string& path){
-    struct Patch {
-        std::size_t Size;
-        std::uint64_t Fingerprint;
-        const char* Wrong;
-        const char* Correct;
-        std::vector<std::size_t> Offsets;
-    };
-    // FNV-1a over the entire file before decoding. Replace from the end.
-    // EaW SpaceUnitsCorvettes.xml declares a 20 s Turbo with 60 s recharge
-    // but omits the gunboat's space countdown behavior. Without it the
-    // modifier never expires and the native save lacks component 1158.
-    // Attach the same standard behavior as the corvette. Leave both times,
-    // HUD eligibility, event dispatch, and serialization to the engine.
-    static const Patch gunboat{72191,0x937ac827f328907fULL,
-        "<SpaceBehavior> SIMPLE_SPACE_LOCOMOTOR",
-        "<SpaceBehavior> ABILITY_COUNTDOWN, SIMPLE_SPACE_LOCOMOTOR",{20986}};
-    static const Patch patches[]{
-        // GUIDialogs.xml and SurfaceFX.xml
-        {185035,0x93b178b1d803e1b9ULL,"</Bottom_Color>","</Top_Color>",
-            {145201,149548,149831,152529,152864,153205,153548,154682,181367}},
-        {16499,0x463fbbb09b1d94bdULL,"</SoundFX_name>","</SoundFX_Name>",
-            {7402,7618,7836,8128,8344,8563,8856,9072,9291,9574,9790,10014,10297,10513,10732}},
-        // GoalFunctions and Goals. Never infer an AI goal from a closing tag.
-        {6540,0x728d99dda5013769ULL,"</Fire_Hypervelocity>","</Fire_Magnepulse>",{3748}},
-        {1859,0x609a063fb88b5c13ULL,"</Build_Assault_Forces_Greedy>","</Build_Space_Forces>",{316}},
-        {595,0xf7cf2f8f4ef52bfaULL,"</Debug_Goal_Galactic>","</Debug_Goal_Galactic_3>",{463}},
-        {7378,0xddf3a01eeba70a71ULL,"</Global_Exclusions>","</Is_Like>",{6633,7268}},
-        {9625,0x66231ef934d202e2ULL,"</Space_Test_Goal>","</Space_Escort_Goal>",{2984}}
-    };
-    auto apply=[&](const Patch& patch)->std::string{
-        if(size!=patch.Size)return {};
-        std::uint64_t hash=14695981039346656037ULL;
-        for(std::size_t i=0;i<size;++i)hash=(hash^static_cast<unsigned char>(data[i]))*1099511628211ULL;
-        if(hash!=patch.Fingerprint)return {};
-        std::string result(data,size);
-        const auto length=std::strlen(patch.Wrong);
-        for(auto p=patch.Offsets.rbegin();p!=patch.Offsets.rend();++p){
-            if(result.compare(*p,length,patch.Wrong)!=0)return {};
-            result.replace(*p,length,patch.Correct);
-        }
-        return result;
-    };
-    for(const auto& patch:patches)if(size==patch.Size){
-        auto fixed=apply(patch);
-        if(!fixed.empty())return fixed;
-    }
-    if(size==gunboat.Size&&engine::application::Base_Title()&&
-       !_stricmp(path.c_str()+(path.find_last_of("/\\")+1),"SpaceUnitsCorvettes.xml")){
-        auto fixed=apply(gunboat);
-        if(!fixed.empty())std::fprintf(stderr,"Fork EaW compatibility: CORELLIAN_GUNBOAT space ABILITY_COUNTDOWN\n");
-        return fixed;
-    }
-    return {};
-}
 std::uint32_t parse(Document& doc,const void* bytes,std::size_t size,bool trim){
     if((!bytes&&size)||size>INT_MAX)return Invalid;
     auto repaired=legacy_declaration(bytes,size);
@@ -193,39 +176,79 @@ std::uint32_t parse(Document& doc,const void* bytes,std::size_t size,bool trim){
     IXmlReaderInput* raw_input=nullptr;
     check(CreateXmlReaderInputWithEncodingName(stream.get(),nullptr,encoding,TRUE,nullptr,&raw_input));
     Com<IXmlReaderInput> input(raw_input);check(reader->SetInput(input.get()));
-    std::vector<Staged> staged;std::vector<std::size_t> stack;
+    Builder builder{};
+    builder.Trim=trim;
+    builder.Pool.reserve((std::min)(size,std::size_t{1024*1024}));
+    auto& nodes=builder.Nodes;
+    nodes.reserve((std::min)(size/64,std::size_t{16384}));
+    constexpr auto none=std::string::npos;
+    std::size_t current=none;
     XmlNodeType type;HRESULT status;
     while((status=reader->Read(&type))==S_OK){
         if(type==XmlNodeType_Element){
-            const auto index=staged.size();Staged node;node.Name=value(*reader,true);
-            if(!stack.empty()){staged[stack.back()].Children.push_back(index);}
-            else if(!staged.empty())throw Syntax{};
+            if(current!=none){
+                if(!nodes[current].Children)builder.Finish();
+                ++nodes[current].Children;
+            }else if(!nodes.empty())throw Syntax{};
+            auto& node=nodes.emplace_back(Staged{current,builder.Pool.size(),0});
+            append(builder.Pool,*reader,true);
+            builder.Pool.push_back('\0');
             auto attribute=reader->MoveToFirstAttribute();
-            while(attribute==S_OK){node.Attributes.emplace_back(value(*reader,true),value(*reader));attribute=reader->MoveToNextAttribute();}
+            while(attribute==S_OK){
+                append(builder.Attributes,*reader,true);
+                builder.Attributes.push_back('\0');
+                append(builder.Attributes,*reader);
+                builder.Attributes.push_back('\0');
+                ++node.Attributes;
+                attribute=reader->MoveToNextAttribute();
+            }
             check(attribute);check(reader->MoveToElement());
-            staged.push_back(std::move(node));if(!reader->IsEmptyElement())stack.push_back(index);
-        }else if(type==XmlNodeType_EndElement){if(stack.empty())throw Syntax{};stack.pop_back();}
-        else if(type==XmlNodeType_Text||type==XmlNodeType_CDATA||type==XmlNodeType_Whitespace){
-            // Recovered loaders consume leading text; child tails are ignored.
-            // Comments do not split a node's text. XmlLite decodes entities.
-            if(!stack.empty()&&staged[stack.back()].Children.empty())staged[stack.back()].Text+=value(*reader);
+            if(reader->IsEmptyElement())builder.Finish();
+            else current=nodes.size()-1;
+        }else if(type==XmlNodeType_EndElement){
+            if(current==none)throw Syntax{};
+            if(!nodes[current].Children)builder.Finish();
+            current=nodes[current].Parent;
+        }else if(type==XmlNodeType_Text||type==XmlNodeType_CDATA||type==XmlNodeType_Whitespace){
+            // Comments do not split leading text. Ignore all child tails.
+            if(current!=none&&!nodes[current].Children)append(builder.Text,*reader);
         }
     }
     if(FAILED(status)){UINT line=0,column=0;reader->GetLineNumber(&line);reader->GetLinePosition(&column);std::fprintf(stderr,"XML parse failed: HRESULT=0x%08x;line=%u;column=%u\n",static_cast<unsigned>(status),line,column);}
-    check(status);if(staged.empty()||!stack.empty()||staged.front().Children.empty())return Invalid;
-    Tree tree;tree.Nodes.reserve(staged.size());std::size_t pool_size=0;
-    const auto add_size=[&](const std::string& s){if(s.size()>=SIZE_MAX-pool_size)throw std::bad_array_new_length();pool_size+=s.size()+1;};
-    for(auto& s:staged){if(trim)s.Text=trimmed(std::move(s.Text));add_size(s.Name);add_size(s.Text);for(auto& a:s.Attributes){add_size(a.first);add_size(a.second);}}
-    tree.Pool.reset(static_cast<char*>(foundation::Allocate(pool_size)));char* next=tree.Pool.get();
-    const auto copy=[&](const std::string& s){char* p=next;std::memcpy(p,s.c_str(),s.size()+1);next+=s.size()+1;return p;};
-    for(const auto& s:staged){
-        auto* n=static_cast<Node*>(foundation::Allocate(sizeof(Node)));std::memset(n,0,sizeof(*n));tree.Nodes.push_back(n);
-        n->Name=copy(s.Name);n->Text=copy(s.Text);array(n->Attributes,s.Attributes.size());array(n->Children,s.Children.size());
-        for(std::size_t i=0;i<s.Attributes.size();++i)n->Attributes.Vector[i]={copy(s.Attributes[i].first),copy(s.Attributes[i].second)};
+    check(status);
+    if(nodes.empty()||current!=none||!nodes.front().Children)return Invalid;
+
+    Tree tree;
+    tree.Nodes.reserve(nodes.size());
+    tree.Pool.reset(static_cast<char*>(foundation::Allocate(builder.Pool.size())));
+    auto* pool=tree.Pool.get();
+    std::memcpy(pool,builder.Pool.data(),builder.Pool.size());
+    for(const auto& s:nodes){
+        auto* n=::new(foundation::Allocate(sizeof(Node))) Node{};
+        tree.Nodes.push_back(n);
+        n->Name=pool+s.Name;
+        n->Text=pool+s.Text;
+        array(n->Attributes,s.Attributes);
+        array(n->Children,s.Children);
+        n->Children.ActiveCount=0;
+        if(s.Attributes){
+            // XmlLite rejects embedded NULs. The pool contains consecutive
+            // terminated key/value pairs immediately after the leading text.
+            const char* key=n->Text+std::strlen(n->Text)+1;
+            for(std::size_t i=0;i<s.Attributes;++i){
+                const char* value=key+std::strlen(key)+1;
+                n->Attributes.Vector[i]={key,value};
+                key=value+std::strlen(value)+1;
+            }
+        }
+        if(s.Parent!=none){
+            n->Parent=tree.Nodes[s.Parent];
+            auto& siblings=n->Parent->Children;
+            n->SiblingIndex=siblings.ActiveCount;
+            siblings.Vector[siblings.ActiveCount++]=n;
+        }
     }
-    for(std::size_t i=0;i<staged.size();++i){
-        auto* n=tree.Nodes[i];for(std::size_t j=0;j<staged[i].Children.size();++j){auto* child=tree.Nodes[staged[i].Children[j]];n->Children.Vector[j]=child;child->Parent=n;child->SiblingIndex=static_cast<int>(j);}
-    }
+    auto* next=pool+builder.Pool.size();
     UINT line=0,column=0;check(reader->GetLineNumber(&line));check(reader->GetLinePosition(&column));
     Clear(doc);doc.Root=tree.Nodes.front();doc.Selected=doc.Root->Children.ActiveCount?doc.Root->Children.Vector[0]:nullptr;
     doc.Buffer=tree.Pool.release();doc.Cursor=doc.End=next;doc.Line=line;doc.Column=column;doc.Trim=trim?1:0;
@@ -237,16 +260,6 @@ template<class T>void free_array(DynamicVectorClass<T>& v)noexcept{
 }
 }
 std::uint32_t Parse(Document& doc,const void* bytes,std::size_t size,bool trim){try{return parse(doc,bytes,size,trim);}catch(const Syntax&){return Invalid;}}
-std::uint32_t Load(Document& doc,const std::string& path,bool trim){
-    std::string name(path);FileClass file(name);if(!file.Open(FILE_ACCESS_READ,false)){std::fprintf(stderr,"XML open failed: %s\n",name.c_str());return Invalid;}
-    const auto size=file.Size();if(size>INT_MAX)return Invalid;
-    std::unique_ptr<char,Free> bytes(static_cast<char*>(foundation::Allocate(size)));
-    unsigned total=0;while(total<size){const auto got=file.Read(bytes.get()+total,size-total);if(got<=0)return Invalid;total+=got;}
-    const auto fixed=legacy_document(bytes.get(),size,path);
-    const auto result=fixed.empty()?Parse(doc,bytes.get(),size,trim):Parse(doc,fixed.data(),fixed.size(),trim);
-    if(!result)doc.Filename.swap(name);
-    return result;
-}
 void Delete_Node(Node* root,bool free_storage)noexcept{
     // Destructive postorder needs neither recursion nor allocation, even when
     // unwinding an allocation failure or deleting a deeply nested document.
@@ -262,12 +275,3 @@ void Delete_Node(Node* root,bool free_storage)noexcept{
 }
 void Clear(Document& doc)noexcept{Delete_Node(doc.Root);foundation::Deallocate(doc.Buffer);doc.Selected=doc.Root=nullptr;doc.Buffer=doc.Cursor=doc.End=nullptr;}
 }
-namespace leaf {
-std::uint32_t Parse_Xml_File_WI(void* self,const void* name,std::uint8_t trim){
-    if(!self||!name)return engine_xml::Invalid;
-    return engine_xml::Load(*static_cast<engine_xml::Document*>(self),*static_cast<const std::string*>(name),trim!=0);
-}
-void* Delete_XML_Node_VN(void* self,std::uint32_t flags){engine_xml::Delete_Node(static_cast<engine_xml::Node*>(self),(flags&1)!=0);return self;}
-}
-REIMPL_REPLACE(0x1402397d0,leaf::Parse_Xml_File_WI);
-REIMPL_REPLACE(0x1401c0b50,leaf::Delete_XML_Node_VN);

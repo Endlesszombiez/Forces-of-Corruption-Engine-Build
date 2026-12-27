@@ -1,4 +1,10 @@
 #include "enhancements.hpp"
+#include "update_notice.hpp"
+#include "dialog_storage.hpp"
+#include "gui_manager_runtime.hpp"
+#include "menu_state.hpp"
+#include "game/application/runtime.hpp"
+#include "game/application/update_check.hpp"
 #include "model_viewer.hpp"
 #include "game/render/device.hpp"
 #include "game/render/vulkan_display.hpp"
@@ -16,7 +22,34 @@ namespace engine::ui::enhancements {
 namespace {
 using namespace Gdiplus;
 using Microsoft::WRL::ComPtr;
-ComPtr<IDirect3DTexture9> sheet, counter;
+ComPtr<IDirect3DTexture9> sheet, counter, notice;
+constexpr int NoticeWidth = 308, NoticeHeight = 92;
+constexpr Box DownloadBox{14,44,158,34}, LaterBox{182,44,112,34};
+bool dismissed = false, shown = false;
+enum class Choice { None, Release, Later };
+Choice pressed = Choice::None;
+
+bool Menu_Ready() {
+    if (panel.Open || !Main_Menu_Active() || Main_Menu_Dialog_Id() < 0 ||
+        !application::Current().Input_Enabled || application::Current().Quit) return false;
+    auto* gui = Peek_Primary_GUI_Manager();
+    // A confirmation or another dialog above the menu also hides the notice.
+    if (!gui || *Primary_GUI_Field<std::uint64_t,0x98>() != 1) return false;
+    const auto* menu = static_cast<const Dialog*>(Find_Visible_Dialog_By_Id(gui, Main_Menu_Dialog_Id()));
+    return menu && menu->Enabled && !menu->Closed && menu->Fade == 1.f;
+}
+
+struct NoticeLayout {
+    float Scale, X, Y;
+    NoticeLayout(float w, float h) : Scale(std::min(w/1280.f, h/720.f)),
+        X(w - (NoticeWidth+14)*Scale), Y(52*Scale) {}
+    Choice Hit(float x, float y) const {
+        x = (x-X)/Scale;
+        y = (y-Y)/Scale;
+        return DownloadBox.Contains(x,y) ? Choice::Release :
+               LaterBox.Contains(x,y) ? Choice::Later : Choice::None;
+    }
+};
 constexpr ARGB White = 0xffecf6ff, Blue = 0xff8ce4ff, Gold = 0xffffce79,
     Subtle = 0xffa1b7cc, Rule = 0xff26435b, Muted = 0xff7894aa, Surface = 0xff081421;
 
@@ -77,6 +110,13 @@ struct Drawing {
             g.DrawRectangle(&pen,x-12,y-1,13,12);
             Line(x-2,y+1,x+11,y-12,ink,2); Line(x+11,y-12,x+11,y-4,ink,2);
             Line(x+11,y-12,x+3,y-12,ink,2); break;
+        case settings::Feature::Hyper_Jumping:
+            g.DrawEllipse(&pen,x-14,y+4,9,9);
+            g.DrawEllipse(&pen,x+5,y-13,9,9);
+            g.DrawBezier(&pen,x-11,y+1,x-10,y-8,x-3,y-10,x+2,y-9);
+            Line(x-3,y+5,x+5,y-3,ink,2);
+            Line(x,y+8,x+7,y+1,ink);
+            break;
         case settings::Feature::Model_Viewer: {
             Point points[] = {{x,y-14},{x+12,y-7},{x+12,y+7},{x,y+14},{x-12,y+7},{x-12,y-7}};
             g.DrawPolygon(&pen,points,6);
@@ -173,7 +213,30 @@ struct Drawing {
              {28,580,702,38},16,White);
         Button(Fit,FitBox,L"Reset view");
     }
+    void JumpPage() {
+        g.Clear(Color(0x00000000));
+        Fill({108,104,684,430},Surface);
+        Stroke({108,104,684,430},0xff598ba4);
+        Fill({109,105,682,48},0xff143047);
+        Text(L"HYPER JUMP   /   EXPERIMENTAL", {145,105,610,48},16,Gold,true);
+        Text(L"Risk this fleet on a direct jump?", {143,165,620,44},30,White,true);
+        const auto& offer = panel.Jump;
+        Text((offer.From + L"  →  " + offer.To).c_str(), {145,210,610,35},21,Blue,true);
+        wchar_t odds[120];
+        swprintf_s(odds,L"%d%%   Fleet lost",offer.Chances.Loss);
+        Text(odds,{145,264,296,44},24,Gold,true);
+        swprintf_s(odds,L"%d%%   Safe arrival",offer.Chances.Arrival());
+        Text(odds,{453,264,302,44},24,Blue,true);
+        Line(145,315,755,315,Rule);
+        Text(L"If the jump fails, all regular units are lost permanently.",{145,328,620,32},19,White);
+        swprintf_s(odds,L"Each hero has a %d%% chance to return when your faction",offer.Chances.Hero);
+        Text(odds,{145,361,620,29},19,White);
+        Text(L"next conquers a planet. Heroes who fail this roll are lost.",{145,390,620,29},19,White);
+        Button(Cancel,StayBox,L"Cancel   Esc");
+        Button(Apply,JumpBox,L"Attempt jump");
+    }
     void Paint(UINT width, UINT height) {
+        if (panel.Screen==Page::Jump) { JumpPage(); return; }
         g.Clear(Color(Surface));
         Header(width,height);
         if (panel.Screen==Page::Viewer) { ViewerPage(); return; }
@@ -291,6 +354,22 @@ void Quad(IDirect3DDevice9* d, IDirect3DTexture9* image, float x, float y, float
     d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP,2,v,sizeof(Vertex));
 }
 
+bool Prepare_Notice(std::uint64_t version) {
+    if (notice) return true;
+    wchar_t label[64];
+    swprintf_s(label,L"Engine update   v%u.%u.%u", unsigned(version >> 32),
+               unsigned(version >> 16 & 65535), unsigned(version & 65535));
+    return Rasterize(notice,NoticeWidth,NoticeHeight,[&](Drawing& d) {
+        d.g.Clear(Color(0xf5081421));
+        d.Stroke({1,1,NoticeWidth-2,NoticeHeight-2},0xff598ba4);
+        d.Text(label,{12,5,284,34},17,White,true);
+        d.Fill(DownloadBox,Gold);
+        d.Text(L"View on GitHub",DownloadBox,15,Surface,true,StringAlignmentCenter);
+        d.Stroke(LaterBox,0xff598ba4);
+        d.Text(L"Not now",LaterBox,15,Blue,true,StringAlignmentCenter);
+    });
+}
+
 bool Update_Counter() {
     static ULONGLONG start = 0;
     static unsigned frames = 0;
@@ -309,12 +388,20 @@ bool Update_Counter() {
 }
 }
 
-void Release_Textures() noexcept { sheet.Reset(); counter.Reset(); viewer.Release(); }
+void Release_Textures() noexcept {
+    sheet.Reset(); counter.Reset(); notice.Reset(); viewer.Release();
+    shown = false;
+    pressed = Choice::None;
+}
 
 void Draw() {
     const bool fps = settings::Enabled(settings::Feature::Frame_Rate);
-    if (!panel.Open && !fps) {
-        if (sheet || counter) Release_Textures();
+    shown = false;
+    const auto version = dismissed ? 0 : updates::Available();
+    const bool showNotice = version && Menu_Ready();
+    if (!showNotice) pressed = Choice::None;
+    if (!panel.Open && !fps && !showNotice) {
+        if (sheet || counter || notice) Release_Textures();
         return;
     }
     auto* d = graphics::Device();
@@ -364,6 +451,12 @@ void Draw() {
     if (panel.Open) {
         Quad(d,nullptr,float(vp.X),float(vp.Y),w,h,0xc0030b14);
         Quad(d,sheet.Get(),vp.X+layout.X,vp.Y+layout.Y,Width*layout.Scale,Height*layout.Scale);
+        if (panel.Screen == Page::Jump) panel.JumpShown = true;
+    }
+    if (showNotice && Prepare_Notice(version)) {
+        const NoticeLayout box(w,h);
+        Quad(d,notice.Get(),vp.X+box.X,vp.Y+box.Y,NoticeWidth*box.Scale,NoticeHeight*box.Scale);
+        shown = true;
     }
     if (showCounter) {
         const float size = std::max(.85f,layout.Scale) * graphics::Interface_Scale();
@@ -371,5 +464,35 @@ void Draw() {
     }
     if (panel.Open && panel.Screen==Page::Viewer) viewer.Draw(layout,float(vp.X),float(vp.Y));
     if (FAILED(state->Apply())) graphics::Invalidate_Device_Bindings();
+}
+}
+
+namespace engine::ui {
+bool Handle_Update_Click(HWND window, UINT message, LPARAM point) {
+    using namespace enhancements;
+    if (message == WM_KILLFOCUS || message == WM_CANCELMODE || message == WM_CAPTURECHANGED)
+        pressed = Choice::None;
+    if (!shown || (message != WM_LBUTTONDOWN && message != WM_LBUTTONUP && message != WM_LBUTTONDBLCLK))
+        return false;
+    RECT bounds{};
+    if (!Menu_Ready() || !GetClientRect(window,&bounds) || bounds.right <= 0 || bounds.bottom <= 0) {
+        pressed = Choice::None;
+        return false;
+    }
+    const NoticeLayout box(float(bounds.right),float(bounds.bottom));
+    const Choice hit = box.Hit(short(LOWORD(point)),short(HIWORD(point)));
+    if (message != WM_LBUTTONUP) {
+        pressed = hit;
+        return hit != Choice::None;
+    }
+    // A result arriving mid-click must never steal the menu's button-up.
+    if (pressed == Choice::None) return false;
+    if (pressed == hit) {
+        dismissed = true;
+        shown = false;
+        if (hit == Choice::Release) updates::Open_Release();
+    }
+    pressed = Choice::None;
+    return true;
 }
 }

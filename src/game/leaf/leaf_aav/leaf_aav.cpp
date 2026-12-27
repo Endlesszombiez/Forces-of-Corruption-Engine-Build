@@ -1,3 +1,4 @@
+#include "game/events/hyper_jump.hpp"
 #include "game/behaviors/planetary_rewards.hpp"
 #include "game/foundation/modifier_reduction.hpp"
 #include "game/leaf/leaf_fx/leaf_api_fx.hpp"
@@ -250,6 +251,8 @@ void Update_Planet_Control_AAV(void* self,void* planet,std::int32_t owner,float 
         if(!active)::leaf_fx::Post_Political_Control_Story_Entry(Manager_AAV_Get()->Story,object,static_cast<std::int32_t>(data->Control.Value));
         for(std::int32_t i=0;i<Player_Count_AAV();++i)if(auto* p=Player_AAV_At(i))Update_Query_Time_PJ(p);
         ::leaf_fx::Post_Planet_Conquered_Story_Entry(Manager_AAV_Get()->Story,object);
+        if (next && old->Faction != next->Faction && !next->Faction->Neutral)
+            engine::hyper_jump::On_Conquest(object, next->Id);
         std::int32_t bonus=-1;
         if(!data->Hidden && next && next->Faction->Human==1 && !statics::Contains_Pointer<0x298,0x2a0>(next,context->Object->Type)) {
             Add_Unique_Pointer_290(next,context->Object->Type);

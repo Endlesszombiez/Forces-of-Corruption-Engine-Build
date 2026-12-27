@@ -1237,6 +1237,7 @@ void* Place_Task_Reinforcements_AAU(void* self,std::uintptr_t,const float* posit
 REIMPL_REPLACE(0x1406ee010,leaf::Place_Task_Reinforcements_AAU);
 }
 
+#include "game/events/hyper_jump.hpp"
 #include "game/leaf/leaf_aaf/leaf_api_aaf.hpp"
 #include "game/leaf/leaf_bd/leaf_api_bd.hpp"
 #include "game/leaf/leaf_bz/leaf_api_bz.hpp"
@@ -1286,6 +1287,10 @@ static void Dispatch_Fleet_AAU(FleetEvent_AAU* event, bool* direct_landing) {
         auto* pending=audio::Speech_Field<game_stl::Vector<void*>,0x60>();
         if((*engine::modes::Manager_Field<std::uint8_t,0xf0>() || static_cast<std::int32_t>(pending->Last-pending->First)!=0) && !leaf_c::Kind_Is_1_2_Or_4(engine::modes::Manager_Field<leaf_c::Kind18Object,0x0>()) && Has_Current_Owner_Record_BZ(Registry_AAU()))return;
         if(paused)return;
+    }
+    if(event->Action==engine::hyper_jump::Operation) {
+        engine::hyper_jump::Execute(event->Player,event->Fleet,event->Planet,event->Destination,event->Unit,event->Tether);
+        return;
     }
     if(event->Action==8) {
         void* fleet=Fleet_Lookup_AAU(event->Fleet);if(!fleet)return;
