@@ -5,6 +5,7 @@
 #include "dialog_storage.hpp"
 #include "gui_manager_runtime.hpp"
 #include "menu_state.hpp"
+#include "ingame_options_state.hpp"
 #include "game/application/runtime.hpp"
 #include "game/application/update_check.hpp"
 #include "model_viewer.hpp"
@@ -259,7 +260,32 @@ struct Drawing {
         Button(Cancel,StayBox,L"Cancel   Esc");
         Button(Apply,JumpBox,L"Attempt jump");
     }
+    void RestartPage() {
+        g.Clear(Color(0x00000000));
+        Fill({108,132,684,400},Surface);
+        Stroke({108,132,684,400},0xff598ba4);
+        Fill({109,133,682,48},0xff143047);
+        Text(panel.Mod ? L"MODS" : L"ENHANCEMENTS", {145,133,610,48},16,Gold,true);
+        Text(L"Restart now?",{143,202,610,52},32,White,true);
+        if (panel.Mod) {
+            Text(panel.Mod->Title.c_str(),{145,267,610,38},22,Blue,true);
+            Text(L"Choose Later to load this selection on your next launch.",{145,318,610,32},19,White);
+            Text(L"Press Esc to return without changing your selection.",{145,354,610,32},18,Subtle);
+        } else {
+            Text(L"Your settings are saved.",{145,267,610,38},22,Blue,true);
+            Text(L"These changes take effect when the game restarts.",{145,318,610,32},19,White);
+            Text(Ingame_Options().Audio_Paused ? L"Restarting now will discard any unsaved progress."
+                                              : L"Choose Later to keep playing until you restart the game.",
+                 {145,354,610,32},18,Ingame_Options().Audio_Paused ? Gold : Subtle);
+        }
+        if (panel.Failed) Text(L"Could not save this selection. Check the mod and profile folder.",
+                              {145,390,610,30},17,0xffff987d);
+        Line(145,423,755,423,Rule);
+        Button(Cancel,StayBox,L"Later");
+        Button(Apply,JumpBox,L"Restart now");
+    }
     void Paint(UINT width, UINT height) {
+        if (panel.Screen==Page::Restart) { RestartPage(); return; }
         if (panel.Screen==Page::Jump) { JumpPage(); return; }
         g.Clear(Color(Surface));
         Header(width,height);
@@ -325,9 +351,9 @@ struct Drawing {
             const auto state = graphics::Display_State(panel.Draft);
             const wchar_t* message = nullptr;
             if (panel.Draft != settings::Applied())
-                message = state == Display_Status::Restart ? L"Apply and restart to use display changes" : L"Unsaved changes";
+                message = state == Display_Status::Restart ? L"Apply and restart to use these changes" : L"Unsaved changes";
             else if (state == Display_Status::Restart)
-                message = L"Restart the game to use display changes";
+                message = L"Restart to use these changes";
             else if (state == Display_Status::Vulkan_Unavailable)
                 message = L"Vulkan unavailable. Using Direct3D 9.";
             else if (state == Display_Status::UHD_Unavailable)
@@ -517,6 +543,7 @@ void Draw() {
         Quad(d,nullptr,float(vp.X),float(vp.Y),w,h,0xc0030b14);
         Quad(d,sheet.Get(),vp.X+layout.X,vp.Y+layout.Y,Width*layout.Scale,Height*layout.Scale);
         if (panel.Screen == Page::Jump) panel.JumpShown = true;
+        if (panel.Screen == Page::Restart) panel.RestartShown = true;
     }
     if (showNotice && Prepare_Notice(version)) {
         const NoticeLayout box(w,h);

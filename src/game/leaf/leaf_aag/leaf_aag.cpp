@@ -1045,7 +1045,11 @@ void* Spawn_Galactic_Unit_AAG(void* self,void* script,void* parameters) {
     auto* planet_type=source->Type;
     auto* unit_type=reinterpret_cast<Spawn_Type_AAG*>(type->Type);
     const auto player_id=reinterpret_cast<Spawn_Player_AAG*>(player->Player)->Id;
-    auto* created=static_cast<Spawn_Object_AAG*>(Create_Constructed_Object_AAC(behavior,unit_type,planet(),player_id));
+    const auto result=Construct_Galactic_Type_AAC(behavior,unit_type,planet(),player_id);
+    // Preserve Lua's no-object return for a planet upgrade. Only an object
+    // can be unwrapped from a fleet or registered with the AI free store.
+    if(result.Starbase_Applied) return nullptr;
+    auto* created=static_cast<Spawn_Object_AAG*>(result.Object);
     void* fleet_type=Find_Name_Record_BX(foundation::Type_Directory_Field<void,0x0>(),foundation::Galactic_Fleet_Type_Name);
     if(created&&fleet_type&&created->Type==fleet_type) {
         auto* contents=created->Contents;
@@ -1202,7 +1206,7 @@ void Apply_Radius_Modifier_AAG(void* self,void* input) {
             void* modifiers=static_cast<Effect_Target_AAG*>(object->Target)->Modifiers;
             if(!modifiers) continue;
             std::int32_t index=settings->Index;
-            if(Set_Modifier_If_Absent_UD(modifiers,kind,value,&index,&key,reimpl::at<const char>(0x1407ff8a8),duration) && settings->Attached)
+            if(Set_Modifier_If_Absent_UD(modifiers,kind,value,&index,&key,"",duration) && settings->Attached)
                 Create_Attached_Object_AAD(object,settings->Attached);
         }
         Free_Dynamic_AAG(&objects);

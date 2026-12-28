@@ -265,7 +265,7 @@ LuaTable* PlayerWrapper_Disable_Bombing_Run(PlayerWrapper* self, LuaScriptClass*
         ObjectKeyRecord key;
         void* initialized = Init_Key_Record_Mask_3fffff_Entry(&key);
         leaf::Insert_Or_Update_Key_KR(&record->Bombing_Disabled, reinterpret_cast<const std::uint8_t*>(&static_cast<LuaBool*>(var)->Value),
-            initialized, reimpl::at<const char>(0x1407ff8a8), -1.0f);
+            initialized, "", -1.0f);
         Clear_Object_Key_Record(&key);
     }
     Release(var);

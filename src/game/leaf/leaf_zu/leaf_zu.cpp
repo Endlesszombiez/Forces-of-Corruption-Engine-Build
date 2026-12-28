@@ -1,3 +1,5 @@
+#include "game/leaf/leaf_aba/leaf_api_aba.hpp"
+#include <string>
 #include "game/application/space_restore_trace.hpp"
 #include "game/render/mesh_additive.hpp"
 #include "game/leaf/leaf_ez/leaf_api_ez.hpp"
@@ -1437,11 +1439,11 @@ static_assert(offsetof(Assassin_Ability_ZU,Critical)==0x180);
 struct Assassin_Type_ZU { std::uint8_t Pad[0xf8]; game_stl::String Name; std::uint8_t Pad118[0x28]; game_stl::WString DisplayName; };
 static_assert(offsetof(Assassin_Type_ZU,Name)==0xf8);
 static_assert(offsetof(Assassin_Type_ZU,DisplayName)==0x140);
-void Assassin_Message_ZU(std::uintptr_t format,void* first,void* second) {
+void Assassin_Message_ZU(const wchar_t* format,void* first,void* second) {
     wchar_t buffer[256];
-    leaf::Format_Wide_Counted_IY(buffer,0x100,reimpl::at<const wchar_t>(format),static_cast<Assassin_Type_ZU*>(static_cast<Object_ZU*>(first)->Type)->DisplayName.c_str(),static_cast<Assassin_Type_ZU*>(static_cast<Object_ZU*>(second)->Type)->DisplayName.c_str());
+    leaf::Format_Wide_Counted_IY(buffer,0x100,format,static_cast<Assassin_Type_ZU*>(static_cast<Object_ZU*>(first)->Type)->DisplayName.c_str(),static_cast<Assassin_Type_ZU*>(static_cast<Object_ZU*>(second)->Type)->DisplayName.c_str());
     game_stl::WString text;text.Buffer[0]=0;text.Size=0;text.Capacity=7;
-    std::uint64_t length=0;while(buffer[length]) ++length;
+    std::uint64_t length=0;while(length < 256 && buffer[length]) ++length;
     leaf::Assign_Wide_Text_TC(&text,buffer,length);
     float color[4];leaf::Copy_Float4(color,engine::graphics::Global_Color_Data(engine::graphics::Global_Color::Notification_Text));
     // signature from call sites 1407028bf/29df/2b83/2c9f/2e0f:
@@ -1458,20 +1460,20 @@ bool Assassinate_Target_ZU(void* self,void* source,void* target,void* context) {
     auto* from=static_cast<Object_ZU*>(source);auto* to=static_cast<Object_ZU*>(target);
     if(ability->Success>leaf_h::Random_Unit()) {
         Hero_Defeated_ZI(target,source);Report_Hero_Defeated(source,target);
-        if(from->Owner==Current_Pointer_Field_4C(::players::Primary_Field<void>())) Assassin_Message_ZU(0x1408c8840,source,target);
-        else if(to->Owner==Current_Pointer_Field_4C(::players::Primary_Field<void>())) Assassin_Message_ZU(0x1408c8890,target,source);
+        if(from->Owner==Current_Pointer_Field_4C(::players::Primary_Field<void>())) Assassin_Message_ZU(L"TEMP: Success! %s has assassinated %s!",source,target);
+        else if(to->Owner==Current_Pointer_Field_4C(::players::Primary_Field<void>())) Assassin_Message_ZU(L"TEMP: Assassination! %s has been assassinated by %s!",target,source);
         Debug_Printf_RZ("%s has assassinated %s!\012",static_cast<Assassin_Type_ZU*>(from->Type)->Name.c_str(),static_cast<Assassin_Type_ZU*>(to->Type)->Name.c_str());
         Schedule_Hero_Respawn_ZI(target,context,0,0);
         reimpl::original<void(*)(void*)>(0x14048cf20)(target);
     } else if(ability->Critical>leaf_h::Random_Unit()) {
         if(::gameobject::Has_Type_Flags_13_14(reinterpret_cast<GameObjectClass*>(source))) { Hero_Defeated_ZI(source,target);Report_Hero_Defeated(target,source); }
-        if(from->Owner==Current_Pointer_Field_4C(::players::Primary_Field<void>())) Assassin_Message_ZU(0x1408c8920,source,target);
-        else if(to->Owner==Current_Pointer_Field_4C(::players::Primary_Field<void>())) Assassin_Message_ZU(0x1408c89c0,source,target);
+        if(from->Owner==Current_Pointer_Field_4C(::players::Primary_Field<void>())) Assassin_Message_ZU(L"TEMP: Critical Failure! %s has been captured while trying to assassinate %s!",source,target);
+        else if(to->Owner==Current_Pointer_Field_4C(::players::Primary_Field<void>())) Assassin_Message_ZU(L"TEMP: Assassin Captured! We've captured %s during an assassination attempt against %s!",source,target);
         Debug_Printf_RZ("%s has critically failed to assassinate %s and has been captured by the enemy!\012",static_cast<Assassin_Type_ZU*>(from->Type)->Name.c_str(),static_cast<Assassin_Type_ZU*>(to->Type)->Name.c_str());
         Schedule_Hero_Respawn_ZI(source,context,0,0);
         reimpl::original<void(*)(void*)>(0x14048cf20)(source);
     } else {
-        if(from->Owner==Current_Pointer_Field_4C(::players::Primary_Field<void>())) Assassin_Message_ZU(0x1408c8ac0,source,target);
+        if(from->Owner==Current_Pointer_Field_4C(::players::Primary_Field<void>())) Assassin_Message_ZU(L"TEMP TEXT: Failure! %s was not able to assassinate %s!",source,target);
         Debug_Printf_RZ("%s has failed to assassinate %s.\012",static_cast<Assassin_Type_ZU*>(from->Type)->Name.c_str(),static_cast<Assassin_Type_ZU*>(to->Type)->Name.c_str());
     }
     Apply_Effect_To_Two_Objects_CG(self,source,context);
@@ -1511,7 +1513,7 @@ Neutralize_Owner_ZU* Neutralize_Owner_Lookup_ZU(std::int32_t id) { return static
 void Neutralize_Notify_ZU(void* text,void* color,void* target) {
     // signature from call sites 140616967/69c0/6b68/6d05/6fa5:
     // RCX text,RDX faction color,R8 icon,R9 callback address,stack target; result ignored.
-    (engine::abilities::Callbacks().Notification)(text,color,reimpl::at<const char>(0x140800888),reimpl::at<void>(0x1402b04b0),target);
+    (engine::abilities::Callbacks().Notification)(text,color,"i_button_temporary.tga",reinterpret_cast<void*>(&leaf::Focus_And_Select_Campaign_Object_ABA),target);
 }
 void* Neutralize_Color_ZU(void* source) {
     auto* owner=Neutralize_Owner_Lookup_ZU(static_cast<Object_ZU*>(source)->Owner);
@@ -1519,7 +1521,7 @@ void* Neutralize_Color_ZU(void* source) {
 }
 void Neutralize_Buffer_Message_ZU(wchar_t* buffer,void* source,void* target) {
     game_stl::WString text;text.Buffer[0]=0;text.Size=0;text.Capacity=7;
-    std::uint64_t length=0;while(buffer[length]) ++length;
+    std::uint64_t length=0;while(length < 256 && buffer[length]) ++length;
     leaf::Assign_Wide_Text_TC(&text,buffer,length);
     Neutralize_Notify_ZU(&text,Neutralize_Color_ZU(source),target);
     game_stl::Tidy(&text);
@@ -1581,17 +1583,16 @@ bool Neutralize_Hero_ZU(void* self,std::uint32_t sourceId,void* target) {
         if(localization::Current_As<std::int32_t>()==0) {
             void* current=Current_Pointer(::players::Primary_Field<void>());
             auto* capturedType=static_cast<Neutralize_Type_ZU*>(sourceType);
-            const auto wide=[](std::uintptr_t address) {return reimpl::at<const wchar_t>(address);};
-            const auto* empty=wide(0x1407ff7e8);
-            const auto* temporary=wide(0x1408ac9a8);
-            const auto* enemy=wide(0x1408ac990);
-            const auto* your=wide(0x1408ac9c8);
+            const auto* empty=L"";
+            const auto* temporary=L" temporarily";
+            const auto* enemy=L"an enemy ";
+            const auto* your=L"Your ";
             wchar_t buffer[256];
             if(payingOwner==current && payingOwner->Human) {
-                Format_Wide_Counted_IY(buffer,0x100,wide(0x1408ac9e0),actorType->Hero?empty:your,static_cast<Assassin_Type_ZU*>(static_cast<void*>(actorType))->DisplayName.c_str(),capturedType->Hero?temporary:empty,capturedType->Hero?empty:enemy,static_cast<Assassin_Type_ZU*>(sourceType)->DisplayName.c_str(),static_cast<Assassin_Type_ZU*>(static_cast<Object_ZU*>(target)->Type)->DisplayName.c_str());
+                Format_Wide_Counted_IY(buffer,0x100,L"%s%s has%s neutralized %s%s on %s!",actorType->Hero?empty:your,static_cast<Assassin_Type_ZU*>(static_cast<void*>(actorType))->DisplayName.c_str(),capturedType->Hero?temporary:empty,capturedType->Hero?empty:enemy,static_cast<Assassin_Type_ZU*>(sourceType)->DisplayName.c_str(),static_cast<Assassin_Type_ZU*>(static_cast<Object_ZU*>(target)->Type)->DisplayName.c_str());
                 Neutralize_Buffer_Message_ZU(buffer,source,target);
             } else if(localization::Current_As<std::int32_t>()==0 && ownerId==Current_Pointer_Field_4C(::players::Primary_Field<void>()) && owner && owner->Human) {
-                Format_Wide_Counted_IY(buffer,0x100,wide(0x1408aca30),capturedType->Hero?empty:your,static_cast<Assassin_Type_ZU*>(sourceType)->DisplayName.c_str(),capturedType->Hero?temporary:empty,actorType->Hero?empty:enemy,static_cast<Assassin_Type_ZU*>(static_cast<void*>(actorType))->DisplayName.c_str(),static_cast<Assassin_Type_ZU*>(static_cast<Object_ZU*>(target)->Type)->DisplayName.c_str());
+                Format_Wide_Counted_IY(buffer,0x100,L"%s%s has been%s neutralized by %s%s on %s!",capturedType->Hero?empty:your,static_cast<Assassin_Type_ZU*>(sourceType)->DisplayName.c_str(),capturedType->Hero?temporary:empty,actorType->Hero?empty:enemy,static_cast<Assassin_Type_ZU*>(static_cast<void*>(actorType))->DisplayName.c_str(),static_cast<Assassin_Type_ZU*>(static_cast<Object_ZU*>(target)->Type)->DisplayName.c_str());
                 Neutralize_Buffer_Message_ZU(buffer,source,target);
             }
         }
@@ -1599,25 +1600,19 @@ bool Neutralize_Hero_ZU(void* self,std::uint32_t sourceId,void* target) {
             bool notify=payingOwner==Current_Pointer(::players::Primary_Field<void>());
             if(!notify) notify=ownerId==Current_Pointer_Field_4C(::players::Primary_Field<void>());
             if(notify) {
-                char key[128];
-                if(actorType->Hero==1) Format_Narrow_Unbounded_Flagged_IY(key,"TEXT_%s_NEUTRALIZES_%s",static_cast<Assassin_Type_ZU*>(static_cast<void*>(actorType))->Name.c_str(),static_cast<Assassin_Type_ZU*>(sourceType)->Name.c_str());
-                else Format_Narrow_Unbounded_Flagged_IY(key,"TEXT_BOUNTY_HUNTER_NEUTRALIZES_%s",static_cast<Assassin_Type_ZU*>(sourceType)->Name.c_str());
-                auto* localized=static_cast<game_stl::WString*>(Find_Localized_Text_UP(localization::Master_As<void>(),key));
-                game_stl::WString copy;copy.Size=0;copy.Capacity=0;
-                const auto size=localized->Size;
-                if(size<8) { copy.Capacity=7;copy.Size=size; reimpl::original<void*(*)(void*,const void*,std::size_t)>(0x14076bd80)(copy.Buffer,localized->c_str(),16); }
-                else {
-                    copy.Capacity=(size|7u)>0x7ffffffffffffffeull?0x7ffffffffffffffeull:(size|7u);
-                    copy.Pointer=static_cast<wchar_t*>(Allocate_Count_Wchars_IY(&copy,copy.Capacity+1));
-                    reimpl::original<void*(*)(void*,const void*,std::size_t)>(0x14076bd80)(copy.Pointer,localized->c_str(),size*2+2);copy.Size=size;
-                }
-                if(!size) {
-                    auto* fallback=static_cast<game_stl::WString*>(Find_Localized_Text_UP(localization::Master_As<void>(),"TEXT_GENERIC_NEUTRALIZE_MESSAGE"));
-                    if(&copy!=fallback) Assign_Wide_Text_TC(&copy,fallback->c_str(),fallback->Size);
-                }
-                wchar_t buffer[256];
-                Format_Wide_Counted_IY(buffer,0x100,L"%s %s",copy.c_str(),static_cast<Assassin_Type_ZU*>(static_cast<Object_ZU*>(target)->Type)->DisplayName.c_str());
-                Neutralize_Buffer_Message_ZU(buffer,source,target);game_stl::Tidy(&copy);
+                const auto& actor = *static_cast<Assassin_Type_ZU*>(static_cast<void*>(actorType));
+                const auto& victim = *static_cast<Assassin_Type_ZU*>(sourceType);
+                std::string key = "TEXT_";
+                key += actorType->Hero == 1 ? actor.Name.c_str() : "BOUNTY_HUNTER";
+                key += "_NEUTRALIZES_";
+                key += victim.Name.c_str();
+                const auto* localized = localization::Find_Name(localization::Master_As<localization::Database>(), key.c_str());
+                if (localized->empty())
+                    localized = localization::Find_Name(localization::Master_As<localization::Database>(), "TEXT_GENERIC_NEUTRALIZE_MESSAGE");
+                const auto& planet = *static_cast<Assassin_Type_ZU*>(static_cast<Object_ZU*>(target)->Type);
+                wchar_t buffer[256]{};
+                Format_Wide_Counted_IY(buffer, 0x100, L"%s %s", localized->c_str(), planet.DisplayName.c_str());
+                Neutralize_Buffer_Message_ZU(buffer,source,target);
             }
         }
     }
@@ -1635,7 +1630,7 @@ bool Neutralize_Hero_ZU(void* self,std::uint32_t sourceId,void* target) {
     }
     Player_Add_Credits_NF(payingOwner,std::bit_cast<float>(std::bit_cast<std::uint32_t>(cost)^0x80000000u),0);
     Story_Hero_Landed_BT((*engine::modes::Manager_Field<Story_Game_ZU*,0x38>())->Story,target,source);
-    Post_Generic_Story_Trigger_UR((*engine::modes::Manager_Field<Story_Game_ZU*,0x38>())->Story,reimpl::at<const char>(0x1408acae8));
+    Post_Generic_Story_Trigger_UR((*engine::modes::Manager_Field<Story_Game_ZU*,0x38>())->Story,"hero_neutralized");
     if(payingOwner==Current_Pointer(::players::Primary_Field<void>())) Play_Named_SFX_XT(audio::Primary_Sound_Manager_Field<void,0x0>(),ability->Sfx,0,0,0);
     if(ownerId==Current_Pointer_Field_4C(::players::Primary_Field<void>())) {
         void* type=nullptr;

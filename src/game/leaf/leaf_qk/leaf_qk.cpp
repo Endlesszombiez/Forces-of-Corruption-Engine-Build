@@ -20,6 +20,7 @@
 #include "game/players/registry_access.hpp"
 #include "leaf_api_qk.hpp"
 #include "core/hook.hpp"
+#include "game/behaviors/planet_query.hpp"
 #include "game/statics/msvc_stl.hpp"
 #include "game/statics/static_templates.hpp"
 #include "game/gameobject/game_object.hpp"
@@ -403,9 +404,10 @@ void* Find_Object_For_Owner_QK(void* self,void* source,std::int32_t owner) {
             auto* player=static_cast<Player*>(Planetary_Find_Owner_NF(self)); if(!player || player->Id==owner) return source;
         }
     }
-    auto* object=static_cast<GameObjectClass*>(source); *reimpl::at<std::int32_t>(0x140a288fc)=owner;
-    void* result=Find_Closest_Filtered_Object_NT(Object_Manager(),&object->PositionX,nullptr,3,-1,-1,-1,reimpl::at<void>(0x1403ffe50),nullptr);
-    *reimpl::at<std::int32_t>(0x140a288fc)=-1; return result;
+    engine::planets::Scoped_Filter filter(owner);
+    auto predicate = reimpl::original<bool(*)(void*)>(0x1403ffe50);
+    return Find_Closest_Filtered_Object_NT(Object_Manager(),&static_cast<GameObjectClass*>(source)->PositionX,
+        nullptr,3,-1,-1,-1,reinterpret_cast<void*>(predicate),nullptr);
 }
 REIMPL_REPLACE(0x1403f7f20,leaf::Find_Object_For_Owner_QK);
 void* Relocate_Triples_QK(void* self,std::int32_t destination,std::int32_t source,std::int32_t count) {

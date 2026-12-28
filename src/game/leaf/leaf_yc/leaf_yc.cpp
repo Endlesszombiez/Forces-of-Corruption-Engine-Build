@@ -747,39 +747,6 @@ void Fill_Neutralize_Hero_List_YC() {
 }
 REIMPL_REPLACE(0x1400d24d0,leaf::Fill_Neutralize_Hero_List_YC);
 }
-namespace {
-struct Workshop_Record_YC { std::uint8_t Pad00[0x20]; game_stl::String Name; std::uint8_t Pad40[0x20]; };
-FIELD(Workshop_Record_YC,Name,0x20); static_assert(sizeof(Workshop_Record_YC)==0x60);
-// SteamManagerClass, constructor 0x14006ca10; workshop subscription vector.
-struct Steam_Manager_YC { std::uint8_t Pad00[0x328]; game_stl::Vector<Workshop_Record_YC> Workshop; std::uint8_t Pad340[0x10]; };
-FIELD(Steam_Manager_YC,Workshop,0x328); static_assert(sizeof(Steam_Manager_YC)==0x350);
-Steam_Manager_YC* Ensure_Steam_Manager_YC() { return static_cast<Steam_Manager_YC*>(static_cast<void*>(engine::steam::Get_Lobby())); }
-void Mod_List_Key_YC(game_stl::String* p) { p->Size=13; p->Capacity=15; std::memcpy(p->Buffer,"IDC_MODS_LIST\000",14); }
-void Add_Mod_Row_YC(const game_stl::String* name,const wchar_t* source,std::uint32_t row) {
-    game_stl::Vector<List_Cell_YC> cells{}; List_Cell_YC cell; Construct_Cell_YC(&cell); leaf::Assign_Wide_Text_TC(&cell.Text,source,5); cell.Width=0; Append_Cell_YC(&cells,&cell);
-    Convert_Cell_Text_YC(&cell,name); cell.Width=0.3f; Append_Cell_YC(&cells,&cell);
-    game_stl::String key; Mod_List_Key_YC(&key); Add_List_Row_YC(*reimpl::at<std::int32_t>(0x1409cf094),&key,&cells,row,0,nullptr); game_stl::Tidy(&key); Destroy_Cell_YC(&cell); Destroy_Cells_YC(&cells);
-}
-}
-namespace leaf {
-void Open_Mod_Selection_YC() {
-    if(*reimpl::at<std::uint8_t>(0x140a60da8)==1) return;
-    game_stl::String key; Heap_Text_YC(&key,reimpl::at<const char>(0x1407ffb10),21);
-    *reimpl::at<std::int32_t>(0x1409cf094)=engine::ui::Create_Named_Dialog_Signed(engine::ui::Primary_GUI_Field<void,0>(),&key,reimpl::at<void>(0x1400242a0),0,1,1.0f,1); game_stl::Tidy(&key);
-    Heap_Text_YC(&key,reimpl::at<const char>(0x1407ffb28),23); Set_Gadget_Visible_NY(engine::ui::Primary_GUI_Field<void,0>(),*reimpl::at<std::int32_t>(0x1409cf094),reinterpret_cast<const std::string*>(&key),0); game_stl::Tidy(&key);
-    game_stl::Vector<game_stl::String> mods{}; reimpl::original<void(*)(void*)>(0x140024400)(&mods);
-    for(std::uint64_t i=0;i<mods.size();++i) Add_Mod_Row_YC(mods.First+i,reimpl::at<const wchar_t>(0x1407ffb40),static_cast<std::uint32_t>(i));
-    for(std::uint64_t i=0;;++i) {
-        auto* manager=Ensure_Steam_Manager_YC(); if(i>=manager->Workshop.size()) break;
-        manager=Ensure_Steam_Manager_YC(); if(i>=manager->Workshop.size()) reimpl::original<void(*)()>(0x140025860)();
-        Add_Mod_Row_YC(&manager->Workshop.First[i].Name,reimpl::at<const wchar_t>(0x1407ffb60),static_cast<std::uint32_t>(i)+0x800);
-    }
-    Mod_List_Key_YC(&key); Sort_Dialog_Control_Preserve_Selection_XV(engine::ui::Primary_GUI_Field<void,0>(),*reimpl::at<std::int32_t>(0x1409cf094),reinterpret_cast<const std::string*>(&key),reimpl::at<void>(0x140025080),0); game_stl::Tidy(&key);
-    Mod_List_Key_YC(&key); Update_List_YC(*reimpl::at<std::int32_t>(0x1409cf094),&key); game_stl::Tidy(&key); *reimpl::at<std::uint8_t>(0x140a60da8)=1;
-    if(mods.First) { for(auto* p=mods.First;p!=mods.Last;++p) game_stl::Tidy(p); game_stl::Free_Storage(&mods); }
-}
-REIMPL_REPLACE(0x140023840,leaf::Open_Mod_Selection_YC);
-}
 #include "game/leaf/leaf_lh/leaf_api_lh.hpp"
 #include "game/leaf/leaf_nj/leaf_api_nj.hpp"
 #include "game/leaf/leaf_pi/leaf_api_pi.hpp"

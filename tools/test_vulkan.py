@@ -43,7 +43,7 @@ def stage_install(game, directory, package, digest):
     return exe
 
 
-def probe(exe, profile, name, scenario, expected, size, *, no_gpu=False, scale=None, monitor_bounds=False):
+def probe(exe, profile, name, scenario, expected, size, *, no_gpu=False, scale=None, monitor_bounds=False, restart=False):
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("EAW_FORK_", "EAW_DEV_", "DXVK_"))}
     env.update(LOCALAPPDATA=str(profile), EAW_DEV_BACKGROUND="1", EAW_FORK_MENU_INPUT=scenario,
@@ -70,7 +70,7 @@ def probe(exe, profile, name, scenario, expected, size, *, no_gpu=False, scale=N
             f"Startup, guards, input or shutdown failed in {log}")
     if no_gpu:
         require("Vulkan unavailable" in report, "No fallback observed")
-    status = "restart" if scenario == "renderer" else "vulkan-unavailable" if no_gpu else "active"
+    status = "restart" if restart else "vulkan-unavailable" if no_gpu else "active"
     if monitor_bounds and "Vulkan 4K unavailable" in report:
         status = "4k-unavailable"
     elif monitor_bounds:
@@ -114,7 +114,7 @@ def main():
     with tempfile.TemporaryDirectory(dir=build, prefix="render-install-") as private:
         exe = stage_install(args.game, Path(private), package, digest)
         hd, uhd = (1280, 720), (3840, 2160)
-        probe(exe, profile, "select", "renderer", "Direct3D 9", hd)
+        probe(exe, profile, "select", "renderer", "Direct3D 9", hd, restart=True)
         probe(exe, profile, "fallback", "enhancements_pause", "Direct3D 9", hd, no_gpu=True)
         probe(exe, profile, "monitor", "enhancements_pause", "Vulkan", hd, scale=110, monitor_bounds=True)
         probe(exe, profile, "campaign", "enhancements_pause", "Vulkan", uhd, scale=110)

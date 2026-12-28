@@ -1286,12 +1286,6 @@ static_assert(offsetof(Placement_Tree_Node_SN, Object)==0x28);
 struct Placement_Tree_SN { Placement_Tree_Node_SN* Head; std::uint64_t Size; };
 struct Placement_Location_SN { Placement_Tree_Node_SN* Parent; std::uint32_t Left; std::uint32_t Padding; };
 static_assert(offsetof(Placement_Location_SN, Left)==8);
-struct Placement_TLS_SN { std::uint8_t Padding[0xd4]; std::int32_t Epoch; };
-static_assert(offsetof(Placement_TLS_SN, Epoch)==0xd4);
-void Initialize_Placement_Angle_SN(std::uintptr_t guard_address,std::uintptr_t value_address,float divisor,std::int32_t epoch){
-    auto* guard=reimpl::at<std::int32_t>(guard_address);
-    if(epoch<*guard){reimpl::original<void (*)(std::int32_t*)>(0x14076a054)(guard);if(*guard==-1){*reimpl::at<float>(value_address)=3.1415927410125732f/divisor;reimpl::original<void (*)(std::int32_t*)>(0x140769ff4)(guard);}}
-}
 void Destroy_Placement_Tree_SN(Placement_Tree_SN& tree){auto* node=tree.Head->Parent;while(!node->Nil){
     reimpl::original<void (*)(void*,void*,void*)>(0x14006c2e0)(&tree,&tree,node->Right);auto* left=node->Left;game_stl::Game_Delete(node,0x30);node=left;
 }game_stl::Game_Delete(tree.Head,0x30);}
@@ -1310,13 +1304,11 @@ float* Find_Valid_Placement_SN(void*,float* output,void* player,const float* cen
     if(game)mode=reinterpret_cast<std::int32_t (*)(void*)>((*static_cast<void***>(game))[28])(game);
     game=*engine::modes::Manager_Field<void*,0x38>();if(mode!=1 || !game)return fail();
     const auto id=static_cast<Placement_Player_SN*>(player)->Id;
-    auto** tls=reinterpret_cast<Placement_TLS_SN**>(__readgsqword(0x58));auto epoch=tls[*reimpl::at<std::uint32_t>(0x140b3b9a0)]->Epoch;
     auto query=[game,id,argument](float* position,std::uint8_t broad){
         // Signatures from 1406a003b/37d: RCX game, EDX player ID, R8 position, R9 argument, stack bytes broad/zero; AL result, slot 80.
         return reinterpret_cast<bool (*)(void*,std::uint32_t,float*,void*,std::uint8_t,std::uint8_t)>((*static_cast<void***>(game))[80])(game,id,position,argument,broad,0);
     };
     if(around_objects){
-        Initialize_Placement_Angle_SN(0x140b3a308,0x140b3a304,4.0f,epoch);
         auto* current_game=*engine::modes::Manager_Field<Registry_Holder_SN*,0x38>();auto* registry=static_cast<Placement_Registry_SN*>(current_game->Registry);
         Placement_Tree_SN tree;tree.Size=0;tree.Head=static_cast<Placement_Tree_Node_SN*>(game_stl::Game_New(0x30));
         tree.Head->Left=tree.Head->Parent=tree.Head->Right=tree.Head;tree.Head->Color=1;tree.Head->Nil=1;
@@ -1337,16 +1329,15 @@ float* Find_Valid_Placement_SN(void*,float* output,void* player,const float* cen
         while(node!=tree.Head){auto* object=node->Object;float radius=object->Type->Radius/2.0f;float angle=0;
             do{float position[3];Rotate_Placement_SN(position,angle,radius,object->Position);if(query(position,0)){
                 for(int i=0;i<3;++i)output[i]=position[i];Destroy_Placement_Tree_SN(tree);return output;
-            }angle=angle+*reimpl::at<float>(0x140b3a304);}while(angle<6.2831855f);
+            }angle=angle+(3.1415927410125732f/4.0f);}while(angle<6.2831855f);
             if(!node->Right->Nil){node=node->Right;while(!node->Left->Nil)node=node->Left;}
             else {auto* parent=node->Parent;while(!parent->Nil && node==parent->Right){node=parent;parent=parent->Parent;}node=parent;}
         }
         fail();Destroy_Placement_Tree_SN(tree);return output;
     }
-    Initialize_Placement_Angle_SN(0x140b3a310,0x140b3a30c,8.0f,epoch);
     for(float radius=0.0f;radius<range;radius=radius+50.0f){float angle=0.0f;
         do{float position[3];Rotate_Placement_SN(position,angle,radius,center);if(query(position,1)){for(int i=0;i<3;++i)output[i]=position[i];return output;}
-            if(radius==0.0f)break;angle=angle+*reimpl::at<float>(0x140b3a30c);
+            if(radius==0.0f)break;angle=angle+(3.1415927410125732f/8.0f);
         }while(angle<6.2831855f);
     }return fail();
 }

@@ -302,9 +302,9 @@ void Bind_Model_Text_PR(void* self) {
         void* child=Pair16_Value_At(model,i); if(!child || !Is_Type(child,0x140a12540)) continue;
         auto* mesh=static_cast<Renderable*>(child);
         for(std::int32_t j=0;j<mesh->Count;++j) {
-            const bool text=Compare_Text(Render_Name(child),reimpl::at<const char>(0x1408a68e0))==0;
+            const bool text=Compare_Text(Render_Name(child),"text")==0;
             bool header=false;
-            if(!text) header=Compare_Text(Render_Name(child),reimpl::at<const char>(0x1408a68e8))==0;
+            if(!text) header=Compare_Text(Render_Name(child),"header")==0;
             if(!text && !header) continue;
             void* shader=mesh->Pairs[j].Value;
             if(!shader || Compare_Text(Render_Name(shader),owner->Definition->ModelName.c_str())) continue;

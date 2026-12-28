@@ -593,9 +593,9 @@ void Issue_Tactical_Build_AAA(void* self,void* object,void* requested,std::int32
  struct Requested {std::uint8_t Pad[0xf0];std::uint32_t Id;};static_assert(offsetof(Requested,Id)==0xf0);
  if(!object||object!=static_cast<Builder*>(self)->Object||!requested||owner==-1)return;auto* obj=static_cast<Object_AAA*>(object);auto* data=static_cast<Build*>(obj->Build);if(!data)return;
  auto sound=[](){Play_SFX_XT(audio::Primary_Sound_Manager_Field<void,0x0>(),*audio::Audio_Constants_Field<void*,0x68>(),0,0,0);};
- auto error=[&](std::uintptr_t va){Debug_Printf_RZ(reimpl::at<const char>(va),owner,obj->Type->Name.c_str(),obj->Id);if(owner==Current_Pointer_Field_4C(::players::Primary_Field<void>()))sound();};
- if(data->Constructing){error(0x14086a490);return;}if(data->Existing){error(0x14086a500);return;}
- void* mode=*engine::modes::Manager_Field<void*,0x38>();if(mode&&Check_Mode_Grid_Points_PC(mode,owner,object,0)==1){error(0x14086a570);return;}
+ auto error=[&](const char* reason){Debug_Printf_RZ("TacticalBuild: Player %d cannot build on %s(%d) because %s.\n",owner,obj->Type->Name.c_str(),obj->Id,reason);if(owner==Current_Pointer_Field_4C(::players::Primary_Field<void>()))sound();};
+ if(data->Constructing){error("there is already an object under construction");return;}if(data->Existing){error("there is already an object built at that location");return;}
+ void* mode=*engine::modes::Manager_Field<void*,0x38>();if(mode&&Check_Mode_Grid_Points_PC(mode,owner,object,0)==1){error("it is under that player's FOW");return;}
  if(!Relate_Flag_Owner_Pair_Entry(object,owner,0)){Debug_Printf_RZ("TacticalBuild: Player %d cannot build on %s(%d) because it is not owned by an ally (current owner id=%d).\012",owner,obj->Type->Name.c_str(),obj->Id,obj->Owner);if(owner==Current_Pointer_Field_4C(::players::Primary_Field<void>()))sound();return;}
  data=static_cast<Build*>(obj->Build);if(!data){Debug_Printf_RZ("TacticalBuild: Player %d cannot build on %s(%d) because its build cooldown timer is still active.\012",owner,obj->Type->Name.c_str(),obj->Id);return;}auto* current=*engine::modes::Manager_Field<Mode*,0x38>();if(data->NextFrame>(current?current->Frame:0)){Debug_Printf_RZ("TacticalBuild: Player %d cannot build on %s(%d) because its build cooldown timer is still active.\012",owner,obj->Type->Name.c_str(),obj->Id);return;}
  if(!leaf_c::Bit_Test_Table(static_cast<leaf_c::BitTableOwner*>(requested),0x2a,-1))return;auto* player=static_cast<Player*>(collision::Find_Owner_By_Index(::players::Primary_Field<void>(),owner));if(!player)return;

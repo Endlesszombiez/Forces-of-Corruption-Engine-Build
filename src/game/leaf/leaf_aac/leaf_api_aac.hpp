@@ -31,6 +31,12 @@ void Publish_Frame_Checksum_AAC(void* self); // 0x14027cb70
 bool Emit_Terrain_Impact_AAC(void* self,const float* matrix); // 0x1405edab0
 }
 namespace leaf {
+// A starbase changes planetary state without creating a separate game object.
+struct Construction_Result_AAC {
+    void* Object;
+    bool Starbase_Applied;
+};
+Construction_Result_AAC Construct_Galactic_Type_AAC(void* self,void* input,void* planet,std::int32_t player);
 void* Create_Constructed_Object_AAC(void* self,void* input,void* planet,std::int32_t player); // 0x140400b40
 void Damage_And_Emit_Surface_Effect_AAC(void* unused,void* object,void* source,float damage); // 0x140436920
 }

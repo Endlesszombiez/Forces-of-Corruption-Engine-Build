@@ -12,8 +12,10 @@ public:
 
     // Inlined into the factory in the original.
     TacticalBuildEventClass();
+    static void* operator new(std::size_t bytes);
+    static void operator delete(void* object) noexcept;
 
-    // Slot 4 (0x1405d78a0): not recovered, forwards to the original.
+    // Slot 4 (0x1405d78a0) starts construction through the scheduled event.
     void Execute() override;
     // Slots 5/6 (0x1405d7820 / 0x1405d7780): Pack/Unpack recovered in the .cpp.
     bool Pack(BitStreamClass* stream) override;

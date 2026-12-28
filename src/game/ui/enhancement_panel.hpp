@@ -1,6 +1,8 @@
 #pragma once
 #include "game/profile/enhancements.hpp"
 #include <algorithm>
+#include <optional>
+#include "game/application/restart.hpp"
 #include "game/events/hyper_jump.hpp"
 
 namespace engine::ui::enhancements {
@@ -8,7 +10,7 @@ namespace settings = engine::enhancements;
 inline constexpr int Width = 900, Height = 640, Rows = 6, RowHeight = 62, ListTop = 186;
 inline constexpr int Count = static_cast<int>(settings::Catalog.size());
 enum Action { None = -1, Master, First, Defaults = First + Count, Cancel, Apply, Up, Down, Smaller, Larger, View, Guide, Back, Fit };
-enum class Page { Options, Viewer, Readme, Jump };
+enum class Page { Options, Viewer, Readme, Jump, Restart };
 inline constexpr int ViewerRow = First + static_cast<int>(settings::Feature::Model_Viewer);
 inline constexpr int HDRow = First + static_cast<int>(settings::Feature::HD_Art);
 inline constexpr int ScalingRow = First + static_cast<int>(settings::Feature::UI_Scaling);
@@ -36,7 +38,8 @@ struct Layout {
 };
 struct Panel {
     hyper_jump::Offer Jump{};
-    bool JumpShown = false;
+    bool JumpShown = false, RestartShown = false;
+    std::optional<restart::Mod> Mod;
     settings::Preferences Draft;
     Page Screen = Page::Options;
     bool Open = false, Dirty = true, Failed = false;

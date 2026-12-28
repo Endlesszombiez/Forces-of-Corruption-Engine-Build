@@ -4,7 +4,7 @@
 #include "device.hpp"
 #include "device_cache.hpp"
 #include "renderable_mesh.hpp"
-#include "game/profile/enhancements.hpp"
+#include "vulkan_display.hpp"
 #include "game/model/vertex_declarations.hpp"
 #include "game/model/vertex_types.hpp"
 #include "game/leaf/leaf_ly/leaf_api_ly.hpp"
@@ -82,7 +82,7 @@ std::atomic_bool active=false;
 }
 
 void Attach(const Asset_Load_Context& context) noexcept {
-    if (!context.Renderables.ActiveCount || !enhancements::Enabled(enhancements::Feature::HD_Art)) return;
+    if (!context.Renderables.ActiveCount || !HD_Units_Active()) return;
     try {
         std::vector<std::string_view> slots;
         std::vector<alD3dMesh*> originals;
@@ -133,7 +133,7 @@ void Forget(void* mesh) noexcept {
     active=!bindings.empty();
 }
 bool Draw_HD(void* mesh) {
-    if (!active || !enhancements::Enabled(enhancements::Feature::HD_Art)) return false;
+    if (!active || !HD_Units_Active()) return false;
     Binding binding;
     {
         std::lock_guard guard(lock);

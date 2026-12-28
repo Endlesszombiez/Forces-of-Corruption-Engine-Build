@@ -149,19 +149,20 @@ std::uintptr_t Show_Special_Slot_NQ(void* object) {
         const auto enabled=foundation::Parse_Integer(self->Enabled.c_str());
         if (!enabled) planet=nullptr;
     }
-    void** slot=nullptr;std::uintptr_t format=0;
+    void** slot=nullptr;
     switch (kind) {
-    case 1: slot=engine::tutorial::Field<void*>(0x230); format=0x140870fa0; break;
-    case 2: slot=engine::tutorial::Field<void*>(0x228); format=0x140870e30; break;
-    case 3: slot=engine::tutorial::Field<void*>(0x238); format=0x140871110; break;
-    case 4: slot=engine::tutorial::Field<void*>(0x240); format=0x140871650; break;
-    case 5: slot=engine::tutorial::Field<void*>(0x248); format=0x1408716a0; break;
-    case 6: slot=engine::tutorial::Field<void*>(0x250); format=0x1408716e0; break;
-    case 7: slot=engine::tutorial::Field<void*>(0x258); format=0x140871730; break;
+    case 1: slot=engine::tutorial::Field<void*>(0x230); break;
+    case 2: slot=engine::tutorial::Field<void*>(0x228); break;
+    case 3: slot=engine::tutorial::Field<void*>(0x238); break;
+    case 4: slot=engine::tutorial::Field<void*>(0x240); break;
+    case 5: slot=engine::tutorial::Field<void*>(0x248); break;
+    case 6: slot=engine::tutorial::Field<void*>(0x250); break;
+    case 7: slot=engine::tutorial::Field<void*>(0x258); break;
     default: return static_cast<std::uint32_t>(kind-1);
     }
     *slot=planet;
-    return Story_Log_Printf_NL(reimpl::at<const char>(format),self->Planet.c_str());
+    return Story_Log_Printf_NL("STORY REWARD - SHOW_SPECIAL_SLOT: %s %s at %s\015\012",
+                               planet ? "show" : "hide",self->SlotName.c_str(),self->Planet.c_str());
 }
 REIMPL_REPLACE(0x140462170,leaf::Show_Special_Slot_NQ);
 

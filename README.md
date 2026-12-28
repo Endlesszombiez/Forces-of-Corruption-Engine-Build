@@ -4,9 +4,17 @@ Build the standalone Windows x64 replacement for `corruption\StarWarsG.exe` from
 
 See the [feature roadmap](POST_TRANSLATION_ROADMAP.md) for remaining graphics validation and planned enhancements.
 
+## Mods and restarts
+
+Open **Options → Mods** from the main menu. Select **Forces of Corruption** to play the base game, a folder from **corruption\Mods**, or an installed FoC Steam Workshop subscription. Select a row and choose **Select**, or double-click it. Steam still handles authentication and Workshop downloads.
+
+At **Restart now?**, choose **Restart now** to close the game and reopen the same executable with your selection. **Later** saves the choice for one launch in the FoC profile. **Esc** cancels the mod change. Explicit mod, fallback path or save arguments take precedence over a queued selection. An automatic restart for enhancements keeps the current mod unless you have queued another one.
+
 ## Enhancements
 
 Open **Options → Enhancements** from the main menu or the in-game Options screen. Turn on **Enable enhancements**, choose individual features and select **Apply**. **Cancel** or **Esc** discards pending changes. Switching the master control off keeps your choices. **Restore defaults** followed by **Apply** clears them. New profiles start with everything off.
+
+Applying a change to Vulkan, Native 4K, HD UI scaling, HD units, anti-aliasing, HD water or lighting offers **Restart now** or **Later**. **Later** or **Esc** keeps your settings and lets you continue playing. Save your progress before restarting during a game. Restart returns to the main menu.
 
 The frame rate counter shows FPS as small text in the upper left corner. Rows marked **Planned** are unavailable in this build. Use the mouse or move between controls with Tab or the arrow keys and press Space or Enter to select. The game stores the applied choices in `%LOCALAPPDATA%\EngineFork\FoC\enhancements.ini` separately from saves.
 

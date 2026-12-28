@@ -777,9 +777,11 @@ void Replace_Story_Planet_Instances_TG(void* self) {
             case 6: match=allied||related; break; default: break;
         }
         if(!match) continue;
-        char name[256]; std::strcpy(name,request->Name.c_str()); foundation::Uppercase(name);
-        game_stl::String replacement{}; game_stl::Construct_Empty(&replacement); Assign_String_TA(&replacement,name,std::strlen(name));
-        Story_Log_Printf_NL(reimpl::at<char>(0x14086e570),replacement.c_str(),object->Type->Name.c_str());
+        game_stl::String replacement{};
+        game_stl::Construct_Empty(&replacement);
+        Assign_String_TA(&replacement,request->Name.c_str(),request->Name.Size);
+        foundation::Uppercase(const_cast<char*>(replacement.c_str()));
+        Story_Log_Printf_NL("STORY REWARD - PICK_PLANET: replacing %s with %s\015\012",replacement.c_str(),object->Type->Name.c_str());
         reimpl::original<void (*)(void*,void*,void*)>(0x14032ae50)((*engine::modes::Manager_Field<Story_Mode_TG*,0x38>())->Story,&replacement,&object->Type->Name);
         game_stl::Tidy(&replacement); return;
     }

@@ -112,6 +112,7 @@
 #include "game/profile/registry_profile.hpp"
 // Original names unknown; reconstructed from the original x64 instructions.
 #include "game/timing/clock.hpp"
+#include "game/application/restart.hpp"
 #include "game/players/registry_access.hpp"
 #include "core/hook.hpp"
 #include "game/ui/named_control.hpp"
@@ -679,7 +680,12 @@ void Add_Workshop_Shader_Paths_ACT(void* self,const void* identifier) {
     const auto* text=static_cast<const game_stl::String*>(identifier);std::uint64_t id=0;
     if(foundation::scanning::Narrow_Secure(text->c_str(),"%lld",&id)!=1)return;
     auto* lobby=static_cast<engine::steam::Lobby*>(self);
+    const auto started=GetTickCount64();
     while(!lobby->Workshop_Complete){
+        if(GetTickCount64()-started>30000) {
+            std::fputs("Steam Workshop query timed out.\n",stderr);
+            return;
+        }
         engine::steam::Callbacks().Run();Update_Steam_Lobby_ACT(self);Sleep(5);
         engine::steam::Callbacks().Run();Update_Steam_Lobby_ACT(self);
     }
@@ -1118,6 +1124,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
     engine::development::Trace_Startup_Stage("SteamIdentity.Returned");
     engine::application::Seed_Random_Streams();
     const U8 parsed=Parse_Command_Line_ACT(command_line);
+    engine::restart::Apply_Selection(command_line);
     engine::application::current_title=engine::development::Background()&&
         engine::development::Environment("EAW_FORK_CONTENT_TITLE")=="eaw"
         ?engine::application::Content_Title::Base:engine::application::Content_Title::Expansion;

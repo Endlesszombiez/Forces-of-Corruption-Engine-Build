@@ -1,3 +1,4 @@
+#include "game/production/placement_buffer.hpp"
 #include "game/modes/mode_vectors.hpp"
 #include "game/datapack/dp_b/fleet_data_pack.hpp"
 #include "game/leaf/leaf_fh/leaf_api_fh.hpp"
@@ -1411,15 +1412,7 @@ static_assert(offsetof(ReinforceOwner_AAT,Value)==0x28);static_assert(offsetof(R
 struct PlacementType_AAT {std::uint8_t Pad00[0x67];std::uint8_t Squadron;std::uint8_t Pad68[0x8f0];struct Member {void* Unknown;PlacementType_AAT* Type;}* Members;std::int32_t Count;std::uint8_t Pad964[0x14e0];std::int32_t SquadronSize;};
 static_assert(offsetof(PlacementType_AAT,Squadron)==0x67);static_assert(offsetof(PlacementType_AAT,Members)==0x958);static_assert(offsetof(PlacementType_AAT,Count)==0x960);static_assert(offsetof(PlacementType_AAT,SquadronSize)==0x1e44);
 struct PlacementPoint_AAT {float V[3];};static_assert(sizeof(PlacementPoint_AAT)==12);
-struct Epoch_AAT {std::uint8_t Pad00[0xd4];std::int32_t Value;};static_assert(offsetof(Epoch_AAT,Value)==0xd4);
 struct ReinforceStatus_AAT {std::uint8_t Pad00[0x30];std::uint8_t Listener;};static_assert(offsetof(ReinforceStatus_AAT,Listener)==0x30);
-void Initialize_Guard_AAT(std::uintptr_t guardAddress,std::uintptr_t destructor,Epoch_AAT* epoch) {
-    auto* guard=reimpl::at<std::int32_t>(guardAddress);
-    if(*guard>epoch->Value) {
-        reimpl::original<void(*)(std::int32_t*)>(0x14076a054)(guard);
-        if(*guard==-1){reimpl::original<std::int32_t(*)(void*)>(0x140769ee4)(reimpl::at<void>(destructor));reimpl::original<void(*)(std::int32_t*)>(0x140769ff4)(guard);}
-    }
-}
 void Append_Placement_AAT(game_stl::Vector<void*>* vector,void* value) {
     if(vector->Last==vector->End){const auto bits=reinterpret_cast<std::uint64_t>(value);leaf::Insert_Qword_Vector_TB(vector,vector->Last,&bits);}
     else *vector->Last++=value;
@@ -1439,17 +1432,17 @@ void* Place_Taskforce_Reinforcements_AAT(void* self,void* script,const float* ta
     // signature from call site 0x1406edae6: rcx scene, rax vector pointer, slot27.
     auto* sceneObjects=Slot_AAT<game_stl::Vector<void*>*(*)(void*)>(scene,27)(scene);
     if(data->Count!=static_cast<std::int32_t>(sceneObjects->Last-sceneObjects->First))return nullptr;
-    auto* epoch=reinterpret_cast<Epoch_AAT**>(__readgsqword(0x58))[*reimpl::at<std::uint32_t>(0x140b3b9a0)];
-    auto* objects=reimpl::at<game_stl::Vector<void*>>(0x140b3adc0);Initialize_Guard_AAT(0x140b3add8,0x1407fa910,epoch);
-    if(objects->Last!=objects->First)objects->Last=objects->First;
-    auto* types=reimpl::at<game_stl::Vector<void*>>(0x140b3ade0);Initialize_Guard_AAT(0x140b3adf8,0x1407fa7c0,epoch);
-    if(types->Last!=types->First)types->Last=types->First;
+    engine::production::Placement_Buffer<void*> requested,remaining;
+    engine::production::Placement_Buffer<PlacementPoint_AAT> locations;
+    auto* objects=&requested.Values;
+    auto* types=&remaining.Values;
+    auto* positions=&locations.Values;
     for(std::uint32_t i=0;i<static_cast<std::uint64_t>(ids->Last-ids->First);++i) {
+        if(ids->First[i]<0 || ids->First[i]>=data->Count)continue;
         const auto objectId=data->Ids[ids->First[i]];if(objectId==0x3fffff)continue;
         void* object=reimpl::original<void*(*)(void*,void*,std::uint32_t)>(0x14028aa50)(engine::modes::Manager_Field<void,0x0>(),Game_AAT_Instance(),objectId);
         if(!object)continue;Append_Placement_AAT(objects,object);Append_Placement_AAT(types,GameObject_Get_Effective_Type_OV(object));
     }
-    auto* positions=reimpl::at<game_stl::Vector<PlacementPoint_AAT>>(0x140b3ae00);Initialize_Guard_AAT(0x140b3ae18,0x1407fa6a0,epoch);Resize_Uninitialized_Triples_SV(positions,0);
     // 0x1406eaf60 overwrites r8 before reading it; xmm2 radius is unused.
     const bool placed=Place_Units_Around_Candidates_UG(self,target,0,types,positions);(void)radius;
     void* status=Factory_ReinforceBlockStatus_Entry(0x81a);if(!status)return nullptr;
@@ -1465,10 +1458,12 @@ void* Place_Taskforce_Reinforcements_AAT(void* self,void* script,const float* ta
         if(!Place_Transport_Reinforcement_AAI(Game_AAT_Instance()->Registry,object->Unknown50,positions->First[point].V,object->OwnerIndex,1))continue;
         auto* type=static_cast<PlacementType_AAT*>(GameObject_Get_Effective_Type_OV(object));
         if(type->Count<1)Append_Type_And_Value_YK(self,type,0xffffffff);
+        else if(!type->Members || !type->Members[0].Type)continue;
         else if(type->Members[0].Type->Squadron) {
+            if(type->SquadronSize<=0)continue;
             const auto count=static_cast<std::int32_t>(std::ceil(static_cast<float>(type->Count)/static_cast<float>(type->SquadronSize)));
             for(std::int32_t j=0;j<count;++j)Append_Type_And_Value_YK(self,type,0xffffffff);
-        } else for(std::int32_t j=0;j<type->Count;++j)Append_Type_And_Value_YK(self,type->Members[j].Type,0xffffffff);
+        } else for(std::int32_t j=0;j<type->Count;++j)if(type->Members[j].Type)Append_Type_And_Value_YK(self,type->Members[j].Type,0xffffffff);
     }
     auto* result=luascript::Alloc_Lua_Table();
     // signature from call sites 0x1406edf19/2f/3d/5d: rcx status,

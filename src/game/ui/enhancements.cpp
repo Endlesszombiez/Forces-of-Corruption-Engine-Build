@@ -1,5 +1,7 @@
 #include "enhancements.hpp"
 #include "model_viewer.hpp"
+#include "mod_menu.hpp"
+#include "game/render/vulkan_display.hpp"
 #include "game/render/unit_models.hpp"
 #include "game/application/runtime.hpp"
 
@@ -10,6 +12,14 @@ void Open() {
     panel = {};
     panel.Open = true;
     panel.Draft = settings::Applied();
+}
+
+void Ask_Restart(const restart::Mod* mod) {
+    panel = {};
+    panel.Open = true;
+    panel.Screen = Page::Restart;
+    panel.Focus = Cancel;
+    if (mod) panel.Mod = *mod;
 }
 
 void Ask_Jump(hyper_jump::Offer offer) {
@@ -48,13 +58,17 @@ void Activate(int action) {
     case Master: panel.Draft.Master = !panel.Draft.Master; break;
     case Defaults: panel.Draft = {}; break;
     case Cancel: Close(); break;
-    case Apply:
-        if (panel.Draft == settings::Applied() || settings::Apply(panel.Draft)) {
-            graphics::units::Prepare_Folders();
-            Close();
+    case Apply: {
+        const bool restart = graphics::Restart_Required(panel.Draft);
+        if (panel.Draft != settings::Applied() && !settings::Apply(panel.Draft)) {
+            panel.Failed = true;
+            break;
         }
-        else panel.Failed = true;
+        graphics::units::Prepare_Folders();
+        if (restart) Ask_Restart();
+        else Close();
         break;
+    }
     case Smaller: case Larger:
         panel.Draft.ScalePercent += (action == Larger ? 1 : -1) * settings::Preferences::ScaleStep;
         panel.Focus = ScalingRow;
@@ -86,16 +100,25 @@ bool Handle_Input(HWND window, UINT message, WPARAM key, LPARAM point) {
     const bool mouse = message >= WM_MOUSEFIRST && message <= WM_MOUSELAST;
     if (!mouse && message != WM_KEYDOWN && message != WM_KEYUP && message != WM_CHAR) return false;
     if (!application::Current().Input_Enabled) return true;
-    if (panel.Screen == Page::Jump) {
-        // Never accept the click that released the fleet or input queued before
-        // the risk summary was displayed.
-        if (!panel.JumpShown && !(message == WM_KEYDOWN && key == VK_ESCAPE)) return true;
+    if (panel.Screen == Page::Jump || panel.Screen == Page::Restart) {
+        // Never accept input queued before the confirmation was drawn.
+        const bool shown = panel.Screen == Page::Jump ? panel.JumpShown : panel.RestartShown;
+        if (!shown && !(message == WM_KEYDOWN && key == VK_ESCAPE)) return true;
         auto finish = [](int action) {
-            if (action == Apply) hyper_jump::Confirm(panel.Jump);
+            if (panel.Screen == Page::Jump) {
+                if (action == Apply) hyper_jump::Confirm(panel.Jump);
+            } else if (panel.Mod) {
+                if (!restart::Choose(*panel.Mod,action==Apply)) {
+                    panel.Failed = panel.Dirty = true;
+                    panel.Pressed = None;
+                    return;
+                }
+                if (action==Cancel) mods::Back();
+            } else if (action==Apply) restart::Request();
             Close();
         };
         if (message == WM_KEYDOWN && !(point & 0x40000000)) {
-            if (key == VK_ESCAPE) finish(Cancel);
+            if (key == VK_ESCAPE) Close();
             else if (key == VK_TAB || key == VK_LEFT || key == VK_RIGHT) {
                 panel.Focus = panel.Focus == Cancel ? Apply : Cancel;
                 panel.Dirty = true;

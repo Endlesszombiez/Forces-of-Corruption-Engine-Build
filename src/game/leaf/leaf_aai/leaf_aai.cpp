@@ -1211,18 +1211,20 @@ void* Place_Transport_Reinforcement_AAI(void* self,std::int32_t id,const float* 
  Unit_AAI* old=nullptr;ReinforcementType_AAI* sourceType=nullptr;ReinforcementType_AAI* transportType=nullptr;void* created=nullptr;
  if(fresh){
   sourceType=static_cast<ReinforcementType_AAI*>(Find_Record_By_Id_BX(foundation::Type_Directory_Field<void,0x0>(),id));
+  if(!player || !sourceType)return nullptr;
   bool found=false;if(player->Types)for(std::int32_t i=0;i<player->TypeCount;++i)if(player->Types[i]==sourceType){found=true;break;}
   if(!found){cleanup();return nullptr;}
-  if(sourceType&&sourceType->TransportCount>0)transportType=static_cast<ReinforcementType_AAI*>(sourceType->Transports[0].Type);
-  else goto fresh_finish;
+  if(sourceType->Transports&&sourceType->TransportCount>0)transportType=static_cast<ReinforcementType_AAI*>(sourceType->Transports[0].Type);
+  else return nullptr;
  }else{
   old=static_cast<Unit_AAI*>(Stored_Reinforcement_AAI(registry,id));if(old)transportType=static_cast<ReinforcementType_AAI*>(old->Type);
  }
- if(transportType){
+ if(!transportType){cleanup();return nullptr;}
+ {
   if(transportType->TransportOverride)transportType=static_cast<ReinforcementType_AAI*>(transportType->TransportOverride);
   auto* effective=fresh?sourceType:static_cast<ReinforcementType_AAI*>(GameObject_Get_Effective_Type_OV(old));float lift=0;
   if(transportType){lift=transportType->Lift;
-   if(transportType->LiftModel&&effective){auto* model=static_cast<ReinforcementModel_AAI*>(effective->Models[0].Type);
+   if(transportType->LiftModel&&effective&&effective->Models&&effective->CompositeCount>0){auto* model=static_cast<ReinforcementModel_AAI*>(effective->Models[0].Type);
     if(model&&!model->NoBounds){void* render=Get_Type_Model_YP(model,1,nullptr);if(render){
      float bounds[8];
      // signature from call site 0x1402b64bb: RCX render object, RDX bounds; no return used.
@@ -1230,7 +1232,9 @@ void* Place_Transport_Reinforcement_AAI(void* self,std::int32_t id,const float* 
     }}
    }
   }
-  point[2]=point[2]+lift;created=Create_Object_ZI(self,transportType,playerId,point,orientation,1,0);if(!fresh)static_cast<Unit_AAI*>(created)->PreviousId=old->Id;
+  point[2]=point[2]+lift;created=Create_Object_ZI(self,transportType,playerId,point,orientation,1,0);
+  if(!created){cleanup();return nullptr;}
+  if(!fresh)static_cast<Unit_AAI*>(created)->PreviousId=old->Id;
   game_stl::String behaviorName;behaviorName.Pointer=static_cast<char*>(game_stl::Game_New(0x20));behaviorName.Size=0x11;behaviorName.Capacity=0x1f;std::memcpy(behaviorName.Pointer,"TRANSPORT_LANDING",0x12);
   void* behavior=Create_Named_Behavior_NL(&behaviorName);game_stl::Tidy(&behaviorName);if(behavior)Attach_Behavior_PU(created,behavior,0);
   void* transport=static_cast<ReinforcementUnit_AAI*>(created)->Transport;
@@ -1240,7 +1244,7 @@ void* Place_Transport_Reinforcement_AAI(void* self,std::int32_t id,const float* 
  if(!fresh){
   for(std::int32_t i=0;i<ids->ActiveCount;++i)if(ids->Vector[i]==id)ids->Vector[i]=0x3fffff;
   if(old&&old->Related&&static_cast<ReinforcementUnit_AAI*>(static_cast<void*>(old->Related))->TeamTag!=-1){
-   Unit_AAI* fleet=old->Related;Unit_AAI* parent=fleet->Related;if(static_cast<ReinforcementUnit_AAI*>(static_cast<void*>(parent))->TeamTag!=-1)parent=parent->Related;
+   Unit_AAI* fleet=old->Related;Unit_AAI* parent=fleet->Related;if(parent&&static_cast<ReinforcementUnit_AAI*>(static_cast<void*>(parent))->TeamTag!=-1)parent=parent->Related;
    void* fleetBehavior=Query_Reinforcement_Interface_AAI(fleet,4);if(fleetBehavior)Remove_Fleet_Contained_Object_AAF(fleetBehavior,static_cast<ObjectBehavior_AAI*>(fleetBehavior)->Object,old);
    void* owned=Query_Reinforcement_Interface_AAI(old,5);if(owned&&Attach_Unowned_Object_WI(owned,old,parent)){Dispatch_Optional_Signal_UB(statics::Signal_Generator(),static_cast<SignalObject_AAI*>(static_cast<void*>(old))->SignalGenerator,8,0);
     FleetMergeResult_AAI result;events::Install_Fleet_Result(&result);result.Id=id;Dispatch_Optional_Signal_UB(statics::Signal_Generator(),static_cast<SignalObject_AAI*>(static_cast<void*>(fleet))->SignalGenerator,8,reinterpret_cast<std::uintptr_t>(&result));
@@ -1248,7 +1252,6 @@ void* Place_Transport_Reinforcement_AAI(void* self,std::int32_t id,const float* 
   }
   cleanup();return created;
  }
- fresh_finish:
  if(player){
   if(consume)reimpl::original<void(*)(void*,void*)>(0x1402862b0)(player,sourceType);
   void* transport=static_cast<ReinforcementUnit_AAI*>(created)->Transport;

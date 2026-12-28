@@ -833,9 +833,14 @@ void Handle_Main_Options_ABI(void* event_pointer) {
         engine::ui::enhancements::Open();
         return;
     }
-    // Keep Options open if a queued event targets an unavailable dialog.
-    if(Event_Name_ABI(event,"IDC_MAIN_OPTIONS_MODS",21) ||
-       Event_Name_ABI(event,"IDC_MAIN_OPTIONS_NETWORK",24) ||
+    if(Event_Name_ABI(event,"IDC_MAIN_OPTIONS_MODS",21)) {
+        if (!*engine::modes::Manager_Field<void*,0x38>() || *engine::modes::Manager_Field<std::uint8_t,0x1e4>()) {
+            engine::ui::Close_Main_Options();
+            Open_Mod_Selection_YC();
+        }
+        return;
+    }
+    if(Event_Name_ABI(event,"IDC_MAIN_OPTIONS_NETWORK",24) ||
        Event_Name_ABI(event,"IDC_IN_GAME_OPTIONS_NETWORK",27)) return;
     if(Event_Name_ABI(event,"IDC_MAIN_OPTIONS_KEYBOARD",25)||Event_Name_ABI(event,"IDC_IN_GAME_OPTIONS_KEYBOARD",28)) {
         engine::ui::Close_Main_Options();

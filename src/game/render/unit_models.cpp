@@ -311,7 +311,8 @@ Model Read_Stock(const std::string& name,std::vector<Joint>* rig,int requested,i
     return parts;
 }
 Model Read_HD(const std::string& name, const std::vector<std::string_view>& slots,std::string* report) {
-    if (!enhancements::Enabled(enhancements::Feature::HD_Art) || !Safe_Name(name)) return {};
+    // Gameplay uses the launch setting. The viewer can preview newly enabled art.
+    if (!Safe_Name(name)) return {};
     const auto root=Root();
     if (!Plain_Directory(root)) return {};
     std::vector<fs::path> folders{root/name};

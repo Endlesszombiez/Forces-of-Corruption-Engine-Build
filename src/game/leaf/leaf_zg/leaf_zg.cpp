@@ -531,6 +531,7 @@ REIMPL_REPLACE(0x1402f37d0,leaf::Build_Mission_Description_ZG);
 #include "game/leaf/leaf_h/leaf_h.hpp"
 #include "game/leaf/leaf_bq/leaf_api_bq.hpp"
 #include "game/leaf/leaf_bx/leaf_api_bx.hpp"
+#include "game/io/verbose_log.hpp"
 #include "game/leaf/leaf_nj/leaf_api_nj.hpp"
 #include "game/leaf/leaf_nf/leaf_api_nf.hpp"
 #include "game/leaf/leaf_tz/leaf_api_tz.hpp"
@@ -627,7 +628,16 @@ void Award_Destroyed_Object_Bounty_ZG(void* object){
   // Signature from call site 0x14039299b: rcx mode, edx player id, rax modifier.
   auto* modifier=reinterpret_cast<void*(*)(void*,std::int32_t)>(mode->VTable[68])(mode,p->Id);if(!modifier)continue;float weight=Named_Modifier_Sum_NJ(modifier,&faction);if(0.0f>=weight)continue;
   auto rounded=Round_Float_To_Int(weight*bounty);auto amount=rounded>1?rounded:1;Player_Add_Credits_NF(p,static_cast<float>(amount),0);debug(p,amount);p->BountyTotal+=amount;
-  if(leaf_c::Current_Pointer(reinterpret_cast<leaf_c::PointerList*>(::players::Primary_Field<void>()))==p){game_stl::WString text;Construct_WString_ZG(&text);Format_Wide_String_TZ(&text,reimpl::at<const wchar_t>(0x14085ceb0),amount);float position[3]={o->Position[0],o->Position[1],type->Height+o->Position[2]};Add_Positioned_Text_YZ(engine::ui::Command_Bar_At<void,0x140b27f60>(),&text,position);Free_WString_ZG(&text);}
+  if(leaf_c::Current_Pointer(reinterpret_cast<leaf_c::PointerList*>(::players::Primary_Field<void>()))==p){
+   game_stl::WString text;
+   Construct_WString_ZG(&text);
+   Format_Wide_String_TZ(&text,L"+%d",amount);
+   float position[3]={o->Position[0],o->Position[1],type->Height+o->Position[2]};
+   const auto shown=Add_Positioned_Text_YZ(engine::ui::Command_Bar_At<void,0x140b27f60>(),&text,position);
+   Free_WString_ZG(&text);
+   if(engine::verbose::Enabled())
+    engine::verbose::Log("bounty","player=%d credits=%d unit=%s label=%u",p->Id,amount,type->Name.c_str(),shown);
+  }
  }
  if(faction.Capacity>=16)game_stl::Deallocate_Bytes(faction.Pointer,faction.Capacity+1);
 }

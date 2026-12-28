@@ -102,12 +102,6 @@ static_assert(offsetof(Effect_Object_UK,Signal)==0x38);
 static_assert(offsetof(Effect_Object_UK,State)==0x100);
 struct Mode_Time_UK { unsigned char Pad[0x10]; std::int32_t Time; };
 static_assert(offsetof(Mode_Time_UK,Time)==0x10);
-struct Mod_Dialog_UK { unsigned char Pad[0x20]; game_stl::String Name; std::uint64_t Id; };
-static_assert(offsetof(Mod_Dialog_UK,Name)==0x20);
-static_assert(offsetof(Mod_Dialog_UK,Id)==0x40);
-struct Mapping_UK { void* View; HANDLE Handle; std::uint64_t Size; };
-static_assert(offsetof(Mapping_UK,Handle)==8);
-static_assert(sizeof(Mapping_UK)==0x18);
 struct Steam_Context_UK { unsigned char Pad[0x20]; void* Matchmaking; };
 static_assert(offsetof(Steam_Context_UK,Matchmaking)==0x20);
 template<class Fn> Fn Slot_UK(void* object, std::size_t slot) { return (*static_cast<Fn**>(object))[slot]; }
@@ -140,27 +134,6 @@ void Set_Steam_Lobby_Integer_UK(void*,std::uint64_t lobby,const void* key,std::i
  Free_Text_UK(text);
 }
 REIMPL_REPLACE(0x14006d830,leaf::Set_Steam_Lobby_Integer_UK);
-std::uint32_t Launch_Steam_Mod_UK(void* self) {
- auto* dialog=static_cast<Mod_Dialog_UK*>(self);
- Debug_Printf("%s -- Launching Steam Mod: %s\012","LoadModDialogClass::Launch_Steam_Mod",dialog->Name.c_str());
- game_stl::String text; text.Pointer=nullptr;text.Size=0;text.Capacity=15;
- auto process=(*reimpl::at<DWORD(WINAPI*)()>(reimpl::Import::KERNEL32_GetCurrentProcessId))();
- Format_String_UA(&text,"PGCC_%d",process);
- Mapping_UK mapping{nullptr,INVALID_HANDLE_VALUE,0};
- bool result=false;
- if(Create_IPC_Mapping_PO(text.c_str(),&mapping,0x1000)) {
-  Format_String_UA(&text,"RELAUNCH STEAMMOD=%lld",dialog->Id);
-  auto written=static_cast<std::uint32_t>(Write_Shared_Ring_CN(&mapping,text.c_str(),static_cast<std::uint32_t>(text.Size)+1,0xffffffff));
-  Close_Shared_Memory_CN(&mapping);
-  result=written==text.Size+1;
- }
- if(mapping.Handle!=INVALID_HANDLE_VALUE) (*reimpl::at<BOOL(WINAPI*)(HANDLE)>(reimpl::Import::KERNEL32_CloseHandle))(mapping.Handle);
- mapping.Handle=INVALID_HANDLE_VALUE;
- Free_Text_UK(text);
- return result?1u:0u;
-}
-REIMPL_REPLACE(0x140024750,leaf::Launch_Steam_Mod_UK);
-
 void Begin_Stealth_Effect_UK(void* self,void* object) {
  if(!object)return;
  auto* target=static_cast<Effect_Object_UK*>(object);auto* state=target->State;

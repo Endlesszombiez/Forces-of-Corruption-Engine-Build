@@ -9,6 +9,7 @@
 #include "game/ui/combobox.hpp"
 #include "game/ui/rc_control_parser.hpp"
 #include "game/factions/database_runtime.hpp"
+#include "game/maps/tactical_faction.hpp"
 #include "game/ui/gui_manager_runtime.hpp"
 #include "game/story/name_registry.hpp"
 #include "game/lua/cleanup.hpp"
@@ -232,21 +233,15 @@ void Set_Tactical_Map_Reward_UG(void* self) {
     if (!reward->Map.Size || !reward->Location.Size) return;
     auto* location = Find_Location_UG(reward->Location.c_str());
     const auto kind = location ? location->Value : 0;
-    std::uintptr_t format;
     if (kind <= 1) {
         auto* target = engine::tutorial::Field<game_stl::String>(kind == 1 ? 0xe0 : 0x100);
         if (target != &reward->Map) Assign_String_TA(target, reward->Map.c_str(), reward->Map.Size);
-        format = kind == 1 ? 0x14086eb58 : 0x14086eb28;
-    } else format = 0x14086eb90;
-    Story_Log_Printf_NL(reimpl::at<const char>(format), reward->Map.c_str());
-    std::int32_t faction = -1;
-    if (reward->Faction.Size) {
-        constexpr std::uintptr_t names[] = {0x14085b044, 0x140802918, 0x14085b050, 0x14085b058, 0x14085b064};
-        constexpr std::int32_t values[] = {0, 1, 2, 4, 5};
-        for (unsigned i = 0; i < 5; ++i) {
-            if (foundation::Compare_Case_Insensitive(reimpl::at<const char>(names[i]), reward->Faction.c_str()) == 0) { faction = values[i]; break; }
-        }
+        Story_Log_Printf_NL("STORY REWARD - SET_TACTICAL_MAP: %s map %s\015\012",
+                            kind == 1 ? "space" : "land", reward->Map.c_str());
+    } else {
+        Story_Log_Printf_NL("STORY REWARD - SET_TACTICAL_MAP: invalid location for %s\015\012", reward->Map.c_str());
     }
+    const auto faction = engine::maps::Tactical_Faction(reward->Faction.c_str(), -1);
     *engine::tutorial::Field<std::int32_t>(0x218) = faction;
 }
 REIMPL_REPLACE(0x140461d90, leaf::Set_Tactical_Map_Reward_UG);
@@ -342,13 +337,6 @@ struct Script_Type_Names_Lifetime_UG {
 game_stl::Vector<game_stl::String>* Script_Type_Names_UG() {
     static Script_Type_Names_Lifetime_UG lifetime;
     return &Script_Type_Names_Storage_UG;
-}
-std::int32_t Thread_Epoch_UG() {
-    const auto index = *reimpl::at<std::uint32_t>(0x140b3b9a0);
-    auto* blocks = reinterpret_cast<std::uint8_t* const*>(__readgsqword(0x58));
-    struct Epoch_Block { std::uint8_t Prefix[0xd4]; std::int32_t Epoch; };
-    static_assert(offsetof(Epoch_Block, Epoch) == 0xd4);
-    return reinterpret_cast<const Epoch_Block*>(blocks[index])->Epoch;
 }
 }
 namespace leaf {
@@ -1335,25 +1323,16 @@ bool Place_Units_Around_Candidates_UG(void* self, const float* position, std::ui
     auto* task = static_cast<Placement_Task_UG*>(self);
     auto* units = static_cast<game_stl::Vector<void*>*>(unit_vector);
     auto* points = static_cast<game_stl::Vector<Placement_Point_UG>*>(point_vector);
-    auto* guard = reimpl::at<std::int32_t>(0x140b3adbc);
-    if (*guard > Thread_Epoch_UG()) {
-        reimpl::call<void>(0x14076a054, guard);
-        if (*guard == -1) {
-            *reimpl::at<float>(0x140b3adb8) = *reimpl::at<float>(0x1408007dc) / *reimpl::at<float>(0x1408007e0);
-            reimpl::call<void>(0x140769ff4, guard);
-        }
-    }
+    constexpr float angle_step = 3.1415927410125732f / 4.0f;
     auto* mode = *engine::modes::Manager_Field<Placement_Mode_UG*,0x38>();
-    // Signature from call site 0x1406eafc9: RCX mode, untouched RDX/R9
-    // position/units and R8 TLS block on the fast guard path; EAX compared.
-    const auto tls_index = *reimpl::at<std::uint32_t>(0x140b3b9a0);
-    const auto tls_block = reinterpret_cast<void**>(__readgsqword(0x58))[tls_index];
-    using Mode_Kind_Fn = std::int32_t(*)(void*,const float*,void*,void*);
-    const auto kind = mode ? reinterpret_cast<Mode_Kind_Fn>(mode->VTable[0xe0/8])(mode,position,tls_block,unit_vector) : *engine::modes::Manager_Field<std::int32_t,0x1c>();
+    if (!mode || !position) return false;
+    using Mode_Kind_Fn = std::int32_t(*)(void*);
+    const auto kind = reinterpret_cast<Mode_Kind_Fn>(mode->VTable[28])(mode);
     mode = *engine::modes::Manager_Field<Placement_Mode_UG*,0x38>();
     if (kind != 1 || !mode) return false;
     auto* player = Placement_Player_Value_UG(task);
-    auto budget = Index_Result_Minus_Clamped_Entry((*engine::modes::Manager_Field<Placement_Mode_UG*,0x38>())->Objects, player->Id);
+    if (!player) return false;
+    auto budget = Index_Result_Minus_Clamped_Entry(mode->Objects, player->Id);
     if (static_cast<std::int32_t>(units->Last - units->First) == 0) return true;
     bool all_valid = true;
     auto trim = [&] {
@@ -1433,7 +1412,7 @@ bool Place_Units_Around_Candidates_UG(void* self, const float* position, std::ui
                 else *points->Last++=point;
                 trim();
             }
-            angle+=*reimpl::at<float>(0x140b3adb8);
+            angle+=angle_step;
         } while (angle < (0x1.921fb6p+2f));
         if (!cursor->Right->Nil) { cursor=cursor->Right; while (!cursor->Left->Nil) cursor=cursor->Left; }
         else { auto* parent=cursor->Parent; while (!parent->Nil && cursor==parent->Right) { cursor=parent; parent=parent->Parent; } cursor=parent; }

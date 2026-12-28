@@ -1,3 +1,4 @@
+#include "game/leaf/leaf_cp/leaf_api_cp.hpp"
 #include "game/leaf/leaf_wa/leaf_api_wa.hpp"
 #include "game/ui/modal_state.hpp"
 #include "game/leaf/leaf_vr/leaf_api_vr.hpp"
@@ -252,11 +253,11 @@ LuaTable* PlayerWrapper_Disable_Orbital_Bombardment(PlayerWrapper* self, LuaScri
         while (found != record->Head && leaf_h::Record_Key_Not_Equal(&found->Key, search)) found = found->Next;
         if (found != record->Head) {
             found->Enabled = enabled; found->Expiration = expiration;
-            found->Hash = crc32_bytes_Entry(reimpl::at<void>(0x1407ff8a8), 0, 0);
+            found->Hash = crc32_bytes_Entry("", 0, 0);
         } else {
             leaf_h::RecordKey copy;
             Copy_Object_Key_Record_Entry(&copy, search);
-            const auto hash = crc32_bytes_Entry(reimpl::at<void>(0x1407ff8a8), 0, 0);
+            const auto hash = crc32_bytes_Entry("", 0, 0);
             if (record->Count == 0x3ffffffffffffffULL) reimpl::call<void>(0x1407408dc, Text(0x1408182b0));
             auto* node = static_cast<BombardmentNode*>(game_stl::Game_New(0x40));
             node->Enabled = enabled; node->Expiration = expiration; node->Hash = hash;
@@ -536,10 +537,8 @@ LuaTable* Reinforce(LuaUserVar* self, LuaScriptClass* script, LuaTable* params,
             void* object_type = Wrapper_Object(type);
             void* owner = Wrapper_Object(player);
             float destination[3];
-            // The original deliberately dereferences check on this path,
-            // even when the optional argument failed its type check.
             const float* found = static_cast<const float*>(leaf::Find_Valid_Placement_SN(self, destination,
-                owner, position, 1000.0f, object_type, check->Value));
+                owner, position, 1000.0f, object_type, check && check->Value));
             position[0] = found[0]; position[1] = found[1]; position[2] = found[2];
             if (Unset(position)) return nullptr;
             land = static_cast<LandReinforceStatus*>(Factory_ReinforceBlockStatus_Entry(0x81a));
@@ -548,6 +547,7 @@ LuaTable* Reinforce(LuaUserVar* self, LuaScriptClass* script, LuaTable* params,
             land->Active = true;
             Set_Ref_Field_28(land, nullptr);
             land->Waiting = true; land->Script = script; land->State = 1;
+            leaf::Reserve_Position_CP(position);
             land->Position[0] = position[0]; land->Position[1] = position[1]; land->Position[2] = position[2];
             auto* source = static_cast<LuaVar*>(Wrapper_Object(land));
             if (source != nullptr && Is_Kind_Of(source, luascript::type_info::kTaskForceClass)) {

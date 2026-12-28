@@ -600,7 +600,7 @@ void Execute_Special_Ability_Event_ABM(void* self) {
         float quantized=Quantize_ABM(value,8);
         Key_Record_ABM record;
         void* initialized=Init_Key_Record_Mask_3fffff_Entry(&record);
-        Append_Timed_Record_TB(&list.Head,reinterpret_cast<const U32*>(&quantized),initialized,reimpl::at<const char>(0x1407ff8a8),-1.0f);
+        Append_Timed_Record_TB(&list.Head,reinterpret_cast<const U32*>(&quantized),initialized,"",-1.0f);
         Clear_Object_Key_Record(&record);
         list.Delay=Quantize_ABM(list.Delay,5);
         list.Duration=Quantize_ABM(list.Duration,5);

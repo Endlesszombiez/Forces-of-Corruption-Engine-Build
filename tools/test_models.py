@@ -57,8 +57,8 @@ def main():
         root = exe.parent / "HD3D"
         settings = profile / "EngineFork" / "FoC" / "enhancements.ini"
 
-        def verify(case, hd):
-            probe(exe, profile, case, "models", "Direct3D 9", (1280, 720))
+        def verify(case, hd, *, restart=False):
+            probe(exe, profile, case, "models", "Direct3D 9", (1280, 720), restart=restart)
             log = (profile / f"{case}.log").read_text(errors="replace")
             # The rear hardpoint has 78 hull and 4 light triangles plus a
             # hidden 16-triangle collider. The engine file has only a collider.
@@ -70,7 +70,7 @@ def main():
                     "device_refs=0" in log, f"Unexpected model selection or resource leak in {case}")
 
         require(not root.exists(), "Fixture is not clean")
-        verify("missing", False)
+        verify("missing", False, restart=True)
         require((root / "EV_AT-AT").is_dir() and (root / "EV_TARTANCRUISER").is_dir(),
                 "Missing model folders")
         folder = root / "Tartan_cruiser"

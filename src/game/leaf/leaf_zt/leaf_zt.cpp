@@ -679,6 +679,9 @@ void Spawn_Command_Object_ZT(void* self) {
         Register_Named_Object_Effect_BT(engine::graphics::Radar_Field<void,0x0>(),reinterpret_cast<const std::string*>(&name),object);
         if(name.Capacity>=16) game_stl::Deallocate_Bytes(name.Pointer,name.Capacity+1);
     }
+    if(engine::development::Background() && engine::development::Environment("EAW_FORK_COMBAT")=="1")
+        std::fprintf(stderr,"Combat beacon placed: player=%d type=%d position=%.2f,%.2f,%.2f radar=%s\n",
+                     command->Player,command->Type,position.X,position.Y,position.Z,type->EffectName.c_str());
 }
 REIMPL_REPLACE(0x140436540,leaf::Spawn_Command_Object_ZT);
 }
@@ -1702,13 +1705,24 @@ void Take_Damage_ZT(void* self,std::uint32_t cause,float amount,void* source,con
  if((cause>13||((0x2101u>>(cause&31))&1)==0)&&!gameobject::Damage_Enabled()){route("damage_disabled",damage);return;}
  if(object->Registry){void* first=static_cast<Damage_Registry_ZT*>(object->Registry)->First;if(first){void* second=static_cast<Damage_Registry_Link_ZT*>(first)->Second;if(second&&static_cast<Damage_Registry_Flag_ZT*>(second)->Protected){route("protected",damage);return;}}}
  if(object->Flags&0x20){route("flag20",damage);return;}
- if(tactical()){auto* mode=*engine::modes::Manager_Field<Damage_Mode_ZT*,0x38>();void* session=mode->Session;if(session&&(+[](void* receiver) -> std::uint8_t { return static_cast<std::uint8_t>(::collision::Session_Has_Owner(receiver)); })(session)==1){auto kind=Damage_Mode_Kind_ZT();if(kind==2){if(reimpl::original<std::uint8_t(*)(void*,std::int32_t)>(0x1403400c0)(session,object->Id)==1){auto* player=static_cast<Damage_Player_ZT*>(Find_Player_ZT(object->Player));void* faction=player?player->Faction:nullptr;damage*=static_cast<Damage_Faction_ZT*>(faction)->SpaceScale;}}else if(Damage_Mode_Kind_ZT()==1&&reimpl::original<std::uint8_t(*)(void*,std::int32_t)>(0x1403400c0)(session,object->Id)==1){auto* player=static_cast<Damage_Player_ZT*>(Find_Player_ZT(object->Player));void* faction=player?player->Faction:nullptr;damage*=static_cast<Damage_Faction_ZT*>(faction)->LandScale;}}}
+ if(tactical()){
+  auto* mode=*engine::modes::Manager_Field<Damage_Mode_ZT*,0x38>();
+  void* session=mode?mode->Session:nullptr;
+  if(session && ::collision::Session_Has_Owner(session)){
+   const auto kind=Damage_Mode_Kind_ZT();
+   if((kind==1||kind==2)&&reimpl::original<std::uint8_t(*)(void*,std::int32_t)>(0x1403400c0)(session,object->Id)==1){
+    auto* player=static_cast<Damage_Player_ZT*>(Find_Player_ZT(object->Player));
+    auto* faction=player?static_cast<Damage_Faction_ZT*>(player->Faction):nullptr;
+    if(faction)damage*=kind==2?faction->SpaceScale:faction->LandScale;
+   }
+  }
+ }
  game_stl::String hardpointName;hardpointName.Pointer=nullptr;hardpointName.Size=0;hardpointName.Capacity=15;
  if(targetName)Assign_Damage_Text_ZT(hardpointName,targetName);
  if(!explicitTarget&&projectile){Damage_Hardpoint_ZT* point=nullptr;bool nearest=projectile->Target!=self||projectile->Hardpoint<0;
   if(!nearest){auto* points=object->Hardpoints;if(points&&projectile->Hardpoint<points->ActiveCount)point=static_cast<Damage_Hardpoint_ZT*>(points->Vector[projectile->Hardpoint]);}
   else if(source&&Damage_Mode_Kind_ZT()==1)point=static_cast<Damage_Hardpoint_ZT*>(Nearest_Hardpoint_CL(self,&static_cast<Damage_Object_ZT*>(source)->Position.X,0,0));
-  if(point)Assign_Damage_Text_ZT(hardpointName,static_cast<Damage_Hardpoint_Type_ZT*>(point->Type)->TargetName.c_str());
+  if(point&&point->Type)Assign_Damage_Text_ZT(hardpointName,static_cast<Damage_Hardpoint_Type_ZT*>(point->Type)->TargetName.c_str());
  }
  if(shieldHit)*shieldHit=0;
  if(!(object->Health>0)||!(damage>0)){route("health_or_damage",damage);game_stl::Tidy(&hardpointName);return;}
@@ -1768,13 +1782,17 @@ void Take_Damage_ZT(void* self,std::uint32_t cause,float amount,void* source,con
   auto* point=static_cast<Damage_Hardpoint_ZT*>(leaf::Find_Item_By_Name_GJ(self,hardpointName.c_str()));
   if(!point&&lucky&&luckyPoint==-1&&object->Hardpoints&&object->Hardpoints->ActiveCount>0&&source){
    point=static_cast<Damage_Hardpoint_ZT*>(Nearest_Hardpoint_CL(self,&static_cast<Damage_Object_ZT*>(source)->Position.X,0,0));
-   if(point){auto* pointType=static_cast<Damage_Hardpoint_Type_ZT*>(point->Type);auto* name=&pointType->TargetName;const char* target=reinterpret_cast<std::uintptr_t>(name)==0?reimpl::at<const char>(0x14085af28):name->c_str();Debug_Printf_RZ("GameObjectClass::Take_Damage -- Lucky shot was targeted at hull, but switched to hardpoint %s (%s)\012",pointType->Name.c_str(),target);if(reinterpret_cast<std::uintptr_t>(name)!=0)Assign_String_UA(outputName,name);}
+   if(point&&point->Type){
+    auto* pointType=static_cast<Damage_Hardpoint_Type_ZT*>(point->Type);
+    Debug_Printf_RZ("GameObjectClass::Take_Damage -- Lucky shot was targeted at hull, but switched to hardpoint %s (%s)\012",pointType->Name.c_str(),pointType->TargetName.c_str());
+    if(outputName)Assign_String_UA(outputName,&pointType->TargetName);
+   }
   }
-  if(point&&static_cast<Damage_Hardpoint_Type_ZT*>(point->Type)->Vital==1){applyHull=false;
+  if(point&&point->Type&&static_cast<Damage_Hardpoint_Type_ZT*>(point->Type)->Vital==1){applyHull=false;
    if(point->Health>0){vitalIndex=point->Index;hardpointBefore=point->Health;float health=Damage_Hard_Point_ZI(point,self,static_cast<std::int32_t>(cause),hullDamage);hardpointAfter=point->Health;observedHardpoint=true;
     if(!(health>0)&&type()->DiesWithHardpoints==1&&object->Hardpoints){
      auto* points=object->Hardpoints;const auto n=points->ActiveCount;bool any=false;void** data=points->Vector;
-     for(std::int32_t i=0;i<n;++i){auto* p=static_cast<Damage_Hardpoint_ZT*>(data[i]);if(p&&static_cast<Damage_Hardpoint_Type_ZT*>(p->Type)->Vital==1){if(!p->Type||p->Health>0){any=true;break;}}}
+     for(std::int32_t i=0;i<n;++i){auto* p=static_cast<Damage_Hardpoint_ZT*>(data[i]);if(p&&p->Type&&static_cast<Damage_Hardpoint_Type_ZT*>(p->Type)->Vital==1&&p->Health>0){any=true;break;}}
      if(!any){object->Health=0;applyHull=true;lastVital=true;}
     }
    }
@@ -1784,7 +1802,7 @@ void Take_Damage_ZT(void* self,std::uint32_t cause,float amount,void* source,con
   object->Flags1|=2;
   auto attach=[&](const char* text,std::uint64_t size){game_stl::String name;game_stl::Construct_Empty(&name);Assign_String_TA(&name,text,size);void* behavior=Create_Named_Behavior_NL(&name);game_stl::Tidy(&name);Attach_Behavior_PU(self,behavior,0);};
   if(object->BurningIndex==-1){game_stl::String burning;burning.Size=7;burning.Capacity=15;std::memcpy(burning.Buffer,"BURNING",8);void* behavior=Create_Named_Behavior_NL(&burning);game_stl::Tidy(&burning);Attach_Behavior_PU(self,behavior,0);}
-  if(object->IndigenousIndex==-1)attach(reimpl::at<const char>(0x1408663a0),15);
+  if(object->IndigenousIndex==-1)attach("INDIGENOUS_UNIT",15);
   float maximum=Get_Modified_Speed_RJ(object->Type,self);Set_Object_Health_Clamped(self,maximum);
   if(object->Parent&&static_cast<Damage_Object_ZT*>(object->Parent)->ContainerIndex!=-1)if(void* container=Damage_Interface_ZT(object->Parent,0x16))reimpl::original<void(*)(void*,void*)>(0x1404058c0)(container,self);
   if(!type()->IgnoreCombat&&object->CombatIndex!=-1)if(void* combat=Damage_Interface_ZT(self,9)){
@@ -1793,6 +1811,13 @@ void Take_Damage_ZT(void* self,std::uint32_t cause,float amount,void* source,con
   }
  }else if(applyHull){std::int32_t damageType=-1;if(projectile)damageType=leaf::Find_Int_Index(engine::config::Game_Constants_Field<void,0x0>(),projectile->DamageId);Damage_Object_ZI(self,static_cast<std::int32_t>(cause),hullDamage,source,attacker,damageType,static_cast<std::int32_t>(variant));}
  route("observed",damage);
+ static const bool combatProbe=engine::development::Background()&&engine::development::Environment("EAW_FORK_COMBAT")=="1";
+ if(combatProbe && source && (oldHealth>object->Health || hardpointBefore>hardpointAfter || oldShield>shield())){
+  const auto* mode=*engine::modes::Manager_Field<Frame_ZT*,0x38>();
+  const auto* src=static_cast<Damage_Object_ZT*>(source);
+  if(mode)std::fprintf(stderr,"Combat impact: frame=%d attacker=%d owner=%d unit=%s hp=%.9g,%.9g shield=%.9g,%.9g hardpoint=%.9g,%.9g\n",
+   mode->Value,int(src->Player),int(object->Player),type()->Name.c_str(),oldHealth,object->Health,oldShield,shield(),hardpointBefore,hardpointAfter);
+ }
  // Keep the actual health write and its native projectile identity together.
  static const bool lureRestart=engine::development::Background()&&
   engine::development::Environment("EAW_FORK_ARENA_READER")=="1"&&
@@ -1842,12 +1867,11 @@ void Take_Damage_ZT(void* self,std::uint32_t cause,float amount,void* source,con
  }
  if(object->Health<0){
   void* sourcePlayer=source?Find_Player_ZT(static_cast<Damage_Object_ZT*>(source)->Player):nullptr;void* attackerPlayer=attacker?Find_Player_ZT(static_cast<Damage_Object_ZT*>(attacker)->Player):nullptr;void* owner=Find_Player_ZT(object->Player);
-  auto playerName=[](void* player)->const wchar_t*{return player?static_cast<Damage_Player_ZT*>(player)->Name.c_str():reimpl::at<const wchar_t>(0x1408663b0);};
-  // Preserve original register order even though the first format lists ID before owner.
-  Debug_Printf_RZ("!!! %s(ID: %d, Owner: %S) Health == %f after taking damage !!!\012",type()->Name.c_str(),playerName(owner),object->Id,static_cast<double>(object->Health));
-  const auto sourceId=source?static_cast<Damage_Object_ZT*>(source)->Id:0x3fffff;const char* sourceType=source?Damage_Type_Of_ZT(source)->Name.c_str():reimpl::at<const char>(0x14085af28);
-  Debug_Printf_RZ("--- Function call was: Take_Damage(%d, %f, %s(ID: %d, Owner: %S), %s, 0x%08X, 0x%08X, %s)\012",cause,static_cast<double>(amount),sourceType,sourceId,playerName(sourcePlayer),targetName?targetName:reimpl::at<const char>(0x14085af28),shieldHit,hullScale,reimpl::at<const char>(distributed?0x1408043c0:0x1408043c8));
-  Debug_Printf_RZ("--- Attacker Object was %s(ID: %d, Owner: %S)\012",attacker?Damage_Type_Of_ZT(attacker)->Name.c_str():reimpl::at<const char>(0x14085af28),attacker?static_cast<Damage_Object_ZT*>(attacker)->Id:0x3fffff,playerName(attackerPlayer));
+  auto playerName=[](void* player)->const wchar_t*{return player?static_cast<Damage_Player_ZT*>(player)->Name.c_str():L"<none>";};
+  Debug_Printf_RZ("!!! %s(ID: %d, Owner: %S) Health == %f after taking damage !!!\012",type()->Name.c_str(),object->Id,playerName(owner),static_cast<double>(object->Health));
+  const auto sourceId=source?static_cast<Damage_Object_ZT*>(source)->Id:0x3fffff;const char* sourceType=source?Damage_Type_Of_ZT(source)->Name.c_str():"<none>";
+  Debug_Printf_RZ("--- Function call was: Take_Damage(%d, %f, %s(ID: %d, Owner: %S), %s, 0x%08X, 0x%08X, %s)\012",cause,static_cast<double>(amount),sourceType,sourceId,playerName(sourcePlayer),targetName?targetName:"<none>",shieldHit,hullScale,distributed ? "true" : "false");
+  Debug_Printf_RZ("--- Attacker Object was %s(ID: %d, Owner: %S)\012",attacker?Damage_Type_Of_ZT(attacker)->Name.c_str():"<none>",attacker?static_cast<Damage_Object_ZT*>(attacker)->Id:0x3fffff,playerName(attackerPlayer));
  }
  game_stl::Tidy(&hardpointName);
 }

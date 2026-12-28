@@ -121,8 +121,7 @@ void Set_Hierarchy_Slot_Mode(void* self, std::int32_t mode, std::int32_t value) 
         slot->Flags_30 = static_cast<std::uint8_t>((mode != 1 ? 1 : 0) | (slot->Flags_30 & 0xfe));
     }
 
-    const char* name = *reimpl::at<const char*>(0x140a43b10);
-    const auto named_index = static_cast<std::int32_t>(Find_Resource_Name_Index_BS(model, name));
+    const auto named_index = static_cast<std::int32_t>(Find_Resource_Name_Index_BS(model, "shield_cone"));
     if (named_index >= 0) {
         if (auto* named = static_cast<Hierarchy_Slot*>(Pair16_Value_At(model, named_index))) {
             named->Flags_30 = static_cast<std::uint8_t>((named->Flags_30 & 0xfe) | (mode != 1 ? 1 : 0));

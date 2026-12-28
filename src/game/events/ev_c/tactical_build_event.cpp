@@ -1,8 +1,17 @@
 #include "game/events/ev_c/tactical_build_event.hpp"
 
+#include "game/foundation/memory.hpp"
 #include "game/net/bit_stream.hpp"
 #include "game/leaf/leaf_api.hpp"
 #include "game/leaf/leaf_aaf/leaf_api_aaf.hpp"
+
+void* TacticalBuildEventClass::operator new(std::size_t bytes) {
+    return foundation::Allocate(bytes);
+}
+
+void TacticalBuildEventClass::operator delete(void* object) noexcept {
+    foundation::Deallocate_Sized(object, sizeof(TacticalBuildEventClass));
+}
 
 TacticalBuildEventClass::TacticalBuildEventClass() {
     Type = kEventType;
@@ -10,7 +19,6 @@ TacticalBuildEventClass::TacticalBuildEventClass() {
     // The factory stores a 64-bit -1 over 0x4c-0x53.
     Unknown_0x4c = -1;
     Unknown_0x50 = -1;
-    reimpl::use_original_vtable(this, kVTable);
 }
 
 void TacticalBuildEventClass::Execute() {

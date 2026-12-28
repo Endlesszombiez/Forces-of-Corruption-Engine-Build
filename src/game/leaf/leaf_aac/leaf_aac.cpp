@@ -782,10 +782,11 @@ struct Construction_Object_AAC {std::uint8_t Pad[0xb8];Planet_State_AAC* Planet;
 static_assert(offsetof(Construction_Object_AAC,Planet)==0xb8);static_assert(offsetof(Construction_Object_AAC,Type)==0x298);
 }
 namespace leaf {
-void* Create_Constructed_Object_AAC(void* self,void* input,void* planet,std::int32_t player) {
+Construction_Result_AAC Construct_Galactic_Type_AAC(void* self,void* input,void* planet,std::int32_t player) {
     auto* type=static_cast<Construction_Type_AAC*>(input);auto* object=static_cast<Construction_Object_AAC*>(planet);
     auto is=[&](std::int32_t bit) {return leaf_c::Bit_Test_Table(reinterpret_cast<leaf_c::BitTableOwner*>(type),bit,-1);};
-    if(!Flag_B9_Or_Linked_2C8_Entry(object->Type,planet)) {if(is(0x5b)) return nullptr;if(is(0x5f)) return nullptr;}
+    if(!Flag_B9_Or_Linked_2C8_Entry(object->Type,planet)) {if(is(0x5b)) return {};if(is(0x5f)) return {};}
+    bool starbase_applied=false;
     void* result=nullptr;auto* state=object->Planet;
     auto print=[&](const char* format) {Debug_Printf(format,type->Name.c_str(),object->Type->Name.c_str());};
     if(!is(0x5b)) {
@@ -794,6 +795,7 @@ void* Create_Constructed_Object_AAC(void* self,void* input,void* planet,std::int
             Post_Constructed_Type_UQ(static_cast<Game_Mode_AAC*>(mode)->Movement,planet,type);
             state->SpaceLevel=type->Level;state->SpaceState=0;state->SpaceOwner=player;state->SpaceType=type;
             if(type->Level<=1) Process_Pending_Objects_BU(state,planet);
+            starbase_applied=true;
         } else {
             if(is(0x5f)) {
                 if(state->Owner==-1) state->Owner=player;print("* * * Special ground structure '%s' constructed at %s.\n");
@@ -808,7 +810,10 @@ void* Create_Constructed_Object_AAC(void* self,void* input,void* planet,std::int
         }
     }
     if(type->Additional) Create_Constructed_Object_AAC(self,type->Additional,planet,player);
-    return result;
+    return {result,starbase_applied};
+}
+void* Create_Constructed_Object_AAC(void* self,void* input,void* planet,std::int32_t player) {
+    return Construct_Galactic_Type_AAC(self,input,planet,player).Object;
 }
 REIMPL_REPLACE(0x140400b40,leaf::Create_Constructed_Object_AAC);
 void Damage_And_Emit_Surface_Effect_AAC(void*,void* object,void* source,float damage) {

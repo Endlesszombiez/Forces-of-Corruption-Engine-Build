@@ -342,10 +342,13 @@ void Populate_Story_Type_Map_SX() {
 
 REIMPL_REPLACE(0x140451cd0,leaf::Populate_Story_Type_Map_SX);
 void* Find_Selection_Type_SX(void* self,std::int32_t type,std::int32_t ownerIndex) {
+    const auto& factions = engine::factions::Primary().Objects;
+    if (ownerIndex < 0 || ownerIndex >= factions.Count() || !factions[ownerIndex]) return nullptr;
+    void* expected = factions[ownerIndex];
     auto* owner=static_cast<SelectionOwner*>(self); auto* node=owner->Head->Left;
     while(node!=owner->Head) {
         auto* object=node->Object;
-        if(object && static_cast<SelectionObject*>(object)->Type==type) { void* expected=(reinterpret_cast<void**>(engine::factions::Primary().Objects.Vector))[ownerIndex]; if(Find_Owner_Named_Element_RV(object)==expected) return object; }
+        if (object && static_cast<SelectionObject*>(object)->Type == type && Find_Owner_Named_Element_RV(object) == expected) return object;
         if(!node->Right->Nil) { node=node->Right; while(!node->Left->Nil) node=node->Left; }
         else { auto* parent=node->Parent; while(!parent->Nil && node==parent->Right) { node=parent; parent=parent->Parent; } node=parent; }
     }

@@ -5,6 +5,7 @@
 #include "game/render/hierarchy_model.hpp"
 #include "game/foundation/memory.hpp"
 #include <memory>
+#include <string>
 #include "game/anim/clip_loading.hpp"
 #include "game/anim/skeleton.hpp"
 #include "game/leaf/leaf_ws/leaf_api_ws.hpp"
@@ -677,13 +678,13 @@ REIMPL_REPLACE(0x14013bcd0,leaf::Load_Emitter_YI);
 std::uint32_t Load_Asset_File_YI(void* self,const char* name) {
     if(!name) return 0;
     auto* p=static_cast<Driver*>(self);
-    char filename[272]; std::strcpy(filename,name);
+    std::string filename(name);
     FileClass file;
-    bool opened=file.FileClass::Open_Name(filename,0,false,false);
+    bool opened=file.FileClass::Open_Name(filename.c_str(),0,false,false);
     if(!opened) {
         for(I32 i=0;i<p->SearchPathCount;++i) {
-            std::strcpy(filename,p->SearchPaths[i].c_str()); std::strcat(filename,name);
-            if(file.FileClass::Open_Name(filename,0,false,false)) { opened=true; break; }
+            filename.assign(p->SearchPaths[i].c_str()).append(name);
+            if(file.FileClass::Open_Name(filename.c_str(),0,false,false)) { opened=true; break; }
         }
     }
     U32 result=0;
@@ -693,7 +694,7 @@ std::uint32_t Load_Asset_File_YI(void* self,const char* name) {
         memory.Copy_From_File(&file);
         file.FileClass::Close();
         ChunkReaderClass reader(&memory);
-        result=Load_Asset_Chunks_YI(self,&reader,filename)?1U:0U;
+        result=Load_Asset_Chunks_YI(self,&reader,filename.c_str())?1U:0U;
         memory.RAMFileClass::Close();
         // Reader is destroyed first, then memory, then file, matching the original.
     }
@@ -710,10 +711,8 @@ void* Find_Load_Model_YI(void* self,const char* name) {
     if(!model && p->LoadMissing==1) {
         U32 loaded=Load_Asset_File_YI(self,name);
         if(!static_cast<U8>(loaded)) {
-            char filename[272];
-            std::strcpy(filename,p->Directory); std::strcat(filename,normalized);
-            std::strcat(filename,".ALO");
-            loaded=Load_Asset_File_YI(self,filename);
+            const std::string filename=std::string(p->Directory)+normalized+".ALO";
+            loaded=Load_Asset_File_YI(self,filename.c_str());
         }
         if(static_cast<U8>(loaded)) model=Clone_Renderable_By_Name_PG(self,normalized);
     }

@@ -374,10 +374,11 @@ struct Collider_TLS_WJ { std::uint8_t Pad[0xd4]; std::int32_t Epoch; };
 static_assert(offsetof(Collider_TLS_WJ,Epoch)==0xd4);
 struct Color_Object_WJ { void** Vtable; std::uint8_t Rest[0x88]; };
 static_assert(sizeof(Color_Object_WJ)==0x90);
-struct Label_WJ { std::uint8_t Pad[0x98]; game_stl::WString Text; std::uint8_t PadB8[0x20]; std::uint32_t Id; std::uint8_t PadDc[4]; void* Widget; std::uint8_t PadE8[8]; Color_Object_WJ Colors[3]; };
+struct Label_WJ { std::uint8_t Pad[0x98]; game_stl::WString Text; std::uint8_t PadB8[0x20]; std::uint32_t Id; std::uint8_t PadDc[4]; void* Widget; std::uint8_t Open, PadE9[7]; Color_Object_WJ Colors[3]; };
 static_assert(offsetof(Label_WJ,Text)==0x98);
 static_assert(offsetof(Label_WJ,Id)==0xd8);
 static_assert(offsetof(Label_WJ,Widget)==0xe0);
+static_assert(offsetof(Label_WJ,Open)==0xe8);
 static_assert(offsetof(Label_WJ,Colors)==0xf0);
 struct Collision_Type_WJ { std::uint8_t Pad[0x56]; std::uint8_t Collidable; std::uint8_t Pad57[0x19a9]; float Radius; };
 static_assert(offsetof(Collision_Type_WJ,Collidable)==0x56);
@@ -404,7 +405,12 @@ void Set_Label_Visible_WJ(void* self,std::uint8_t visible) {
         reinterpret_cast<void(*)(void*,void*)>(vtable[5])(&object,rgba);
 
     }
-    if(s->Widget){using F=void(*)(void*,std::uint32_t);(*static_cast<F**>(s->Widget))[10](s->Widget,visible);} // 1401e9984, edx zero-extended DL.
+    // Showing the combobox must not expand its popup. Hiding it cancels any open list.
+    if(!visible) s->Open=0;
+    if(s->Widget) {
+        using SetVisible=void(*)(void*,std::uint8_t);
+        (*static_cast<SetVisible**>(s->Widget))[10](s->Widget,s->Open);
+    }
     if(!visible&&s->Widget){s->Text.Size=0;if(s->Text.Capacity>7)s->Text.Pointer[0]=0;else s->Text.Buffer[0]=0;s->Id=0xffffffff;Refresh_Label_Text_WH(self);}
 }
 REIMPL_REPLACE(0x1401e98a0,leaf::Set_Label_Visible_WJ);

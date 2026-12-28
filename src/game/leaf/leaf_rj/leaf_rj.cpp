@@ -1,4 +1,5 @@
 #include "game/ui/gameplay_options.hpp"
+#include "game/render/scene2d.hpp"
 #include "game/leaf/leaf_mh/leaf_api_mh.hpp"
 #include "game/lua/script/user_factories.hpp"
 #include "game/ai/perception_manager.hpp"
@@ -120,12 +121,13 @@ void Register_Result(CallResult* result, void* owner, std::uint64_t handle, U ca
 struct AnimationOwner { std::uint8_t Pad[0x48]; void* Model; std::uint8_t Pad50[0x68]; std::uint8_t States[3][0x30]; };
 static_assert(offsetof(AnimationOwner, Model) == 0x48);
 static_assert(offsetof(AnimationOwner, States) == 0xb8);
-struct PairOwner { std::uint8_t Pad[0x60]; void* First; void* Second; void* Third; void* Raster; void* Extra; std::uint8_t Pad88[0x10]; void* Pending; std::uint8_t Detached; std::uint8_t PadA1[3]; std::uint32_t State; };
+struct PairOwner { std::uint8_t Pad[0x60]; void* First; void* Second; void* Third; void* Raster; void* Extra; void* Header; std::uint8_t Pad90[8]; void* Pending; std::uint8_t Detached; std::uint8_t PadA1[3]; std::uint32_t State; };
 static_assert(offsetof(PairOwner, First) == 0x60);
 static_assert(offsetof(PairOwner, Second) == 0x68);
 static_assert(offsetof(PairOwner, Third) == 0x70);
 static_assert(offsetof(PairOwner, Raster) == 0x78);
 static_assert(offsetof(PairOwner, Extra) == 0x80);
+static_assert(offsetof(PairOwner, Header) == 0x88);
 static_assert(offsetof(PairOwner, Pending) == 0x98);
 static_assert(offsetof(PairOwner, Detached) == 0xa0);
 static_assert(offsetof(PairOwner, State) == 0xa4);
@@ -381,9 +383,10 @@ void Detach_Hero_Pair_RJ(void* self) {
     if (owner->Raster) { Release_Cached_Raster_QJ(engine::text::Font_Manager(), owner->Raster); owner->Raster = nullptr; }
     // signature from call sites 0x1405db322/33f/359/36c: RCX=smart pointer; slot 1 release.
     if (owner->Extra) { Slot<void (*)(void*)>(owner->Extra, 1)(owner->Extra); owner->Extra = nullptr; }
+    if (owner->Header) { Slot<void (*)(void*)>(owner->Header, 1)(owner->Header); owner->Header = nullptr; }
     owner->Detached = 1;
     if (owner->First) { Slot<void (*)(void*)>(owner->First, 1)(owner->First); owner->First = nullptr; }
-    owner->Pending = nullptr;
+    if (owner->Pending) { engine::graphics::Delete_Scene2D(owner->Pending, 1); owner->Pending = nullptr; }
     if (owner->Third) { Slot<void (*)(void*)>(owner->Third, 1)(owner->Third); owner->Third = nullptr; }
     if (owner->Second) { Slot<void (*)(void*)>(owner->Second, 1)(owner->Second); owner->Second = nullptr; }
     owner->State = 0;

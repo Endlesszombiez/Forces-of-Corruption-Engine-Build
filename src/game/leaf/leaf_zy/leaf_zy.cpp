@@ -1855,7 +1855,7 @@ std::uint32_t Load_Object_Core_ZY(void* self,void* reader,std::uint8_t compact,s
         case 2:
             success&=Read_Object_Chunk_ZY(reader,&object->Owner,4);
             if(!Slice_Player_ZY(object->Owner)) {
-                reimpl::original<void(*)(const char*,std::uintptr_t,std::uintptr_t,std::uintptr_t)>(0x1402149d0)(reimpl::at<const char>(0x1408664f0),0,0,0);
+                Log_Warn_Message_Popup("An object was saved with a Player ID that no longer exists! Destroying this object.");
                 static_cast<ChunkReaderClass*>(reader)->Close_Micro_Chunk();return 0;
             }break;
         case 1:

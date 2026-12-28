@@ -544,10 +544,13 @@ void Update_Drag_Selection_TU(void* self,void* component) {
         return;
     }
     if(!(*reinterpret_cast<bool(***)(void*)>(node))[18](node)) {
-        Debug_Printf(shift ? reimpl::at<const char>(0x140867b60) : reimpl::at<const char>(0x140867c10),Text_CStr_Or_Null_Entry(node)); return;
+        Debug_Printf(shift ? "Shift selection rejected for %s\n" : "Selection rejected for %s\n",
+                     Text_CStr_Or_Null_Entry(node));
+        return;
     }
     Dynamic_Vector_Add_Pointer(&manager->Drag,&selected);
-    Debug_Printf(shift ? reimpl::at<const char>(0x140867b20) : reimpl::at<const char>(0x140867bd0),Text_CStr_Or_Null_Entry(node),manager->Drag.ActiveCount);
+    Debug_Printf(shift ? "Added %s to drag selection (count=%d)\n" : "Selected %s for drag (count=%d)\n",
+                 Text_CStr_Or_Null_Entry(node),manager->Drag.ActiveCount);
 }
 REIMPL_REPLACE(0x1403df630,leaf::Update_Drag_Selection_TU);
 }

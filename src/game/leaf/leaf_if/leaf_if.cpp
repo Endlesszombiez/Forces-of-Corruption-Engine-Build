@@ -9,6 +9,7 @@
 
 #include "game/players/registry_access.hpp"
 #include "core/hook.hpp"
+#include "game/behaviors/planet_query.hpp"
 #include "game/behaviors/behavior.hpp"
 #include "game/behaviors/simple_e/hide_when_fogged_behavior.hpp"
 #include "game/behaviors/reveal_runtime.hpp"
@@ -77,14 +78,14 @@ bool Id_Matched_Lookup(void* object) {
         return false;
     }
     const auto* first = static_cast<const Owner_Record*>(static_cast<const void*>(leaf::Get_Cached_Owner_Value_KR(object)));
-    if (first->Id_4 != *reimpl::at<std::int32_t>(0x140a288fc)) {
+    if (first->Id_4 != engine::planets::Current_Filter.Owner) {
         return false;
     }
     const auto* second = static_cast<const Owner_Record*>(static_cast<const void*>(leaf::Get_Cached_Owner_Value_KR(object)));
-    if (second->Id_c != *reimpl::at<std::int32_t>(0x140a288fc) || self->Lookup_B8 == nullptr) {
+    if (second->Id_c != engine::planets::Current_Filter.Owner || self->Lookup_B8 == nullptr) {
         return false;
     }
-    return leaf::Has_Two_Lists_Containing_Key_Entry(self->Lookup_B8, *reimpl::at<std::uintptr_t>(0x140b2ef88));
+    return leaf::Has_Two_Lists_Containing_Key_Entry(self->Lookup_B8, reinterpret_cast<std::uintptr_t>(engine::planets::Current_Filter.Prerequisite));
 }
 REIMPL_REPLACE(0x1403ffdf0, Id_Matched_Lookup);
 

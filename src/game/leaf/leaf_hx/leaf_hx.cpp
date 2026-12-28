@@ -10,6 +10,7 @@
 // values could not be confirmed are listed in REPORT.txt, not written here.
 
 #include "core/hook.hpp"
+#include "game/behaviors/planet_query.hpp"
 #include "game/leaf/leaf_it/leaf_api_it.hpp"
 #include "game/leaf/leaf_api.hpp"
 #include "game/statics/static_templates.hpp"
@@ -474,11 +475,11 @@ bool Matches_Current_Lookup_Id(void* self) {
         return false;
     }
     const auto* first = static_cast<Lookup_Result*>(static_cast<void*>(leaf::Get_Cached_Owner_Value_KR(self)));
-    if (first->field_4 != *reimpl::at<std::int32_t>(0x140a288fc)) {
+    if (first->field_4 != engine::planets::Current_Filter.Owner) {
         return false;
     }
     const auto* second = static_cast<Lookup_Result*>(static_cast<void*>(leaf::Get_Cached_Owner_Value_KR(self)));
-    return second->field_c == *reimpl::at<std::int32_t>(0x140a288fc);
+    return second->field_c == engine::planets::Current_Filter.Owner;
 }
 REIMPL_REPLACE(0x1403ffda0, Matches_Current_Lookup_Id);
 

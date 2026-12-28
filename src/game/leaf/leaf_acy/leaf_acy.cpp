@@ -1,4 +1,6 @@
 #include "game/ui/staging_options.hpp"
+#include "game/render/model_asset_names.hpp"
+#include <string>
 #include "game/profile/player_profile.hpp"
 #include <string_view>
 #include "game/ui/staging_menu.hpp"
@@ -534,14 +536,9 @@ void Build_Hero_Model_ACY(void* self) {
     reimpl::original<void (*)(void*, std::int32_t)>(0x1405dac50)(self, localization::Current_As<std::int32_t>());
     if (!owner->Descriptor) return;
     if (!owner->Model) {
-        char filename[0x110]; // rsp+70 through the next local at rsp+180.
-        const char* prefix = *reimpl::at<const char*>(0x140a44120); // Data\Art\Models\ prefix.
-        char* end = filename;
-        do { *end++ = *prefix; } while (*prefix++ != '\0');
-        --end;
-        const char* name = owner->Descriptor->ModelName.c_str();
-        do { *end++ = *name; } while (*name++ != '\0');
-        void* model = Load_Model_Animations_YP(filename, nullptr);
+        const std::string filename = std::string(engine::graphics::model_names::Prefix) +
+                                     owner->Descriptor->ModelName.c_str();
+        void* model = Load_Model_Animations_YP(filename.c_str(), nullptr);
         Assign_Reference_Init_ACY(owner->Model, model);
         if (!owner->Model) return;
     }

@@ -34,14 +34,14 @@ float interface_scale = 1.f;
 struct Display_Request {
     bool Vulkan, UHD;
     int Scale, Samples;
-    bool Water, Lighting;
+    bool Water, Lighting, HDUnits;
     bool operator==(const Display_Request&) const = default;
 };
 Display_Request Requested(const enhancements::Preferences& prefs) noexcept {
     using enhancements::Feature;
     return {prefs.Enabled(Feature::Vulkan), prefs.Enabled(Feature::Native_4K),
             prefs.Enabled(Feature::UI_Scaling) ? prefs.ScalePercent : 100, prefs.Requested_Samples(),
-            prefs.Enabled(Feature::Water), prefs.Enabled(Feature::Lighting)};
+            prefs.Enabled(Feature::Water), prefs.Enabled(Feature::Lighting), prefs.Enabled(Feature::HD_Art)};
 }
 Display_Request launch{false, false, 100, -1};
 unsigned active_samples=0;
@@ -78,6 +78,7 @@ void Inspect_Backbuffer(IDirect3DDevice9* d) noexcept {
 }
 }
 unsigned Active_Samples() noexcept {return active_samples;}
+bool HD_Units_Active() noexcept {return launch.HDUnits;}
 bool Enhanced_Water() noexcept {return launch.Water;}
 bool Enhanced_Lighting() noexcept {return launch.Lighting;}
 float Detail_Bias() noexcept {
@@ -115,9 +116,13 @@ void Select_Native_4K(const RECT& monitor) noexcept {
     if (!native_4k) std::fputs("Vulkan 4K unavailable on this display. Keeping the selected size.\n", stderr);
 }
 
+bool Restart_Required(const enhancements::Preferences& draft) noexcept {
+    return Requested(draft)!=Requested(enhancements::Applied()) && Display_State(draft)==Display_Status::Restart;
+}
+
 Display_Status Display_State(const enhancements::Preferences& draft) noexcept {
     const auto request = Requested(draft);
-    const Display_Request active{vulkan, Native_4K_Active(), int(interface_scale * 100 + .5f),launch.Samples,launch.Water,launch.Lighting};
+    const Display_Request active{vulkan, Native_4K_Active(), int(interface_scale * 100 + .5f),launch.Samples,launch.Water,launch.Lighting,launch.HDUnits};
     if (request == active) return Display_Status::Active;
     if (request != launch) return Display_Status::Restart;
     if (!vulkan) return Display_Status::Vulkan_Unavailable;

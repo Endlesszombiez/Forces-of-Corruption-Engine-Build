@@ -474,7 +474,7 @@ void Reward_Reinforcements_TM(void* self) {
         void* player=nullptr;
         if(faction) player=leaf_c::Find_By_Key68(::players::Primary_Field<leaf_c::KeyedArrayOwner>(),faction);
         if(player) apply(player);
-        else Story_Log_Printf_NL("STORY REWARD ERROR!  Unable to %s reinforcements for player of faction %s\015\012",reimpl::at<const char>(enabled?0x140865e8c:0x140865e98),reward->Faction.c_str());
+        else Story_Log_Printf_NL("STORY REWARD ERROR!  Unable to %s reinforcements for player of faction %s\015\012",enabled ? "enable" : "disable",reward->Faction.c_str());
     }
 }
 REIMPL_REPLACE(0x14045eca0, leaf::Reward_Reinforcements_TM);

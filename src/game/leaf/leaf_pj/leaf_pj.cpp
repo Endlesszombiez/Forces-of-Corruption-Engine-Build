@@ -5,6 +5,7 @@
 #include "game/render/draw_text.hpp"
 #include "game/players/registry_access.hpp"
 #include "core/hook.hpp"
+#include "game/behaviors/planet_query.hpp"
 #include "leaf_api_pj.hpp"
 #include "game/foundation/dynamic_vector_storage.hpp"
 #include "game/collision/collision_common.hpp"
@@ -149,10 +150,10 @@ void* Find_Object_For_Owner_PJ(void*,void* object,std::int32_t owner) {
     if(!object) return nullptr;
     auto* values=static_cast<OwnerValues*>(Get_Cached_Owner_Value_KR(object));
     if(values->First==owner && static_cast<OwnerValues*>(Get_Cached_Owner_Value_KR(object))->Second==owner) return object;
-    *reimpl::at<std::int32_t>(0x140a288fc)=owner;
-    void* result=Find_Closest_Filtered_Object_NT(Queries(),static_cast<Positioned*>(object)->Position,nullptr,3,-1,-1,-1,reimpl::at<void>(0x1403ffda0),nullptr);
-    *reimpl::at<std::int32_t>(0x140a288fc)=-1;
-    return result;
+    engine::planets::Scoped_Filter filter(owner);
+    auto predicate = reimpl::original<bool(*)(void*)>(0x1403ffda0);
+    return Find_Closest_Filtered_Object_NT(Queries(),static_cast<Positioned*>(object)->Position,
+        nullptr,3,-1,-1,-1,reinterpret_cast<void*>(predicate),nullptr);
 }
 REIMPL_REPLACE(0x1403f7e70,leaf::Find_Object_For_Owner_PJ);
 void* Copy_Integer_Quad_Hash_PJ(void* self,const void* source) {

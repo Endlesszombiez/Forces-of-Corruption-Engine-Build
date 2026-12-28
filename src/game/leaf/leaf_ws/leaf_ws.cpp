@@ -538,7 +538,14 @@ namespace {
 struct Galactic_Player_WS {std::uint8_t Pad[0x360];void* AI;std::uint8_t Pad368[0x110];std::int32_t PerceptionId;};WS_FIELD(Galactic_Player_WS,AI,0x360);WS_FIELD(Galactic_Player_WS,PerceptionId,0x478);
 struct AI_Name_WS {std::uint8_t Pad[0x30];game_stl::String* Name;};WS_FIELD(AI_Name_WS,Name,0x30);
 struct AI_Context_WS {std::uint8_t Pad[0x28];void* Owner;};WS_FIELD(AI_Context_WS,Owner,0x28);
-struct AI_Child_WS {std::uint8_t Pad[0x38];AI_Context_WS* Context;};WS_FIELD(AI_Child_WS,Context,0x38);
+struct AI_Child_WS {
+    std::uint8_t Pad[0x38];
+    AI_Context_WS* Context;
+    std::uint8_t Pad40[0x29];
+    std::uint8_t Initialized;
+};
+WS_FIELD(AI_Child_WS,Context,0x38);
+WS_FIELD(AI_Child_WS,Initialized,0x69);
 struct Campaign_Mode_WS {std::uint8_t Pad[0xb8];void* Planet;};WS_FIELD(Campaign_Mode_WS,Planet,0xb8);
 struct Campaign_Planet_WS {std::uint8_t Pad[0x354];std::int32_t Id;};WS_FIELD(Campaign_Planet_WS,Id,0x354);
 struct Context_Map_WS {std::uint8_t Flags;std::uint8_t Pad1[3];float Load;game_stl::ListNode* Head;std::uint64_t Size;game_stl::Vector<game_stl::ListNode*> Buckets;std::uint64_t Mask,Count;};WS_FIELD(Context_Map_WS,Head,8);WS_FIELD(Context_Map_WS,Buckets,0x18);WS_FIELD(Context_Map_WS,Mask,0x30);static_assert(sizeof(Context_Map_WS)==0x40);
@@ -552,7 +559,15 @@ void* Evaluate_In_Galactic_Context_WS(void*,void* script,void* arguments){if(!le
  // Signature from call site 0x14069e28d: imported Get_Managed_Object, rcx manager dereferenced through import 0x1407fd688 (ThePerceptionFunctionManagerPtr), rdx string, pointer result.
  auto* function=static_cast<Perception_Function_WS*>(engine::ai::Get_Perception_Function(engine::ai::Perception_Manager_Slot(),&static_cast<Lua_String_WS*>(first)->Text));if(!function){Script_Error_VR(script,"Evaluate_In_Galactic_Context: Unrecognised perception function %s.",static_cast<Lua_String_WS*>(first)->Text.c_str());return nullptr;}
  void* value=args->First[1];void* wrapper=nullptr;if(value){Lua_Add_WS(value);if(Lua_Is_WS(value,0x140a44260)){Lua_Add_WS(value);wrapper=value;}Lua_Release_WS(value);}if(!wrapper){Script_Error_VR(script,"Evaluate_In_Galactic_Context: Invalid parameter type for parameter 2.  Expected player object.");return nullptr;}
- auto getPlayer=[&](){return static_cast<Galactic_Player_WS*>(reinterpret_cast<void*>(tiny::Get_Qword_Field<0x28>(wrapper)));};void* ai=getPlayer()->AI;auto* child=static_cast<AI_Child_WS*>(Find_Current_Global_Child_ST(ai,0));if(!child){auto* name=static_cast<AI_Name_WS*>(ai)->Name;game_stl::String copy;if(name->Size<16){std::memcpy(copy.Buffer,name->c_str(),16);copy.Size=name->Size;copy.Capacity=15;}else{copy.Capacity=name->Size|15;if(copy.Capacity>0x7fffffffffffffff)copy.Capacity=0x7fffffffffffffff;copy.Size=name->Size;copy.Pointer=static_cast<char*>(game_stl::Allocate_Bytes(copy.Capacity+1));std::memmove(copy.Pointer,name->c_str(),name->Size+1);}Script_Error_VR(script,"Evaluate_In_Galactic_Context: AI player %s has no galactic AI.",copy.c_str());game_stl::Tidy(&copy);Lua_Release_WS(wrapper);return nullptr;}
+ auto getPlayer=[&](){return static_cast<Galactic_Player_WS*>(reinterpret_cast<void*>(tiny::Get_Qword_Field<0x28>(wrapper)));};
+ auto* player=getPlayer();
+ if(!player || !player->AI) {Lua_Release_WS(wrapper);return nullptr;}
+ void* ai=player->AI;
+ auto* child=static_cast<AI_Child_WS*>(Find_Current_Global_Child_ST(ai,0));
+ if(!child){auto* name=static_cast<AI_Name_WS*>(ai)->Name;game_stl::String copy;if(name->Size<16){std::memcpy(copy.Buffer,name->c_str(),16);copy.Size=name->Size;copy.Capacity=15;}else{copy.Capacity=name->Size|15;if(copy.Capacity>0x7fffffffffffffff)copy.Capacity=0x7fffffffffffffff;copy.Size=name->Size;copy.Pointer=static_cast<char*>(game_stl::Allocate_Bytes(copy.Capacity+1));std::memmove(copy.Pointer,name->c_str(),name->Size+1);}Script_Error_VR(script,"Evaluate_In_Galactic_Context: AI player %s has no galactic AI.",copy.c_str());game_stl::Tidy(&copy);Lua_Release_WS(wrapper);return nullptr;}
+ // Tactical-only players may have a galactic manager but no evaluators.
+ // As in Lua_Evaluate_Perception_WW, leave the result absent until it is ready.
+ if(!child->Initialized || !child->Context) {Lua_Release_WS(wrapper);return nullptr;}
  auto* context=child->Context;Galactic_Context_WS binding;binding.Map.Flags=0;binding.Map.Size=0;auto* head=static_cast<game_stl::ListNode*>(game_stl::Game_New(0x20));head->Next=head;head->Prev=head;binding.Map.Head=head;binding.Map.Mask=7;binding.Map.Count=8;binding.Map.Load=1;binding.Map.Buckets.First=static_cast<game_stl::ListNode**>(game_stl::Game_New(0x80));binding.Map.Buckets.Last=binding.Map.Buckets.End=binding.Map.Buckets.First+16;for(auto* p=binding.Map.Buckets.First;p!=binding.Map.Buckets.Last;++p)*p=head;binding.Context=context;binding.Reserved=0;binding.Player=nullptr;
  Insert_Evaluator_Alias_QQ(&binding,*engine::ai::Perception_Token_Field<std::int32_t,0x140a43c4c>(),getPlayer()->PerceptionId);if(Owner_Index_Lookup_Field30(context->Owner)){auto* player=static_cast<Galactic_Player_WS*>(Owner_Index_Lookup_Field30(context->Owner));Insert_Evaluator_Alias_QQ(&binding,*engine::ai::Perception_Token_Field<std::int32_t,0x140a43c50>(),player->PerceptionId);}if(auto* player=static_cast<Galactic_Player_WS*>(First_Flagged62_Element_Entry(::players::Primary_Field<void>())))Insert_Evaluator_Alias_QQ(&binding,*engine::ai::Perception_Token_Field<std::int32_t,0x140a43c5c>(),player->PerceptionId);
  void* result=nullptr;if(auto* next=static_cast<std::int32_t*>(Next_Mode_Record_PA(engine::modes::Manager_Field<void,0x0>()))){auto* campaign=static_cast<Campaign_Mode_WS*>(reimpl::original<void*(*)(void*,void*,std::int32_t)>(0x14028aa50)(engine::modes::Manager_Field<void,0x0>(),*engine::modes::Manager_Field<void*,0x38>(),*next));Insert_Evaluator_Alias_QQ(&binding,*engine::ai::Perception_Token_Field<std::int32_t,0x140a43c58>(),static_cast<Campaign_Planet_WS*>(campaign->Planet)->Id);binding.Player=getPlayer();double number=0;

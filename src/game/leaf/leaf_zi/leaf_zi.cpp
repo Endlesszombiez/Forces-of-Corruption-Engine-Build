@@ -3,6 +3,7 @@
 #include "game/gameobject/go_a/go_a.hpp"
 #include "game/leaf/leaf_ov/leaf_api_ov.hpp"
 #include <cstdio>
+#include <string>
 #include "game/gameobject/registry_resources.hpp"
 #include "game/render/mesh_additive.hpp"
 #include "game/foundation/bitfield_enums.hpp"
@@ -1155,10 +1156,8 @@ bool Damage_Object_ZI(void* self, I cause, float damage, void* killer, void* sou
     const float upper=Get_Modified_Speed_RJ(object->Type,self)* (0x1.8p-1f);
     const float lower=Get_Modified_Speed_RJ(object->Type,self)* 0x1p-1f;
     if(((previous>upper && upper>=object->Health) || (previous>lower && lower>=object->Health)) && object->Type->DamageAnimation.Size) {
-        char name[0x130];
-        std::strcpy(name,".\\Data\\Art\\Models\\");
-        std::strcat(name,Text_ZI(object->Type->DamageAnimation));
-        void* animation=Find_Load_Model_YI(*engine::graphics::Asset_Manager_Field<void*>(),name);
+        const std::string name=std::string(".\\Data\\Art\\Models\\")+Text_ZI(object->Type->DamageAnimation);
+        void* animation=Find_Load_Model_YI(*engine::graphics::Asset_Manager_Field<void*>(),name.c_str());
         if(animation && object->Render) if(void* model=game::Get_Hierarchy_Model(object->Render)) Attach_Indexed_Object_UA(model,animation,0);
     }
     Update_Damage_Animation_YE(self);

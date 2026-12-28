@@ -7,6 +7,7 @@
 #include "game/ui/command_bar_runtime.hpp"
 #include "game/maps/catalog.hpp"
 #include "game/factions/database_runtime.hpp"
+#include "game/maps/tactical_faction.hpp"
 #include "game/modes/mode_vectors.hpp"
 #include "game/production/construction_record.hpp"
 #include "game/camera/motion_runtime.hpp"
@@ -291,12 +292,7 @@ bool Load_Tactical_Map_AAX(void* self,std::int32_t kind,void* planet_object,std:
     std::uint32_t faction_id=0xffffffff;
     if(player_id!=0xffffffff) {
         player=Player_By_Id_AAX(static_cast<std::int32_t>(player_id));
-        const char* const faction_names[]{"Rebel","Empire","Pirates","Underworld","Hutts"};
-        const std::uint32_t faction_ids[]{0,1,2,4,5};
-        faction_id=0;
-        for(std::size_t i=0;i<5;++i) {
-            if(foundation::Compare_Case_Insensitive(faction_names[i],player->Faction->Name.c_str())==0) { faction_id=faction_ids[i]; break; }
-        }
+        faction_id=engine::maps::Tactical_Faction(player->Faction->Name.c_str(),0);
     }
     auto* planet=object->Planet;
     std::int32_t level=kind==1?planet->Land_Level:planet->Space_Level;
@@ -656,13 +652,15 @@ void Reward_Link_Tactical_AAX(void* self) {
     if(!reward->Planet.Size || !reward->Location.Size || !reward->Attacker.Size || !reward->Map.Size || !reward->Defender.Size) return;
     Map_Object_AAX* planet=nullptr;
     auto* type=Find_Name_Record_BX(foundation::Type_Directory_Field<void,0x0>(),reward->Planet.c_str());
-    if(type) {
-        auto* mode=static_cast<Game_Mode_AAX*>(Find_Child_By_Id(engine::modes::Manager_Field<void,0x0>(),0));
-        auto* candidates=static_cast<Dynamic_Objects_AAX*>(Collect_Objects_Of_Type_BQ(mode->Registry,type,nullptr));
+    auto* galactic=static_cast<Game_Mode_AAX*>(Find_Child_By_Id(engine::modes::Manager_Field<void,0x0>(),0));
+    if(type && galactic) {
+        auto* candidates=static_cast<Dynamic_Objects_AAX*>(Collect_Objects_Of_Type_BQ(galactic->Registry,type,nullptr));
         if(candidates->Count>0) planet=static_cast<Map_Object_AAX*>(candidates->Items[0]);
     }
-    // Original logs and continues when the planet is absent.
-    if(!planet) Story_Log_Printf_NL("STORY REWARD - ERROR! Invalid planet %s in Link_Tactical\015\012",reward->Planet.c_str());
+    if(!planet) {
+        Story_Log_Printf_NL("STORY REWARD - ERROR! Invalid planet %s in Link_Tactical\015\012",reward->Planet.c_str());
+        return;
+    }
     auto location=leaf_h::Hashed_Name_Value(reward->Location.c_str());
     std::int32_t mode;
     if(location==0) mode=1;
@@ -691,7 +689,7 @@ void Reward_Link_Tactical_AAX(void* self) {
     }
     const bool ready=reward->Ready.Size?Parse_Integer_AAX(&reward->Ready)!=0:true;
     const bool pathfinder=reward->Pathfinder.Size?Parse_Integer_AAX(&reward->Pathfinder)!=0:true;
-    Story_Log_Printf_NL("STORY REWARD - Linked tactical map.  Planet %s, Mode %s, Attacker %s, Map %s, Defender %s, Hero %s, Script %s, sandbox %s\015\012",reward->Planet.c_str(),reward->Location.c_str(),reward->Attacker.c_str(),reward->Map.c_str(),reward->Defender.c_str(),reward->Hero.c_str(),reward->Script.c_str(),reimpl::at<const char>(sandbox?0x1408043c0:0x1408043c8));
+    Story_Log_Printf_NL("STORY REWARD - Linked tactical map.  Planet %.96s, Mode %.16s, Attacker %.96s, Map %.192s, Defender %.96s, Hero %.96s, Script %.192s, sandbox %s\015\012",reward->Planet.c_str(),reward->Location.c_str(),reward->Attacker.c_str(),reward->Map.c_str(),reward->Defender.c_str(),reward->Hero.c_str(),reward->Script.c_str(),sandbox ? "true" : "false");
     String_AAX map;
     game_stl::Construct_Empty(&map);
     Assign_String_TA(&map,reward->Map.c_str(),std::strlen(reward->Map.c_str()));

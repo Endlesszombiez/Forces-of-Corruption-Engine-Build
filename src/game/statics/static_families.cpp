@@ -547,7 +547,6 @@ REIMPL_REPLACE(0x14001f970, (statics::Clear_Vector_Class<0x14001f020>));
 REIMPL_REPLACE(0x14001fa10, engine::console::Players_Description);
 REIMPL_REPLACE(0x14001fa50, engine::console::Switch_Description);
 REIMPL_REPLACE(0x1400225a0, (statics::Release_Range<0x40>));
-REIMPL_REPLACE(0x140024260, (statics::Release_Global_Registration<0x140a60da8, 0x140a78510, 0x1409cf094, 0x1401c1d20>));
 REIMPL_REPLACE(0x140025080, (statics::Compare_Wide_Names_No_Case));
 REIMPL_REPLACE(0x140025180, (statics::Destroy_Range_Strings<0x20>));
 REIMPL_REPLACE(0x140025800, (statics::Destroy_Range<0x1401cb250, 0x50>));

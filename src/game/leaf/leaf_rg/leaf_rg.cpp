@@ -11,6 +11,7 @@
 #include "game/platform/steam_socket.hpp"
 #include "game/platform/steam_sync.hpp"
 #include <mutex>
+#include <string>
 #include "game/platform/steam_lifecycle.hpp"
 #include "game/platform/steam_context.hpp"
 #include "game/ui/ui_scenes.hpp"
@@ -18,7 +19,6 @@
 #include "game/text/font_manager.hpp"
 #include "game/application/runtime.hpp"
 #include "game/leaf/leaf_a/float4.hpp"
-#include "game/foundation/tokenization.hpp"
 #include "game/anim/skeleton.hpp"
 // Original names unknown unless identified by RTTI; layouts follow the named instruction offsets.
 #include "core/hook.hpp"
@@ -70,8 +70,6 @@ struct Mode { void** Vtable; std::uint8_t Pad08[0x10]; void* Objects; std::uint8
 FIELD(Mode,Objects,0x18); FIELD(Mode,Camera,0x90);
 struct ObjectList { void* Vtable; void** Data; std::int32_t Count; };
 FIELD(ObjectList,Data,8); FIELD(ObjectList,Count,0x10);
-struct NameRecord { std::uint8_t Pad[0xf8]; char Name[1]; };
-FIELD(NameRecord,Name,0xf8);
 struct CameraReward { std::uint8_t Pad[0x40]; float Position[3]; std::uint8_t Pad4c[4]; game_stl::String Name; game_stl::String Offset; };
 FIELD(CameraReward,Position,0x40); FIELD(CameraReward,Name,0x50); FIELD(CameraReward,Offset,0x70);
 struct TransformObject { void** Vtable; std::uint8_t Pad08[0x29]; std::uint8_t Flags; std::uint8_t Pad32[6]; Affine Base; Affine Relative; };
@@ -159,10 +157,10 @@ void Position_Story_Camera_RG(void* self) {
     auto* s=static_cast<CameraReward*>(self); float position[3]={0,0,0};
     if (!s->Name.Size) std::memcpy(position,s->Position,12);
     else {
-        auto* type=static_cast<NameRecord*>(Find_Name_Record_BX(foundation::Type_Directory_Field<void,0x0>(),s->Name.c_str()));
+        auto* type=Find_Name_Record_BX(foundation::Type_Directory_Field<void,0x0>(),s->Name.c_str());
         auto* mode=*engine::modes::Manager_Field<Mode*,0x38>();
-        auto* list=static_cast<ObjectList*>(Collect_Objects_Of_Type_BQ(mode->Objects,type,nullptr));
-        if (!list->Count) Story_Log_Printf_NL("STORY REWARD - Unable to find object %s\015\012",type->Name);
+        auto* list=type ? static_cast<ObjectList*>(Collect_Objects_Of_Type_BQ(mode->Objects,type,nullptr)) : nullptr;
+        if (!list || !list->Count) Story_Log_Printf_NL("STORY REWARD - Unable to find object %s\015\012",s->Name.c_str());
         else {
             auto* node=static_cast<RenderNode*>(list->Data[0]);
             // signature from call site 0x140461136: RCX receiver, full RAX matrix pointer result; slot 7.
@@ -171,17 +169,16 @@ void Position_Story_Camera_RG(void* self) {
         }
     }
     if(s->Offset.Size) {
-        auto* buffer=reimpl::original<char*(*)(std::uint64_t)>(0x140769c9c)(s->Offset.Size+1);
-        const char* source=s->Offset.c_str(); char* dest=buffer;
-        do { *dest++=*source; } while(*source++);
-        auto tokenize=foundation::Tokenize;
-        auto parse=foundation::Parse_Double;
-        const auto* delimiters=reimpl::at<const char>(0x140804260);
-        const float x=static_cast<float>(parse(tokenize(buffer,delimiters)));
-        const float y=static_cast<float>(parse(tokenize(nullptr,delimiters)));
-        const float z=static_cast<float>(parse(tokenize(nullptr,delimiters)));
-        reimpl::original<void(*)(void*,std::uint64_t)>(0x140769c94)(buffer,0); // Rule 8: size ignored.
-        position[0]+=x; position[1]+=y; position[2]+=z;
+        std::string offset(s->Offset.c_str(),s->Offset.Size);
+        char* cursor=nullptr;
+        for(float& component : position) {
+            const char* token=strtok_s(cursor ? nullptr : offset.data(),",",&cursor);
+            if(!token) {
+                Story_Log_Printf_NL("STORY REWARD - Expected three comma-separated camera offsets\015\012");
+                return;
+            }
+            component+=static_cast<float>(foundation::Parse_Double(token));
+        }
     }
     Story_Log_Printf_NL("STORY REWARD - Positioning camera to (%f,%f,%f)\015\012",double(position[0]),double(position[1]),double(position[2]));
     Set_Mode_Camera_Position_RB(engine::tutorial::Field<void>(0x0),position);

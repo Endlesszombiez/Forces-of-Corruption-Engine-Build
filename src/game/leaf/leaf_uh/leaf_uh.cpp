@@ -99,9 +99,6 @@ static_assert(offsetof(Block_Status_UH, Flag51)==0x51);
 static_assert(offsetof(Block_Status_UH, Value)==0x54);
 struct Steam_Context_UH { std::uint8_t Pad[0x20]; void* Metadata; };
 static_assert(offsetof(Steam_Context_UH, Metadata)==0x20);
-struct Mapping_UH { void* Buffer; HANDLE Handle; std::uint64_t Size; };
-static_assert(offsetof(Mapping_UH, Handle)==8);
-static_assert(offsetof(Mapping_UH, Size)==0x10);
 }
 namespace leaf {
 void Register_Hardpoint_Opportunity_Callback_UH() {
@@ -161,29 +158,6 @@ void Set_Steam_Metadata_Number_UH(void*,std::uint64_t id,const void* key,double 
     game_stl::Tidy(&text);
 }
 REIMPL_REPLACE(0x14006d900,leaf::Set_Steam_Metadata_Number_UH);
-std::uint32_t Launch_Mod_UH(const void* mod) {
-    auto* name=static_cast<const game_stl::String*>(mod);
-    leaf::Debug_Printf_RZ("%s -- Launching Mod: %s\012","LoadModDialogClass::Launch_Mod",name->c_str());
-    game_stl::String text{}; game_stl::Construct_Empty(&text);
-    using GetPid=DWORD(WINAPI*)();
-    Format_String_UA(&text,"PGCC_%d",(*reimpl::at<GetPid>(reimpl::Import::KERNEL32_GetCurrentProcessId))());
-    Mapping_UH mapping{nullptr,INVALID_HANDLE_VALUE,0};
-    bool success=false;
-    if(Create_IPC_Mapping_PO(text.c_str(),&mapping,0x1000)) {
-        Format_String_UA(&text,"RELAUNCH MODPATH=Mods/%s",name->c_str());
-        const auto written=static_cast<std::uint32_t>(Write_Shared_Ring_CN(&mapping,text.c_str(),static_cast<std::uint32_t>(text.Size)+1,0xffffffff));
-        Close_Shared_Memory_CN(&mapping);
-        success=static_cast<std::uint64_t>(written)==text.Size+1;
-    }
-    if(mapping.Handle!=INVALID_HANDLE_VALUE) {
-        using Close=BOOL(WINAPI*)(HANDLE);
-        (*reimpl::at<Close>(reimpl::Import::KERNEL32_CloseHandle))(mapping.Handle);
-    }
-    mapping.Handle=INVALID_HANDLE_VALUE;
-    game_stl::Tidy(&text);
-    return success;
-}
-REIMPL_REPLACE(0x1400245e0,leaf::Launch_Mod_UH);
 std::uint32_t Load_Block_Status_UH(void* self,void* context,void* input) {
     auto* s=static_cast<Block_Status_UH*>(self);
     auto* reader=static_cast<ChunkReaderClass*>(input);
@@ -1247,7 +1221,6 @@ REIMPL_REPLACE(0x1401e9c40,leaf::Layout_Texture_Border_UH);
 
 namespace {
 static_assert(offsetof(Formation_UH,Vtable)==0);
-static_assert(offsetof(Mapping_UH,Buffer)==0);
 static_assert(offsetof(Graph_UH,Map)==0);
 static_assert(offsetof(Graph_Edge_UH,Index)==0);
 static_assert(offsetof(Graph_Edge_UH,Upper)==4);

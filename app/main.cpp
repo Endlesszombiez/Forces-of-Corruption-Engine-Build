@@ -8,6 +8,7 @@
 #include "game/profile/player_profile.hpp"
 #include "game/profile/enhancements.hpp"
 #include "game/application/runtime.hpp"
+#include "game/application/restart.hpp"
 #include "game/application/update_check.hpp"
 #include "game/application/background_cursor.hpp"
 #include "game/application/native_debugger_query.hpp"
@@ -55,6 +56,7 @@ void Open_Installed_Profile() {
 
 int WINAPI WinMain(HINSTANCE instance,HINSTANCE previous,LPSTR command_line,int show){
     try {
+        engine::restart::Wait_For_Parent();
         engine::development::Configure(command_line);
         if (!engine::development::Current().Enabled) Open_Installed_Profile();
         engine::enhancements::Load(engine::development::Current().Root);
@@ -113,6 +115,13 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE previous,LPSTR command_line,int 
         const auto dispatch = reimpl::native_entry::Routine_Dispatch_Statistics();
         engine::verbose::Log("exit", "result=%d steam=%u resolved=%llu missing=%llu", result,
                              unsigned(identity.Enabled), dispatch.Resolved, dispatch.Missing);
+        if (!result && !engine::restart::Launch_If_Requested()) {
+            engine::standalone::Startup_Log("Restart failed. Start StarWarsG.exe manually.\r\n");
+            if (!engine::development::Background())
+                MessageBoxW(nullptr,L"Could not restart the game. Please start StarWarsG.exe manually.",
+                            L"Forces of Corruption",MB_OK | MB_ICONERROR);
+            return 3;
+        }
         return result;
     }catch(const std::exception& error){
         engine::verbose::Log("exception", "%s", error.what());

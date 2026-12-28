@@ -714,21 +714,23 @@ void Set_Planet_Visibility_TN(void* self) {
     if(!event->Planet.Size || !event->Faction.Size || !event->Level.Size || !event->Name.Size) {
         Story_Log_Printf_NL("STORY REWARD - ERROR!  SET_PLANET_VISIBILITY_LEVEL failed due to incomplete parameters.\015\012"); return;
     }
-    auto log=[&](std::uintptr_t format,const game_stl::String& text) { Story_Log_Printf_NL(reimpl::at<const char>(format),text.c_str()); };
+    auto log=[](const char* reason,const game_stl::String& text) {
+        Story_Log_Printf_NL("STORY REWARD - SET_PLANET_VISIBILITY_LEVEL: %s %s\015\012",reason,text.c_str());
+    };
     auto* type=Find_Name_Record_BX(foundation::Type_Directory_Field<void,0x0>(),event->Planet.c_str());
-    if(!type) { log(0x14086fc70,event->Planet); return; }
+    if(!type) { log("invalid planet",event->Planet); return; }
     auto* objects=static_cast<Object_Array_TN*>(Collect_Objects_Of_Type_BQ((*engine::modes::Manager_Field<Mode_TN*,0x38>())->Objects,type,nullptr));
-    if(!objects->Count) { log(0x14086fcd0,event->Planet); return; }
+    if(!objects->Count) { log("missing planet",event->Planet); return; }
     game_stl::String faction{}; faction.Capacity=15;
     Assign_String_TA(&faction,event->Faction.c_str(),std::strlen(event->Faction.c_str()));
     auto* factionType=Find_Named_Element_Entry((&engine::factions::Primary()),&faction); game_stl::Tidy(&faction);
-    if(!factionType) { log(0x14086fd30,event->Faction); return; }
+    if(!factionType) { log("unknown faction",event->Faction); return; }
     auto* player=leaf_c::Find_By_Key68(::players::Primary_Field<leaf_c::KeyedArrayOwner>(),factionType);
-    if(!player) { log(0x14086fd90,event->Faction); return; }
+    if(!player) { log("no player for faction",event->Faction); return; }
     auto* object=objects->Objects[0];
     // signature from call site 0x140461c6d: RCX object, EDX interface 3; RAX pointer.
     auto* planet=reinterpret_cast<void*(*)(void*,std::uint32_t)>((*static_cast<void***>(object))[2])(object,3);
-    if(!planet) { log(0x14086fc70,event->Planet); return; }
+    if(!planet) { log("not a planet",event->Planet); return; }
     const auto crc=crc32_bytes_Entry(event->Name.c_str(),static_cast<std::uint32_t>(event->Name.Size),0);
     if(foundation::Compare_Case_Insensitive(event->Level.c_str(),"none")==0) {
         Planetary_Remove_Visibility_NF(planet,player,static_cast<std::int32_t>(crc)); return;
@@ -736,7 +738,7 @@ void Set_Planet_Visibility_TN(void* self) {
     std::uint32_t level=0; auto* manager=foundation::Fixed_Enum_Slot(foundation::Fixed_Enum::Visibility);
     // signature from call site 0x140461d01: RCX manager, RDX string, R8 out level; AL tested.
     if(!reinterpret_cast<bool(*)(void*,void*,std::uint32_t*)>((*static_cast<void***>(manager))[4])(manager,&event->Level,&level)) {
-        log(0x14086fdf0,event->Level); return;
+        log("invalid visibility level",event->Level); return;
     }
     float duration=(-1.0f);
     if(event->Duration.Size) duration=static_cast<float>(foundation::Parse_Double(event->Duration.c_str()));

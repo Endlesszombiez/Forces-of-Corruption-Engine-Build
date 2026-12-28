@@ -1,3 +1,4 @@
+#include "game/lua/script/blocking_status.hpp"
 #include "game/modes/land_collisions.hpp"
 #include "game/lua/script/movement_status.hpp"
 #include "game/modes/perception_grid_lists.hpp"
@@ -479,9 +480,7 @@ REIMPL_REPLACE(0x140693730, Clamp_Store_Value_50);
 // Original name unknown: factory for ReinforceBlockStatus. Allocates 0x68 bytes
 // through operator new 0x140769c58, runs the BlockingStatus base constructor
 // 0x1407d8d80, sets both vtables (0x1408b9990 at +0, 0x1408b9a40 at +0x30), the
-// int at +0x20 to `value`, and the sentinels. When the allocation fails the
-// original stores `value` through the null result pointer (rax + 0x20 with
-// rax = 0), i.e. to address 0x20; that is reproduced below.
+// int at +0x20 to the save identifier, and the position sentinels.
 struct ReinforceBlockStatus {
     void* Vtable_00;
     std::uint8_t Pad08[0x18];
@@ -514,8 +513,7 @@ void* Factory_ReinforceBlockStatus(std::int32_t value) {
         static_cast<void*>(leaf::Construct_Blocking_Status(static_cast<void*>(object)));
         object->Word_44 = 1;
         object->Zero_40 = 0;
-        object->Vtable_00 = reimpl::at<void>(0x1408b9990);
-        object->Vtable_30 = reimpl::at<void>(0x1408b9a40);
+        engine::lua::Install_Land_Reinforcement_Status(object);
         object->Zero_38 = 0;
         object->Zero_48 = 0;
         object->Zero_50 = 0;
@@ -525,8 +523,6 @@ void* Factory_ReinforceBlockStatus(std::int32_t value) {
         object->Int_20 = value;
         return object;
     }
-    // Allocation failed: the original executes `mov [rax+0x20], edi` with rax = 0.
-    *reinterpret_cast<volatile std::int32_t*>(std::uintptr_t{0x20}) = value;
     return nullptr;
 }
 REIMPL_REPLACE(0x14069fbb0, Factory_ReinforceBlockStatus);

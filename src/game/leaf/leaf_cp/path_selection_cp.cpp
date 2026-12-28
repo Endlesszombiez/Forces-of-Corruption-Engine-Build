@@ -1,3 +1,4 @@
+#include <vector>
 #include "game/modes/land_search.hpp"
 #include "game/modes/terrain_grid.hpp"
 #include "game/modes/collision_grid.hpp"
@@ -21,6 +22,7 @@ struct PathObjectCP { std::uint8_t Pad0[0x298];PathTypeCP* Type; };
 struct WeightedEntryCP { void* Value;float CumulativeWeight;std::uint32_t Padding; };
 struct WeightedCollectionCP { WeightedEntryCP* Begin;WeightedEntryCP* End;WeightedEntryCP* Capacity; };
 struct PositionCP { float X,Y,Z; };
+static std::vector<PositionCP> reserved_positions;
 struct ReservedPositionCP { std::uint8_t Pad0[0x58];PositionCP Position; };
 static_assert(offsetof(NamedGoalCP, Name)==0x28);
 static_assert(offsetof(GoalCollectionCP, Begin)==0x28);
@@ -92,26 +94,16 @@ void* Pick_Cumulative_Weighted_Entry_CP(void* object) {
     }
 }
 REIMPL_REPLACE(0x140698de0, Pick_Cumulative_Weighted_Entry_CP);
-// Original name unknown. Remove only the first exact XYZ match. Component
-// assignments retain the original leftward overlapping-copy order.
+void Reserve_Position_CP(const float* position) {
+    reserved_positions.push_back({position[0],position[1],position[2]});
+}
 void Remove_Reserved_Position_CP(void* object) {
     auto* self=static_cast<ReservedPositionCP*>(object);
-    auto* begin=*reimpl::at<PositionCP*>(0x140b3a2d0);
-    auto* end=*reimpl::at<PositionCP*>(0x140b3a2d8);
-    const auto count=static_cast<std::int32_t>(Byte_Span_CP(end,begin)/12);
-    if (count>0) {
-        const float x=self->Position.X;
-        for (std::int32_t i=0;i<count;++i) {
-            if (x==begin[i].X && self->Position.Y==begin[i].Y && self->Position.Z==begin[i].Z) {
-                auto* source=begin+static_cast<std::int64_t>(i)+1;
-                for (;source!=end;++source) {
-                    source[-1].X=source->X;
-                    source[-1].Y=source->Y;
-                    source[-1].Z=source->Z;
-                }
-                *reimpl::at<PositionCP*>(0x140b3a2d8)=*reimpl::at<PositionCP*>(0x140b3a2d8)-1;
-                break;
-            }
+    const auto& p=self->Position;
+    for(auto it=reserved_positions.begin();it!=reserved_positions.end();++it) {
+        if(it->X==p.X && it->Y==p.Y && it->Z==p.Z) {
+            reserved_positions.erase(it);
+            break;
         }
     }
     self->Position.X=std::bit_cast<float>(0x5d5e0b6bu);

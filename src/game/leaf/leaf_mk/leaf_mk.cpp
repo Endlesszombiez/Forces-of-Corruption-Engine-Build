@@ -1,3 +1,4 @@
+#include "game/lua/script/script_proxy.hpp"
 #include "game/lua/script/blocking_status.hpp"
 #include "game/render/game_scene.hpp"
 #include "game/modes/manager.hpp"
@@ -142,10 +143,10 @@ std::uintptr_t LandRetreatCoordinatorClass_Reset_Locomotors_MK(void* self) {
 REIMPL_REPLACE(0x140535c40,leaf::LandRetreatCoordinatorClass_Reset_Locomotors_MK);
 void* ReinforceBlockStatus_Delete_MK(void* self,std::uint32_t flags) {
     auto* block=static_cast<Block*>(self);
-    reimpl::use_original_vtable(self,0x1408b9990); reimpl::use_original_vtable(block->Listener,0x1408b9a40);
+    engine::lua::Install_Land_Reinforcement_Status(self);
     Remove_Reserved_Position_CP(self);
     if(block->First) Release(block->First);
-    reimpl::use_original_vtable(block->Listener,0x140857a30); Unlink(block->Listener);
+    engine::lua::Install_Script_Proxy_Listener_Base(block->Listener); Unlink(block->Listener);
     if(block->Object) Release(block->Object);
     Destroy_Lua_User_Var_LT(self);
     if(flags&1) Delete(self,0x68);

@@ -14,11 +14,11 @@ public:
 
     // Inlined into the factory in the original.
     PlaceBeaconEventClass();
-    // Slot 2: folded deleting destructor (0x1403ad3f0, shared), declared with
-    // no body; the members are plain data.
+    static void* operator new(std::size_t bytes);
+    static void operator delete(void* object) noexcept;
     ~PlaceBeaconEventClass() override = default;
 
-    void Execute() override;                       // slot 4 (0x140436540), not recovered
+    void Execute() override;                       // slot 4 (0x140436540)
     bool Pack(BitStreamClass* stream) override;    // slot 5 (0x140436450)
     bool Unpack(BitStreamClass* stream) override;  // slot 6 (0x140436310)
 

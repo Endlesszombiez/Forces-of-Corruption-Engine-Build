@@ -1,0 +1,197 @@
+"""Run stock land and space combat first, then optional installed Workshop skirmishes."""
+import argparse
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+
+from test_hyper_jump import close_fixture, stock_xml
+from test_story_rewards import click, deploy_first_ship, fixture_window
+from test_vulkan import checked_package, require, stage_install
+
+
+MODS = {"rr": "3417277973", "tr": "1125571106"}
+IMPACT = re.compile(r"Combat impact: frame=(\d+) attacker=([01]) owner=([01]) unit=(\S+) hp=([\d.e+-]+),([\d.e+-]+)")
+
+
+@contextmanager
+def bounty_fleet(data):
+    """Add the stock bounty ability to one ship in a disposable mixed fleet."""
+    xml = data / "XML"
+    xml.mkdir(exist_ok=True)
+    factions = stock_xml(data / "Config.meg", "FACTIONS.XML")
+    for fighter, fleet in (
+        (b"Rebel_X-Wing_Squadron", b"Corellian_Corvette, Corellian_Corvette, Nebulon_B_Frigate, Calamari_Cruiser"),
+        (b"TIE_Interceptor_Squadron", b"Tartan_Patrol_Cruiser, Victory_Destroyer_No_Fighters, Star_Destroyer"),
+    ):
+        pair = fighter + b", " + fighter
+        require(factions.count(pair) == 1, "Unexpected stock starting fleet")
+        factions = factions.replace(pair, pair + b", " + fleet)
+    ships = stock_xml(data / "Config.meg", "SPACEUNITSCORVETTES.XML")
+    start = ships.index(b'<SpaceUnit Name="Corellian_Corvette">')
+    end = ships.index(b"</SpaceUnit>", start)
+    ability = (b'<Abilities SubObjectList="Yes"><Bounty_On_Faction_Ability Name="Combat_Test_Bounty">'
+               b'<Bounty_Percentage_Amount>1.0</Bounty_Percentage_Amount><Stacking_Category>1</Stacking_Category>'
+               b'<Target_Faction_Names>Empire</Target_Faction_Names><Apply_To_All_Allies>Yes</Apply_To_All_Allies>'
+               b'</Bounty_On_Faction_Ability></Abilities>')
+    loose = []
+    try:
+        for name, content in (("FACTIONS.XML", factions), ("SPACEUNITSCORVETTES.XML", ships[:end] + ability + ships[end:])):
+            path = xml / name
+            with path.open("xb") as output:
+                loose.append(path)
+                output.write(content)
+        yield
+    finally:
+        for path in loose:
+            path.unlink()
+
+
+@contextmanager
+def starting_units(exe, game):
+    """Enable the skirmish starting-units option in a private Revan's Revenge overlay."""
+    workshop = game.resolve().parents[1] / "workshop/content/32470" / MODS["rr"]
+    constants = (workshop / "Data/XML/GameConstants.xml").read_bytes()
+    constants, count = re.subn(rb"(<MP_Default_Free_Starting_Units>\s*)(?:no|yes)(?=\s*</MP_Default_Free_Starting_Units>)",
+                               rb"\g<1>yes", constants, flags=re.I)
+    require(count == 1, "Unexpected skirmish settings in Revan's Revenge")
+    with tempfile.TemporaryDirectory(dir=exe.parent, prefix="troops-") as overlay:
+        xml = Path(overlay) / "Data/XML"
+        xml.mkdir(parents=True)
+        (xml / "GameConstants.xml").write_bytes(constants)
+        yield Path(overlay).name
+
+
+def move(proc, report, x, y):
+    win, window = fixture_window(proc, report)
+    for message, buttons in ((0x200, 0), (0x204, 2), (0x205, 0)):
+        require(win.PostMessageW(window, message, buttons, x + (y << 16)), "Minimap order failed")
+        time.sleep(.2)
+
+
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None):
+    case = "space" if kind == "space" else "battle"
+    label = f"{mod}-{kind}" + ("-bounty" if bounty else "")
+    if overlay:
+        label += "-starting-units"
+    folder = Path(tempfile.mkdtemp(dir=build, prefix=f"check-{label}-"))
+    root = folder / "EngineFork/FoC"
+    root.mkdir(parents=True)
+    log = folder / "fight.log"
+    print(label, folder, flush=True)
+    (folder / "package.txt").write_text(f"{digest}\n{label}\n")
+    (root / "enhancements.ini").write_text(f"Enabled=1\nVerboseLogging=1\nVulkan={int(vulkan)}\n")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("EAW_FORK_", "EAW_DEV_", "DXVK_"))}
+    env.update(LOCALAPPDATA=str(folder), EAW_DEV_BACKGROUND="1", EAW_FORK_MOUSE_INPUT="1",
+               EAW_FORK_MENU_INPUT=case, EAW_FORK_COMBAT="1", EAW_FORK_CAPTURE_FRAME="600")
+    command = [exe, "WINDOWED", "SCREENWIDTH=1280", "SCREENHEIGHT=720", "FPSCAP=60"]
+    if overlay:
+        command.append("MODPATH=" + overlay + "\\")
+    if mod in MODS:
+        command.append("STEAMMOD=" + MODS[mod])
+    info = subprocess.STARTUPINFO()
+    info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    info.wShowWindow = subprocess.SW_HIDE
+    ordered = deployed = moved = accelerated = passed = False
+    report = ""
+    hits = []
+    start_move = 0
+    with log.open("wb") as out:
+        proc = subprocess.Popen(command, cwd=exe.parent, env=env, startupinfo=info,
+                                creationflags=subprocess.CREATE_NO_WINDOW, stdout=out, stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic() + 195
+            while proc.poll() is None and time.monotonic() < deadline:
+                time.sleep(.4)
+                report = log.read_text(errors="replace")
+                if "UNRESOLVED" in report or "probe failed" in report:
+                    break
+                # The menu itself simulates combat. Discard all pre-skirmish events.
+                _, ready, play = report.partition("Skirmish battle ready:")
+                if not ready:
+                    continue
+                verbose = next((root / "logs").glob("verbose-*.log")).read_text(errors="replace")
+                players = {"base": 7, "rr": 15, "tr": 9}[mod]
+                require(f" players={players} human=0 ai=1" in play.splitlines()[0], "Wrong skirmish roster")
+                loops = verbose.rpartition("[battle] EventReturned")[2]
+                frames = re.findall(rf"mode={kind} frame=(\d+)", loops)
+                if not frames or int(frames[-1]) < 90:
+                    continue
+                frame = int(frames[-1])
+                if not accelerated:
+                    click(proc, report, 168 if mod in MODS else 46, 510)
+                    accelerated = True
+                if mod in MODS and kind == "space" and not ordered and frame >= 450 and "Combat units selected" not in play:
+                    for point in ((633, 411), (365, 629), (715, 365), (365, 629)):
+                        click(proc, report, *point)
+                    ordered = True
+                if ordered and not deployed and re.search(r"GameScoring -- (?!Easy AI ).* produced .* at ", loops):
+                    deploy_first_ship(proc, report)
+                    deployed = True
+                if not moved and "Combat units selected" in play:
+                    if mod in MODS:
+                        target = (82, 553) if kind == "space" else (157, 648)
+                    else:
+                        target = (156, 561) if kind == "space" else (142, 678)
+                    move(proc, report, *target)
+                    moved = True
+                    start_move = frame
+                if mod in MODS and moved and start_move and frame >= start_move + 450:
+                    move(proc, report, *target)
+                    start_move = 0
+                hits = [hit for hit in IMPACT.findall(play) if hit[1] != hit[2]]
+                kills = sum(float(before) > 0 >= float(after) for *_, before, after in hits)
+                # Wait past the floating label's lifetime, including on a fast simulation.
+                awards = re.search(r"\[bounty\] .*credits=[1-9]\d* .*label=1", loops)
+                settled = awards and len(re.findall(r"mode=space frame=\d+", loops[awards.end():])) >= 3
+                if ((len(hits) >= 20 or kills >= 5) and frame >= int(hits[0][0]) + 240
+                        and (not bounty or (kills and settled))):
+                    passed = True
+                    break
+                if frame > 12500:
+                    break
+            if proc.poll() is None and "UNRESOLVED" not in report and "probe failed" not in report:
+                close_fixture(proc, report)
+            proc.wait(timeout=45)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    report = log.read_text(errors="replace")
+    verbose = next((root / "logs").glob("verbose-*.log")).read_text(errors="replace")
+    require(proc.returncode == 0 and all(s in report for s in ("Steam enabled=1", "phase=ShutdownReturned",
+            "background=1", "Skirmish battle ready:")) and "UNRESOLVED" not in report
+            and "[exit] result=0 steam=1" in verbose and "missing=0" in verbose
+            and not any(s in verbose for s in ("[guard]", "[crash]", "sync_error=1")), log)
+    require(passed, f"Insufficient combat evidence in {log} ({len(hits)} hits)")
+    print("PASS", label, frame, len(hits), "hits", kills, "kills", sorted({hit[3] for hit in hits}), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("game", type=Path)
+    parser.add_argument("--mods", nargs="+", choices=MODS, default=[])
+    parser.add_argument("--d3d9", action="store_true")
+    args = parser.parse_args()
+    build = Path(__file__).resolve().parents[1] / "build"
+    package, digest = checked_package(build)
+    with tempfile.TemporaryDirectory(dir=build, prefix="combat-install-") as stage:
+        exe = stage_install(args.game, Path(stage), package, digest)
+        for mod in ["base", *args.mods]:
+            for kind in ("space", "land"):
+                if mod == "rr" and kind == "land":
+                    with starting_units(exe, args.game) as overlay:
+                        battle(exe, build, digest, mod, kind, vulkan=not args.d3d9, overlay=overlay)
+                else:
+                    battle(exe, build, digest, mod, kind, vulkan=not args.d3d9)
+            if mod == "base":
+                with bounty_fleet(exe.parent / "Data"):
+                    battle(exe, build, digest, mod, "space", bounty=True, vulkan=not args.d3d9)
+    print("Combat checks passed", digest)
+
+
+if __name__ == "__main__":
+    main()

@@ -1340,7 +1340,10 @@ void Dispatch_Mouse_Command_AAY(void* self,std::int32_t command,const float* mou
  case 8:case 9:case 10:
   if(object){if(command==9 && obj->Movement!=0xff)Select_Object_With_Modifiers_CW(self,object,1);
    auto* type=Command_Pointer_AAY<0x140047940>(object);auto* name=Command_Pointer_AAY<0x140047890>(type);auto* text=Command_Pointer_AAY<0x140048cb0>(name);
-   Debug_Printf(reimpl::at<const char>(command==9?0x140800510:command==10?0x140800548:0x140800580),text);
+   const char* message=command==9 ? "%s: Activate command bar tactical build menu...\n" :
+                       command==10 ? "%s: Activate command bar tactical sell menu...\n" :
+                                     "%s: Activate command bar tactical special ability palette menu...\n";
+   Debug_Printf(message,text);
    if(command==9)Show_Production_Options_WR(engine::ui::Command_Bar_At<void,0x140b27f60>(),object);else if(command==10)Show_Sell_Component_YW(engine::ui::Command_Bar_At<void,0x140b27f60>(),object);else Update_Object_Ability_Labels_YZ(engine::ui::Command_Bar_At<void,0x140b27f60>(),object);
   }break;
  case 14:case 19:case 21:case 23:case 25:case 27:Play_Command_Feedback_XJ(self,command);break;
