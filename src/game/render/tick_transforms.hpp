@@ -53,7 +53,7 @@ struct Table {
         const unsigned i=index[s]-1;
         return keys[i]==key ? &values[i] : nullptr;
     }
-    void Write(Key key,const float* rows,const Table* previous,Id& next,bool observed=false) noexcept {
+    void Write(Key key,const float* rows,const Table* previous,Id& next,bool observed=false,bool cut=false) noexcept {
         const auto s=Slot(key);
         if (s==buckets || (!index[s] && count==limit)) { ++dropped; return; }
         const bool replace=index[s]!=0;
@@ -70,7 +70,8 @@ struct Table {
         }
         // A display-side change without a matching paid write is a cut.
         // Preserve identity, but never rewind to an older tick endpoint.
-        if (observed) paired[i]=false;
+        if (cut || (observed && paired[i] && std::memcmp(value.previous,rows,sizeof value.previous)))
+            paired[i]=false;
         if (!paired[i]) std::memcpy(value.previous,rows,sizeof value.previous);
         std::memcpy(value.current,rows,sizeof value.current);
     }
@@ -214,6 +215,7 @@ class Evaluation {
     const float* rows;
     Key key{};
     Id root=0;
+    bool continuous=false;
 public:
     Evaluation(const float* matrix,const void* parent) noexcept : rows(matrix) {
         if (frame) key=Key::Read(rows,parent);
@@ -232,6 +234,7 @@ public:
             std::memcmp(source,published->current,48)) { ++rendering->changed; return source; }
         ++rendering->roots;
         e->root=published->id;
+        e->continuous=table->paired[published-table->values];
         return published->current;
     }
     void Bind(const float* child,const void* parent,int bone,const float* computed) const noexcept {
@@ -240,7 +243,9 @@ public:
         if (k.parent_birth!=key.birth || k.parent+0x38!=key.matrix) return;
         k.root=root;
         k.bone=bone;
-        journal->evaluated->Write(k,computed,journal->last,next_id);
+        // Child rows are world-space. A parent cut also cuts children,
+        // even with an unchanged parent identity and attachment bone.
+        journal->evaluated->Write(k,computed,journal->last,next_id,false,!continuous);
         ++frame->children;
     }
 };

@@ -107,10 +107,16 @@ std::uintptr_t Queue_Cull_Frustum_Objects(void* scene,void* context,const void* 
   }
   return result;
  };
- const auto& mask=*reinterpret_cast<const std::uint32_t*>(static_cast<std::byte*>(context)+0x1c);
+ const auto mask=*reinterpret_cast<const std::uint32_t*>(static_cast<std::byte*>(context)+0x1c);
  auto& owner=*static_cast<Cull_Query_Owner*>(p);
  Cull_Dispatch callbacks;
- if (visibility::current && visibility::current->Bind(scene,context,planes,owner,callbacks)) {
+ const bool bound=visibility::current && visibility::current->Bind(scene,context,planes,owner,callbacks);
+ // A failed prediction still needs a stable, ordered callback list. Resolve
+ // fresh results before dispatch. On overflow fall back before any callbacks.
+ if (bound || ((visibility::current || Cull_Dispatch::Active()) && callbacks.Collect(p,[&](auto emit) {
+      Visit_Frustum(*owner.Root,planes,0,false,emit);
+     }))) {
+  owner.Results=nullptr;
   ++Cull_Statistics().Frustum_Queries;
   visibility::Suspend nested;
   auto* tape=frames::capturing;
@@ -121,8 +127,7 @@ std::uintptr_t Queue_Cull_Frustum_Objects(void* scene,void* context,const void* 
  visibility::Suspend nested;
  Build_Cull_Frustum_Chain(p,planes);
  std::uintptr_t result=0;
- const auto original=mask;
- for(auto* entry=owner.Results;entry;entry=entry->Query_Next) result=queue(entry->Object,original);
+ for(auto* entry=owner.Results;entry;entry=entry->Query_Next) result=queue(entry->Object,mask);
  return result;
 }
 std::uint32_t Intersect_Cull_Ray_Objects(void*,void* p,void* query){

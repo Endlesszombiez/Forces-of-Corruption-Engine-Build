@@ -91,6 +91,27 @@ class ViewSnapshot(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 analyze(trace)
 
+    def test_ordered_visible_overlap(self):
+        def selection(i):
+            return (f'Fork visibility order serial=2 tree={i} visible=1 source=1\n'
+                    f'Fork visibility sync=123 source=1 serial=2 tree={i} entries=6 visible=1 worker=456 '
+                    'start=35 end=39 checked=1 reused=1 branches=0 updated=0 moved=0 endpoint=0\n')
+        proof = 'Fork mesh witness id=12 track=1234 at=400\n'
+        def trace(orders):
+            return valid().replace('Fork present id=12', orders + 'Fork present id=12') + proof
+        both = selection(0) + selection(1)
+        stats = analyze(trace(both))
+        self.assertEqual((stats['ordered'], stats['ordered_inside'], stats['ordered_witnessed']), (1, 1, 1))
+        for partial in (selection(0), selection(1), both.replace('checked=1', 'checked=0', 1)):
+            self.assertEqual(analyze(trace(partial))['ordered_witnessed'], 0)
+        for invalid in (both + selection(1), both.splitlines(True)[0],
+                        *(both.replace(old, new, 1) for old, new in (
+                            ('worker=456', 'worker=123'), ('start=35', 'start=19'), ('end=39', 'end=51'),
+                            ('source=1', 'source=2'), ('visible=1', 'visible=2'), ('updated=0', 'updated=1'),
+                            ('start=35', 'start=36'), ('sync=123', 'sync=120')))):
+            with self.assertRaises(RuntimeError):
+                analyze(trace(invalid))
+
     def test_tick_wrap(self):
         trace = valid().replace('sync=123', 'sync=4294967295').replace('sync=124', 'sync=0')
         self.assertEqual(analyze(trace)['examples']['visible_inside']['aay']['sync'], 0)

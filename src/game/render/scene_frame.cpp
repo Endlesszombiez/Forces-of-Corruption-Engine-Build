@@ -218,7 +218,8 @@ struct World_Sample {
    auto* b=members.Dynamic_Tree;
    const auto& endpoint=*static_cast<const Camera_Geometry*>(scene.Camera);
    if (frames::Translated_View(key.view,endpoint) &&
-       !visibility::Snapshot::Publish(*packet,a,a ? a->Count : 0,b,b ? b->Count : 0,endpoint))
+       !visibility::Snapshot::Publish(*packet,a,a ? a->Count : 0,b,b ? b->Count : 0,endpoint,
+                                      &scene,key.generation,key.membership,key.birth))
     frames::Reject_World(a && b ? "visibility_capacity" : "visibility_no_tree");
   }
   published=key;

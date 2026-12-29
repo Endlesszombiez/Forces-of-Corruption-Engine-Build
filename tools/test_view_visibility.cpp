@@ -119,6 +119,20 @@ void Compare() {
 void Reentrancy() {
     Cull_Query_Entry entries[4]{};
     for (auto& entry:entries) entry.Object=&entry;
+    {
+        Cull_Dispatch fallback;
+        assert(!fallback.Collect(entries,[&](auto emit){
+            for (unsigned i=0;i<=Cull_Dispatch::limit;++i) emit(entries);
+        }));
+        assert(!Cull_Dispatch::Active());
+        entries[0].System=entries;
+        assert(fallback.Collect(entries,[&](auto emit){emit(entries);}));
+        Cull_Dispatch::Unlink(entries+1);
+        assert(!fallback.Removed());
+        Cull_Dispatch::Unlink(entries);
+        assert(fallback.Removed() && !fallback.Run([](void*) {assert(false);return 42;}));
+    }
+    assert(!Cull_Dispatch::Active());
     Cull_Dispatch outer;
     assert(!outer.Reserve(Cull_Dispatch::limit+1));
     auto** selected=outer.Reserve(4);
@@ -228,6 +242,45 @@ int main() {
     assert(bind());
     for (const auto& item:f->entries) assert(!item.Query_Next);
     assert(!f->owner.Results);
+    {
+        Tape translated;
+        assert(translated.Init(4096));
+        translated.serial=122;
+        translated.controls=_mm_getcsr();
+        translated.Start_World(.25f);
+        assert(translated.Push("Test",[](IDirect3DDevice9*){return S_OK;}));
+        translated.Close_World();
+        assert(Snapshot::Publish(translated,&f->owner,n,&dynamic,0,camera,f.get(),4,9,2));
+        assert(previous.Matches(translated,f.get(),4,9,2));
+        assert(!previous.Matches(translated,f.get(),4,10,2));
+        assert(!previous.Matches(source,f.get(),4,9,2));
+        target.view_source=&translated;
+        worker.Submit(translated);
+        worker.Join_Frame();
+        auto check=[&]{
+            Cull_Dispatch first,second;
+            Collection scope(f.get(),&target,&f->owner,&dynamic,&target,4,9,2);
+            if (!scope.Bind(f.get(),&target,&a,f->owner,first)) return false;
+            unsigned left=n;
+            first.Run([&](void* p){assert(left && p==list[--left]);return 1;});
+            assert(!left && scope.Bind(f.get(),&target,&b,dynamic,second));
+            return true;
+        };
+        ticks.verify=true;
+        assert(check());
+        auto& packet=*const_cast<Snapshot*>(static_cast<const Snapshot*>(translated.visibility));
+        packet.execution_controls^=0x2000;
+        assert(!check());
+        packet.execution_controls^=0x2000;
+        ++Cull_Mutation;
+        previous.local[0].entries[0]=nullptr;
+        assert(check());
+        ++f->entries[0].Bounds[0];
+        assert(!check());
+        --f->entries[0].Bounds[0];
+        target.view_source=nullptr;
+        translated.Clear();
+    }
     target.view_open=false;
     target.view_source=nullptr;
     target.offer=true;

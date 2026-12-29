@@ -181,38 +181,6 @@ struct Tree {
         return walk(walk,owner.Root,0,0,false);
     }
 };
-struct Snapshot {
-    Tree trees[2];
-    unsigned thread;
-    long long start,end;
-    void Prepare(bool moving=false) noexcept {
-        thread=GetCurrentThreadId();
-        start=frames::Stamp();
-        for (auto& tree:trees) tree.Classify(moving);
-        end=frames::Stamp();
-    }
-    static bool Publish(frames::Tape& tape,const Cull_Query_Owner* a,unsigned n,
-                        const Cull_Query_Owner* b,unsigned m,const Camera_Geometry& camera) noexcept {
-        if (!a || !b || tape.visibility || tape.view_source || tape.source ||
-            !tape.world.through || tape.offer || tape.rejected) return false;
-        const auto saved=tape.optional_used;
-        auto* data=tape.Optional<Snapshot>();
-        // Outside the reusable command range. A later identical-camera
-        // resample must never write the first display's visibility results.
-        if (!data || !data->trees[0].Copy(tape,a->Root,n,camera.Frustum) ||
-            !data->trees[1].Copy(tape,b->Root,m,camera.FullFrustum) ||
-            !tape.Push("ClassifyNextView",[data](IDirect3DDevice9*) noexcept {
-                data->Prepare();
-                return S_OK;
-            })) {
-            tape.optional_used=saved;
-            return false;
-        }
-        tape.visibility=data;
-        return true;
-    }
-};
-
 // ACT side only. Never store this directory in a visibility job.
 struct Directory {
     const Cull_Query_Owner* owner;
@@ -234,6 +202,71 @@ struct Directory {
         return true;
     }
 };
+// At most the immediately preceding first view can supply callbacks.
+// Never place these live rebinding tables in the graphics tape.
+struct Previous_View {
+    std::unique_ptr<Directory[]> local;
+    const frames::Tape* source=nullptr;
+    const void* layer=nullptr;
+    unsigned long long serial=0,generation=0,epoch=0,membership=0,mutation=0;
+    unsigned frame=0,birth=0;
+    bool Matches(const frames::Tape& from,const void* scene,unsigned long long value,
+                 unsigned long long revision,unsigned created) const noexcept {
+        return local && source==&from && serial==from.serial && generation==from.generation &&
+               frame==from.frame && layer==scene && epoch==value && membership==revision &&
+               birth==created && mutation==Cull_Mutation;
+    }
+};
+inline thread_local Previous_View previous;
+struct Snapshot {
+    Tree trees[2];
+    unsigned thread,execution_controls;
+    long long start,end;
+    void Prepare(bool moving=false) noexcept {
+        thread=GetCurrentThreadId();
+        execution_controls=_mm_getcsr();
+        start=frames::Stamp();
+        for (auto& tree:trees) tree.Classify(moving);
+        end=frames::Stamp();
+    }
+    static bool Publish(frames::Tape& tape,const Cull_Query_Owner* a,unsigned n,
+                        const Cull_Query_Owner* b,unsigned m,const Camera_Geometry& camera,
+                        const void* layer=nullptr,unsigned long long epoch=0,
+                        unsigned long long revision=0,unsigned birth=0) noexcept {
+        previous.source=nullptr;
+        if (!a || !b || tape.visibility || tape.view_source || tape.source ||
+            !tape.world.through || tape.offer || tape.rejected) return false;
+        if (layer && !previous.local) previous.local.reset(new(std::nothrow) Directory[2]);
+        auto* local=layer ? previous.local.get() : nullptr;
+        const auto saved=tape.optional_used;
+        auto* data=tape.Optional<Snapshot>();
+        // Outside the reusable command range. A later identical-camera
+        // resample must never write the first display's visibility results.
+        if (!data || !data->trees[0].Copy(tape,a->Root,n,camera.Frustum,local ? local[0].Begin(*a) : nullptr) ||
+            !data->trees[1].Copy(tape,b->Root,m,camera.FullFrustum,local ? local[1].Begin(*b) : nullptr) ||
+            !tape.Push("ClassifyNextView",[data](IDirect3DDevice9*) noexcept {
+                data->Prepare();
+                return S_OK;
+            })) {
+            tape.optional_used=saved;
+            return false;
+        }
+        if (local) {
+            previous.source=&tape;
+            previous.layer=layer;
+            previous.serial=tape.serial;
+            previous.generation=tape.generation;
+            previous.epoch=epoch;
+            previous.membership=revision;
+            previous.mutation=Cull_Mutation;
+            previous.frame=tape.frame;
+            previous.birth=birth;
+        }
+        tape.visibility=data;
+        return true;
+    }
+};
+
 // Simulation publishes a separate CPU packet at the paid tick boundary.
 // No device, producer keys, scene addresses or borrowed storage in the job.
 struct Tick_Packet : Snapshot {
@@ -279,6 +312,7 @@ struct Publication {
         Invalidate();
         queue.Reset();
         local.reset();
+        previous={};
     }
     bool Publish(const void* scene,unsigned long long generation,unsigned frame,
                  const Cull_Query_Owner& a,unsigned n,const Cull_Query_Owner& b,unsigned m,
@@ -322,11 +356,13 @@ struct Collection {
     const frames::Tape* destination;
     unsigned visited=0;
     unsigned long long publication=0;
+    unsigned long long epoch,revision;
+    unsigned birth;
     bool tick=false;
     Collection(const void* layer,const void* ctx,const void* fixed,const void* dynamic,
                const frames::Tape* tape,unsigned long long generation=0,
                unsigned long long revision=0,unsigned created=0) noexcept
-        : scene(layer),context(ctx),owners{fixed,dynamic},destination(tape) {
+        : scene(layer),context(ctx),owners{fixed,dynamic},destination(tape),epoch(generation),revision(revision),birth(created) {
         current=nullptr;
         if (!tape || tape!=frames::capturing || !fixed || !dynamic) return;
         if (tape->view_open && tape->view_source) current=this;
@@ -365,15 +401,18 @@ struct Collection {
                 ((from->controls^_mm_getcsr())&~63u) || packet->thread!=from->result.thread) return miss("generation");
         }
         if (packet->thread==GetCurrentThreadId() || !packet->end) return miss("worker");
+        if ((packet->execution_controls^_mm_getcsr())&~63u) return miss("worker_controls");
         const auto& tree=packet->trees[index];
         auto** selected=callbacks.Reserve(tree.count);
         if (!selected) return miss("dispatch_capacity");
         if (!planes || std::memcmp(tree.view.Planes,static_cast<const std::byte*>(planes)+offsetof(Camera_Frustum,Planes),
                                    sizeof tree.view.Planes) && (!tick || !tree.range.Contains(planes))) return miss("planes");
         Tree::Selection selected_stats{};
-        const bool direct=tick && ticks.local && ticks.mutation==Cull_Mutation &&
+        const auto* directory=tick ? (ticks.mutation==Cull_Mutation ? ticks.local.get() : nullptr) :
+            (previous.Matches(*from,scene,epoch,revision,birth) ? previous.local.get() : nullptr);
+        const bool direct=directory &&
             !std::memcmp(tree.view.Planes,static_cast<const std::byte*>(planes)+offsetof(Camera_Frustum,Planes),
-                         sizeof tree.view.Planes) && ticks.local[index].Resolve(tree,owner,selected);
+                         sizeof tree.view.Planes) && directory[index].Resolve(tree,owner,selected);
         if (direct) {
             selected_stats.count=tree.accepted;
             selected_stats.reused=tree.accepted;
@@ -398,9 +437,9 @@ struct Collection {
             }
         }
         owner.Results=nullptr;
-        callbacks.Seal(count);
-        if (direct) std::fprintf(stderr,"Fork visibility order serial=%llu tree=%u visible=%u\n",
-                                 destination->serial,index,count);
+        callbacks.Seal(count,&owner);
+        if (direct) std::fprintf(stderr,"Fork visibility order serial=%llu tree=%u visible=%u source=%llu\n",
+                                 destination->serial,index,count,tick ? 0ull : from->serial);
         std::fprintf(stderr,"Fork visibility sync=%u source=%llu serial=%llu tree=%u entries=%u visible=%u worker=%u start=%lld end=%lld checked=%u reused=%u branches=%u updated=%u moved=%u endpoint=%u\n",
                      destination->frame,tick ? 0ull : from->serial,destination->serial,index,tree.count,count,
                      packet->thread,packet->start,packet->end,unsigned(ticks.verify),

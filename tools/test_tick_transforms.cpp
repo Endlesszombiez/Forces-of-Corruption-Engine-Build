@@ -149,5 +149,22 @@ int main() {
         }
     }
     assert(!evaluation && !rendering);
+    Reset();
+    for (unsigned n=1;n<=4;++n) {
+        Tick tick(&mode,9,n,n-1);
+        model.transform[3]=n<3 ? 0.f : 5.f;
+        const auto id=tick.Root(model.transform,parent);
+        assert(id && (n==1 || id==root_id));
+        root_id=id;
+        assert(tick.Publish(&mode,9,n,n));
+        Render scope(&mode,9,n);
+        Evaluation e(model.transform,parent);
+        assert(Evaluation::Select(model.transform)!=model.transform);
+        child.transform[3]=model.transform[3]+float(n);
+        e.Bind(child.transform,&model,1,child.transform);
+        const auto* value=Evaluated(Key::Read(child.transform,&model));
+        assert(value && value->previous[3]==(n%2 ? value->current[3] : value->current[3]-1));
+    }
+    Reset();
     std::puts("Verified tick publication, repeat writes, reuse, wrap, invalidation, cancellation and saturation");
 }

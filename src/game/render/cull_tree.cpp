@@ -19,7 +19,7 @@ void Append(void* vector,void* value){foundation::Append_Qword(vector,reinterpre
 struct Temporary {Entries V{};~Temporary(){if(V.First)game_stl::Free_Storage(&V);}};
 struct Registry {game_stl::Vector<Cull_Tree*> V{};~Registry(){if(V.First)game_stl::Free_Storage(&V);}};
 Entry*& Head(void* object){return *reinterpret_cast<Entry**>(static_cast<std::byte*>(object)+8);}
-void Unlink(Entry* entry){Cull_Dispatch::Unlink(entry);auto** link=&Head(entry->Object);while(*link&&*link!=entry)link=&(*link)->Object_Next;if(*link)*link=entry->Object_Next;}
+void Unlink(Entry* entry){++Cull_Mutation;Cull_Dispatch::Unlink(entry);auto** link=&Head(entry->Object);while(*link&&*link!=entry)link=&(*link)->Object_Next;if(*link)*link=entry->Object_Next;}
 Node* Allocate_Bank(){auto* p=static_cast<Node*>(foundation::Allocate(0xf0));std::memset(p,0,0xf0);Initialize_Cull_Node_Bank(p);return p;}
 void Free_Bank(Node* p) noexcept{if(!p)return;for(unsigned i=0;i<3;++i){for(auto* child:{p[i].Left,p[i].Right})if(child&&!child->Embedded)Free_Bank(child);if(p[i].Entries.First)game_stl::Free_Storage(&p[i].Entries);}foundation::Deallocate(p);}
 void Native_Report(const Node* node,const Entry*){const auto* b=node->Bounds;auto* f=Cull_Bounds_Log();if(!f)f=stderr;std::fprintf(f,"Bounds_Changed: %f(%8.8X), %f(%8.8X), %f(%8.8X), EXT: %f(%8.8X), %f(%8.8X), %f(%8.8X)\n%s\n",double(b[0]),std::bit_cast<unsigned>(b[0]),double(b[1]),std::bit_cast<unsigned>(b[1]),double(b[2]),std::bit_cast<unsigned>(b[2]),double(b[3]),std::bit_cast<unsigned>(b[3]),double(b[4]),std::bit_cast<unsigned>(b[4]),double(b[5]),std::bit_cast<unsigned>(b[5]),"Stack:\n");}
@@ -59,6 +59,7 @@ void Insert_Cull_Node_Entry(void* p,void* e){
   if(reinterpret_cast<Flag>((*static_cast<void***>(entry->System))[3])(entry->System))Cull_Bounds_Reporter_Storage()(&node,entry);
  }catch(...){
   if (rays::active) rays::active->Invalidate(p);
+  ++Cull_Mutation; // A diagnostic reporter may have reentered before throwing.
   if(appended)--node.Entries.Last;
   std::memcpy(node.Bounds,old_bounds,24);entry->Index=old_index;entry->Node=old_node;throw;
  }
@@ -78,6 +79,7 @@ void Relocate_Cull_Entry(void* p,void* e,const void* box){
  while(node->Parent){node=node->Parent;if(Classify_Cull_Box(node,box)==2)break;}
  try{Insert_Cull_Node_Entry(node,entry);}catch(...){
   if (rays::active) rays::active->Invalidate(old_node);
+  ++Cull_Mutation;
   // Removal retained capacity. Restore the swap-with-last without allocation.
   auto* displaced=old_node->Entries.First[old_index];
   const auto last=static_cast<unsigned>(old_node->Entries.size());

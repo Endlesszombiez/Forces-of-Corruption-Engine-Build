@@ -35,6 +35,45 @@ def witnesses(log):
     return rows
 
 
+ORDER = re.compile(r'Fork visibility order serial=(\d+) tree=([01]) visible=(\d+) source=(\d+)')
+LIST = re.compile(
+    r'Fork visibility sync=\d+ source=\d+ serial=\d+ tree=[01] entries=\d+ visible=\d+ '
+    r'worker=\d+ start=\d+ end=\d+ checked=[01] reused=\d+ branches=\d+ updated=\d+ moved=[01] endpoint=[01]')
+
+
+def ordered_views(log):
+    """Pair direct translated order with its verification, excluding paid and fallback lists."""
+    orders, selected, completed = {}, {}, set()
+    for line in log.splitlines():
+        if replay := overlap.FRAME.fullmatch(line):
+            completed.add(int(replay[2]))
+        elif line.startswith('Fork visibility order '):
+            # 222725Z recorded paid lists only. No translated evidence.
+            if re.fullmatch(r'Fork visibility order serial=\d+ tree=[01] visible=\d+', line):
+                continue
+            match = ORDER.fullmatch(line)
+            require(match, f'Malformed order {line}')
+            serial, tree, count, source = map(int, match.groups())
+            if not source:
+                continue
+            key = serial, tree
+            require(source in completed and serial not in completed and source + 1 == serial
+                    and key not in orders, f'Invalid direct order {line}')
+            orders[key] = source, count
+        elif LIST.fullmatch(line):
+            row = fields(line)
+            key = row['serial'], row['tree']
+            if key not in orders:
+                continue
+            require(row['serial'] not in completed and key not in selected and orders[key] == (row['source'], row['visible'])
+                    and row['reused'] == row['visible'] <= row['entries']
+                    and not any(row[k] for k in ('updated', 'branches', 'moved', 'endpoint')),
+                    f'Unmatched direct selection {line}')
+            selected[key] = row
+    require(orders.keys() == selected.keys(), 'Missing direct selection')
+    return selected
+
+
 def camera_pair(before, after, sync):
     """Both layers must share one uncut translated camera and retain their identity."""
     if set(before) != {1, 2} or before.keys() != after.keys():
@@ -57,6 +96,7 @@ def analyze(log):
     if ready:
         log = gameplay
     proof = witnesses(log)
+    orders = ordered_views(log)
     audit = overlap.analyze(log, 'worker')
     require(overlap.accepted(audit) and audit['exact_matches'] == audit['presented'],
             f"Invalid worker replay timeline {audit['first_issues']}")
@@ -116,9 +156,11 @@ def analyze(log):
             pending.clear()
 
     require(shares, 'No view snapshots')
+    require(all(serial in shares for serial, _ in orders), 'Order without a translated view')
     totals = Counter(dict(meshes=0, poses=0, moved=0, uploads=0, bytes=0, quads=0, points=0,
                           inside=0, translated=0, moved_frames=0, nearby=0, visible=0,
-                          inside_frames=0, visible_inside=0, witnessed=0))
+                          inside_frames=0, visible_inside=0, witnessed=0, ordered=0,
+                          ordered_inside=0, ordered_witnessed=0))
     examples, pairs = {}, []
     for serial, row in shares.items():
         source, sync, pid = row['source'], row['sync'], row['present_id']
@@ -158,6 +200,19 @@ def analyze(log):
                             overlap_ns=min(second['last_draw'], b) - max(second['first_draw'], a))
             totals['inside_frames'] += 1
         translated = camera_pair(cameras[pid-1], cameras[pid], sync)
+        # Both lists must come from the same graphics command in the
+        # preceding frame. Only a populated, verified primary counts.
+        lists = [orders.get((serial, i)) for i in (0, 1)]
+        for item in filter(None, lists):
+            require(item['sync'] == sync and item['worker'] == first['consumer']
+                    and first['start'] <= item['start'] <= item['end'] <= first['end'],
+                    f'Invalid order timeline serial={serial}')
+        ordered = translated and all(lists) and all(item['checked'] for item in lists) and lists[0]['visible'] > 0
+        if ordered:
+            require(all(lists[0][key] == lists[1][key] for key in ('start', 'end')),
+                    f'Mixed order packets serial={serial}')
+            totals['ordered'] += 1
+            totals['ordered_inside'] += bool(interval)
         nearby = motions.get(pid, {}).get('nearby', 0) > 0
         totals['nearby'] += nearby
         totals['translated'] += translated
@@ -174,6 +229,9 @@ def analyze(log):
                            region=regions[pid], motion=motions[pid],
                            source_owner_ns=costs.get(pid-1), second_owner_ns=costs.get(pid))
             if receipt:
+                if ordered:
+                    totals['ordered_witnessed'] += 1
+                    examples.setdefault('ordered_witnessed', dict(example, witness=receipt, lists=lists))
                 totals['witnessed'] += 1
                 examples.setdefault('witnessed', dict(example, witness=receipt))
             examples.setdefault('visible', example)

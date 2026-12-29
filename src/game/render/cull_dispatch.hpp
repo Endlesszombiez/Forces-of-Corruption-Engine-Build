@@ -12,6 +12,7 @@ class Cull_Dispatch {
     std::unique_ptr<Cull_Query_Entry*[]> entries;
     unsigned pending=0;
     bool removed=false;
+    const void* system=nullptr;
 public:
     static constexpr unsigned limit=8192;
     Cull_Dispatch()=default;
@@ -26,7 +27,8 @@ public:
         if (!entries) entries.reset(new(std::nothrow) Cull_Query_Entry*[limit]);
         return entries.get();
     }
-    void Seal(unsigned count) noexcept {
+    void Seal(unsigned count,const void* owner=nullptr) noexcept {
+        system=owner;
         pending=count;
         outer=active;
         active=this;
@@ -35,11 +37,26 @@ public:
     // Reallocating the same address cannot make a cancelled slot live.
     static void Unlink(const Cull_Query_Entry* entry) noexcept {
         for (auto* d=active;d;d=d->outer) {
+            if (d->system && d->system!=entry->System) continue;
             for (unsigned i=0;i<d->pending;++i) {
                 if (d->entries[i]==entry) d->entries[i]=nullptr;
             }
             d->removed=true;
         }
+    }
+    static bool Active() noexcept { return active!=nullptr; }
+    template<class Visit>
+    bool Collect(const void* owner,const Visit& visit) {
+        if (!entries && !Reserve(limit)) return false;
+        unsigned count=0;
+        bool overflow=false;
+        visit([&](Cull_Query_Entry* entry) {
+            if (count==limit) overflow=true;
+            else entries[count++]=entry;
+        });
+        if (overflow) return false;
+        Seal(count,owner);
+        return true;
     }
     bool Removed() const noexcept { return removed; }
     template<class Emit>
