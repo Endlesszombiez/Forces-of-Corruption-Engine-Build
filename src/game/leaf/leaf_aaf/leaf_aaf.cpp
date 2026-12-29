@@ -44,6 +44,7 @@
 #include "game/timing/clock.hpp"
 #include "game/players/registry_access.hpp"
 #include "core/hook.hpp"
+#include "game/simulation/work_profile.hpp"
 #include "game/collision/collision_common.hpp"
 #include "game/leaf/leaf_f/leaf_f.hpp"
 #include "game/leaf/leaf_c/leaf_c.hpp"
@@ -264,6 +265,7 @@ bool Remove_Contained_Unit_AAF(void*,void* object,void* members,void* source,std
 }
 REIMPL_REPLACE(0x1404bb4a0,leaf::Remove_Contained_Unit_AAF);
 void Update_Formations_AAF(void* self){
+    engine::simulation::Work_Profile::Span service_time(engine::simulation::Work_Profile::Formations);
  auto* s=static_cast<Formation_Owner_AAF*>(self);game_stl::Vector<void*> expired{};std::uint32_t next=1;std::uint64_t index=0;
  while(index<s->Formations.size()){void* formation=s->Formations.First[index];
  // Signature from call site 0x140426f25: RCX formation, EDX index; no result read, slot 5. 0x140426f5e: RCX formation, RDX peer; no result read, slot 9.

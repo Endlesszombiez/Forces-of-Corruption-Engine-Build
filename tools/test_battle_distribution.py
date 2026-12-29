@@ -134,12 +134,17 @@ def play(exe, folder, args, workers, warm):
                EAW_FORK_SCALE_TIMING='1', EAW_FORK_SCALE_ALL_PHASES='1', EAW_FORK_AI_TRACE='1',
                EAW_FORK_FRAME_METRICS='1' if args.probe == 'time' else args.probe,
                EAW_FORK_CAMPAIGN='CAMPAIGN_INSTANTACTION_EMPIREOFTHEHAND', EAW_FORK_WORKERS=str(workers))
+    if args.authored_mips:
+        env['EAW_FORK_AUTHORED_MIPS'] = args.authored_mips
     if args.rays:
         env['EAW_FORK_RAYS'] = args.rays
     if args.projection:
         env['EAW_FORK_PROJECTION'] = args.projection
     if args.bindings:
         env['EAW_FORK_BINDINGS'] = args.bindings
+    if args.behaviors:
+        require(args.work_profile, 'Use --work-profile with --behaviors')
+        env['EAW_FORK_BEHAVIORS'] = '1'
     if args.work_profile:
         env['EAW_FORK_WORK_PROFILE'] = '1'
     if args.population:
@@ -282,6 +287,10 @@ def play(exe, folder, args, workers, warm):
         require(terms['items'] and (args.threat_terms == 'reference' or terms['hits']),
                 'No eligible threat work in measured interval')
         stats['threat_terms'] = terms
+    if args.authored_mips:
+        from test_combat import mip_coverage
+        stats['authored'] = mip_coverage(raw, args.authored_mips)
+        print('Authored mips', stats['authored'])
     if args.rays:
         from analyze_battle_frames import ray_summary
         coverage = ray_summary(raw, 500, args.stop)
@@ -292,6 +301,9 @@ def play(exe, folder, args, workers, warm):
             require(coverage['packed'] == coverage['verified'], 'Unverified collision candidates')
     if args.projection == 'verify':
         require('Fork projection pd=0 verified=' in raw, 'No verified hierarchy projections')
+    if args.behaviors:
+        require('Fork behavior sync=' in raw and not re.search(r'Fork behavior sync=\d+ missed=', raw),
+                'Incomplete behavior profile')
     if args.work_profile:
         draw = stats.get('inclusive_draw_ns_and_calls', {})
         require(draw.get('samples') and draw.get('scene_calls', {}).get('peak'), 'Missing active scene costs')
@@ -408,7 +420,9 @@ def main():
                         help='Intrusive Windows host core, fixture GPU engine and thread samples')
     parser.add_argument('--cpu', action='store_true', help='Sample private process and window-thread CPU and memory')
     parser.add_argument('--population', action='store_true')
+    parser.add_argument('--behaviors', action='store_true')
     parser.add_argument('--work-profile', action='store_true')
+    parser.add_argument('--authored-mips', choices=('1', 'verify'))
     parser.add_argument('--rays', choices=('packed', 'verify'))
     parser.add_argument('--projection', choices=('packed', 'verify'))
     parser.add_argument('--bindings', nargs='?', const='1', choices=('1', 'literal', 'verify', 'index', 'verify-index'))
@@ -455,7 +469,7 @@ def main():
                 count=args.count, spawn_contract=args.spawn_contract, workers=workers, d3d9=args.d3d9, fast=args.fast, cap=args.cap, probe=args.probe,
                 warm=bool(warm), laser_frames=args.laser_frames, effect_frames=args.effect_frames, fixed_step=args.fixed_step, rigid_frames=args.rigid_frames, motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
                 async_depth=args.async_depth, shader_packets=args.shader_packets, mesh_submit=args.mesh_submit,
-                catch_up=args.catch_up, rays=args.rays, projection=args.projection, population=args.population, bindings=args.bindings, work_profile=args.work_profile, threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
+                catch_up=args.catch_up, authored_mips=args.authored_mips, rays=args.rays, projection=args.projection, population=args.population, bindings=args.bindings, work_profile=args.work_profile, behaviors=args.behaviors, threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
                 aim=args.aim, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
                 placement_region=args.placement_region, particle_slots=args.particle_slots, particle_stream=args.particle_stream,
                 resources=args.resources, impacts=args.impacts, cpu=args.cpu, utilization=args.utilization), indent=2)+'\n')

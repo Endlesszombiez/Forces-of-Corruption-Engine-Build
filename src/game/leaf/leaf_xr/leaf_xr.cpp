@@ -33,6 +33,7 @@
 // Original names unknown; layouts and calls recovered from the assigned disassembly.
 #include "game/timing/clock.hpp"
 #include "core/hook.hpp"
+#include "game/simulation/work_profile.hpp"
 #include "game/ui/named_control.hpp"
 #include "game/leaf/leaf_xr/leaf_api_xr.hpp"
 #include "game/leaf/leaf_up/leaf_api_up.hpp"
@@ -418,6 +419,7 @@ float Small_Cosine_XR(float value) { std::uint32_t bits; std::memcpy(&bits,&valu
 }
 namespace leaf {
 void Update_Collision_Object_List_XR(void* self) {
+    engine::simulation::Work_Profile::Span service_time(engine::simulation::Work_Profile::Collision);
     auto* p=static_cast<Collision_Owner_XR*>(self);
     if(!p->Initialized) Initialize_Path_Object_List_RR(p);
     engine::modes::Collision_Scratch<void*> removals,candidates;

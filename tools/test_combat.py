@@ -72,6 +72,15 @@ def move(proc, report, x, y):
         time.sleep(.2)
 
 
+def mip_coverage(log, setting):
+    rows = re.findall(r'Fork authored (compare|upload) bytes=(\d+) levels=(\d+)(?: match=(\d+))?', log)
+    expected = ('compare', '1') if setting == 'verify' else ('upload', '')
+    require(rows and all((kind, match) == expected for kind, _, _, match in rows),
+            'No validated authored mip chain or mismatch')
+    return dict(chains=len(rows), bytes=sum(int(r[1]) for r in rows), levels=sum(int(r[2]) for r in rows),
+                fallback=log.count('Fork authored fallback'))
+
+
 def laser_coverage(log, setting, first=0, last=2**32):
     keys = ('queued', 'draws', 'prepared', 'checked', 'fallback')
     totals = dict.fromkeys(keys, 0)
@@ -121,7 +130,7 @@ def index_coverage(log, setting, first=0, last=2**32):
     return totals
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None):
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None):
     case = "space" if kind == "space" else "battle"
     label = f"{mod}-{kind}" + ("-bounty" if bounty else "")
     if overlay:
@@ -136,6 +145,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
     env = {k: v for k, v in os.environ.items() if not k.startswith(("EAW_FORK_", "EAW_DEV_", "DXVK_"))}
     env.update(LOCALAPPDATA=str(folder), EAW_DEV_BACKGROUND="1", EAW_FORK_MOUSE_INPUT="1",
                EAW_FORK_MENU_INPUT=case, EAW_FORK_COMBAT="1", EAW_FORK_CAPTURE_FRAME="600")
+    if authored_mips:
+        env['EAW_FORK_AUTHORED_MIPS'] = authored_mips
     if rays:
         env['EAW_FORK_RAYS'] = rays
     if projection:
@@ -262,6 +273,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
             and "[exit] result=0 steam=1" in verbose and "missing=0" in verbose
             and not any(s in verbose for s in ("[guard]", "[crash]", "sync_error=1")), log)
     gameplay = report.partition("Skirmish battle ready:")[2]
+    if authored_mips:
+        print('Authored mips', mip_coverage(report, authored_mips))
     if rays:
         from analyze_battle_frames import ray_summary
         coverage = ray_summary(gameplay)

@@ -118,6 +118,7 @@
 #include "game/render/rigid_scene.hpp"
 #include "game/render/particle_stream.hpp"
 #include "game/render/ray_packets.hpp"
+#include "game/simulation/behavior_profile.hpp"
 #include "game/simulation/type_index.hpp"
 #include "game/simulation/population.hpp"
 #include "game/simulation/work_profile.hpp"
@@ -1272,6 +1273,8 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                     engine::ai::Literal_Index::Session literal_index(bindings=="index" || bindings=="verify-index");
                     const bool work_profile=measure_scale && engine::development::Background() &&
                         engine::development::Environment("EAW_FORK_WORK_PROFILE")=="1";
+                    const auto profile_module=work_profile && engine::development::Environment("EAW_FORK_BEHAVIORS")=="1" ?
+                        reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) : 0;
                     const auto ray_mode=engine::development::Background() ?
                         engine::development::Environment("EAW_FORK_RAYS") : "";
                     std::unique_ptr<engine::graphics::rays::Index<>> ray_index;
@@ -1471,6 +1474,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 engine::simulation::Sample_Simulation_Frame(engine::simulation::Synchronizer_Field<void,0x0>(),now);
                                 const U32 new_frame=*engine::simulation::Synchronizer_Field<U32,0x0>();
                                 engine::simulation::Work_Profile costs(work_profile,new_frame);
+                                engine::simulation::Behavior_Profile behaviors(new_frame,profile_module);
                                 engine::graphics::rays::Phase ray_phase(ray_index.get(),new_frame);
                                 engine::simulation::Registry_Phase phase(registry.get(),new_frame);
                                 Process_Frame_Events_SK(events::Scheduled_Field<void,0x0>(),static_cast<I32>(new_frame));

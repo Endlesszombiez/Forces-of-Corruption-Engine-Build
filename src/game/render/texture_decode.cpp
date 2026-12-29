@@ -3,6 +3,7 @@
 #include "game/application/development_session.hpp"
 #include <algorithm>
 #include "modern_dds.hpp"
+#include "authored_mips.hpp"
 #include <cstdio>
 
 namespace engine::graphics {
@@ -32,6 +33,13 @@ struct Decoder {
     ~Decoder(){if(Module)FreeLibrary(Module);}
 };
 Decoder& Image_Decoder() noexcept { static Decoder decoder;return decoder; }
+}
+dds::Chain::Surface_Load dds::Chain::Surface_Decoder() noexcept {
+    static const auto load=[] {
+        const auto module=Image_Decoder().Module;
+        return module ? reinterpret_cast<Surface_Load>(GetProcAddress(module,"D3DXLoadSurfaceFromMemory")) : nullptr;
+    }();
+    return load;
 }
 HRESULT Decode_Texture_2D(IDirect3DDevice9* device,const void* data,UINT bytes,UINT width,UINT height,UINT levels,DWORD usage,D3DFORMAT format,D3DPOOL pool,DWORD filter,DWORD mip_filter,D3DCOLOR color_key,void* image_info,PALETTEENTRY* palette,IDirect3DTexture9** output) noexcept {
     if(!device || !data || !bytes || !output)return D3DERR_INVALIDCALL;
@@ -87,6 +95,26 @@ HRESULT Decode_Asset_Texture_2D(IDirect3DDevice9* device,const void* data,UINT b
             return S_OK;
         }
     }
+    // Only a matching authored chain can bypass D3DX filtering. The upload
+    // happens on the original device owner, with one COM reference staged.
+    static const int direct=[]() noexcept {
+        try {
+            const auto option=development::Background() ? development::Environment("EAW_FORK_AUTHORED_MIPS") : "";
+            return option=="verify" ? 2 : option=="1" ? 1 : 0;
+        } catch (...) { return 0; }
+    }();
+    engine::graphics::dds::Chain chain;
+    Microsoft::WRL::ComPtr<IDirect3DTexture9> staged;
+    if (direct && mipmaps && !reduction && info.FileFormat==dds && info.ResourceType==D3DRTYPE_TEXTURE &&
+        chain.Parse(data,bytes,info.Width,info.Height,info.MipLevels,info.Format)) {
+        staged.Attach(chain.Upload(device,data));
+        if (!staged) std::fprintf(stderr,"Fork authored fallback bytes=%u\n",bytes);
+        else if (direct==1) {
+            std::fprintf(stderr,"Fork authored upload bytes=%u levels=%u\n",bytes,chain.count);
+            *output=staged.Detach();
+            return S_OK;
+        }
+    }
     // Retain legacy decoder behavior for existing, smaller assets.
     const bool hd=info.Width>=4096 || info.Height>=4096;
     Texture_Dimensions size{Default,Default,reduction&31u};
@@ -114,6 +142,10 @@ HRESULT Decode_Asset_Texture_2D(IDirect3DDevice9* device,const void* data,UINT b
         }
         std::fprintf(stderr,"HD texture uploaded: source=%ux%u actual=%ux%u mips=%lu reduction=%u\n",
             info.Width,info.Height,desc.Width,desc.Height,created->GetLevelCount(),size.Reduction);
+    }
+    if (staged) {
+        const bool match=chain.Transfer(staged.Get(),data,created);
+        std::fprintf(stderr,"Fork authored compare bytes=%u levels=%u match=%u\n",bytes,chain.count,unsigned(match));
     }
     if (status == S_OK) conversion.Store(created);
     *output=created;

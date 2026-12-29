@@ -1,5 +1,6 @@
 // Compile with texture_decode.cpp and the same Vulkan libraries as the engine.
 #include "game/render/texture_decode.hpp"
+#include "game/render/authored_mips.hpp"
 #include "game/render/texture_budget.hpp"
 #include "game/render/texture_conversion.hpp"
 #include "game/application/development_session.hpp"
@@ -336,6 +337,44 @@ void sampling_checks(IDirect3D9* api, IDirect3DDevice9* d, const D3DCAPS9& caps)
     }
 }
 
+void authored_checks(IDirect3DDevice9* device) {
+    unsigned cases=0;
+    for (bool varied:{false,true}) for (UINT w:{4u,32u,256u,1024u}) for (UINT h:{4u,128u,512u}) for (int format:{1,3,5}) {
+        auto data=image(w,h,format);
+        // Vary endpoints, alpha blocks, interpolation codes and edge padding.
+        unsigned seed=w*1000003u+h*97u+format;
+        if (varied) for (unsigned j=128;j<data.size();++j) {
+            seed=1664525u*seed+1013904223u;
+            data[j]=BYTE(seed>>24);
+        }
+        auto length=UINT(data.size());
+        const auto type=format==1 ? D3DFMT_DXT1 : format==3 ? D3DFMT_DXT3 : D3DFMT_DXT5;
+        const auto levels=std::bit_width((std::max)(w,h));
+        g::dds::Chain chain;
+        require(!chain.Parse(data.data(),length-1,w,h,levels,type),"short chain");
+        require(!chain.Parse(data.data(),length,w,h,levels-1,type),"missing level");
+        data[112]=2;
+        require(!chain.Parse(data.data(),length,w,h,levels,type),"unsupported surface");
+        data[112]=0;
+        require(chain.Parse(data.data(),length,w,h,levels,type),"eligible chain");
+        ComPtr<IDirect3DTexture9> texture,reference;
+        check(g::Decode_Texture_2D(device,data.data(),length,~0u,~0u,~0u,0,D3DFMT_UNKNOWN,
+                                   D3DPOOL_MANAGED,~0u,5,0,nullptr,nullptr,&reference));
+        texture.Attach(chain.Upload(device,data.data()));
+        if (!chain.Transfer(texture.Get(),data.data(),reference.Get())) {
+            std::fprintf(stderr,"Failed %ux%u fmt=%d\n",w,h,format);
+            require(false,"reference bytes");
+        }
+        D3DLOCKED_RECT lock{};
+        check(texture->LockRect(levels-1,&lock,nullptr,0));
+        *static_cast<BYTE*>(lock.pBits)^=1;
+        check(texture->UnlockRect(levels-1));
+        require(!chain.Transfer(texture.Get(),data.data(),reference.Get()),"tail corruption");
+        ++cases;
+    }
+    std::printf("PASS %u authored chains\n",cases);
+}
+
 int main(int argc,char** argv) {
     D3DCAPS9 limits{};limits.MaxTextureWidth=4096;limits.MaxTextureHeight=2048;
     auto fit=g::Fit_Texture_Dimensions(8192,4096,0,limits);
@@ -350,10 +389,17 @@ int main(int argc,char** argv) {
     D3DPRESENT_PARAMETERS pp{};pp.Windowed=TRUE;pp.SwapEffect=D3DSWAPEFFECT_DISCARD;pp.hDeviceWindow=window;
     pp.BackBufferWidth=pp.BackBufferHeight=16;pp.BackBufferFormat=D3DFMT_A8R8G8B8;
     ComPtr<IDirect3DDevice9> device;
-    check(api->CreateDevice(0,D3DDEVTYPE_HAL,window,D3DCREATE_SOFTWARE_VERTEXPROCESSING,&pp,&device));
+    check(api->CreateDevice(0,D3DDEVTYPE_HAL,window,D3DCREATE_SOFTWARE_VERTEXPROCESSING|D3DCREATE_NOWINDOWCHANGES,&pp,&device));
     D3DCAPS9 caps{};check(device->GetDeviceCaps(&caps));
     std::printf("Backend=%s limits=%lux%lu\n",vulkan?"Vulkan":"Direct3D9",caps.MaxTextureWidth,caps.MaxTextureHeight);
     require(caps.MaxTextureWidth>=8192 && caps.MaxTextureHeight>=8192,"8K hardware support required for validation");
+    authored_checks(device.Get());
+    if (argc>2 && std::strcmp(argv[2],"authored")==0) {
+        device.Reset();
+        require(!api.Detach()->Release(),"graphics references released");
+        DestroyWindow(window);
+        return 0;
+    }
     modern_dds_checks(device.Get());
     conversion_checks(device.Get());
     generated_mip_checks(device.Get());

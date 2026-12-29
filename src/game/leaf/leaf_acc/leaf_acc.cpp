@@ -24,6 +24,7 @@
 #include "game/timing/clock.hpp"
 #include "game/players/registry_access.hpp"
 #include "core/hook.hpp"
+#include "game/simulation/work_profile.hpp"
 #include "game/leaf/leaf_acc/leaf_api_acc.hpp"
 #include "game/core/debug.hpp"
 #include "game/collision/collision_common.hpp"
@@ -480,6 +481,7 @@ REIMPL_REPLACE(0x14009bba0, leaf::Handle_Disconnect_Dialog_ACC);
 
 // Rule 15: early exits and the final void callee leave only residual RAX.
 void Update_Object_Registry_ACC(void* self, std::uint32_t frame) {
+    engine::simulation::Work_Profile::Span service_time(engine::simulation::Work_Profile::Registry);
     auto* registry = static_cast<Registry_ACC*>(self);
     if (registry->Tree) Log_Tree_Cull_UK(registry->Tree);
     for (std::int32_t i = 0; i < ::players::kPlayerCapacity; ++i)

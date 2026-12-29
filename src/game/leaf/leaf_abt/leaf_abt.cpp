@@ -1,4 +1,5 @@
 #include <bit>
+#include "game/simulation/behavior_profile.hpp"
 #include "game/lua/script/binding_names.hpp"
 #include "game/leaf/leaf_dh/leaf_api_dh.hpp"
 #include "game/statics/static_templates.hpp"
@@ -494,7 +495,9 @@ void Update_Game_Object_ABT(void* self, std::uint32_t frame, std::uint8_t animat
                 tiny::Dword_Field_Equals<0x3c,0>(behavior)) {
                 // BehaviorClass slot 6, signature from call site 1403a6f7d:
                 // RCX behavior, RDX object, R8D frame; return ignored.
-                Slot_ABT<void (*)(void*, void*, std::uint32_t)>(behavior, 6)(behavior, obj, frame);
+                const auto update=Slot_ABT<void (*)(void*, void*, std::uint32_t)>(behavior, 6);
+                engine::simulation::Behavior_Profile::Span span(update);
+                update(behavior, obj, frame);
             }
             behavior_index = static_cast<std::int32_t>(static_cast<std::uint32_t>(behavior_index) - 1u);
         }
