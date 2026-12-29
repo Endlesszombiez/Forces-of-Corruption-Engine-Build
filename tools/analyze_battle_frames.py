@@ -121,18 +121,22 @@ def paired_camera_views(log):
 
 def pose_motion(log, start=0, stop=2**32-1):
     """Join pose use to adjacent successful repeated-sync presents and their image evidence."""
-    previous = region = None
+    previous = region = motion = None
     cameras, last_cameras = {}, {}
     used = 0
     result = dict(sampled_draws=0, extra_presents=0, rgb_changes=0, covered=0,
                   changed_pixels=0, max_changed_pixels=0, multi_tile=0,
-                  moving_extras=0, moving_multi_tile=0, stationary_multi_tile=0, mixed_views=0)
+                  moving_extras=0, moving_multi_tile=0, stationary_multi_tile=0, mixed_views=0,
+                  projected=0, tracked=0, moved=0, nearby=0, lost=0,
+                  nearby_frames=0, nearby_extras=0, nearby_moving_extras=0)
     for line in log.splitlines():
         if line.startswith('Fork scene camera '):
             values = dict(re.findall(r'(\w+)=(\S+)', line))
             if values['cut'] == '0':
                 key = values['sync'], values['scene'], values['birth']
                 cameras[key] = (values['eye'], values['forward'])
+        elif line.startswith('Fork object motion '):
+            motion = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
         elif line.startswith('Fork rigid '):
             used += int(re.search(r'\bused=(\d+)', line)[1])
         elif line.startswith('Fork region '):
@@ -141,6 +145,13 @@ def pose_motion(log, start=0, stop=2**32-1):
             row = {k: int(v) for k, v in re.findall(r'(\w+)=(-?\d+)', line)}
             if not row['status'] and start <= row['sync'] <= stop:
                 result['sampled_draws'] += used
+                nearby = False
+                if motion and motion['id'] == row['id'] and previous and previous['id'] + 1 == row['id']:
+                    result['projected'] += 1
+                    for key in ('tracked', 'moved', 'nearby', 'lost'):
+                        result[key] += motion[key]
+                    nearby = motion['nearby'] > 0
+                    result['nearby_frames'] += int(nearby)
                 if (used and previous and previous['sync'] == row['sync'] and
                         previous['id'] + 1 == row['id']):
                     result['extra_presents'] += 1
@@ -156,13 +167,16 @@ def pose_motion(log, start=0, stop=2**32-1):
                         result['changed_pixels'] += int(region['changed'] > 0)
                         result['max_changed_pixels'] = max(result['max_changed_pixels'], region['changed'])
                         result['multi_tile'] += int(region['tiles'] >= 2)
+                        if nearby and region['tiles'] >= 2:
+                            result['nearby_extras'] += 1
+                            result['nearby_moving_extras'] += int(moved)
                         if region['tiles'] >= 2 and len(movement) == 1 and cameras.keys() == last_cameras.keys():
                             result['moving_multi_tile' if moved else 'stationary_multi_tile'] += 1
                 previous = row
             else:
                 previous = None
             last_cameras, cameras = cameras, {}
-            region = None
+            region = motion = None
             used = 0
     return result
 

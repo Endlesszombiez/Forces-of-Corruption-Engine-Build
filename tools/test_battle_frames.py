@@ -18,6 +18,20 @@ def update(sync, ms):
 
 
 class BattleFrames(unittest.TestCase):
+    def test_projected_motion_requires_adjacent_matching_presents(self):
+        def moving(i):
+            return (f'Fork scene camera sync=5 scene=2 birth=1 cut=0 eye={i},0,0 forward=0,0,1\n'
+                    'Fork rigid sync=5 used=2\n'
+                    f'Fork object motion id={i} tracked=5 moved=2 nearby=1 lost=0\n'
+                    f'Fork region id={i} changed=52 tiles=2\n')
+        log = (moving(1) + present(1, 5, 100, 10) + moving(2) + present(2, 5, 110, 11)
+               + moving(3) + present(3, 5, 120, 12, -1) + moving(4) + present(4, 5, 130, 13)
+               + moving(6) + present(6, 5, 140, 14) + moving(6) + present(7, 5, 150, 15))
+        results = pose_motion(log)
+        self.assertEqual(results['projected'], 1)
+        self.assertEqual(results['tracked'], 5)
+        self.assertEqual(results['nearby_moving_extras'], 1)
+
     def test_repeated_and_batched_steps(self):
         log = (update(5, 99) + present(1, 5, 100, 10) + present(2, 5, 110, 10)
                + update(6, 8) + update(7, 35) + present(3, 7, 160, 40)

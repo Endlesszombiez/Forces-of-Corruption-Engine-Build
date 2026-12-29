@@ -104,12 +104,13 @@ std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pa
     constexpr std::uint32_t identity[12]={0x3f800000,0,0,0,0,0x3f800000,0,0,0,0,0x3f800000,0};
     std::uint32_t sampled[12];
     bool interpolate = false;
+    rigid::Id sampled_id=0;
     if ((motion::active || rigid::active) && !snapshot && p->Mesh) {
         // Skinned meshes use bone uploads rather than a single rigid transform.
         std::int32_t bones;
         std::memcpy(&bones, static_cast<Mesh_Geometry*>(p->Mesh)->Skin_Indices + 0x10, 4);
         if (!bones) interpolate = rigid::active
-            ? rigid::active->Sample(p->Matrix,sampled) : motion::Sample(p->Matrix,sampled);
+            ? rigid::active->Sample(p->Matrix,sampled,&sampled_id) : motion::Sample(p->Matrix,sampled);
     }
     struct Restore_World {
         bool changed;
@@ -129,7 +130,9 @@ std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pa
     for(std::int32_t i=0;i<count;++i) {
         // Signature from call sites 14015e249/261: slot 9 RCX+EDX index, slot 10 RCX only.
         (*static_cast<void(***)(void*,std::int32_t)>(p->Renderer))[9](p->Renderer,i);
-        Draw_Level(p->Mesh,snapshot,!snapshot && submission::active);
+        const auto status=Draw_Level(p->Mesh,snapshot,!snapshot && submission::active);
+        if (!i && !status && sampled_id && motion_check::active && rigid::active && !submission::active)
+            rigid::active->Observe_Mesh(sampled_id,sampled);
         (*static_cast<void(***)(void*)>(p->Renderer))[10](p->Renderer);
     }
     // Signature from tail call 14015e285: RAX forwarded, other integer positions volatile/don't-care.

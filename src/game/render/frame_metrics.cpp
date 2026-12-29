@@ -1,4 +1,5 @@
 #include "frame_metrics.hpp"
+#include "motion_check.hpp"
 #include "device.hpp"
 #include "render_thread.hpp"
 #include "game/application/development_session.hpp"
@@ -59,6 +60,16 @@ struct Region_History {
     }
 };
 Region_History regions;
+std::unique_ptr<motion_check::History> motion;
+motion_check::Observations observations;
+bool Changed(std::uint32_t before,std::uint32_t after) noexcept {
+    if (before==after) return false;
+    for (unsigned shift=0;shift<24;shift+=8) {
+        const auto delta=int((before>>shift)&255)-int((after>>shift)&255);
+        if (delta<=-12 || delta>=12) return true;
+    }
+    return false;
+}
 std::uint64_t Pixel_Signature(bool measure_regions) noexcept {
     regions.sampled=false;
     auto* device = Device();
@@ -94,18 +105,21 @@ std::uint64_t Pixel_Signature(bool measure_regions) noexcept {
             if (!regions.valid) continue;
             for (unsigned x=0; x<w; ++x) {
                 const auto before=regions.previous[y*w+x], after=source[x];
-                if (before==after) continue;
-                for (unsigned shift=0; shift<24; shift+=8) {
-                    const auto delta=int((before>>shift)&255)-int((after>>shift)&255);
-                    if (delta<=-12 || delta>=12) {
-                        ++counts[(y*3/h)*4+x*4/w];
-                        ++regions.changed;
-                        break;
-                    }
+                if (Changed(before,after)) {
+                    ++counts[(y*3/h)*4+x*4/w];
+                    ++regions.changed;
                 }
             }
         }
         for (unsigned count:counts) if (count*12000ull>=w*h) ++regions.tiles;
+        if (motion_check::active && regions.valid) {
+            observations=motion_check::active->Compare(d.Width,d.Height,[=](int px,int py) {
+                const unsigned x=unsigned(px)-left, y=unsigned(py)-top;
+                if (x>=w || y>=h) return false;
+                const auto index=y*w+x;
+                return Changed(regions.previous[index],regions.pending[index]);
+            });
+        }
         regions.sampled=true;
     }
     cpu->UnlockRect();
@@ -178,6 +192,13 @@ void Begin(std::uint32_t sync) noexcept {
     current.sync = sync;
     current.id = ++sequence;
     current.begin = Clock::now();
+    motion_check::active=nullptr;
+    if (mode==Mode::Regions && current.id) {
+        observations={};
+        if (!motion) motion.reset(new(std::nothrow) motion_check::History);
+        motion_check::active=motion.get();
+        if (motion) motion->Begin(current.id);
+    }
     if (mode == Mode::GPU && !unsupported) {
         auto& slot = ring[current.id % 12];
         if (slot.id && !slot.Poll()) Disable_GPU();
@@ -198,9 +219,19 @@ void Presented(std::int32_t status) noexcept {
     if (mode == Mode::Off || current.done != Clock::time_point{}) return;
     current.done = Clock::now();
     current.status = status;
-    if (mode==Mode::Regions) regions.Finish(current.id,status==S_OK);
+    if (mode==Mode::Regions) {
+        if (motion_check::active && status==S_OK && regions.sampled) {
+            if (regions.valid)
+                std::fprintf(stderr,"Fork object motion id=%u tracked=%u moved=%u nearby=%u lost=%u\n",
+                    current.id,observations.tracked,observations.moved,observations.nearby,observations.lost);
+            motion_check::active->Commit();
+        }
+        motion_check::active=nullptr;
+        regions.Finish(current.id,status==S_OK);
+    }
 }
 void Finish() noexcept {
+    motion_check::active=nullptr;
     if (mode == Mode::Off) return;
     const auto end = Clock::now();
     mode = Mode::Off;
@@ -215,6 +246,8 @@ void Reset() noexcept {
     mode = Mode::Off;
     current = {};
     regions={};
+    motion_check::active=nullptr;
+    motion.reset();
     for (auto& slot : ring) slot = {};
     unsupported = false;
 }

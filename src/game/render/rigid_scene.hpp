@@ -1,5 +1,7 @@
 #pragma once
 #include "rigid_snapshot.hpp"
+#include "motion_check.hpp"
+#include "task_context.hpp"
 #include "effect_history.hpp"
 #include "motion_samples.hpp"
 #include "renderable.hpp"
@@ -195,7 +197,7 @@ public:
         }
         if (cut) { ++rejected; return; }
         cut_this_tick=false;
-        if (pending->laser_count) pending->view=lasers::View::Copy(camera);
+        if (pending->laser_count || motion_check::active) pending->view=lasers::View::Copy(camera);
         if (pending->count && pending->alpha<1) {
             published=pending;
             submitted=lease.Submit();
@@ -230,7 +232,15 @@ public:
         }
         ++laser_used;
     }
-    bool Sample(const void* matrix,void* out) noexcept {
+    void Observe_Mesh(Id id,const void* sampled) const noexcept {
+        if (!id || !motion_check::active || !published || generation!=epoch ||
+            static_cast<const Render_Task_Context*>(context)->Zero18==6) return;
+        Matrix value;
+        std::memcpy(&value,sampled,sizeof value);
+        motion_check::active->Draw({id,generation,history->views.Identity(),
+            {value.row[3],value.row[7],value.row[11]},0,0},published->view);
+    }
+    bool Sample(const void* matrix,void* out,Id* identity=nullptr) noexcept {
         if (!published || generation!=epoch || !matrix ||
             published->epoch!=epoch || published->tick!=tick) return false;
         ++draws;
@@ -258,6 +268,7 @@ public:
             std::memcpy(out,&sample,sizeof(Matrix));
             ++owner_draws;
         }
+        if (identity) *identity=pose.id;
         ++used;
         return true;
     }
