@@ -478,6 +478,10 @@ void Complete(const char* reason) noexcept {
         const auto& pinned=view_source ? *t.view_source : *t.source;
         std::fprintf(stderr,"Fork frame storage serial=%llu own=%zu pinned=%zu\n",serial,
             t.used+t.adopted+t.optional_used,pinned.used+pinned.adopted+pinned.optional_used);
+        // Keep replay.bytes scoped to this view's arenas. Cross-check
+        // producer reservations against successful uploads after Present.
+        if (view_source) std::fprintf(stderr,"Fork borrowed geometry serial=%llu source=%llu uploads=%u bytes=%u unique=%u quads=%u\n",
+            serial,view_source,t.borrowed.uploads,t.borrowed.bytes,t.borrowed.unique,t.borrowed.quads);
         if (motion_check::active) motion_check::active->Receipts_Only();
         for (unsigned i=0;i<t.points;++i) {
             const auto& point=t.receipts[i];

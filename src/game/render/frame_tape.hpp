@@ -93,7 +93,23 @@ public:
     // It has its own visibility, draw order, camera, state and completion.
     Tape* view_source=nullptr;
     bool view_open=false;
+    const void* visibility=nullptr;
     void *upload_index=nullptr,*mesh_index=nullptr,*view_camera=nullptr;
+    // Per-destination accounting only. Reusing the same source range twice
+    // transfers twice the bytes, but pins only one copy of that payload.
+    struct Borrowed_Geometry {
+        std::uint64_t seen[2]{};
+        unsigned uploads=0,bytes=0,unique=0,quads=0;
+        void Record(unsigned slot,unsigned size,unsigned count) noexcept {
+            auto& word=seen[slot/64];
+            const auto bit=std::uint64_t{1}<<(slot%64);
+            if (!(word&bit)) unique+=size;
+            word|=bit;
+            ++uploads;
+            bytes+=size;
+            quads+=count;
+        }
+    } borrowed;
     unsigned long long sampled_serial=0,revision=0;
     std::size_t world_bytes=0,world_optional=0,world_upload=0;
     void Reject_Reuse(const char* reason) noexcept {
@@ -133,15 +149,15 @@ public:
     std::size_t used=0,adopted=0,optional_used=0;
     // Transform descriptors are optional. An unusually large visible set
     // must not force an otherwise complete scene to flush a prefix.
-    template<class T> T* Optional() noexcept {
+    template<class T> T* Optional(unsigned count=1) noexcept {
         static_assert(alignof(T)<=16 && std::is_trivially_destructible_v<T>);
         constexpr std::size_t capacity=1024*1024;
         auto at=(optional_used+15)&~std::size_t(15);
-        if (sizeof(T)>capacity-at) return nullptr;
+        if (!count || at>capacity || count>(capacity-at)/sizeof(T)) return nullptr;
         if (!optional_storage) optional_storage.reset(new(std::nothrow) std::byte[capacity]);
         if (!optional_storage) return nullptr;
-        auto* value=::new(optional_storage.get()+at) T{};
-        optional_used=at+sizeof(T);
+        auto* value=::new(optional_storage.get()+at) T[count]{};
+        optional_used=at+sizeof(T)*count;
         return value;
     }
     // Independently bound owned large uploads. Their closures, COM pins,
@@ -176,6 +192,8 @@ public:
         offer=uploaded=false;
         source=view_source=nullptr;
         view_open=false;
+        borrowed={};
+        visibility=nullptr;
         upload_index=mesh_index=view_camera=nullptr;
         sampled_serial=0;
         rejected=nullptr;

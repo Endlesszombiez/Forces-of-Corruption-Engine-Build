@@ -75,10 +75,15 @@ void Raw() {
     source.view_source=&fresh;
     CHECK(!Index::Share(fresh,scratch.data(),length,nullptr,push));
     source.view_source=nullptr;
-    CHECK(hits==1);
+    CHECK(hits==1 && fresh.borrowed.uploads==1 && fresh.borrowed.unique==length);
+    CHECK(Index::Share(fresh,scratch.data(),length,nullptr,push));
+    CHECK(fresh.borrowed.bytes==2*length && fresh.borrowed.unique==length && !fresh.borrowed.quads);
+    fresh.borrowed.bytes=UINT32_MAX;
+    CHECK(!Index::Share(fresh,scratch.data(),length,nullptr,push) && hits==2);
     fresh.Clear();
     source.Clear();
     CHECK(!source.upload_index && !fresh.view_source && !fresh.view_open);
+    CHECK(!fresh.borrowed.uploads && !fresh.borrowed.bytes && !fresh.borrowed.unique);
 }
 
 void Particles() {
@@ -128,7 +133,7 @@ void Particles() {
     CHECK(!Index::Share(tiny,scratch.data(),length,table.get(),[&](const void*,effects::Batch) {
         return tiny.Push("UploadVertexBuffer",[](IDirect3DDevice9*) { return S_OK; });
     }));
-    CHECK(!tiny.used && !tiny.count);
+    CHECK(!tiny.used && !tiny.count && !tiny.borrowed.uploads && !tiny.borrowed.unique);
     CHECK(tiny.Space(1));
     CHECK(!Index::Share(tiny,scratch.data(),length,table.get(),[](const void*,effects::Batch) {return true;}));
     CHECK(tiny.used==1);

@@ -108,6 +108,44 @@ class FrameOverlap(unittest.TestCase):
             with self.subTest(change=after):
                 self.assertFalse(accepted(analyze(second.replace(before, after) + tick(), 'worker')))
 
+    def test_borrowed_geometry_is_separate_from_current_arenas(self):
+        # Two commands borrow the same 9,600 bytes. Only 8 quads must fit
+        # in the second arena. The optional region contains no vertex data.
+        suffix = (' quads=100 moved=0 meshes=5 other_meshes=0 adopted=0 billboards=0'
+                  ' worlds=2 rejected_worlds=0 tick_worlds=0 optional=512 derived_worlds=0\n')
+        source = replay(1, inside=0, sample=0).rstrip() + suffix
+        for key, before, after in (('queued', 111, 1), ('start', 222, 2), ('first_draw', 333, 3),
+                                   ('last_draw', 444, 4), ('end', 555, 5), ('at', 701, 6)):
+            source = source.replace(f'{key}={before}', f'{key}={after}')
+        storage = 'Fork frame storage serial=2 own=1280 pinned=12345\n'
+        borrowed = 'Fork borrowed geometry serial=2 source=1 uploads=2 bytes=19200 unique=9600 quads=200\n'
+        view = ('Fork view snapshot sync=123 source=1 serial=2 present_id=12 meshes=3 poses=2 moved=2 '
+                'uploads=2 bytes=19200 quads=200 points=2 inside=1 first=390 status=0 errors=0\n')
+        second = replay(2).rstrip().replace('bytes=12345', 'bytes=1280') + suffix.replace('quads=100', 'quads=208')
+        trace = source + storage + borrowed + second.replace('Fork replay', view + 'Fork replay') + tick()
+        stats = analyze(trace, 'worker')
+        self.assertTrue(accepted(stats), stats['first_issues'])
+        self.assertEqual(stats['borrowed_bytes'], 19200)
+        self.assertEqual(stats['unique_borrowed_bytes'], 9600)
+        self.assertEqual(stats['borrowed_quads'], 200)
+        self.assertEqual(stats['peak_bytes'], 12345)
+        self.assertEqual(stats['example']['command_bytes'], 768)
+        for old, new in ((storage, ''), (borrowed, ''), (view, ''), (borrowed, borrowed * 2),
+                         ('own=1280', 'own=1281'), ('pinned=12345', 'pinned=12344'),
+                         ('source=1', 'source=0'), ('quads=208', 'quads=209'), ('quads=208', 'quads=199'),
+                         ('quads=100', 'quads=99'),
+                         ('unique=9600', 'unique=0'), ('unique=9600', 'unique=9599'),
+                         ('unique=9600', 'unique=11834'), ('bytes=19200', 'bytes=19199'),
+                         ('uploads=2', 'uploads=1'), ('uploads=2', 'uploads=457'),
+                         ('generation=4 baseline=27 present_id=12', 'generation=5 baseline=27 present_id=12'),
+                         ('present_id=12 meshes=', 'present_id=11 meshes='),
+                         (view, view.replace('quads=200', 'quads=199')),
+                         ('queued=111', 'queued=5')):
+            with self.subTest(old=old, new=new):
+                self.assertFalse(accepted(analyze(trace.replace(old, new), 'worker')))
+        # Streaming metadata alone cannot establish a valid replay.
+        self.assertFalse(accepted(analyze(replay(1) + tick() + borrowed, 'worker')))
+
     def test_legacy_trace(self):
         log = replay(legacy=True).replace('Fork replay', 'other thread\nFork replay') + tick()
         stats = analyze(log, 'worker')

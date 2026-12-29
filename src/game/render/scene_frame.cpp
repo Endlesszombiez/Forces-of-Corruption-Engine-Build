@@ -1,4 +1,5 @@
 #include "frame_handoff.hpp"
+#include "view_visibility.hpp"
 #include "frame_upload.hpp"
 #include "primitive_buffers.hpp"
 #include "primitive_effects.hpp"
@@ -189,7 +190,7 @@ struct World_Sample {
   if (frames::Open_World(rigid::fraction)) packet=tape;
   return false;
  }
- void Close() noexcept {
+ void Close(const Scene& scene,const Simple_Scene_Members& members) noexcept {
   if (!packet || packet!=frames::capturing) return;
   if (packet->view_source) {
    packet->view_open=false;
@@ -202,6 +203,16 @@ struct World_Sample {
    packet->view_epoch=key.generation;
   }
   packet->Close_World();
+  // The unblended camera is the natural endpoint of this tick. A prediction
+  // is optional. The next draw must still match the actual planes exactly.
+  if (key.translated_track && scene.Camera && !packet->rejected) {
+   auto* a=members.Static_Tree;
+   auto* b=members.Dynamic_Tree;
+   const auto& endpoint=*static_cast<const Camera_Geometry*>(scene.Camera);
+   if (frames::Translated_View(key.view,endpoint) &&
+       !visibility::Snapshot::Publish(*packet,a,a ? a->Count : 0,b,b ? b->Count : 0,endpoint))
+    frames::Reject_World(a && b ? "visibility_capacity" : "visibility_no_tree");
+  }
   published=key;
  }
 };
@@ -261,6 +272,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  if(members.Submit){
   {
    Draw_Profile::Span collect(Draw_Profile::Collect);
+   visibility::Collection visibility_scope(p,&context,members.Static_Tree,members.Dynamic_Tree,sample.packet);
    Slot<void(*)(void*,void*)>(p,8)(p,&context);Accumulate_Queued_Task_Bounds(&context,bounds.Center);
   }
   if(scene.Terrain){
@@ -275,7 +287,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  Camera_Geometry debug;leaf::Construct_Float_Defaults_KJ(&debug);
  if(members.Debug_Camera){Build_Scene_Debug_Camera(debug,*static_cast<Camera_Geometry*>(scene.Camera),debug_height);context.Context=&debug;Set_Fog_Enable(0);}else context.Context=view();
  Render_Queued_Passes(&context,0xbff,quality);Clear_Render_Tasks(&context);
- sample.Close();
+ sample.Close(scene,members);
  if(members.Debug_Camera){
   constexpr std::uint32_t identity[]={0x3f800000,0,0,0,0,0x3f800000,0,0,0,0,0x3f800000,0};leaf::Set_Matrix_And_Enable_SQ(identity);leaf::Apply_Camera_Range_TD(&debug);
   Fit_Camera_To_Box(&fitted,&direction.X,&bounds,scene.Camera,1);

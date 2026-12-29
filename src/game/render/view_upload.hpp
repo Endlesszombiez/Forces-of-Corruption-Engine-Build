@@ -13,6 +13,7 @@ struct Index {
         unsigned bytes,styles;
     };
     static constexpr unsigned capacity=128;
+    static_assert(capacity==sizeof(Tape::Borrowed_Geometry::seen)*8);
     Entry entries[capacity];
 
     static unsigned Bucket(const void* payload,unsigned bytes,unsigned runs) noexcept {
@@ -30,7 +31,7 @@ struct Index {
         return (key^(key>>16))&(capacity-1);
     }
     static bool Same(const Entry& old,const void* payload,unsigned bytes,
-                     effects::Batch batch,unsigned styles) noexcept {
+                     effects::Batch batch,unsigned styles,unsigned& quads) noexcept {
         if (old.bytes!=bytes || old.batch.count!=batch.count || old.styles!=styles ||
             batch.count>effects::Ranges::limit || styles>effects::Ranges::capacity) return false;
         if (styles && (!old.batch.styles || !batch.styles ||
@@ -44,6 +45,7 @@ struct Index {
                 !b.epoch || b.material>styles || b.begin<end || b.end<=b.begin || b.end>bytes ||
                 (b.end-b.begin)%sizeof(effects::Quad) || !(a.alpha>=0 && a.alpha<=1 && b.alpha>=0 && b.alpha<=1))
                 return false;
+            quads+=(b.end-b.begin)/unsigned(sizeof(effects::Quad));
             end=b.end;
         }
         return !std::memcmp(old.payload,payload,bytes);
@@ -74,15 +76,17 @@ struct Index {
         const auto* source=tape.view_source;
         if (!tape.view_open || !source || source==&tape || source->source || source->view_source ||
             source->frame!=tape.frame || source->generation!=tape.generation ||
-            !source->upload_index || !payload || !bytes) return false;
+            !source->upload_index || !payload || !bytes || bytes>UINT32_MAX-tape.borrowed.bytes) return false;
         const auto* index=static_cast<const Index*>(source->upload_index);
         const auto batch=ranges ? ranges->View() : effects::Batch{};
         const auto styles=ranges ? ranges->used : 0u;
         const auto bucket=Bucket(payload,bytes,batch.count);
         for (unsigned i=0;i<4;++i) {
-            const auto& old=index->entries[(bucket+i)&(capacity-1)];
+            const auto slot=(bucket+i)&(capacity-1);
+            const auto& old=index->entries[slot];
             if (!old.payload) break;
-            if (!Same(old,payload,bytes,batch,styles)) continue;
+            unsigned quads=0;
+            if (!Same(old,payload,bytes,batch,styles,quads)) continue;
             const auto before=tape.used;
             effects::Batch fresh{};
             if (batch.count) {
@@ -90,7 +94,10 @@ struct Index {
                 if (!storage) return false;
                 fresh=ranges->Freeze(storage);
             }
-            if (push(old.payload,fresh)) return true;
+            if (push(old.payload,fresh)) {
+                tape.borrowed.Record(slot,bytes,quads);
+                return true;
+            }
             tape.used=before; // Push reserves before moving the closure.
             return false;
         }

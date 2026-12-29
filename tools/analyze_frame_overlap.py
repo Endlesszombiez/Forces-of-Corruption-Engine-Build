@@ -23,6 +23,14 @@ TICK = re.compile(r'Fork tick interval sync=(\d+) start=(\d+) end=(\d+)')
 FALLBACK = re.compile(r'Fork fallback sync=(\d+) reason=(\S+)')
 
 
+STORAGE = re.compile(r'Fork frame storage serial=(\d+) own=(\d+) pinned=(\d+)')
+BORROWED = re.compile(r'Fork borrowed geometry serial=(\d+) source=(\d+) uploads=(\d+) bytes=(\d+) unique=(\d+) quads=(\d+)')
+SHARED_VIEW = re.compile(
+    r'Fork view snapshot sync=(\d+) source=(\d+) serial=(\d+) present_id=(\d+) '
+    r'meshes=\d+ poses=\d+ moved=\d+ uploads=(\d+) bytes=(\d+) quads=(\d+) '
+    r'points=\d+ inside=\d+ first=\d+ status=0 errors=0')
+
+
 def summary(values):
     if not values:
         return {}
@@ -54,11 +62,31 @@ def analyze(log, mode):
     problems = []
     errors = failed = 0
     present_ids = set()
+    storage, borrowed, shared_views = {}, {}, {}
+    dependents = set()
     pending = region = motion = None
     views = {}
     used = 0
     for number, line in enumerate(log.splitlines(), 1):
-        if line.startswith('Fork scene camera '):
+        if line.startswith(('Fork frame storage ', 'Fork borrowed geometry ', 'Fork view snapshot ')):
+            if line.startswith('Fork frame storage '):
+                records, pattern, index = storage, STORAGE, 1
+            elif line.startswith('Fork borrowed geometry '):
+                records, pattern, index = borrowed, BORROWED, 1
+            else:
+                records, pattern, index = shared_views, SHARED_VIEW, 3
+            match = pattern.fullmatch(line)
+            if not match or int(match[index]) in records or int(match[index]) in serials:
+                problems.append(f'line {number} malformed, late or duplicate geometry record')
+            else:
+                serial = int(match[index])
+                records[serial] = tuple(map(int, match.groups()))
+                dependents.add(serial)
+        elif line.startswith('Fork resample '):
+            match = re.search(r'\bserial=(\d+)', line)
+            if match:
+                dependents.add(int(match[1]))
+        elif line.startswith('Fork scene camera '):
             match = CAMERA.fullmatch(line)
             if views is None:
                 continue
@@ -134,7 +162,28 @@ def analyze(log, mode):
             if not tick_worlds + derived <= worlds <= meshes <= draws:
                 problems.append(f'line {number} serial={serial} invalid mesh coverage')
                 continue
-            if max(interpolated, billboards) > quads or quads * 96 > size - optional:
+            # Only explicit reservations backed by the preceding source
+            # and matching successful uploads can cover external quads.
+            # Legacy frames keep the full original arena coverage check.
+            shared_bytes = unique_bytes = shared_quads = 0
+            if serial in borrowed:
+                _, source, uploads, shared_bytes, unique_bytes, shared_quads = borrowed[serial]
+                previous = frames[-1] if frames else None
+                if not (previous and previous['serial'] == source == serial - 1
+                        and source not in dependents and previous['sync'] == sync
+                        and kind == previous['mode'] == 'worker' and generation
+                        and previous['generation'] == generation and previous['exact_id']
+                        and pid == previous['present_id'] + 1 and previous['at'] <= queued
+                        and storage.get(serial) == (serial, size, previous['bytes'])
+                        and shared_views.get(serial) == (sync, source, serial, pid, uploads, shared_bytes, shared_quads)
+                        and uploads <= commands and bool(uploads) == bool(unique_bytes)
+                        and unique_bytes <= previous['bytes'] - previous['optional']
+                        and unique_bytes <= shared_bytes <= min(0xffffffff, uploads * unique_bytes)
+                        and shared_quads <= min(quads, uploads * previous['quads'])
+                        and shared_quads * 96 <= shared_bytes):
+                    problems.append(f'line {number} serial={serial} invalid borrowed geometry')
+                    continue
+            if max(interpolated, billboards) > quads or (quads - shared_quads) * 96 > size - optional:
                 problems.append(f'line {number} serial={serial} invalid geometry coverage')
                 continue
             modes[kind] += 1
@@ -174,6 +223,7 @@ def analyze(log, mode):
                                exact_id=pid is not None, quads=quads, interpolated=interpolated,
                                meshes=meshes, other_meshes=other_meshes, adopted=adopted, billboards=billboards,
                                worlds=worlds, rejected_worlds=rejected_worlds, tick_worlds=tick_worlds,
+                               borrowed_bytes=shared_bytes, unique_borrowed_bytes=unique_bytes, borrowed_quads=shared_quads,
                                optional=optional, derived_worlds=derived, command_bytes=command_bytes, **present))
         elif line.startswith('Fork tick interval'):
             match = TICK.fullmatch(line)
@@ -191,6 +241,8 @@ def analyze(log, mode):
             else:
                 problems.append(f'line {number} malformed fallback')
 
+    for serial in borrowed.keys() - serials:
+        problems.append(f'borrowed geometry without replay serial={serial}')
     frames_for_mode = []
     overlaps, gaps, combined = [], [], []
     previous = last_views = None
@@ -243,6 +295,9 @@ def analyze(log, mode):
                 exact_matches=sum(f['exact_id'] for f in frames),
                 peak_adopted_bytes=max((f['adopted'] for f in frames), default=0),
                 adopted_bytes=sum(f['adopted'] for f in frames),
+                borrowed_bytes=sum(f['borrowed_bytes'] for f in frames),
+                unique_borrowed_bytes=sum(f['unique_borrowed_bytes'] for f in frames),
+                borrowed_quads=sum(f['borrowed_quads'] for f in frames),
                 billboards=sum(f['billboards'] for f in frames),
                 peak_command_bytes=max((f['command_bytes'] for f in frames), default=0),
                 peak_optional_bytes=max((f['optional'] for f in frames), default=0),

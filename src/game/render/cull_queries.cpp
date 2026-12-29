@@ -1,6 +1,8 @@
 #include "segment_box.hpp"
 #include "ray_packets.hpp"
 #include "cull_queries.hpp"
+#include "view_visibility.hpp"
+#include "frustum_walk.hpp"
 #include "camera_geometry.hpp"
 #include "mesh_queries.hpp"
 #include "renderable.hpp"
@@ -33,26 +35,6 @@ struct Append_Entry {
  void* Output;
  void operator()(Cull_Query_Entry* entry) const {Append(Output,entry);}
 };
-
-template<class Emit>
-void Visit_Frustum(Cull_Query_Node& node,const void* planes,std::uint32_t mask,bool inside,const Emit& emit){
- if(!node.Embedded)for(auto offset:{0x50,0x70,0xa0,0xc0})Prefetch_Spatial_NTA(reinterpret_cast<const std::byte*>(&node)+offset);
- if(node.Entries.First==node.Entries.Last&&!node.Left&&!node.Right)return;
- const auto classification=inside?2:Classify_Frustum_Box(planes,&node,&mask);
- if(classification==1)return;
- if(classification==2){
-  for(auto** it=node.Entries.First;it!=node.Entries.Last;++it)emit(*it);
- }else{
-  for(auto** it=node.Entries.First;it!=node.Entries.Last;++it){
-   auto* entry=*it;
-   if(it+1!=node.Entries.Last)Prefetch_Spatial_NTA(it[1]->Bounds);
-   auto local=mask;
-   if(Classify_Frustum_Box(planes,entry->Bounds,&local)!=1)emit(entry);
-  }
- }
- if(node.Left)Visit_Frustum(*node.Left,planes,mask,classification==2,emit);
- if(node.Right)Visit_Frustum(*node.Right,planes,mask,classification==2,emit);
-}
 
 template<class Emit>
 void Visit_Segment(Cull_Query_Node& node,const Segment_Box_Test& segment,const Emit& emit){
@@ -115,8 +97,11 @@ void Append_Cull_Ray_Objects(void* p,const void* ray,void* output){
 }
 void Classify_Cull_Frustum(void* p,const void* planes,void* full,void* partial){auto& node=*static_cast<Cull_Query_Node*>(p);if(node.Entries.First==node.Entries.Last&&!node.Left&&!node.Right)return;std::uint32_t mask=0;auto classification=Classify_Frustum_Box(planes,&node,&mask);if(classification==2){Append(full,p);return;}if(classification==1)return;if(!node.Left&&!node.Right)Append(partial,p);if(node.Left)Classify_Cull_Frustum(node.Left,planes,full,partial);if(node.Right)Classify_Cull_Frustum(node.Right,planes,full,partial);}
 void Classify_Cull_Owner_Frustum(void* p,const void* planes,void* full,void* partial){Classify_Cull_Frustum(static_cast<Cull_Query_Owner*>(p)->Root,planes,full,partial);}
-std::uintptr_t Queue_Cull_Frustum_Objects(void*,void* context,const void* planes,void* p){
- Build_Cull_Frustum_Chain(p,planes);std::uintptr_t result=0;const auto mask=*reinterpret_cast<const std::uint32_t*>(static_cast<std::byte*>(context)+0x1c);
+std::uintptr_t Queue_Cull_Frustum_Objects(void* scene,void* context,const void* planes,void* p){
+ if (visibility::current && visibility::current->Bind(scene,context,planes,*static_cast<Cull_Query_Owner*>(p)))
+  ++Cull_Statistics().Frustum_Queries;
+ else Build_Cull_Frustum_Chain(p,planes);
+ std::uintptr_t result=0;const auto mask=*reinterpret_cast<const std::uint32_t*>(static_cast<std::byte*>(context)+0x1c);
  for(auto* entry=static_cast<Cull_Query_Owner*>(p)->Results;entry;entry=entry->Query_Next){auto* object=Object(entry->Object);result=object->State&mask;if(result==mask){using Queue=std::uintptr_t(*)(void*,void*);result=reinterpret_cast<Queue>((*reinterpret_cast<void***>(object))[8])(object,context);}}return result;
 }
 std::uint32_t Intersect_Cull_Ray_Objects(void*,void* p,void* query){

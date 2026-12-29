@@ -1,3 +1,4 @@
+#include "frustum_test.hpp"
 #include "game/render/camera_geometry.hpp"
 #include "game/render/transform_state.hpp"
 #include "game/render/render_state.hpp"
@@ -255,21 +256,7 @@ REIMPL_REPLACE(0x140141260,leaf::Dispatch_Box_Layout_By_Mode);
 
 namespace engine::graphics {
 std::uint32_t Classify_Frustum_Box(const void* planes,const void* box,std::uint32_t* mask) noexcept {
-    struct BoxBV {float Center[3],Extent[3];};
-    const auto Negate=[](float v){return std::bit_cast<float>(std::bit_cast<std::uint32_t>(v)^0x80000000U);};
-    const auto* set=static_cast<const Camera_Frustum*>(planes);const auto* b=static_cast<const BoxBV*>(box);
-    std::uint32_t combined=0;
-    for(unsigned i=0;i<6;++i){
-        const auto bit=1U<<i;
-        if(*mask&bit){combined|=1;continue;} // Original cached-plane quirk.
-        const auto& p=set->Planes[i];float e[3];
-        for(unsigned j=0;j<3;++j)e[j]=std::bit_cast<float>((std::bit_cast<std::uint32_t>(p[j])&0x80000000U)|std::bit_cast<std::uint32_t>(b->Extent[j]));
-        const float near_distance=((Negate(e[0])+b->Center[0])*p[0]+(Negate(e[1])+b->Center[1])*p[1])+(Negate(e[2])+b->Center[2])*p[2]-p[3];
-        if(near_distance>1.0e-5f)return 1;
-        const float far_distance=((e[0]+b->Center[0])*p[0]+(e[1]+b->Center[1])*p[1])+(e[2]+b->Center[2])*p[2]-p[3];
-        if(far_distance < -1.0e-5f){*mask|=bit;combined|=2;}else combined|=8;
-    }
-    return combined==2 ? 2U:8U;
+    return Test_Frustum_Box(planes,box,mask);
 }
 }
 REIMPL_REPLACE(0x14020be80,engine::graphics::Classify_Frustum_Box);
