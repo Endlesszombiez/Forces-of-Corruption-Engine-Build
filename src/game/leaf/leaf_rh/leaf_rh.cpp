@@ -1,3 +1,4 @@
+#include "game/foundation/object_modifiers.hpp"
 #include "game/ai/instantiated_goal.hpp"
 #include "game/foundation/modifier_reduction.hpp"
 #include "game/video/playback.hpp"
@@ -109,11 +110,6 @@ struct LabelOwner { std::uint8_t Pad0[0xb8]; std::uint32_t Color[4]; }; FIELD(La
 struct ValueType { std::uint8_t Pad0[0x238]; float Value; }; FIELD(ValueType,Value,0x238);
 struct ValueObject { std::uint8_t Pad0[0x3a7]; std::uint8_t Enabled; }; FIELD(ValueObject,Enabled,0x3a7);
 struct ValueOwner { std::uint8_t Pad0[0x10]; ValueObject* Object; std::uint8_t Pad18[8]; ValueType* Type; }; FIELD(ValueOwner,Object,0x10); FIELD(ValueOwner,Type,0x20);
-struct SettingsTree { void* Head; std::uint64_t Count; float Value,Extra; std::uint8_t Flags[2]; std::uint8_t Pad1a[6]; };
-FIELD(SettingsTree,Head,0); FIELD(SettingsTree,Value,0x10); static_assert(sizeof(SettingsTree)==0x20);
-// Original rsp+20..+180: constructor writes through +159 (eleven 0x20-byte trees).
-struct Settings { SettingsTree Trees[11]; }; static_assert(sizeof(Settings)==0x160);
-float Reduce(Settings& s,std::size_t index) { return engine::modifiers::Sum_Maxima(&s.Trees[index]); }
 struct SteamContext { std::uint8_t Pad0[0x20]; void* Interface; }; FIELD(SteamContext,Interface,0x20);
 struct EnabledType { std::uint8_t Pad0[0x13]; std::uint8_t Enabled; }; FIELD(EnabledType,Enabled,0x13);
 struct RenderRecord { void* Object; std::uint8_t Pad8[0xe8]; void* Renderer; std::uint8_t Tail[0x90]; }; FIELD(RenderRecord,Object,0); FIELD(RenderRecord,Renderer,0xf0); static_assert(sizeof(RenderRecord)==0x188);
@@ -249,10 +245,9 @@ void Apply_Planet_Label_Color_RH(void* self,void* label,std::uint8_t white) {
 REIMPL_REPLACE(0x1403fd890,leaf::Apply_Planet_Label_Color_RH);
 float Modified_Object_Value_RH(void* self) {
  auto* s=static_cast<ValueOwner*>(self); if(!s->Type||!s->Object) return 0;
- float value=s->Type->Value; Settings settings; Construct_Eleven_Tree_Settings_LA(&settings);
- if(static_cast<std::uint8_t>(Merge_Object_Parameters_MC(s->Object,&settings))==1) value=value*(Reduce(settings,8)+1.0f);
+ float value=Apply_Tactical_Stat(s->Object,Tactical_Stat::Range,s->Type->Value);
  if(s->Object->Enabled==1) value=value* *engine::config::Game_Constants_Field<float,0x120ac>();
- Destroy_Eleven_Trees_QQ(&settings); return value;
+ return value;
 }
 REIMPL_REPLACE(0x1403857d0,leaf::Modified_Object_Value_RH);
 void Set_Steam_Wide_Attribute_RH(void*,void* key,const void* name,const void* value) {
@@ -282,9 +277,7 @@ float Modified_Player_Value_RH(void* self,void* player) {
  auto* p=static_cast<Player*>(player);
  auto lookup=[&]() { return static_cast<PlayerType*>(collision::Find_Owner_By_Index(::players::Primary_Field<void>(),p->Id)); };
  if(lookup()&&lookup()->Adjustment) value=value*static_cast<Adjustment*>(Get_Adjustment_KZ(lookup()->Adjustment))->Multiplier;
- Settings settings; Construct_Eleven_Tree_Settings_LA(&settings);
- if(static_cast<std::uint8_t>(Merge_Object_Parameters_MC(player,&settings))!=0) value=(Reduce(settings,3)+1.0f)*value;
- Destroy_Eleven_Trees_QQ(&settings); return value;
+ return Apply_Tactical_Stat(player,Tactical_Stat::Shields,value);
 }
 REIMPL_REPLACE(0x1403725f0,leaf::Modified_Player_Value_RH);
 void* Clear_Render_Records_RH(void* self) {

@@ -1,3 +1,4 @@
+#include "shader_packet.hpp"
 #include "irradiance.hpp"
 #include "vulkan_display.hpp"
 #include "graphics_detail.hpp"
@@ -85,6 +86,28 @@ void Update_Combined() {
     *dirty = 0;
     Accumulate_Staged_SH_Irradiance();
     auto* g = Lighting();
+    // Only cache the numerical result. Staging, dirty flags and light
+    // selection have already run in the recovered order on the owner.
+    if (auto* frame=shader_jobs::active) {
+        shader_jobs::Light_Input input;
+        std::memcpy(input.coefficients,g->BaseCoefficients,sizeof input.coefficients);
+        std::memcpy(input.direction,g->Directions,sizeof input.direction);
+        std::memcpy(input.color,g->Colors,sizeof input.color);
+        input.weight=g->Weights[0];
+        shader_jobs::Light_Result prepared;
+        auto reference=[&]() noexcept {
+            std::memcpy(prepared.coefficients,input.coefficients,sizeof input.coefficients);
+            Accumulate_SH_Irradiance(prepared.coefficients,input.direction,input.color,input.weight);
+            Matrix44 matrices[3];
+            Build_Matrices(prepared.coefficients,matrices);
+            std::memcpy(prepared.matrices,matrices,sizeof matrices);
+        };
+        if (frame->Resolve({shader_jobs::Op::Combined,&input},&prepared,reference)) {
+            std::memcpy(g->CombinedCoefficients,prepared.coefficients,sizeof prepared.coefficients);
+            std::memcpy(g->CombinedMatrices,prepared.matrices,sizeof prepared.matrices);
+            return;
+        }
+    }
     std::memcpy(g->CombinedCoefficients, g->BaseCoefficients, 24 * sizeof(float));
     g->CombinedCoefficients[24] = g->BaseCoefficients[24];
     g->CombinedCoefficients[26] = g->BaseCoefficients[26];
@@ -223,7 +246,11 @@ void Store_Matrices(const float* coefficients,float* stored) {
 }
 void Stage_SH_Irradiance(const float* coefficients) {
     auto* staged=Lighting_Field<float,0x140a704e0>();std::memcpy(staged,coefficients,27*sizeof(float));
-    Store_Matrices(staged,Lighting_Field<float,0x140a70410>());combined_dirty=1;
+    auto* output=Lighting_Field<float,0x140a70410>();
+    auto serial=[&]() noexcept { Store_Matrices(staged,output); };
+    auto* frame=shader_jobs::active;
+    if (!frame || !frame->Resolve({shader_jobs::Op::Irradiance,staged},output,serial)) serial();
+    combined_dirty=1;
 }
 void Accumulate_Staged_SH_Irradiance() {
     if(!fill_dirty)return;fill_dirty=0;

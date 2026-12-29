@@ -1,4 +1,10 @@
 #include "sorted_tasks.hpp"
+#include "mesh_submission.hpp"
+#include "mesh_render.hpp"
+#include "depth_packet.hpp"
+#include "render_thread.hpp"
+#include "task_context.hpp"
+#include "game/application/development_session.hpp"
 #include "task_sort.hpp"
 #include "queued_geometry.hpp"
 #include "render_features.hpp"
@@ -12,6 +18,7 @@
 #include "game/leaf/leaf_xv/leaf_api_xv.hpp"
 #include "game/leaf/leaf_tz/leaf_api_tz.hpp"
 #include "core/hook.hpp"
+#include <algorithm>
 #include <cstddef>
 namespace engine::graphics {
 namespace {
@@ -35,6 +42,54 @@ FIELD(Key_Processor_XR,Vtable,0); FIELD(Key_Processor_XR,First,0x1c0); FIELD(Key
 
 struct Render_Material_YA {void** Vtable;std::uint8_t Reserved08[0x28];void* Object_List;};
 static_assert(offsetof(Render_Material_YA,Object_List)==0x30);
+// This pass already installed our effect state manager. Only allow the
+// known programmable mesh callback whose Begin_Pass/End_Pass are no-ops
+// in alternate mode. Any live device access drains prior commands.
+class Mesh_Pass {
+    submission::Queue* queue=nullptr;
+    unsigned generation=0;
+    submission::Pass_Budget budget;
+    alD3dEffect* effect;
+    IDirect3DDevice9* device=nullptr;
+public:
+    Mesh_Pass(void* owner,std::ptrdiff_t count) noexcept : effect(static_cast<alD3dEffect*>(owner)) {
+        if (submission::mode==submission::Mode::Off) return;
+        submission::Fence();
+        if (submission::active || count<8 || !Is_Render_Thread() || !effect->Lod ||
+            effect->CPU_Skinning || effect->Software_Processing || !effect->Technique) return;
+        device=Device();
+        if (!device) return;
+        generation=submission::generation;
+        auto& storage=submission::Storage();
+        if (!storage) storage.reset(new(std::nothrow) submission::Queue);
+        queue=storage.get();
+    }
+    void Before(void* item,std::ptrdiff_t remaining) noexcept {
+        if (!queue || generation!=submission::generation) return;
+        if (budget.Exhausted()) {
+            Finish();
+            queue=nullptr;
+            ++submission::metrics.bypassed;
+            return;
+        }
+        auto* task=static_cast<Queued_Render_Task*>(item);
+        if (task->Vtable[2]==reinterpret_cast<void*>(Draw_Mesh_Render_Task) &&
+            task->Material && static_cast<alD3dEffectInstance*>(task->Material)->Effect==effect &&
+            *Alternate_Effect_Bindings_Storage()) {
+            submission::has_next=remaining>1;
+            submission::target=device;
+            submission::active=queue;
+        } else Finish();
+    }
+    void Finish() noexcept {
+        if (queue && generation==submission::generation && submission::active==queue) {
+            submission::Fence(submission::Barrier::Pass);
+            submission::active=nullptr;
+            submission::target=nullptr;
+        }
+    }
+    ~Mesh_Pass() { Finish(); }
+};
 void Render_One_Task(Queued_Render_Task* task,void* context){reinterpret_cast<void(*)(void*,void*)>(task->Vtable[2])(task,context);}
 }
 void Append_Effect_Task(void* effect,std::uint64_t task){foundation::Append_Qword(&static_cast<alD3dEffect*>(effect)->Cached,task);}
@@ -50,10 +105,13 @@ void Process_Sorted_Effect_Tasks(void* self,void* context) {
         const auto passes=reinterpret_cast<std::int32_t(*)(void*,std::uint32_t,std::uint32_t)>(p->Vtable[8])(p,0,0);
         for(std::int32_t pass=0;pass<passes;++pass) {
             reinterpret_cast<void(*)(void*,std::int32_t)>(p->Vtable[9])(p,pass);
+            Mesh_Pass draws(self,p->Last-p->First);
             for(std::uint32_t i=0;i<static_cast<std::uint64_t>(p->Last-p->First);++i) {
                 void* item=p->First[i];
+                draws.Before(item,p->Last-p->First-i);
                 (*reinterpret_cast<void(** const*)(void*,void*)>(item))[2](item,context);
             }
+            draws.Finish();
             reinterpret_cast<void(*)(void*)>(p->Vtable[10])(p);
         }
         reinterpret_cast<void(*)(void*)>(p->Vtable[11])(p);
@@ -69,7 +127,66 @@ void Process_All_Sorted_Effect_Tasks(void* context){
   Process_Sorted_Effect_Tasks(owner,context);
  }
 }
-std::uint64_t Draw_Depth_Sorted_Tasks(void* self,void* list) {
+void Scene_Depth_Work::Start(void* self, unsigned passes) noexcept {
+    static const auto mode = []() noexcept {
+        try {
+            if (development::Background() && development::Environment("EAW_FORK_WORKERS") != "0") {
+                const auto value = development::Environment("EAW_FORK_ASYNC_DEPTH");
+                if (value == "verify") return 2;
+                if (value == "1") return 1;
+            }
+        } catch (...) {}
+        return 0;
+    }();
+    if (!mode || !Is_Render_Thread()) return;
+    verify = mode == 2;
+    auto& context = *static_cast<Render_Task_Context*>(self);
+    // Small buckets cost less to sort directly than to capture and dispatch.
+    constexpr unsigned minimum = 256;
+    if ((!(passes & (1u<<8)) || context.Lists[8].Count < minimum) &&
+        (!(passes & (1u<<11)) || context.Lists[11].Count < minimum)) return;
+    auto* packet = work.Acquire(Depth_Jobs());
+    if (!packet) return;
+    begin = Depth_Packet::Clock::now();
+    unsigned largest = 0, selected = 0;
+    for (unsigned pass : {8u,11u}) {
+        auto& list = context.Lists[pass];
+        auto& batch = packet->batches[pass == 11];
+        const auto n_tasks = (passes & (1u<<pass)) && list.Count >= minimum ? list.Count : 0u;
+        if (!batch.Allocate(n_tasks)) continue;
+        selected |= 1u<<pass;
+        unsigned n = 0;
+        for (auto* node=list.Sentinel.Prev; node!=&list.Sentinel; node=node->Prev) {
+            auto* task = static_cast<Sort_Entry_XR*>(node->Links[1]);
+            if (!task || !task->Position || n == batch.count) return;
+            std::memcpy(batch.points[n++].xyz, task->Position, 3*sizeof(float));
+        }
+        if (n != batch.count) return;
+        largest = (std::max)(largest, n);
+    }
+    if (!largest) return;
+    const auto* camera = static_cast<Sort_Camera_XR*>(context.Context);
+    auto& view = packet->view;
+    view = {camera->X, camera->Y, camera->Z, camera->Projection != 0, {}};
+    if (view.projected) std::memcpy(view.plane, camera->Plane, sizeof view.plane);
+    sorted.reset(new(std::nothrow) void*[largest]);
+    if (!sorted) return;
+    if (!work.Submit()) return;
+    submitted = Depth_Packet::Clock::now();
+    captured = selected;
+}
+
+void Scene_Depth_Work::Report(const Depth_Packet* packet, Depth_Packet::Clock::time_point now,
+                              unsigned pass, std::size_t count, bool match, bool equal,
+                              Depth_Packet::Clock::duration resolve, Depth_Packet::Clock::duration serial) const noexcept {
+    auto ns = [](auto t) { return std::chrono::duration_cast<std::chrono::nanoseconds>(t).count(); };
+    std::fprintf(stderr, "Fork depth pass=%u count=%zu ready=%d matched=%d verify=%d mismatch=%d capture=%lld work=%lld window=%lld resolve=%lld serial=%lld overlap=%lld\n",
+        pass, count, int(packet != nullptr), int(match), int(verify), int(!equal), ns(submitted-begin),
+        packet ? ns(packet->finish-packet->start) : 0LL, ns(now-submitted), ns(resolve), ns(serial),
+        packet ? (std::max)(0LL, ns((std::min)(packet->finish, now) - (std::max)(packet->start, submitted))) : 0LL);
+}
+
+static std::uint64_t Draw_Depth_Bucket(void* self, void* list, Scene_Depth_Work* depth, unsigned pass) {
     auto* camera=*static_cast<Sort_Camera_XR**>(self);
     auto* input=static_cast<Sort_List_XR*>(list);
     auto* entries=engine::graphics::Postprocess_Pending<Sort_Entry_XR*>();
@@ -88,7 +205,8 @@ std::uint64_t Draw_Depth_Sorted_Tasks(void* self,void* list) {
         foundation::Append_Qword(entries,reinterpret_cast<std::uintptr_t>(entry));
     }
     constexpr std::uint8_t predicate=0;
-    Sort_Descending_Objects(entries->First,entries->Last,entries->Last-entries->First,predicate);
+    if (!depth || !depth->Apply(pass, entries->First, entries->size()))
+        Sort_Descending_Objects(entries->First,entries->Last,entries->Last-entries->First,predicate);
     for(std::uint32_t i=0;i<static_cast<std::uint64_t>(entries->Last-entries->First);++i) {
         entry=entries->First[i];
         // Signature from call site 0x1401819ca: RCX=entry,RDX=self.
@@ -104,9 +222,13 @@ std::uint64_t Draw_Depth_Sorted_Tasks(void* self,void* list) {
     return count;
 }
 
-void Draw_Queued_Bucket(void* context,void* list,bool depth_sorted){
+std::uint64_t Draw_Depth_Sorted_Tasks(void* self,void* list) {
+    return Draw_Depth_Bucket(self,list,nullptr,0);
+}
+
+void Draw_Queued_Bucket(void* context,void* list,bool depth_sorted,Scene_Depth_Work& depth,unsigned pass){
  auto& bucket=*static_cast<net::MembershipListLayout*>(list);
-            if(depth_sorted) Draw_Depth_Sorted_Tasks(context,list);
+            if(depth_sorted) Draw_Depth_Bucket(context,list,&depth,pass);
             else {
                 const auto sorted=engine::graphics::Render_Features().Sort;
                 auto* node=bucket.Sentinel.RingNext;

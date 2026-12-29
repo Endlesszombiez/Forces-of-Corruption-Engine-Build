@@ -1,4 +1,5 @@
 #include "game/modes/collision_grid.hpp"
+#include "game/render/collision_children.hpp"
 #include "game/anim/animation_math.hpp"
 #include "game/ai/perception_manager.hpp"
 #include "game/leaf/leaf_h/leaf_h.hpp"
@@ -570,6 +571,7 @@ void Attach_Indexed_Object_UA(void* self,void* object,std::int32_t index) {
     Ref(p,0); static_cast<AttachedObject*>(object)->Owner=self; IndexedRef local; local.Index=index; local.Object=p;
     if(s->Attachments.Last==s->Attachments.End) Insert_Indexed_Reference_Reallocate_TD(&s->Attachments,s->Attachments.Last,&local);
     else { s->Attachments.Last->Index=index; s->Attachments.Last->Object=p; Ref(p,0); ++s->Attachments.Last; }
+    engine::graphics::collision_children::Changed(self);
     alHModel_Update_Bounds_PH(self); auto* owner=engine::graphics::Find_Renderable_Scene_As<>(self);
     // Signature from 0x14012d82e: rcx receiver, rdx chain owner; r8 vtable scratch.
     if(owner) reinterpret_cast<void(*)(void*,void*)>(p->VTable[13])(p,owner);

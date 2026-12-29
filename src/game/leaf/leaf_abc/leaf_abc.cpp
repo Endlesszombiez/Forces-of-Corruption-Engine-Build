@@ -1,3 +1,6 @@
+#include "game/io/script_probe_scope.hpp"
+#include "game/lua/script/chunk_cache.hpp"
+#include "game/render/texture_scratch.hpp"
 #include "game/ui/staging_menu.hpp"
 #include "game/application/tactical_controls.hpp"
 #include "game/signals/invasion_result.hpp"
@@ -412,6 +415,11 @@ std::int32_t Player_Count_ABC() { return static_cast<std::int32_t>((*::players::
 }
 namespace leaf {
 void Update_Story_System_ABC(void* self,float elapsed) {
+ // A single story event can spawn whole fleets. Reuse compiled bytes for
+ // identical file reads only within this pass, never share Lua objects.
+ engine::io::ScriptProbeScope story_probes;
+ engine::lua::ScriptChunkScope story_chunks;
+ engine::graphics::Texture_Scratch texture_buffers;
  auto* system=static_cast<Story_System_ABC*>(self);
  std::uint8_t flags[16]; flags[0]=0;
  if(Game_Mode_ABC()==0 && *engine::modes::Manager_Field<std::int32_t,0x2c>()>0) flags[0]=1;

@@ -1,3 +1,4 @@
+#include "game/render/particle_slots.hpp"
 #include "game/render/particles.hpp"
 #include "game/render/particle_geometry.hpp"
 #include "game/leaf/leaf_yi/leaf_api_yi.hpp"
@@ -181,6 +182,8 @@ void Resize_Particles_YI(void* self){
     // propagation; spawn/update subsequently fill their simulation fields.
     if(bytes)std::memset(records.get(),0,bytes);
     engine::graphics::Reserve_Particle_Indices(*p,requested);
+    // Linked refreshes can observe the new count before storage changes.
+    engine::graphics::particle_slots::Index::Forget(p->Records);
     p->Count=count;p->LinkedParticles=linked;d->Interval=interval;
     try {
         auto* link=Definition_View(p)->FirstLink;
@@ -188,6 +191,7 @@ void Resize_Particles_YI(void* self){
         link=Definition_View(p)->SecondLink;
         if(link&&p->Group){void* found=Find_Holder_Index_By_Id(p->Group,link->Id,nullptr);if(found)Refresh_Particles_YI(found,1);}
     }catch(...){p->Count=old_count;p->LinkedParticles=old_link;d->Interval=old_interval;throw;}
+    engine::graphics::particle_slots::Index::Forget(p->Records);
     foundation::Deallocate(p->Records);p->Records=records.release();
     Update_Particle_Activity_YI(self);
 }

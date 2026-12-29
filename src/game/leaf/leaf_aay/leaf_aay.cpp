@@ -1,3 +1,6 @@
+#include "game/io/script_probe_scope.hpp"
+#include "game/lua/script/chunk_cache.hpp"
+#include "game/render/texture_scratch.hpp"
 #include <vector>
 #include "game/application/tactical_controls.hpp"
 #include "game/application/menu_probe.hpp"
@@ -794,7 +797,14 @@ void Update_Active_Mode_AAY(void* self,std::uint32_t frame) {
  if(!m->Mode)return;
  Service_Scoring_Script_ZD(statics::Quit_Handler_Singleton());
  // signature from call site 14028d463: rcx mode, edx frame defined.
- using Tick=void(*)(void*,std::uint32_t);reinterpret_cast<Tick*>(m->Mode->Vtable)[22](m->Mode,frame);
+ {
+  // Fighter launches can load the same script in many independent states.
+  // Keep file lookup and execution per instance, and discard code at tick end.
+  engine::io::ScriptProbeScope mode_probes;
+  engine::lua::ScriptChunkScope mode_chunks;
+  engine::graphics::Texture_Scratch texture_buffers;
+  using Tick=void(*)(void*,std::uint32_t);reinterpret_cast<Tick*>(m->Mode->Vtable)[22](m->Mode,frame);
+ }
  Poll_Dialog_Votes_SY(&m->Votes);
  if(m->Voting) {
   String vote;Copy_String_Construct(&vote,&m->VoteName);

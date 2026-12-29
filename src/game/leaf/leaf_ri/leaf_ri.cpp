@@ -1,3 +1,4 @@
+#include "game/foundation/object_modifiers.hpp"
 #include "game/modes/formation_order.hpp"
 #include "game/ai/perception_manager.hpp"
 #include "game/foundation/trivial_hash_cleanup.hpp"
@@ -314,13 +315,6 @@ struct ValueOwner {
 };
 static_assert(offsetof(ValueOwner, ObjectValue) == 0x10);
 static_assert(offsetof(ValueOwner, Mode) == 0x20);
-struct Settings {
-    std::uint8_t Prefix[0x40];
-    std::uint8_t Modifiers[0x120];
-};
-static_assert(offsetof(Settings, Prefix) == 0x0);
-static_assert(offsetof(Settings, Modifiers) == 0x40);
-static_assert(sizeof(Settings) == 0x160);
 struct RefOwner {
     std::uint8_t Pad_0[0x28];
     std::uint8_t Listener28[8];
@@ -644,14 +638,7 @@ float Get_Modified_Mode_Value_RI(void* self) {
             auto* adjustment=static_cast<Player*>(Get_Adjustment_KZ(lookup()->AdjustmentOwner));
             value=value*adjustment->Adjustment;
         }
-        Settings settings; // original [rsp+0x20..0x180), eleven 0x20-byte tree records.
-        Construct_Eleven_Tree_Settings_LA(&settings);
-        if(static_cast<std::uint8_t>(Merge_Object_Parameters_MC(owner->ObjectValue,&settings))) {
-            void* compare=engine::modifiers::Float_Greater_Table(); // GreaterThan<float>
-            void* combine=engine::modifiers::Float_Plus_Table(); // Plus<float>
-            value=(Reduce_Float_Modifiers_OV(settings.Modifiers,&combine,&compare)+1.0f)*value;
-        }
-        Destroy_Eleven_Trees_QQ(&settings);
+        value=Apply_Tactical_Stat(owner->ObjectValue,Tactical_Stat::Health,value);
     }
     return value;
 }

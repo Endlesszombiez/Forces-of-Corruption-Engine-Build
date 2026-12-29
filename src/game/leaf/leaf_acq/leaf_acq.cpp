@@ -1,5 +1,8 @@
 #include "game/application/development_session.hpp"
 #include "game/application/demo_timer.hpp"
+#include "game/render/shader_packet.hpp"
+#include "game/render/frame_metrics.hpp"
+#include "game/render/motion_samples.hpp"
 #include "game/ui/enhancements.hpp"
 #include "game/leaf/leaf_fg/leaf_api_fg.hpp"
 #include "game/video/frame_capture_state.hpp"
@@ -15,6 +18,7 @@ namespace {void Complete_Second_Logo(){(void)leaf::Display_Loading_And_Play_Logo
 #include "game/simulation/frame_synchronizer.hpp"
 #include "game/console/storage.hpp"
 #include "game/timing/frame_pacing.hpp"
+#include "game/timing/presentation_wait.hpp"
 #include "game/application/startup_settings.hpp"
 #include "game/input/cursor_resources.hpp"
 #include "game/render/window_state.hpp"
@@ -235,23 +239,41 @@ void Update_Model_Billboards_ACQ(void* self, void* context) {engine::graphics::U
 
 namespace leaf {
 void Render_Frame_ACQ(std::uint8_t allow_capture) {
+    Render_Loop_Frame_ACQ(allow_capture, false);
+}
+
+void Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::timing::Presentation_Wait* wait) {
     engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::RenderEntered);
     // rule 15: every return has only a residual call/temporary rax.
     if (!engine::application::Current().UI_Ready) return;
     engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::RenderUIReady);
     const float elapsed = static_cast<float>(*engine::simulation::Synchronizer_Field<std::int32_t,0x0>());
     void* timing = engine::simulation::Synchronizer_Field<void,0x0>();
+    const auto should_draw = [=] { return midpoint || FrameTiming_Should_Update(timing); };
     void* modes = engine::modes::Manager_Field<void,0x0>();
     void* bar = engine::ui::Command_Bar_At<void,0x140b27f60>();
     void* movie = engine::video::Field<void,0x140b306dd>();
-    if (FrameTiming_Should_Update(timing) && !*engine::video::Field<std::uint8_t,0x140b3069b>() && Device_Is_Ready_ACQ()) Update_Current_Mode_LY(modes);
+    if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>() && Device_Is_Ready_ACQ()) Update_Current_Mode_LY(modes);
     engine::graphics::Set_Frame_Clear_Color(engine::graphics::Global_Color_Data(engine::graphics::Global_Color::Frame_Clear));
     if (!(leaf::Begin_Render_Frame_ZO(nullptr,nullptr,1,1,1,0) & 0xff)) return;
+    engine::graphics::shader_jobs::Frame shader_frame(*engine::simulation::Synchronizer_Field<std::uint32_t,0x0>());
+    engine::graphics::frame_metrics::Begin(*engine::simulation::Synchronizer_Field<std::uint32_t,0x0>());
     engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::RenderFrameBegun);
-    if (FrameTiming_Should_Update(timing) && !*engine::video::Field<std::uint8_t,0x140b3069b>()) {
-        Render_Active_Mode_LZ(modes, elapsed);
+    if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) {
+        static const bool probe = engine::development::Background() &&
+            engine::development::Environment("EAW_FORK_MOTION_PROBE") == "1";
+        if (probe) {
+            const auto sync = *engine::simulation::Synchronizer_Field<std::uint32_t,0>();
+            const auto age = engine::timing::Clock_Ticks() - engine::timing::Clock_Origin() -
+                *engine::simulation::Synchronizer_Field<std::uint32_t,0x50>();
+            engine::graphics::motion::Scene scope(wait != nullptr, sync, age,
+                *engine::simulation::Synchronizer_Field<std::uint32_t,0x18>());
+            Render_Active_Mode_LZ(modes, elapsed);
+            if (auto* scene = engine::graphics::motion::active)
+                std::fprintf(stderr, "Fork motion sync=%u alpha=%g draws=%u\n", sync, scene->alpha, scene->draws);
+        } else Render_Active_Mode_LZ(modes, elapsed);
     }
-    if (FrameTiming_Should_Update(timing) && !*engine::video::Field<std::uint8_t,0x140b3069b>()) {
+    if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) {
         Forward_Flags_Tail_Entry(0, 1, 0, nullptr, nullptr);
         Update_Planet_Control_Alpha_AAH(bar);
         Reset_Mode_Overlays_ZR(bar);
@@ -263,38 +285,38 @@ void Render_Frame_ACQ(std::uint8_t allow_capture) {
         Render_Campaign_UI_ABA(bar);
         Render_Queued_Layers_TK(bar, 0, 1);
     }
-    if (FrameTiming_Should_Update(timing)) Update_Interface_Entries_UA(bar, 1);
-    if (FrameTiming_Should_Update(timing) && !*engine::video::Field<std::uint8_t,0x140b3069b>()) {
+    if (should_draw()) Update_Interface_Entries_UA(bar, 1);
+    if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) {
         Render_Command_Bar_Scene_LZ(bar);
         Render_Preview_If_Active_QP(bar);
     }
-    if (FrameTiming_Should_Update(timing) && !*engine::video::Field<std::uint8_t,0x140b3069b>()) Render_Secondary_Scenes_NY();
-    if (FrameTiming_Should_Update(timing) && !*engine::video::Field<std::uint8_t,0x140b3069b>()) {
+    if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) Render_Secondary_Scenes_NY();
+    if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) {
         Render_Queued_Layers_TK(bar, 2, 4);
         leaf_fg::Draw_Idle_Group(bar);
         Render_Queued_Layers_TK(bar, 5, 6);
     }
-    if (FrameTiming_Should_Update(timing)) {
+    if (should_draw()) {
         Render_Identity_Object_TZ(bar, 0, 0, 0); // rule 9
         Render_Queued_Layers_TK(bar, 7, 8);
     }
-    if (FrameTiming_Should_Update(timing)) Update_Interface_Entries_UA(bar, 0);
+    if (should_draw()) Update_Interface_Entries_UA(bar, 0);
     engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::RenderMovieStageBegin);
     if (!engine::video::Frame_Capture().Continuous) Update_Movie_Frame_YE(movie);
     engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::RenderMovieStageReturned);
-    if (FrameTiming_Should_Update(timing)) Render_Queued_Layers_TK(bar, 9, 10);
-    if (FrameTiming_Should_Update(timing)) Draw_All_Group_Members_UB(engine::ui::Primary_UI_Scene<void*>());
-    if (FrameTiming_Should_Update(timing)) Render_Queued_Layers_TK(bar, 11, 12);
+    if (should_draw()) Render_Queued_Layers_TK(bar, 9, 10);
+    if (should_draw()) Draw_All_Group_Members_UB(engine::ui::Primary_UI_Scene<void*>());
+    if (should_draw()) Render_Queued_Layers_TK(bar, 11, 12);
     if (!engine::video::Frame_Capture().Continuous) {
         Update_Global_Movie_WE();
         if (!engine::video::Frame_Capture().Continuous && Read_Global_Object_D0_Flag()) Update_Loading_Drawables_NW();
     }
-    if (FrameTiming_Should_Update(timing) && !*engine::video::Field<std::uint8_t,0x140b3069b>()) Render_Primary_Scenes_NY();
+    if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) Render_Primary_Scenes_NY();
     Update_Text_Draw_XP(engine::console::Get());
     Draw_All_Group_Members_UB(engine::ui::Overlay_UI_Scene<void*>());
     engine::ui::enhancements::Draw();
-    if (FrameTiming_Should_Update(timing) && !*engine::video::Field<std::uint8_t,0x140b3069b>()) Update_Active_Cursor_QW(engine::input::Get_Cursor_Manager(), elapsed);
-    if (FrameTiming_Should_Update(timing) && !*engine::video::Field<std::uint8_t,0x140b3069b>()) {
+    if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) Update_Active_Cursor_QW(engine::input::Get_Cursor_Manager(), elapsed);
+    if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) {
         Update_Postprocess_And_Clear_UQ(0.025f); // checked 0.025f
         Draw_Enabled_Render_TY(modes);
     }
@@ -318,7 +340,20 @@ void Render_Frame_ACQ(std::uint8_t allow_capture) {
         engine::video::Frame_Capture().Request = 0;
     }
     Advance_Frame_Time_AAK();
-    engine::timing::Frame_Pacing().Wait(engine::application::Startup().FPS_Cap);
+    auto delay = engine::timing::Frame_Pacing().Next_Delay(engine::application::Startup().FPS_Cap);
+    if (wait && delay) {
+        const auto requested = delay;
+        delay = wait->Split(engine::timing::Clock_Ticks() - engine::timing::Clock_Origin(), delay,
+            *engine::simulation::Synchronizer_Field<std::uint32_t,0x50>(),
+            *engine::simulation::Synchronizer_Field<std::uint32_t,0x18>());
+        if (requested > delay && engine::development::Background()) {
+            static const bool trace = engine::development::Environment("EAW_FORK_FRAME_METRICS") == "1";
+            if (trace) std::fprintf(stderr, "Fork presentation wait sync=%u deferred=%u\n",
+                *engine::simulation::Synchronizer_Field<std::uint32_t,0>(), requested-delay);
+        }
+    }
+    if (delay) engine::timing::Sleep_Frame(delay);
+    engine::graphics::frame_metrics::Finish();
     engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::RenderPacingReturned);
     if (engine::ui::Splash_Control().Create_After_Frame != 1) return;
     engine::ui::Splash_Control().Create_After_Frame = 0;

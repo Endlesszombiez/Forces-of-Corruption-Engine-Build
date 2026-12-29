@@ -1,3 +1,4 @@
+#include "game/modes/threat_query.hpp"
 #include "game/foundation/memory.hpp"
 #include "game/leaf/leaf_yw/leaf_api_yw.hpp"
 #include "game/leaf/leaf_f/leaf_f.hpp"
@@ -284,10 +285,11 @@ REIMPL_REPLACE(0x1402718e0,leaf::Update_Tracked_Models_RU);
 float Sum_Cell_List_Threats_RU(void* self,void* list,std::uint64_t mask,void* player,std::uint8_t relation,float adjustment,void* excluded,void* faction) {
     auto* grid=static_cast<Grid*>(self); auto* cells=static_cast<CellList*>(list);
     if (!(grid->Mask & mask)) return 0.0f;
+    engine::modes::ThreatQuery query(self,mask,player,relation,adjustment,excluded,faction);
     float sum=0.0f;
     for (CellNode* n=cells->Head->Next;n!=cells->Head;n=n->Next) {
         const auto packed=n->Packed;
-        sum+=Score_Grid_Threats_RR(self,static_cast<std::int32_t>(packed&0xffff),static_cast<std::int32_t>(packed>>16),mask,player,relation,adjustment,excluded,faction);
+        sum+=query.Score(static_cast<std::int32_t>(packed&0xffff),static_cast<std::int32_t>(packed>>16));
     }
     return ThreatScale(sum);
 }
@@ -303,8 +305,9 @@ float Sum_Rectangle_Threats_RU(void* self,const float* rect,std::uint64_t mask,v
     const int ymin=y0>0?y0:0;
     const int y1=Truncate((g->OriginY-rect[1])/g->CellY);
     const int ymax=y1<g->Height-1?y1:g->Height-1;
+    engine::modes::ThreatQuery query(self,mask,player,relation,adjustment,excluded,faction);
     float sum=0.0f;
-    for(int y=ymin;y<=ymax;++y) for(int x=xmin;x<=xmax;++x) sum+=Score_Grid_Threats_RR(self,x,y,mask,player,relation,adjustment,excluded,faction);
+    for(int y=ymin;y<=ymax;++y) for(int x=xmin;x<=xmax;++x) sum+=query.Score(x,y);
     return ThreatScale(sum);
 }
 REIMPL_REPLACE(0x140654290,leaf::Sum_Rectangle_Threats_RU);

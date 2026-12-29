@@ -1,0 +1,186 @@
+"""Summarize one continuous sync interval of a hidden FoC frame probe."""
+import argparse
+import hashlib
+import json
+import math
+from pathlib import Path
+import re
+from statistics import fmean
+
+
+def impact_summary(path, stop):
+    """Count direct damage through the exact update boundary, before shutdown."""
+    # Unlike the rate-limited verbose scoring messages, each damage event
+    # is written directly, before the frame's AI/RNG boundary record.
+    digest = hashlib.sha256()
+    count = crossings = sync = 0
+    started = False
+    with path.open('rb') as stream:
+        for line in stream:
+            if line.startswith(b'Fork campaign begin:'):
+                if started:
+                    raise ValueError('Overlapping campaigns')
+                started = True
+            if not started:
+                continue
+            if line.startswith(b'AI trace frame='):
+                sync += 1
+                if not re.fullmatch(rb'AI trace frame=%d rng=\d+\r?\n' % sync, line):
+                    raise ValueError(f'Incomplete trace at step {sync}')
+                if sync == stop and count:
+                    return dict(count=count, hp_crossings=crossings, sha256=digest.hexdigest())
+                if sync >= stop:
+                    break
+            elif line.startswith(b'Combat impact:'):
+                match = re.fullmatch(rb'Combat impact: frame=\d+ attacker=-?\d+ owner=-?\d+ '
+                                     rb'unit=\S+ hp=([^,\s]+),(\S+) shield=\S+,\S+ hardpoint=\S+,\S+\r?\n', line)
+                if not match:
+                    raise ValueError(f'Malformed damage record after step {sync}')
+                count += 1
+                crossings += int(float(match[1]) > 0 >= float(match[2]))
+                digest.update(line)
+    raise ValueError(f'Missing impacts or AI trace boundary at step {stop}')
+
+
+def distribution(ns):
+    if not ns:
+        return None
+    ms = sorted(t / 1e6 for t in ns)
+    return dict(n=len(ms), mean=fmean(ms), worst=ms[-1], **{
+        f'p{p}': ms[math.ceil(p * len(ms) / 100) - 1] for p in (50, 95, 99)
+    })
+
+
+def tails(gaps):
+    ordered = sorted(gaps, reverse=True)
+    result = {}
+    for key, fraction in [('low_1', .01), ('low_0_1', .001)]:
+        n = math.ceil(len(gaps)*fraction)
+        result[key] = dict(fps=1e9/fmean(ordered[:n]), intervals=n)
+    return result
+
+
+def interval_work(frames, steps):
+    """Account for work between Present returns on a single owner thread."""
+    first, last = frames[0]['sync'], frames[-1]['sync']
+    # A frame may repeat one sync or encompass several updates. The first
+    # frame's update finished before the timed interval and must be excluded.
+    if last <= first or last - first > len(steps):
+        return None
+    updates = [steps.get(i) for i in range(first + 1, last + 1)]
+    if any(not s or s.get('total', 0) <= 0 for s in updates):
+        return None
+    rows = []
+    for a, b in zip(frames, frames[1:]):
+        batch = updates[a['sync'] - first:b['sync'] - first]
+        gap = b['at'] - a['at']
+        simulation = sum(s['total'] for s in batch)
+        # The previous frame's tail is inside this gap. The next one's isn't.
+        render = a['after'] + b['draw'] + b['present']
+        rows.append(dict(gap=gap, update=simulation, render=render,
+                         other=gap-simulation-render))
+    index = max(range(len(rows)), key=lambda i: rows[i]['gap'])
+    return dict(
+        steps=len(updates),
+        over_30hz=sum(s['total'] * 30 > 10**9 for s in updates),
+        over_120hz=sum(s['total'] * 120 > 10**9 for s in updates),
+        update_bound_steps_per_second=1e9/fmean(s['total'] for s in updates),
+        total_ms={k: sum(r[k] for r in rows)/1e6 for k in rows[0]},
+        worst_gap_ms={k: v/1e6 for k, v in rows[index].items()},
+        worst_gap_sync=[frames[index]['sync'], frames[index + 1]['sync']])
+
+
+def analyze(log, start, stop):
+    frames, steps, gpu = [], {}, {}
+    phase = pending = None
+    for line in log.splitlines():
+        # The outer ACT render timer surrounds camera, particle and GUI
+        # updates as well as the ACQ draw and present. Pair it only with
+        # the preceding completed frame, even on repeated sync numbers.
+        if line.startswith('Fork scale render:'):
+            if pending is not None:
+                ns = int(line.split('ns=')[1])
+                remainder = ns - sum(pending[k] for k in ('draw', 'present', 'after'))
+                if remainder >= 0:
+                    pending['outside_draw'] = remainder
+            pending = None
+        elif line.startswith('Fork GPU id='):
+            key, ns = map(int, re.findall(r'\d+', line))
+            gpu[key] = ns
+        elif line.startswith('Fork present '):
+            row = {k: int(v) for k, v in re.findall(r'(\w+)=(-?\d+)', line)}
+            pending = None
+            if start <= row['sync'] <= stop:
+                frames.append(row)
+                pending = row
+        elif line.startswith('Fork campaign loop: stage=RenderReturned'):
+            pending = None
+        elif line.startswith('Fork scale phases:'):
+            pending = None
+            phase = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
+        elif line.startswith('Fork scale update:') and phase is not None:
+            phase['total'] = int(line.split('ns=')[1])
+        elif line.startswith('Fork campaign loop: stage=UpdateReturned') and phase:
+            sync = int(re.search(r'sync_frame=(\d+)', line)[1])
+            if start <= sync <= stop:
+                if sync in steps:
+                    raise ValueError('Overlapping simulation intervals')
+                steps[sync] = phase
+            phase = None
+    ok = [f for f in frames if f['status'] == 0]
+    if len(ok) < 2 or any(b['sync'] < a['sync'] or b['at'] <= a['at']
+                          for a, b in zip(ok, ok[1:])):
+        raise ValueError('Need one continuous presentation interval')
+    gaps = [b['at'] - a['at'] for a, b in zip(ok, ok[1:])]
+    seconds = sum(gaps) / 1e9
+    report = dict(first_sync=ok[0]['sync'], last_sync=ok[-1]['sync'],
+                  seconds=seconds, completed=len(ok), failed=len(frames)-len(ok),
+                  fps=len(gaps)/seconds, frame_ms=distribution(gaps),
+                  steps_per_second=(ok[-1]['sync']-ok[0]['sync'])/seconds,
+                  sync_changes=sum(a['sync'] != b['sync'] for a, b in zip(ok, ok[1:])))
+    report.update(tails(gaps))
+    for key in ('draw', 'present', 'after'):
+        report[key + '_ms'] = distribution([f[key] for f in ok])
+    if all('outside_draw' in f for f in ok):
+        report['render_outside_draw_ms'] = distribution([f['outside_draw'] for f in ok])
+        # Optimistic work budgets if the two owners could run entirely
+        # independently. This is accounting, not observed threaded FPS.
+        # Count every completed call once, even if several share a step.
+        report['render_call_ms'] = distribution([
+            f['outside_draw'] + f['draw'] + f['present'] + f['after'] for f in ok])
+        report['draw_over_60hz'] = sum(f['draw'] * 60 > 10**9 for f in ok)
+    report['gpu_span_ms'] = distribution([gpu[f['id']] for f in ok if f['id'] in gpu])
+    if any(f['rgb'] for f in ok):
+        report['pixel_checks'] = sum(bool(f['rgb']) for f in ok)
+        report['distinct_rgb'] = len({f['rgb'] for f in ok if f['rgb']})
+        report['adjacent_rgb_changes'] = sum(bool(a['rgb'] and b['rgb'] and a['rgb'] != b['rgb'])
+                                             for a, b in zip(ok, ok[1:]))
+        # Only credit an adjacent change when every sample was available.
+        # Use the whole interval for throughput, including a stationary tail.
+        if report['pixel_checks'] == len(ok):
+            changes = [ok[0]['at']] + [b['at'] for a, b in zip(ok, ok[1:]) if a['rgb'] != b['rgb']]
+            intervals = [b-a for a, b in zip(changes, changes[1:])]
+            report['changed_rgb'] = dict(fps=len(intervals)/seconds, frame_ms=distribution(intervals),
+                                         trailing_static_ms=(ok[-1]['at']-changes[-1])/1e6)
+            if intervals:
+                report['changed_rgb'].update(tails(intervals))
+    if steps:
+        if not report['failed'] and all(b['id'] == a['id'] + 1 for a, b in zip(ok, ok[1:])):
+            work = interval_work(ok, steps)
+            if work:
+                report['interval_work'] = work
+        report['steps_ms'] = {k: distribution([s[k] for s in steps.values()])
+                              for k in next(iter(steps.values())) if k != 'cycles'}
+        report['mean_cycles'] = fmean(s['cycles'] for s in steps.values())
+        report['slowest_steps_ms'] = [(i, steps[i]['total']/1e6) for i in
+                                     sorted(steps, key=lambda i: -steps[i]['total'])[:8]]
+    return report
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('log', type=Path)
+    parser.add_argument('--start', type=int, default=500)
+    parser.add_argument('--stop', type=int, default=1350)
+    args = parser.parse_args()
+    print(json.dumps(analyze(args.log.read_text(errors='replace'), args.start, args.stop), indent=2))

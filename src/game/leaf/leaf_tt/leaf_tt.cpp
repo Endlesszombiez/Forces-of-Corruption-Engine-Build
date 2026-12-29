@@ -1,3 +1,5 @@
+#include "game/ui/command_bar_runtime.hpp"
+#include "game/foundation/trivial_vector_storage.hpp"
 #include "game/ai/travel_weight_cache.hpp"
 #include "game/ai/travel_usage.hpp"
 #include "game/io/verbose_log.hpp"
@@ -1200,38 +1202,29 @@ void Select_Production_Group_TT(void*,void* message) {
         auto* mode=*engine::modes::Manager_Field<Mode_Manager_TT*,0x38>();
         auto* source=static_cast<DynamicVectorClass<void*>*>(Collect_Objects_Of_Type_BQ(mode->Mode,objectType,nullptr));
         if(!source || source->ActiveCount<1 || !source->VectorMax) return;
-        const auto capacity=source->VectorMax;const bool heap=source->IsAllocated!=0;
-        void** objects;
-        if(heap) objects=static_cast<void**>((*reimpl::at<decltype(&HeapAlloc)>(reimpl::Import::KERNEL32_HeapAlloc))((*reimpl::at<decltype(&GetProcessHeap)>(reimpl::Import::KERNEL32_GetProcessHeap))(),0,static_cast<std::int64_t>(capacity)*8));
-        else objects=reimpl::call<void**>(0x140769c9c,static_cast<std::uint64_t>(static_cast<std::int64_t>(capacity))*8);
-        auto active=source->ActiveCount;
-        for(std::int32_t j=0;j<active;++j) {objects[j]=source->Vector[j];active=source->ActiveCount;}
-        while(active && !Child_Id_Lookup_Then_Flag_Clear(objects[0],owner,0)) {
-            if(active>0) {
-                const auto tail=active-1;
-                if(tail) {if(heap) reimpl::call<void>(0x14076bd80,objects,objects+1,static_cast<std::int64_t>(tail)*8);else for(std::int32_t j=0;j<tail;++j) objects[j]=objects[j+1];}
-                --active;
+        // The ownership test only reads the candidate. Find the first
+        // eligible producer without copying and shifting the registry list.
+        Selection_Position_TT* object=nullptr;
+        for(std::int32_t j=0;j<source->ActiveCount;++j) {
+            auto* candidate=source->Vector[j];
+            if(candidate && Child_Id_Lookup_Then_Flag_Clear(candidate,owner,0)) {
+                object=static_cast<Selection_Position_TT*>(candidate);
+                break;
             }
         }
-        if(active>0 && (mode=*engine::modes::Manager_Field<Mode_Manager_TT*,0x38>())!=nullptr) {
-            auto* object=static_cast<Selection_Position_TT*>(objects[0]);
+        if(object && (mode=*engine::modes::Manager_Field<Mode_Manager_TT*,0x38>())!=nullptr) {
             // Signature from call site 140320117, mode slot 61: rcx only, rax read.
             using View=void*(*)(void*);void* view=reinterpret_cast<View*>(mode->Vtable)[61](mode);
             if(view) {Pair_Float_TT point{object->X,object->Y};reimpl::original<void(*)(void*,const Pair_Float_TT*)>(0x1402d03d0)(view,&point);}
-            DynamicVectorClass<void*> selected;
-            selected.VTable=reimpl::at<void>(0x140800488);selected.Vector=nullptr;
-            selected.VectorMax=0;selected.IsAllocated=0;
-            selected.Vector=reimpl::call<void**>(0x140769c9c,std::uint64_t{0x50});selected.VectorMax=10;selected.ActiveCount=0;
-            selected.Vector[0]=object;++selected.ActiveCount;
+            DynamicVectorClass<void*> selected{};
+            engine::ui::Install_Command_Vector(&selected,engine::ui::CommandVector::Objects);
+            foundation::append_trivial_vector(&selected,static_cast<void*>(object));
             void* event=game_stl::Game_New(0x248);if(event) event=Construct_Select_Event_TA(event);
             Collect_Unique_Object_Ids(event,&selected);Add_Outgoing_Event_SL(events::Outgoing_Field<void>(),event);
             // Signature from call site 1403201d0: rcx=&selected, edx=0.
             using Notify=void(*)(void*,std::uint32_t);if(auto notify=*engine::simulation::Auto_Resolve_Field<Notify,0x20>()) notify(&selected,0);
-            selected.VTable=reimpl::at<void>(0x140800488);
-            if(selected.Vector) {if(selected.IsAllocated) (*reimpl::at<decltype(&HeapFree)>(reimpl::Import::KERNEL32_HeapFree))((*reimpl::at<decltype(&GetProcessHeap)>(reimpl::Import::KERNEL32_GetProcessHeap))(),0,selected.Vector);else game_stl::Game_Delete(selected.Vector,0);}
-        } else if(active<1 && !objects) return;
-        if(heap) (*reimpl::at<decltype(&HeapFree)>(reimpl::Import::KERNEL32_HeapFree))((*reimpl::at<decltype(&GetProcessHeap)>(reimpl::Import::KERNEL32_GetProcessHeap))(),0,objects);
-        else game_stl::Game_Delete(objects,0);
+            engine::ui::Destroy_Command_Vector(&selected,engine::ui::CommandVector::Objects);
+        }
         return;
     }
 }

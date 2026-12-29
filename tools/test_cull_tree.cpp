@@ -1,6 +1,10 @@
+#include "game/render/placement_region.hpp"
 // Standalone x64 test. Build with REIMPL_ALLOCATION_FAULT_TESTING as
 // described in GALACTIC_PERFORMANCE_PLAN.md. No game installation needed.
 #include "game/render/cull_layout.hpp"
+#include "game/render/box_query.hpp"
+#include "game/render/box_batch.hpp"
+#include <limits>
 #include "game/foundation/memory.hpp"
 #include <cstdio>
 #include <cstring>
@@ -110,6 +114,159 @@ void populate(Cull_Tree& tree, std::vector<Object>& objects, unsigned shape) {
     }
 }
 
+// Reference collector for the original two-pass box query.
+void collect_box(const Node& node, const float* box, bool inside, std::vector<Entry*>& found) {
+    const auto kind = inside ? 2u : Classify_Cull_Box(box, node.Bounds);
+    if (kind == 1) return;
+    for (auto** it = node.Entries.First; it != node.Entries.Last; ++it)
+        if (kind == 2 || Classify_Cull_Box(box, (*it)->Bounds) != 1) found.push_back(*it);
+    if (node.Left) collect_box(*node.Left, box, kind == 2, found);
+    if (node.Right) collect_box(*node.Right, box, kind == 2, found);
+}
+
+void check_boxes(Cull_Tree& tree) {
+    std::mt19937 rng(391);
+    for (unsigned i = 0; i < 80; ++i) {
+        float box[6];
+        for (unsigned j = 0; j < 3; ++j) {
+            box[j] = float(int(rng() % 4001) - 2000);
+            box[j + 3] = float(rng() % 1500);
+        }
+        if (i == 0) std::memcpy(box, tree.Root->Bounds, sizeof box);
+        if (i == 1) box[3] = box[4] = box[5] = 1.e6f;
+        if (i == 2) box[0] = std::numeric_limits<float>::quiet_NaN();
+        if (i == 3) {
+            std::memcpy(box, tree.Root->Bounds, sizeof box);
+            box[0] += box[3];
+            box[3] = -0.f;
+        }
+        std::vector<Entry*> expected;
+        collect_box(*tree.Root, box, false, expected);
+        const auto queries = Cull_Statistics().Box_Queries;
+        Fail_Allocation_After(0);
+        Build_Cull_Box_Chain(tree, box);
+        Disable_Allocation_Failure();
+        require(Cull_Statistics().Box_Queries == queries + 1);
+        auto* entry = tree.Results;
+        for (auto it = expected.rbegin(); it != expected.rend(); ++it) {
+            require(entry == *it);
+            entry = entry->Query_Next;
+        }
+        require(!entry);
+    }
+    tree.Results = nullptr;
+}
+
+
+unsigned staged, overflowed;
+void check_batches(Cull_Tree& tree, std::vector<Object>& objects) {
+    std::mt19937 rng(538);
+    std::vector<Entry*> links(objects.size(), nullptr);
+    for (auto& o : objects) o.Head->Query_Next = nullptr;
+    tree.Results = nullptr;
+    Box_Batch batch;
+    Placement_Region region;
+    const float origin[3]{};
+    for (unsigned i = 0; i < 48; ++i) {
+        float boxes[4][6];
+        for (auto& box : boxes) {
+            for (unsigned j = 0; j < 3; ++j) {
+                box[j] = float(int(rng() % 3201) - 1600);
+                box[j + 3] = float(rng() % 320);
+            }
+        }
+        if (i == 0) {
+            for (unsigned j = 3; j < 6; ++j) boxes[3][j] = 1.e6f;
+            std::memcpy(boxes[0], tree.Root->Bounds, sizeof boxes[0]);
+        }
+        if (i == 1) {
+            boxes[0][0] = std::numeric_limits<float>::quiet_NaN();
+            boxes[1][4] = std::numeric_limits<float>::quiet_NaN();
+            boxes[2][0] = std::numeric_limits<float>::infinity();
+            boxes[3][0] = -0.f;
+        }
+        if (i == 2 && !objects.empty()) {
+            std::memcpy(boxes[2], objects.front().Head->Bounds, sizeof boxes[2]);
+            boxes[2][0] += boxes[2][3];
+            boxes[2][3] = -0.f;
+        }
+        auto queries = Cull_Statistics().Box_Queries;
+        auto* before = tree.Results;
+        Fail_Allocation_After(0);
+        const Cull_Query_Node* root = tree.Root;
+        if (i >= 24) {
+            for (auto& box : boxes) {
+                box[0] *= .125f;
+                box[1] *= .125f;
+                box[2] = 0.f;
+                box[3] *= .0625f;
+                box[4] *= .0625f;
+                box[5] = 1000.f;
+            }
+            root = region.Select(tree, boxes, origin, 20.f);
+        }
+        const bool ready = batch.Prepare(tree, boxes, root);
+        Disable_Allocation_Failure();
+        require(tree.Results == before && Cull_Statistics().Box_Queries == queries);
+        for (auto& o : objects) require(o.Head->Query_Next == links[o.Id]);
+        if (!ready) {
+            ++overflowed;
+            require(!batch.Publish(tree, boxes[0]));
+        }
+        // Stop after different prefixes, as the first free placement does.
+        const unsigned consumed = i < 3 ? 4 : 1 + i % 4;
+        for (unsigned lane = 0; lane < consumed; ++lane) {
+            std::vector<Entry*> expected;
+            collect_box(*tree.Root, boxes[lane], false, expected);
+            Entry* head = nullptr;
+            for (auto* entry : expected) {
+                links[static_cast<Object*>(entry->Object)->Id] = head;
+                head = entry;
+            }
+            Fail_Allocation_After(0);
+            if (ready) {
+                require(batch.Publish(tree, boxes[lane]));
+                ++staged;
+            } else Build_Cull_Box_Chain(tree, boxes[lane]);
+            Disable_Allocation_Failure();
+            require(Cull_Statistics().Box_Queries == ++queries && tree.Results == head);
+            for (auto& o : objects) require(o.Head->Query_Next == links[o.Id]);
+        }
+    }
+    tree.Results = nullptr;
+}
+
+void check_mutation() {
+    std::vector<Object> objects(16);
+    Cull_Tree tree, other;
+    populate(tree, objects, 1);
+    Rebuild_Cull_Tree(&tree);
+    Box_Batch batch;
+    float boxes[4][6]{};
+    for (auto& box : boxes) std::memcpy(box, objects[0].Bounds, sizeof box);
+    require(batch.Prepare(tree, boxes) && batch.Publish(tree, boxes[0]));
+    const auto queries = Cull_Statistics().Box_Queries;
+    auto* head = tree.Results;
+    auto* e = objects[0].Head;
+    auto moves = tree.Relocations;
+    const float smaller[]{2,2,2,0,0,0};
+    Relocate_Cull_Entry(&tree, e, smaller);
+    require(moves == tree.Relocations && !batch.Publish(tree, boxes[1]));
+    require(batch.Prepare(tree, boxes) && !batch.Publish(other, boxes[0]));
+    require(batch.Prepare(tree, boxes) && !batch.Publish(tree, smaller));
+    require(batch.Prepare(tree, boxes));
+    Rebuild_Cull_Tree(&tree);
+    require(!batch.Publish(tree, boxes[0]) && tree.Results == head);
+    require(batch.Prepare(tree, boxes));
+    tree.Results = nullptr;
+    Remove_Cull_Object(&tree, &objects[0]);
+    require(!batch.Publish(tree, boxes[0]) && !tree.Results);
+    require(batch.Prepare(tree, boxes));
+    Add_Cull_Object(&tree, &objects[0]);
+    require(!batch.Publish(tree, boxes[0]));
+    require(Cull_Statistics().Box_Queries == queries);
+}
+
 void compare(unsigned size, unsigned shape) {
     std::vector<Object> a(size), b(size);
     Cull_Tree serial, batch;
@@ -128,6 +285,8 @@ void compare(unsigned size, unsigned shape) {
         Snapshot(serial).compare(Snapshot(batch));
     };
     rebuild();
+    check_boxes(batch);
+    check_batches(batch,b);
     if (!shape && size >= 4) require(reports != 0);
     if (size) {
         auto* saved = b[0].Head;
@@ -241,6 +400,9 @@ int main() {
             ++cases;
         }
     }
+    check_mutation();
+    require(staged && overflowed);
+    std::printf("PASS %u staged box queries, %u overflow fallbacks\n", staged, overflowed);
     refresh();
     depth_limit();
     const unsigned failures = rollback();

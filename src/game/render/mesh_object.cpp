@@ -1,3 +1,5 @@
+#include "game/render/collision_walk.hpp"
+#include "game/application/development_session.hpp"
 #include "mesh_object.hpp"
 #include "unit_models.hpp"
 #include "memory_usage.hpp"
@@ -16,7 +18,13 @@ void* Initialize_Mesh_Collision_Data(void* object){
  for(auto& f:p->Origin)f=0;for(auto& f:p->Extents)f=1;
  p->Records={};p->Words={};p->Field48=0;p->Field50=0;p->Field58=0;return object;
 }
+bool collision_walk::Enabled() {
+ static const bool enabled = !engine::development::Background() ||
+     engine::development::Environment("EAW_FORK_COLLISION_WALK") != "0";
+ return enabled;
+}
 void Clear_Mesh_Collision_Data(void* object) noexcept {
+ collision_walk::Invalidate(object);
  auto* p=static_cast<Mesh_Collision_Data*>(object);
  if(p->Words.First)game_stl::Free_Storage(&p->Words);
  if(p->Records.First)game_stl::Free_Storage(&p->Records);

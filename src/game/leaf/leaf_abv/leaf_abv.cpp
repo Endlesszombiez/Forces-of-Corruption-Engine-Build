@@ -1,3 +1,5 @@
+#include "game/modes/threat_cells.hpp"
+#include "game/application/development_session.hpp"
 #include "game/application/content_title.hpp"
 #include "game/render/model_asset_names.hpp"
 #include "game/leaf/leaf_ah/leaf_api_ah.hpp"
@@ -525,6 +527,16 @@ U Load_Goal_References_ABV(void* self, void* input) {
 REIMPL_REPLACE(0x140722130, leaf::Load_Goal_References_ABV);
 
 void Update_All_Player_States_ABV(void* self) {
+    using Cells = engine::modes::Threat_Cells;
+    static const auto layout = [] {
+        if (engine::development::Background()) {
+            auto value = engine::development::Environment("EAW_FORK_THREAT_CELLS");
+            if (value == "verify") return Cells::Mode::Verify;
+            if (value == "0") return Cells::Mode::Off;
+        }
+        return Cells::Mode::Run;
+    }();
+    Cells cells(layout);
     engine::io::ScriptProbeScope script_probes;
     engine::lua::ScriptChunkScope script_chunks;
     auto* list = static_cast<Player_List_ABV*>(self);

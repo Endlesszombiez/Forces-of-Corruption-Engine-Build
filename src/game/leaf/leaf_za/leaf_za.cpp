@@ -1,3 +1,5 @@
+#include "game/application/development_session.hpp"
+#include "game/render/placement_region.hpp"
 #include "game/production/saved_queue.hpp"
 #include "game/production/construction_record.hpp"
 #include "game/leaf/leaf_we/leaf_api_we.hpp"
@@ -872,6 +874,7 @@ REIMPL_REPLACE(0x14030a210,leaf::Build_Popup_Frame_ZA);
 }
 #include "game/leaf/leaf_ce/leaf_api_ce.hpp"
 #include "game/leaf/leaf_ov/leaf_api_ov.hpp"
+#include "game/render/box_batch.hpp"
 #include "game/leaf/leaf_ub/leaf_api_ub.hpp"
 #include "game/leaf/leaf_vw/leaf_api_vw.hpp"
 #include <cmath>
@@ -921,18 +924,44 @@ void Find_Free_Position_ZA(void* self,const float* position,float* output,void* 
     const float chosen=abs_y>abs_x?high[1]-low[1]:high[0]-low[0];
     const float step=static_cast<float>(foundation::Absolute(static_cast<double>(chosen)))*1.2f;
     if(!(radius>0.0f))return;const float end=angle+360.0f;
+    struct Direction { float cosine, sine; };
+    struct Candidate { float x,y,z; Box_ZA box; };
+    Direction directions[17];
+    unsigned cached = 0;
+    const unsigned controls = _mm_getcsr() & ~0x3fu;
+    bool batch = space && std::isfinite(angle) && std::isfinite(end) &&
+                 (controls & _MM_MASK_MASK) == _MM_MASK_MASK;
+    const bool fused = batch && foundation::Fused_Trigonometry_Enabled();
+    engine::graphics::Box_Batch queries;
+    engine::graphics::Placement_Region region;
+    static const bool local = !engine::development::Background() ||
+        engine::development::Environment("EAW_FORK_PLACEMENT_REGION") != "0";
     for(float distance=0.0f;distance<radius;distance+=step){
         if(!(end<angle)){
             float z_offset=distance*0.0f;
-            for(float current=angle;!(end<current);current+=22.5f){
-                const float radians=current*((3.1415927410125732f*2.0f)/360.0f);std::uint32_t bits;std::memcpy(&bits,&radians,4);
-                const float cosine=(bits&0x7f800000)>0x1d000000?foundation::Cosine(radians):1.0f;
-                const float sine=(bits&0x7f800000)>0x1d000000?foundation::Sine(radians):radians;
-                const float x=(cosine-sine*0.0f)*distance+position[0];
-                const float y=(cosine*0.0f+sine)*distance+position[1];const float z=z_offset+position[2];
+            // Keep the original repeated angle additions, including the endpoint.
+            // Reuse only directions already evaluated at this ordinal in this search.
+            auto candidate = [&](float current, unsigned index) {
+                Direction ray;
+                if (batch && index < cached) ray = directions[index];
+                else {
+                    const float radians=current*((3.1415927410125732f*2.0f)/360.0f);std::uint32_t bits;std::memcpy(&bits,&radians,4);
+                    ray.cosine=(bits&0x7f800000)>0x1d000000?foundation::Cosine(radians):1.0f;
+                    ray.sine=(bits&0x7f800000)>0x1d000000?foundation::Sine(radians):radians;
+                    if (batch && index == cached && cached < 17) directions[cached++] = ray;
+                }
+                const float x=(ray.cosine-ray.sine*0.0f)*distance+position[0];
+                const float y=(ray.cosine*0.0f+ray.sine)*distance+position[1];const float z=z_offset+position[2];
                 Box_ZA box;
                 box.Center[0]=((x+low[0])+(x+high[0]))*0.5f;box.Center[1]=((y+low[1])+(y+high[1]))*0.5f;box.Center[2]=((z+low[2])+(z+high[2]))*0.5f;
                 box.Extent[0]=std::fabs((x+high[0])-(x+low[0]))*0.5f;box.Extent[1]=std::fabs((y+high[1])-(y+low[1]))*0.5f;box.Extent[2]=std::fabs((z+high[2])-(z+low[2]))*0.5f;
+                return Candidate{x,y,z,box};
+            };
+            unsigned ordinal = 0;
+            for(float current=angle;!(end<current);current+=22.5f,++ordinal){
+                if (batch && ((_mm_getcsr() & ~0x3fu) != controls ||
+                              foundation::Fused_Trigonometry_Enabled() != fused)) batch = false;
+                auto [x,y,z,box] = candidate(current, ordinal);
                 void* cell=nullptr;bool valid=space;bool checked=space;
                 if(!space){const auto ix=_mm_cvttss_si32(_mm_set_ss((x+engine::modes::Terrain_Grid().Offset_X) / engine::modes::Terrain_Grid().Cell_Width));
                     const auto iy=_mm_cvttss_si32(_mm_set_ss((y+engine::modes::Terrain_Grid().Offset_Y) / engine::modes::Terrain_Grid().Cell_Height));
@@ -943,7 +972,31 @@ void Find_Free_Position_ZA(void* self,const float* position,float* output,void* 
                         if(cell){checked=true;std::uint32_t result=0;valid=Match_Faction_Mask_UB(cell,&result,nullptr);}
                     }
                 }
-                if(valid){Query_Spatial_Bounds_VW(p->Query,&box);bool collision=false;
+                if(valid){
+                    // Keep the origin and first ring cheap. Later rings reuse four
+                    // adjacent angles from that ring. Only the broad phase looks
+                    // ahead. Every attempted candidate still publishes its own list
+                    // and runs the model callbacks in the original order.
+                    bool published = false;
+                    if (batch && distance > step) {
+                        auto& owner = *reinterpret_cast<engine::graphics::Cull_Query_Owner*>(p->Query);
+                        published = queries.Publish(owner, &box);
+                        if (!published && ordinal < 14 && ordinal + 3 < cached) {
+                            float boxes[4][6];
+                            std::memcpy(boxes[0], &box, sizeof box);
+                            float ahead = current;
+                            for (unsigned lane = 1; lane < 4; ++lane) {
+                                ahead += 22.5f;
+                                const auto other = candidate(ahead, ordinal + lane);
+                                std::memcpy(boxes[lane], &other.box, sizeof other.box);
+                            }
+                            const auto* root = local ? region.Select(owner, boxes, position, step) : owner.Root;
+                            if (queries.Prepare(owner, boxes, root)) published = queries.Publish(owner, &box);
+                            else batch = false; // dense result, bounded scratch exhausted
+                        }
+                    }
+                    if (!published) Query_Spatial_Bounds_VW(p->Query,&box);
+                    bool collision=false;
                     for(auto* node=p->Query->First;node;node=node->Next){
                         auto* object=node->Object_Link?reinterpret_cast<Collision_Object_ZA*>(static_cast<std::uint8_t*>(node->Object_Link)-0x28):nullptr;
                         if(!object||(object->Flags&2)||object->Type->Flag3B||object->Type->Flag3E||object==excluded||object->Flag368!=255||object->Flag346!=255||object->Flag33A!=255||object->Type->Kind==0x20||!object->Model)continue;

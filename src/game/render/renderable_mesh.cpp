@@ -1,3 +1,5 @@
+#include "segment_box.hpp"
+#include "collision_children.hpp"
 #include "renderable_mesh.hpp"
 #include "mesh_render.hpp"
 #include "callback_queue.hpp"
@@ -28,8 +30,9 @@ void Submit(Renderable_Mesh& model,Render_Task_Context& context,alD3dMesh* mesh,
 }
 }
 const Renderable_Type* Mesh_Renderable_Type() noexcept{static const Renderable_Type type{0,Base_Renderable_Type()};return &type;}
-Renderable_Mesh::Renderable_Mesh()=default;
+Renderable_Mesh::Renderable_Mesh(){collision_children::Register_Mesh(this);}
 Renderable_Mesh::Renderable_Mesh(const Renderable_Mesh& from):Renderable(),Mesh_Name(from.Mesh_Name),First_Bone(from.First_Bone),LOD(from.LOD){
+ collision_children::Register_Mesh(this);
  // The recovered base copy resets links and reference count. Copy both valid
  // transforms so a relative transform remains usable on a native clone.
  std::memcpy(Flags,from.Flags,sizeof Flags);Flags[0]|=0x10;State=from.State;
@@ -83,7 +86,8 @@ void Set_Renderable_Mesh_Mode(void* pointer,std::uint8_t enabled){
 std::uint32_t Intersect_Renderable_Mesh(void* pointer,void* input){
  auto& mesh=*static_cast<Renderable_Mesh*>(pointer);auto& query=*static_cast<Mesh_Query*>(input);if(Disabled(mesh))return 0;
  if(static_cast<std::int8_t>(mesh.Flags[0])>=0&&!query.Flag)return 0;if(!(mesh.Enabled&query.Mask))return 0;
- auto* bounds=mesh.Cull_Bounds();Query_Hit box;if(!Query_Ray_Box(reinterpret_cast<const float*>(&query.Ray),reinterpret_cast<const float*>(bounds),&box))return 0;
+ auto* bounds=mesh.Cull_Bounds();
+ if(!Segment_Box_Test(reinterpret_cast<const float*>(&query.Ray)).Intersects(reinterpret_cast<const float*>(bounds)))return 0;
  auto* world=static_cast<float*>(mesh.Get_Transform());float inverse[12];Invert_Query_Transform(world,inverse);Mesh_Query local{};local.Hit=query.Hit;local.Object=query.Object;local.Flag=query.Flag;local.Mask=query.Flag;
  float start[3],end[3];for(unsigned i=0;i<3;++i){const auto* row=inverse+i*4;start[i]=((row[0]*query.Ray.Start[0]+row[1]*query.Ray.Start[1])+row[2]*query.Ray.Start[2])+row[3];end[i]=((query.Ray.End[0]*row[0]+query.Ray.End[1]*row[1])+query.Ray.End[2]*row[2])+row[3];}Set_Query_Segment(&local.Ray,start,end);
  std::uint32_t hit=0;for(int i=0;i<mesh.Submeshes.Count;++i){if(!Query_Mesh_If_Present(mesh.Submeshes.Data[i].Mesh,&local))continue;hit=1;auto& result=*query.Hit;

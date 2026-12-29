@@ -1,4 +1,7 @@
+#include "game/leaf/leaf_to/leaf_api_to.hpp"
 #include "game/modes/planet_connections.hpp"
+#include "game/foundation/object_modifiers.hpp"
+#include "game/foundation/modifier_reduction.hpp"
 #include "game/foundation/trade_route_database.hpp"
 #include "game/config/game_constants.hpp"
 #include "game/modes/manager.hpp"
@@ -239,17 +242,52 @@ bool Any_Special_Ability_Accepts_MC(void* self) {
     return false;
 }
 REIMPL_REPLACE(0x14037c520, leaf::Any_Special_Ability_Accepts_MC);
-std::uint32_t Merge_Object_Parameters_MC(void* self, void* destination) {
-    if (!destination) return 0;
+namespace {
+struct Modifier_Sources {
+    engine::modifiers::Settings* Player;
+    engine::modifiers::Settings* Combat;
+};
+Modifier_Sources Object_Modifiers(void* self) {
     auto* object = static_cast<Game_Object*>(self);
     // GameModeClass slot 68: land 0x1403b7d40, space 0x1404d7610,
     // galactic 0x14017d070. Shared declaration supplies the exact signature.
     void* player = game::Active_Game_Mode()->Get_Player_Record(object->Owner);
     void* combat = object->Combat ? object->Combat->Parameters : nullptr;
-    std::uint32_t merged = 0;
-    if (player) { Merge_Eleven_Parameter_Groups_CS(destination, player); merged = 1; }
-    if (combat) { Merge_Eleven_Parameter_Groups_CS(destination, combat); merged = 1; }
-    return merged;
+    using engine::modifiers::Settings;
+    return {static_cast<Settings*>(player), static_cast<Settings*>(combat)};
+}
+}
+
+float Apply_Tactical_Stat(void* self, Tactical_Stat stat, float base) {
+    using namespace engine::modifiers;
+    const auto [player, combat] = Object_Modifiers(self);
+    const auto index = static_cast<unsigned>(stat);
+
+    // Empty groups normally give zero. Respect any clamp excluding zero.
+    const auto neutral = [index](const Settings* source) {
+        if (!source) return true;
+        const auto& tree = source->Trees[index];
+        return tree.Head->Left == tree.Head &&
+               (!tree.HasLower || tree.Lower <= 0.0f) &&
+               (!tree.HasUpper || tree.Upper >= 0.0f);
+    };
+    if (neutral(player) && neutral(combat)) return base;
+
+    // Each tree is independent. Preserve player-before-object order and
+    // the existing per-key reduction, without copying ten unrelated trees.
+    Float_Reduction_Owner group;
+    Set_Default_Bounds(group.Value, index);
+    if (player) Merge_Key_Record_Maps_TO(&group.Value, &player->Trees[index]);
+    if (combat) Merge_Key_Record_Maps_TO(&group.Value, &combat->Trees[index]);
+    return (Sum_Maxima(&group.Value) + 1.0f) * base;
+}
+
+std::uint32_t Merge_Object_Parameters_MC(void* self, void* destination) {
+    if (!destination) return 0;
+    const auto [player, combat] = Object_Modifiers(self);
+    if (player) Merge_Eleven_Parameter_Groups_CS(destination, player);
+    if (combat) Merge_Eleven_Parameter_Groups_CS(destination, combat);
+    return player || combat;
 }
 REIMPL_REPLACE(0x140395c70, leaf::Merge_Object_Parameters_MC);
 bool Is_Type_Or_First_Team_Member_MC(void* self) {

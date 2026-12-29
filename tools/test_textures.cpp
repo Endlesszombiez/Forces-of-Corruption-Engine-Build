@@ -2,6 +2,7 @@
 #include "game/render/texture_decode.hpp"
 #include "game/render/texture_budget.hpp"
 #include "game/render/texture_conversion.hpp"
+#include "game/application/development_session.hpp"
 #include <fstream>
 #include <Windows.h>
 #include <wrl/client.h>
@@ -143,6 +144,72 @@ void conversion_checks(IDirect3DDevice9* device) {
         require(!unavailable.Hits() && !unavailable.Writes(), "cache I/O failure is optional");
     }
     std::puts("PASS command texture conversions, all mip bytes, content changes and cache failures");
+}
+
+void generated_mip_checks(IDirect3DDevice9* device) {
+    for (int format : {3, 5}) {
+        auto data = image(1024, 1024, format, false);
+        auto decode = [&]() {
+            ComPtr<IDirect3DTexture9> out;
+            check(g::Decode_Asset_Texture_2D(device, data.data(), UINT(data.size()), 0, true, &out));
+            return out;
+        };
+        auto reference = decode();
+        auto& root = engine::development::Current().Root;
+        root = std::filesystem::current_path() / ("generated-" + std::to_string(format) + "-" + std::to_string(GetCurrentProcessId()));
+        same_blocks(reference.Get(), decode().Get());
+        g::Finish_Texture_Cache_Writes();
+        auto restore = [&]() {
+            g::TextureConversion probe;
+            ComPtr<IDirect3DTexture9> out;
+            out.Attach(probe.Try_Load(device, data.data(), UINT(data.size()), 1024, 1024,
+                                     format==3 ? D3DFMT_DXT3 : D3DFMT_DXT5, &root));
+            return out;
+        };
+        auto warm = restore();
+        require(warm.Get()!=nullptr, "generated mip chain restored");
+        same_blocks(reference.Get(), warm.Get());
+        same_blocks(reference.Get(), decode().Get());
+        pixels(device, warm.Get(), 0);
+        data[137] ^= 1;
+        require(!restore(), "changed mod source missed cache");
+        data[137] ^= 1;
+        const auto entry = std::filesystem::directory_iterator(root / "cache" / "generated-mips")->path();
+        std::filesystem::resize_file(entry, 4);
+        require(!restore(), "short generated chain rejected");
+        same_blocks(reference.Get(), decode().Get());
+        g::Finish_Texture_Cache_Writes();
+        require(restore().Get()!=nullptr, "short generated chain repaired");
+        // Simulate a queued miss. A different source occupies its first slot
+        // between lookup and the asynchronous write.
+        auto backup = entry;
+        backup += ".saved";
+        std::filesystem::rename(entry, backup);
+        g::TextureConversion pending;
+        require(!pending.Try_Load(device, data.data(), UINT(data.size()), 1024, 1024,
+                                  format==3 ? D3DFMT_DXT3 : D3DFMT_DXT5, &root), "original slot empty");
+        std::filesystem::rename(backup, entry);
+        {
+            std::fstream file(entry, std::ios::binary | std::ios::in | std::ios::out);
+            file.seekg(2);
+            const int value = file.get();
+            require(value >= 0, "generated cache key readable");
+            file.seekp(2);
+            file.put(char(value ^ 1));
+        }
+        require(!restore(), "colliding source rejected");
+        pending.Store(reference.Get());
+        g::Finish_Texture_Cache_Writes();
+        auto alternate = restore();
+        require(alternate.Get()!=nullptr, "alternate slot found");
+        same_blocks(reference.Get(), alternate.Get());
+        require(std::filesystem::remove(entry), "primary remained occupied");
+        auto after_eviction = restore();
+        require(after_eviction.Get()!=nullptr, "alternate survives missing primary");
+        same_blocks(reference.Get(), after_eviction.Get());
+        root.clear();
+    }
+    std::puts("PASS generated mip bytes, source changes, asynchronous write and repair");
 }
 
 void modern_dds_checks(IDirect3DDevice9* device) {
@@ -289,6 +356,7 @@ int main(int argc,char** argv) {
     require(caps.MaxTextureWidth>=8192 && caps.MaxTextureHeight>=8192,"8K hardware support required for validation");
     modern_dds_checks(device.Get());
     conversion_checks(device.Get());
+    generated_mip_checks(device.Get());
     UINT cases=0;
     for(UINT extent:{4096u,8192u})for(int format:{0,1,3,5}) {
         auto bytes=image(extent,extent,format);

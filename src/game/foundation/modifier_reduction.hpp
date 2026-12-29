@@ -22,6 +22,8 @@ using FloatCompare=std::uint8_t(*)(void*,const float*,const float*);
 float Sum_Extremes(void* reduction);
 float Sum_Maxima(void* reduction);
 struct Settings {Reduction<float> Trees[11];};
+// Apply the same initial bounds to full settings and single-stat reads.
+void Set_Default_Bounds(Reduction<float>& tree, std::size_t index) noexcept;
 static_assert(sizeof(Settings)==0x160);
 void Erase_Modifier_Tree(void* tree,void* allocator,void* node);
 void Destroy_Modifier_Values(void* values);

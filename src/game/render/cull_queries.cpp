@@ -1,3 +1,4 @@
+#include "segment_box.hpp"
 #include "cull_queries.hpp"
 #include "camera_geometry.hpp"
 #include "mesh_queries.hpp"
@@ -53,19 +54,21 @@ void Visit_Frustum(Cull_Query_Node& node,const void* planes,std::uint32_t mask,b
 }
 
 template<class Emit>
-void Visit_Ray(Cull_Query_Node& node,const float* ray,const Emit& emit){
+void Visit_Segment(Cull_Query_Node& node,const Segment_Box_Test& segment,const Emit& emit){
  if(node.Entries.First==node.Entries.Last&&!node.Left&&!node.Right)return;
- Query_Hit broad;
- broad.Want_Normal=0;
- if(!Query_Ray_Box(ray,node.Bounds,&broad))return;
+ if(!segment.Intersects(node.Bounds))return;
  for(auto** it=node.Entries.First;it!=node.Entries.Last;++it){
   auto* entry=*it;
   if(it+1!=node.Entries.Last)Prefetch_Spatial_NTA(it[1]->Bounds);
-  Query_Hit hit;
-  if(Query_Ray_Box(ray,entry->Bounds,&hit))emit(entry);
+  if(segment.Intersects(entry->Bounds))emit(entry);
  }
- if(node.Left)Visit_Ray(*node.Left,ray,emit);
- if(node.Right)Visit_Ray(*node.Right,ray,emit);
+ if(node.Left)Visit_Segment(*node.Left,segment,emit);
+ if(node.Right)Visit_Segment(*node.Right,segment,emit);
+}
+template<class Emit>
+void Visit_Ray(Cull_Query_Node& node,const float* ray,const Emit& emit){
+ if(node.Entries.First==node.Entries.Last&&!node.Left&&!node.Right)return;
+ Visit_Segment(node,Segment_Box_Test(ray),emit);
 }
 }
 void Collect_Cull_Frustum(void* p,const void* planes,std::uint32_t mask,void* output,std::uint8_t inside){

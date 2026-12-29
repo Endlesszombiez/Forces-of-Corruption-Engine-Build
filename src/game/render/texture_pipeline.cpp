@@ -1,4 +1,8 @@
 #include "texture_budget.hpp"
+#include "texture_scratch.hpp"
+#include "game/application/development_session.hpp"
+#include <chrono>
+#include <cstdio>
 #include "game/render/texture_pipeline.hpp"
 #include "game/render/device_state.hpp"
 #include "game/render/memory_usage.hpp"
@@ -16,10 +20,27 @@
 
 namespace engine::graphics {
 namespace {
+using Texture_Clock=std::chrono::steady_clock;
+Texture_Clock::time_point Texture_Start() noexcept {
+    static const bool enabled=[] {
+        try {return development::Background() && development::Environment("EAW_FORK_TEXTURE_METRICS")=="1";}
+        catch(...) {return false;}
+    }();
+    return enabled ? Texture_Clock::now() : Texture_Clock::time_point{};
+}
+void Texture_End(Texture_Clock::time_point start, const char* phase, const Encoded_Texture_Source& source) noexcept {
+    if(start==Texture_Clock::time_point{})return;
+    const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(Texture_Clock::now()-start).count();
+    unsigned header[32]{};
+    if(source.Bytes>=sizeof header && !std::memcmp(source.Data,"DDS ",4))
+        std::memcpy(header,source.Data,sizeof header);
+    std::fprintf(stderr,"Fork texture %s bytes=%u width=%u height=%u format=%u levels=%u reduction=%u ns=%lld\n",
+        phase,source.Bytes,header[4],header[3],header[21],header[7],source.Mip_Reduction,ns);
+}
 constexpr HRESULT Invalid_Data=static_cast<HRESULT>(0x88760b59u); // D3DXERR_INVALIDDATA
 void Free_Source(Encoded_Texture_Source* source) noexcept {
     if(!source)return;
-    foundation::Deallocate(source->Data);
+    Texture_Scratch::Release(source->Data,source->Bytes);
     source->~Encoded_Texture_Source();foundation::Deallocate(source);
 }
 struct Source_Deleter {void operator()(Encoded_Texture_Source* value) const noexcept {Free_Source(value);}};
@@ -33,13 +54,14 @@ float Base_Level_Estimate(IDirect3DTexture9* texture) noexcept {
 }
 }
 bool Stage_Texture_Source(Texture_Resource_Fields& texture,FileClass& stream,std::uint32_t reduction,bool mipmaps) {
+    const auto start=Texture_Start();
     if(!stream.Open(FILE_ACCESS_READ,false))return false;
     Close_Stream close{stream};
     const auto bytes=stream.Size();
     if(!bytes)return false;
     Source_Owner staged(new(foundation::Allocate(sizeof(Encoded_Texture_Source))) Encoded_Texture_Source);
     staged->Mip_Reduction=mipmaps ? reduction : 0;
-    staged->Bytes=bytes;staged->Data=foundation::Allocate(bytes);
+    staged->Bytes=bytes;staged->Data=Texture_Scratch::Acquire(bytes);
     std::uint32_t remaining=bytes;auto* cursor=static_cast<std::uint8_t*>(staged->Data);
     while(remaining) {
         const auto request=(std::min)(remaining,static_cast<std::uint32_t>((std::numeric_limits<int>::max)()));
@@ -51,6 +73,7 @@ bool Stage_Texture_Source(Texture_Resource_Fields& texture,FileClass& stream,std
     // Close before publication. A failed close cannot replace pending input.
     if(!stream.Close())return false;
     close.Active=false;
+    Texture_End(start,"read",*staged);
     Free_Source(texture.Source);texture.Source=staged.release();texture.Mipmaps=static_cast<std::uint8_t>(mipmaps);texture.Date=date;
     return true;
 }
@@ -62,7 +85,9 @@ HRESULT Create_Texture_2D_Resource(Texture_Resource_Fields& texture) noexcept {
     Source_Owner source(texture.Source);texture.Source=nullptr;
     if(!source || !source->Data || !source->Bytes)return Invalid_Data;
     IDirect3DTexture9* created=nullptr;
+    const auto start=Texture_Start();
     auto status=Decode_Asset_Texture_2D(Device(),source->Data,source->Bytes,source->Mip_Reduction,texture.Mipmaps!=0,&created);
+    Texture_End(start,"decode",*source);
     if(FAILED(status)){if(created)created->Release();return status;}
     if(!created)return E_FAIL;
     auto* previous=static_cast<IDirect3DTexture9*>(texture.Resource);

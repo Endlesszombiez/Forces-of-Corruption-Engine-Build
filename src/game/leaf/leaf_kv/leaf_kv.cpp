@@ -1,3 +1,4 @@
+#include "game/render/particle_slots.hpp"
 #include "game/foundation/string_case.hpp"
 #include "game/render/shader_quality.hpp"
 #include "game/render/terrain_decal.hpp"
@@ -389,6 +390,8 @@ void Build_Texture_Matrix_KV(const float* parameters,float time,const float* mat
 void Advance_Particles_KV(void* object, float delta) {
     auto* self = static_cast<Particle_Owner_KV*>(object);
     if (!self->Active) return;
+    // Continuous emitters advance all ages, even previously free slots.
+    engine::graphics::particle_slots::Index::Forget(self->Particles);
     for (std::int32_t i = 0; i < self->Count; ++i) {
         auto* particle = self->Particles + i;
         auto* definition = self->Definition;

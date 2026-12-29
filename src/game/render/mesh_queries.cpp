@@ -1,3 +1,5 @@
+#include "game/render/collision_walk.hpp"
+#include "segment_box.hpp"
 #include "mesh_queries.hpp"
 #include "mesh_collision.hpp"
 #include "game/anim/animation_math.hpp"
@@ -246,15 +248,61 @@ std::uint32_t Query_Mesh_Triangles(void* pointer,void* input){
  if(mesh.Primitives<0||static_cast<std::size_t>(mesh.Primitives)>mesh.CPU.Indices.size()/3)throw std::out_of_range("Mesh collision triangle storage");
  std::uint32_t hit=0;const auto* tree=mesh.Collision;
  if(!tree||tree->Records.size()==0){for(int i=0;i<mesh.Primitives;++i)hit|=static_cast<std::uint32_t>(Triangle_Hit(mesh,i,query));return hit;}
+ const Segment_Box_Test segment(reinterpret_cast<const float*>(&query.Ray));
+ if (collision_walk::Enabled()) {
+  const auto walk = collision_walk::Find(*tree);
+  if (walk.nodes) {
+   for (unsigned cursor = 0; cursor < walk.size;) {
+    const auto& node = walk.nodes[cursor++];
+    if (!segment.Intersects(node.bounds)) {
+     cursor = node.escape;
+     continue;
+    }
+    if (!node.count) continue;
+    if (std::size_t(node.index) + node.count > tree->Words.size())
+     throw std::out_of_range("Mesh collision leaf range");
+    for (unsigned i = 0; i < node.count; ++i)
+     hit |= static_cast<std::uint32_t>(Triangle_Hit(mesh, tree->Words.First[node.index+i], query));
+   }
+   return hit;
+  }
+ }
  struct Work {std::size_t Index;float Minimum[3],Maximum[3];};
- std::vector<Work> stack;stack.reserve(32);Work root{};std::memcpy(root.Minimum,tree->Origin,12);std::memcpy(root.Maximum,tree->Extents,12);stack.push_back(root);std::size_t visited=0;
- while(!stack.empty()){
-  const auto work=stack.back();stack.pop_back();if(work.Index>=tree->Records.size()||++visited>tree->Records.size())throw std::out_of_range("Mesh collision tree topology");
-  Quantized_Mesh_Node node;std::memcpy(&node,tree->Records.First+work.Index,sizeof node);float lower[3],upper[3],bounds[6];
-  for(unsigned a=0;a<3;++a){lower[a]=float(node.Minimum[a])*0.003921568859368563f*(work.Maximum[a]-work.Minimum[a])+work.Minimum[a];upper[a]=float(node.Maximum[a])*0.003921568859368563f*(work.Maximum[a]-work.Minimum[a])+work.Minimum[a];bounds[a]=(upper[a]+lower[a])*.5f;bounds[a+3]=std::fabs(upper[a]-lower[a])*.5f;}
-  Query_Hit box;if(!Query_Ray_Box(reinterpret_cast<const float*>(&query.Ray),bounds,&box))continue;
-  if(node.Count){if(static_cast<std::size_t>(node.Index)+node.Count>tree->Words.size())throw std::out_of_range("Mesh collision leaf range");for(unsigned i=0;i<node.Count;++i)hit|=static_cast<std::uint32_t>(Triangle_Hit(mesh,tree->Words.First[node.Index+i],query));}
-  else{Work child{};std::memcpy(child.Minimum,lower,12);std::memcpy(child.Maximum,upper,12);child.Index=static_cast<std::uint16_t>(node.Index+1);stack.push_back(child);child.Index=node.Index;stack.push_back(child);}
+ // Descend left immediately. Only right siblings need storage. Loaded
+ // mod trees can be deeper than generated trees, so keep an overflow path.
+ Work pending[32], work{};
+ std::size_t count=0,visited=0;
+ std::vector<Work> overflow;
+ std::memcpy(work.Minimum,tree->Origin,12);
+ std::memcpy(work.Maximum,tree->Extents,12);
+ for(;;){
+  if(work.Index>=tree->Records.size()||++visited>tree->Records.size())throw std::out_of_range("Mesh collision tree topology");
+  Quantized_Mesh_Node node;
+  std::memcpy(&node,tree->Records.First+work.Index,sizeof node);
+  float bounds[6];
+  for(unsigned a=0;a<3;++a){
+   const float span=work.Maximum[a]-work.Minimum[a];
+   const float lower=float(node.Minimum[a])*0.003921568859368563f*span+work.Minimum[a];
+   const float upper=float(node.Maximum[a])*0.003921568859368563f*span+work.Minimum[a];
+   work.Minimum[a]=lower;
+   work.Maximum[a]=upper;
+   bounds[a]=(upper+lower)*.5f;
+   bounds[a+3]=std::fabs(upper-lower)*.5f;
+  }
+  if(segment.Intersects(bounds)){
+   if(!node.Count){
+    work.Index=static_cast<std::uint16_t>(node.Index+1);
+    if(count<32)pending[count++]=work;
+    else overflow.push_back(work);
+    work.Index=node.Index;
+    continue;
+   }
+   if(static_cast<std::size_t>(node.Index)+node.Count>tree->Words.size())throw std::out_of_range("Mesh collision leaf range");
+   for(unsigned i=0;i<node.Count;++i)hit|=static_cast<std::uint32_t>(Triangle_Hit(mesh,tree->Words.First[node.Index+i],query));
+  }
+  if(!overflow.empty()){work=overflow.back();overflow.pop_back();}
+  else if(count)work=pending[--count];
+  else break;
  }
  return hit;
 }

@@ -1,4 +1,5 @@
 #include "game/io/verbose_log.hpp"
+#include "game/render/shader_packet.hpp"
 #include "game/ai/decision_trace.hpp"
 #include "game/ui/keyboard_options.hpp"
 #include <stdexcept>
@@ -112,6 +113,10 @@
 #include "game/profile/registry_profile.hpp"
 // Original names unknown; reconstructed from the original x64 instructions.
 #include "game/timing/clock.hpp"
+#include "game/timing/fast_forward.hpp"
+#include "game/timing/presentation_wait.hpp"
+#include "game/timing/frame_pacing.hpp"
+#include "game/video/frame_capture_state.hpp"
 #include "game/application/restart.hpp"
 #include "game/players/registry_access.hpp"
 #include "core/hook.hpp"
@@ -1056,6 +1061,17 @@ static_assert(offsetof(Listener_Vector_ACT,Z)==8);
 static_assert(sizeof(Listener_Vector_ACT)==16);
 void* Cursor_ACT(){return engine::input::Get_Cursor_Manager();}
 bool Skirmish_Mode_ACT(){return leaf_c::Kind_Is_1_2_Or_4(engine::modes::Manager_Field<leaf_c::Kind18Object,0x0>());}
+Game_Mode_ACT* Local_Space_Battle_ACT() {
+    const auto kind = *engine::modes::Manager_Field<I32,0x18>();
+    if ((kind != 0 && kind != 3) || *engine::modes::Manager_Field<I32,0x1c>() != 2 ||
+        *engine::simulation::Synchronizer_Field<U8,0xb0b0>() ||
+        *engine::simulation::Synchronizer_Field<U8,0x34>() ||
+        *engine::simulation::Synchronizer_Field<U8,0x35>() ||
+        engine::ui::Dialog_Activity().Battle_Load || engine::ui::Dialog_Activity().Battle_End ||
+        *engine::video::Field<U8,0x140b3069b>() || engine::video::Frame_Capture().Continuous ||
+        engine::video::Frame_Capture().Request) return nullptr;
+    return Current_Mode_ACT();
+}
 // A hover animation may outlive the entire campaign. Leave its playback
 // intact until the normal score screen has accepted the result and retires
 // the command bar. Story and event movies still defer the transition.
@@ -1235,6 +1251,10 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                         return static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count());
                     };
                     U32 last_advance=0,last_render_cost=0;U8 previously_advanced=0;
+                    engine::timing::Fast_Forward_Pacing pacing;
+                    engine::timing::Presentation_Wait presentation;
+                    const bool split_pacing = !engine::development::Background() ||
+                        engine::development::Environment("EAW_FORK_REFERENCE_PACING") != "1";
                     ULONGLONG next_status = 0;
                     void* last_mode = nullptr;
                     int last_flags = -1;
@@ -1356,6 +1376,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 ULONG64 cycles_before=0;
                                 if(measure_scale)QueryThreadCycleTime(GetCurrentThread(),&cycles_before);
                                 const auto update_start=scale_stamp();
+                                engine::graphics::shader_jobs::Update shader_work;
                                 if(engine::ui::Dialog_Activity().Disconnect)reimpl::original<void(*)()>(0x14009b9f0)();
                                 engine::simulation::Sample_Simulation_Frame(engine::simulation::Synchronizer_Field<void,0x0>(),now);
                                 const U32 new_frame=*engine::simulation::Synchronizer_Field<U32,0x0>();Process_Frame_Events_SK(events::Scheduled_Field<void,0x0>(),static_cast<I32>(new_frame));
@@ -1422,17 +1443,43 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                             float delta=(static_cast<float>(current_frame)-static_cast<float>(static_cast<I32>(frame)))*static_cast<float>(*engine::simulation::Synchronizer_Field<I32,0x20>())/1000.0f;
                             // MAXSS uses its source for unordered/equal: preserve NaN and signed zero.
                             if(delta<0.0f)delta=0.0f;
-                            if(FrameTiming_Should_Update(engine::simulation::Synchronizer_Field<void,0x0>())) {
+                            auto* local = Local_Space_Battle_ACT();
+                            auto* battle = local && *engine::simulation::Synchronizer_Field<U8,0xb0b5>() ? local : nullptr;
+                            const bool share_wait = split_pacing && local && !battle &&
+                                !*engine::simulation::Synchronizer_Field<U8,0x37>() &&
+                                !*engine::simulation::Synchronizer_Field<U8,0xb0b1>() &&
+                                !*engine::simulation::Synchronizer_Field<U8,0xb0b2>() &&
+                                !*engine::simulation::Synchronizer_Field<U8,0xb0b3>();
+                            if (!battle) pacing = {};
+                            const U32 step = battle ? static_cast<U32>(battle->Frame) : 0;
+                            const bool regular = FrameTiming_Should_Update(engine::simulation::Synchronizer_Field<void,0x0>());
+                            const bool midpoint = !regular && current_frame == frame + 1u &&
+                                pacing.Midpoint(battle, current_frame, step, render_now);
+                            if (regular || midpoint) {
                                 const auto render_start=scale_stamp();
-                                Update_Mode_Elapsed_PE(engine::modes::Manager_Field<void,0x0>(),delta);Broadcast_Effect_Value_CV(delta);Update_GUI_Elements_ZG(engine::ui::Command_Bar_At<void,0x140b27f60>(),delta);
-                                const auto fork_render_before=engine::development::Background()?engine::graphics::Completed_Render_Frames():0;
-                                engine::ui::Update_Targeting_HUD(engine::ui::HUD_Field<void,0x0>());Update_Scene_Primitives_PO(engine::ui::Primary_UI_Scene<void*>(),static_cast<float>(elapsed)/1000.0f);Render_Frame_ACQ(static_cast<U8>(delta!=0.0f));
+                                const auto before = engine::graphics::Completed_Render_Frames();
+                                // Keep camera, effects and GUI clocks on their original schedule.
+                                if (regular) {
+                                    Update_Mode_Elapsed_PE(engine::modes::Manager_Field<void,0x0>(),delta);
+                                    Broadcast_Effect_Value_CV(delta);
+                                    Update_GUI_Elements_ZG(engine::ui::Command_Bar_At<void,0x140b27f60>(),delta);
+                                    engine::ui::Update_Targeting_HUD(engine::ui::HUD_Field<void,0x0>());
+                                    Update_Scene_Primitives_PO(engine::ui::Primary_UI_Scene<void*>(),static_cast<float>(elapsed)/1000.0f);
+                                }
+                                // Honor the previous presentation deadline after any due
+                                // simulation work. Leave SL as the only advancement gate.
+                                if (auto rest = presentation.Take(Loading_Time_ACT()))
+                                    engine::timing::Sleep_Frame(rest);
+                                Render_Loop_Frame_ACQ(static_cast<U8>(regular && delta!=0.0f), midpoint,
+                                                      share_wait ? &presentation : nullptr);
+                                const bool completed = engine::graphics::Completed_Render_Frames() == before + 1u;
+                                if (battle && completed) pacing.Completed(battle, current_frame, step, render_now, Loading_Time_ACT());
                                 if (time_work) {
                                     const auto ns = scale_ns(ScaleClock::now()-render_start);
                                     if (ns >= 50000000) engine::verbose::Log("slow render", "frame=%u elapsed_us=%lld", current_frame, ns/1000);
                                     if (measure_scale) std::fprintf(stderr,"Fork scale render: ns=%lld\n",ns);
                                 }
-                                if(engine::development::Background()&&engine::graphics::Completed_Render_Frames()==fork_render_before+1)engine::application::Trace_Fork_Campaign_Loop("RenderReturned",true);
+                                if(engine::development::Background() && completed)engine::application::Trace_Fork_Campaign_Loop("RenderReturned",true);
                             }
                             engine::simulation::Sample_Render_Frame(engine::simulation::Synchronizer_Field<void,0x0>(),render_now);
                             const U32 cost=Loading_Time_ACT()-render_now;engine::simulation::Add_Render_Cost(engine::simulation::Synchronizer_Field<void,0x0>(),cost);last_render_cost=cost;

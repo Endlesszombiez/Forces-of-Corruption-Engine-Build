@@ -1,4 +1,5 @@
 #include "scene_frame.hpp"
+#include "mesh_packet.hpp"
 #include "vulkan_display.hpp"
 #include "device.hpp"
 #include "game/application/development_session.hpp"
@@ -81,6 +82,7 @@ float Min(float a,float b){return a<b?a:b;}float Max(float a,float b){return a>b
 template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Quality quality,Terrain terrain,float debug_height){
  auto& scene=*static_cast<Scene*>(p);auto& members=*static_cast<Simple_Scene_Members*>(p);
  Render_Task_Context context;Construct_Render_Task_Context(&context,scene.Camera,p);Context_Lifetime lifetime{context};context.Enabled=flags;
+ shader_jobs::Scene shader_scene(&context);
  Apply_Scene_Render_Settings(p);
  if (development::Background() && Vulkan_Active()) {
   // Inspect the bound scene surface and viewport before composition or overlays.

@@ -5,6 +5,15 @@
 #include "game/leaf/leaf_la/leaf_api_la.hpp"
 #include "game/leaf/leaf_qq/leaf_api_qq.hpp"
 namespace engine::modifiers {
+void Set_Default_Bounds(Reduction<float>& tree, std::size_t index) noexcept {
+    if (index == 0) {
+        tree.Upper = 0.75f;
+        tree.HasUpper = 1;
+    } else if (index <= 6 || index == 9 || index == 10) {
+        tree.Lower = (index == 1 || index == 3 || index == 4) ? -1.0f : -0.99f;
+        tree.HasLower = 1;
+    }
+}
 void Destroy_Modifier_Values(void* self){
     auto* values=static_cast<game_stl::Vector<Modifier<float>>*>(self);
     if(!values->First)return;
@@ -39,11 +48,8 @@ void* Construct_Eleven_Tree_Settings_LA(void* self) {
         tree.Head = head; tree.Lower = 0; tree.Upper = 0; tree.HasLower = 0; tree.HasUpper = 0; ++built;
     }
     } catch(...) {while(built)DestroyTree(settings->Trees[--built]);throw;}
-    settings->Trees[0].Upper = 0.75f; settings->Trees[0].HasUpper = 1;
-    const float defaults[] = {-1.0f, -0.99f, -1.0f, -1.0f, -0.99f, -0.99f};
-    for (std::size_t i = 0; i != 6; ++i) { settings->Trees[i + 1].Lower = defaults[i]; settings->Trees[i + 1].HasLower = 1; }
-    settings->Trees[9].Lower = -0.99f; settings->Trees[9].HasLower = 1;
-    settings->Trees[10].Lower = -0.99f; settings->Trees[10].HasLower = 1;
+    for (std::size_t i = 0; i < 11; ++i)
+        engine::modifiers::Set_Default_Bounds(settings->Trees[i], i);
     return self;
 }
 REIMPL_REPLACE(0x140535cb0, leaf::Construct_Eleven_Tree_Settings_LA);

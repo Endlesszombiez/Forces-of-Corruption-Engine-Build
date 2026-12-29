@@ -22,7 +22,11 @@ public:
     unsigned Writes() const noexcept { return writes; }
 };
 
+// Drain pending copies before releasing the exclusive profile lease.
+void Finish_Texture_Cache_Writes() noexcept;
+
 class TextureConversion final {
+    bool generated = false;
     std::filesystem::path file;
     std::array<BYTE, 32> source{};
     UINT width = 0, height = 0, levels = 0, bytes = 0;
@@ -30,7 +34,8 @@ class TextureConversion final {
     bool Transfer(IDirect3DTexture9* texture, BYTE* pixels, bool upload) const noexcept;
 public:
     IDirect3DTexture9* Try_Load(IDirect3DDevice9* device, const void* data, UINT length,
-                                UINT w, UINT h, D3DFORMAT type) noexcept;
+                                UINT w, UINT h, D3DFORMAT type,
+                                const std::filesystem::path* generated_root = nullptr) noexcept;
     void Store(IDirect3DTexture9* texture) const noexcept;
 };
 }

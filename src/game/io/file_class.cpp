@@ -107,8 +107,9 @@ bool engine::io::ScriptProbeScope::Animation_Missing(const std::string& path) {
                 // Index once, even for large loose mod folders. If any name
                 // needs Windows Unicode case folding, use normal opens instead.
                 auto add = [&](const wchar_t* name) {
-                    // A mod with 3,000+ animations can also have an 8.3 alias for each.
-                    if (directory.names.size() >= (pass == Pass::CommandBar ? 16384u : 4096u)) return false;
+                    // Gameplay spawns search the same directories as the command
+                    // bar. Count both long names and 8.3 aliases in every pass.
+                    if (directory.names.size() >= 16384u) return false;
                     auto& key = directory.names.emplace_back(name);
                     for (auto& c : key) {
                         if (c >= 127) return false;

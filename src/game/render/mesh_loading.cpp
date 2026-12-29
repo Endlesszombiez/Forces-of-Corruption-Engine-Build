@@ -1,4 +1,7 @@
 #include "mesh_loading.hpp"
+#include "vertex_batch.hpp"
+#include "game/application/development_session.hpp"
+#include <chrono>
 #include "mesh_collision.hpp"
 #include "callback_queue.hpp"
 #include "device.hpp"
@@ -18,7 +21,6 @@
 #include <memory>
 #include <stdexcept>
 #include <utility>
-namespace model {void upgrade_legacy_vertex(void*,const void*) noexcept;}
 namespace engine::graphics {
 namespace {
 struct Uncharged_Delete {
@@ -61,6 +63,23 @@ HRESULT Make_Vertex_Buffer(alD3dMesh& mesh,const void* bytes,std::size_t count,C
  auto result=Device()->CreateVertexBuffer(static_cast<UINT>(count),0,mesh.FVF,D3DPOOL_MANAGED,&out.P,nullptr);
  return FAILED(result)?result:Copy_Buffer(out.P,bytes,static_cast<UINT>(count));
 }
+struct Mesh_Options {
+ unsigned workers;
+ bool profile;
+};
+Mesh_Options Mesh_Settings() noexcept {
+ const unsigned processors=GetActiveProcessorCount(ALL_PROCESSOR_GROUPS);
+ Mesh_Options options{processors>2 ? (std::min)(jobs::Max_Workers,processors/2u) : 0u,false};
+ try {
+  if(development::Background()) {
+   const auto requested=development::Environment("EAW_FORK_WORKERS");
+   if(requested.size()==1 && requested[0]>='0' && requested[0]<='4')
+    options.workers=static_cast<unsigned>(requested[0]-'0');
+   options.profile=development::Environment("EAW_FORK_MESH_METRICS")=="1";
+  }
+ } catch(...) {}
+ return options;
+}
 bool Read_Vertices(alD3dMesh& mesh,ChunkReaderClass& r,unsigned record_size,Bytes& bytes){
  std::size_t vb=0,ib=0;if(!Dimensions(mesh,vb,ib))return false;
  const auto input_bytes=record_size?static_cast<std::size_t>(mesh.Vertices)*record_size:vb;
@@ -68,6 +87,32 @@ bool Read_Vertices(alD3dMesh& mesh,ChunkReaderClass& r,unsigned record_size,Byte
  bytes=Allocate_Bytes(vb);
  if(!record_size)return Read(r,bytes.get(),vb);
  auto* type=model::Get_Vertex_Type(mesh.Format);auto* destination=static_cast<std::uint8_t*>(bytes.get());
+ // Retain only a bounded block. Chunk accounting, virtual file reads,
+ // publication and upload stay on the caller. No source cursor on workers.
+ const auto count=static_cast<unsigned>(mesh.Vertices);
+ if(count>=256 && !r.Micro_Active){
+  static const auto settings=Mesh_Settings();
+  const auto capacity=(std::min)(count,8192u);
+  auto input=std::unique_ptr<std::uint8_t[]>(new(std::nothrow) std::uint8_t[capacity*record_size]);
+  if(input){
+   using Clock=std::chrono::steady_clock;
+   const auto begin=settings.profile ? Clock::now() : Clock::time_point{};
+   unsigned offloaded=0;
+   for(unsigned first=0;first<count;){
+    const auto n=(std::min)(capacity,count-first);
+    if(!Read(r,input.get(),n*record_size))return false;
+    const Vertex_Batch block{*type,input.get(),destination,record_size,mesh.Stride};
+    offloaded+=jobs::Ranges(block,n,1024).Join(settings.workers);
+    destination+=std::size_t(n)*mesh.Stride;
+    first+=n;
+   }
+   if(settings.profile){
+    const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-begin).count();
+    std::fprintf(stderr,"Fork mesh count=%u workers=%u offloaded=%u ns=%lld\n",count,settings.workers,offloaded,ns);
+   }
+   return true;
+  }
+ }
  for(std::int32_t i=0;i<mesh.Vertices;++i){
   std::uint8_t general[144]{},legacy[128]{};
   if(record_size==128){if(!Read(r,legacy,sizeof legacy))return false;model::upgrade_legacy_vertex(general,legacy);}

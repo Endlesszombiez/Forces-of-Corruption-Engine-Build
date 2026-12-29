@@ -1,4 +1,5 @@
 #include "game/io/verbose_log.hpp"
+#include "mesh_submission.hpp"
 #include "game/render/device_cache.hpp"
 #include "game/ui/enhancements.hpp"
 #include "game/ui/model_viewer.hpp"
@@ -8,6 +9,10 @@
 #include <wrl/client.h>
 #include "game/profile/enhancements.hpp"
 #include "game/render/device.hpp"
+#include "frame_metrics.hpp"
+#include "shader_packet.hpp"
+#include "depth_packet.hpp"
+#include "texture_conversion.hpp"
 #include "core/hook.hpp"
 #include "game/render/render_thread.hpp"
 #include <atomic>
@@ -20,8 +25,8 @@ std::uint32_t Render_Thread_Id() noexcept { return render_thread.load(std::memor
 bool Is_Render_Thread() noexcept { return Render_Thread_Id()==GetCurrentThreadId(); }
 void Bind_Render_Thread() noexcept { render_thread.store(GetCurrentThreadId(),std::memory_order_release); }
 IDirect3D9** Api_Storage() noexcept { return &api; }
-IDirect3DDevice9** Device_Storage() noexcept { return &device; }
-IDirect3DDevice9* Device() noexcept { return device; }
+IDirect3DDevice9** Device_Storage() noexcept { submission::Fence(submission::Barrier::Binding); return &device; }
+IDirect3DDevice9* Device() noexcept { submission::Fence(); return device; }
 REIMPL_REPLACE(0x1401771a0,engine::graphics::Device);
 REIMPL_REPLACE(0x14013f260,engine::graphics::Device);
 IDirect3D9* Create_Vulkan_Api() noexcept;
@@ -144,6 +149,19 @@ HRESULT Create_Device(UINT adapter,D3DDEVTYPE type,HWND focus,DWORD flags,D3DPRE
         if(!parameters->Windowed || IsWindowVisible(focus) || IsWindowVisible(parameters->hDeviceWindow)) return D3DERR_INVALIDCALL;
         flags|=D3DCREATE_NOWINDOWCHANGES;
     }
+    // Only the opt-in, hidden DXVK fixture can transfer draw ownership.
+    // Keep window operations, creation, reset and final Release on this thread.
+    submission::mode=submission::Mode::Off;
+    if (vulkan && development::Background() && !HD_Units_Active()) {
+        try {
+            auto value=development::Environment("EAW_FORK_MESH_SUBMIT");
+            if (development::Environment("EAW_FORK_WORKERS")!="0") {
+                if (value=="inline") submission::mode=submission::Mode::Inline;
+                if (value=="1") submission::mode=submission::Mode::Worker;
+            }
+        } catch (...) {}
+        if (submission::mode!=submission::Mode::Off) flags|=D3DCREATE_MULTITHREADED;
+    }
     IDirect3DDevice9* created=nullptr;
     auto selected=*parameters;
     Choose_Samples(adapter,type,selected);
@@ -166,6 +184,10 @@ HRESULT Create_Device(UINT adapter,D3DDEVTYPE type,HWND focus,DWORD flags,D3DPRE
 HRESULT Reset_Device(D3DPRESENT_PARAMETERS* parameters) noexcept {
     if(!device || !parameters) return D3DERR_INVALIDCALL;
     if(engine::development::Background() && (!parameters->Windowed || IsWindowVisible(parameters->hDeviceWindow))) return D3DERR_INVALIDCALL;
+    submission::Stop();
+    shader_jobs::Reset();
+    Depth_Jobs().Reset();
+    frame_metrics::Reset();
     engine::ui::enhancements::viewer.Drop_Depth();
     auto selected=*parameters;
     D3DDEVICE_CREATION_PARAMETERS creation{};
@@ -184,6 +206,12 @@ HRESULT Reset_Device(D3DPRESENT_PARAMETERS* parameters) noexcept {
     return result;
 }
 ULONG Release_Device() noexcept {
+    submission::Stop();
+    submission::mode=submission::Mode::Off;
+    Finish_Texture_Cache_Writes();
+    shader_jobs::Reset();
+    Depth_Jobs().Reset();
+    frame_metrics::Reset();
     engine::ui::enhancements::Release_Textures();
     auto* previous=std::exchange(device,nullptr);
     Reset_Device_Cache();
@@ -194,22 +222,27 @@ ULONG Release_Api() noexcept {
     return previous ? previous->Release() : 0;
 }
 HRESULT Set_Vertex_Constants_I(UINT first,const int* values,UINT count) noexcept {
+    submission::Fence();
     return device ? device->SetVertexShaderConstantI(first,values,count) : D3DERR_INVALIDCALL;
 }
 REIMPL_REPLACE(0x140177900,engine::graphics::Set_Vertex_Constants_I);
 HRESULT Set_Vertex_Constants_B(UINT first,const BOOL* values,UINT count) noexcept {
+    submission::Fence();
     return device ? device->SetVertexShaderConstantB(first,values,count) : D3DERR_INVALIDCALL;
 }
 REIMPL_REPLACE(0x140177930,engine::graphics::Set_Vertex_Constants_B);
 HRESULT Set_Pixel_Constants_F(UINT first,const float* values,UINT count) noexcept {
+    submission::Fence(submission::Barrier::Pixel);
     return device ? device->SetPixelShaderConstantF(first,values,count) : D3DERR_INVALIDCALL;
 }
 REIMPL_REPLACE(0x1401779a0,engine::graphics::Set_Pixel_Constants_F);
 HRESULT Set_Pixel_Constants_I(UINT first,const int* values,UINT count) noexcept {
+    submission::Fence(submission::Barrier::Pixel);
     return device ? device->SetPixelShaderConstantI(first,values,count) : D3DERR_INVALIDCALL;
 }
 REIMPL_REPLACE(0x1401779d0,engine::graphics::Set_Pixel_Constants_I);
 HRESULT Set_Pixel_Constants_B(UINT first,const BOOL* values,UINT count) noexcept {
+    submission::Fence(submission::Barrier::Pixel);
     return device ? device->SetPixelShaderConstantB(first,values,count) : D3DERR_INVALIDCALL;
 }
 REIMPL_REPLACE(0x140177a00,engine::graphics::Set_Pixel_Constants_B);
