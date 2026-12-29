@@ -1,4 +1,5 @@
 #include "effect_bindings.hpp"
+#include "skin_inputs.hpp"
 #include "mesh_world.hpp"
 #include "vulkan_display.hpp"
 #include "primitive_effects.hpp"
@@ -109,9 +110,6 @@ void Observe_Object_Vector(void* effect,void* handle,mesh_world::Capture& captur
         capture.inputs.light_lanes=desc.Columns;
     }
 }
-struct Transform_Source {std::byte Pad[8];std::int32_t Count;std::byte PadC[0x34];float (*Rows)[12];};
-struct Transform_Indices {std::byte Pad[8];std::int32_t* Values;std::int32_t Count;};
-static_assert(offsetof(Transform_Source,Rows)==0x40);
 }
 void* Effect_Binding::operator new(std::size_t size){return foundation::Allocate(size);}
 void Effect_Binding::operator delete(void* block) noexcept{foundation::Deallocate(block);}
@@ -208,20 +206,12 @@ HRESULT Discover_Effect_Bindings(void* owner) noexcept{
     if(FAILED(hr)){Clear_Effect_Engine_Parameters(owner);Reset_Handles(owner);}return hr;
 }
 void* Transform_Pointers(void* self){
-    auto& state=*static_cast<Transform_State*>(self);auto* source=static_cast<Transform_Source*>(state.Context);if(!source||source->Count<0||source->Count>256)return nullptr;
-    const auto count=source->Count;if(count&&(!source->Rows||!state.Upload))return nullptr;
-    if(state.Dirty_Transforms){for(int i=0;i<count;++i){auto* dest=reinterpret_cast<float*>(state.Upload[i]);for(unsigned row=0;row<4;++row){for(unsigned col=0;col<3;++col)dest[row*4+col]=source->Rows[i][col*4+row];dest[row*4+3]=row==3?1.f:0.f;}}state.Dirty_Transforms=0;}
-    auto* indices=static_cast<Transform_Indices*>(state.Other_Context);
-    if(state.Use_Indices&&indices){if(indices->Count<0||indices->Count>256||(indices->Count&&!indices->Values))return nullptr;for(int i=0;i<indices->Count;++i){const int index=indices->Values[i];if(index<0||index>=count)return nullptr;state.Pointers[i]=state.Upload+index;}}
-    else for(int i=0;i<count;++i)state.Pointers[i]=state.Upload+i;
-    return state.Pointers;
+    return skin_inputs::Pointers(*static_cast<Transform_State*>(self),
+                                 skin_inputs::Binding::active && self==&Transforms());
 }
 std::uint8_t* Copy_Indexed_Transforms(void* self,std::int32_t* count){
-    auto& state=*static_cast<Transform_State*>(self);auto* list=static_cast<Transform_Indices*>(state.Other_Context);if(!list)return indexed_transforms;
-    auto* source=static_cast<Transform_Source*>(state.Context);
-    if(list->Count<0||list->Count>256||!source||(list->Count&&(!list->Values||!source->Rows)))return nullptr;
-    for(int i=0;i<list->Count;++i){const auto index=list->Values[i];if(index<0||index>=source->Count)return nullptr;std::memcpy(indexed_transforms+i*48,source->Rows[index],48);}
-    if(count)*count=list->Count;return indexed_transforms;
+    return skin_inputs::Copy(*static_cast<Transform_State*>(self),count,indexed_transforms,
+                             skin_inputs::Binding::active && self==&Transforms());
 }
 HRESULT Apply_Effect_Bindings(void* owner,void* context_a,void* context_b){
     if(!owner)return E_POINTER;auto* effect=Field<void*>(owner,0x68);if(!effect)return E_POINTER;

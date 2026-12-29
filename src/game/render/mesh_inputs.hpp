@@ -1,6 +1,7 @@
 #pragma once
 #include "mesh_render.hpp"
 #include "mesh_lifetime.hpp"
+#include "skin_inputs.hpp"
 #include "task_context.hpp"
 #include <cstdio>
 #include <memory>
@@ -19,12 +20,18 @@ struct Local {
     // through these addresses or publish this directory to the consumer.
     std::uintptr_t key,task;
     mesh_lifetime::Ticket ticket;
+    skin_inputs::Range palette{};
+    skin_inputs::Pool* pool=nullptr;
+    const void* skeleton=nullptr;
+    const void* indices=nullptr;
+    unsigned* reads=nullptr;
 };
 class Frame {
     static constexpr unsigned limit=8192;
     struct Storage {
         Values data[limit];
         Local local[limit];
+        std::unique_ptr<skin_inputs::Pool> pool;
     };
     inline static thread_local std::unique_ptr<Storage> spare;
     inline static thread_local Frame* current=nullptr;
@@ -32,6 +39,8 @@ class Frame {
     std::unique_ptr<Storage> storage;
     unsigned count=0,draws=0,skipped=0,lights=0;
     unsigned long long serial=0;
+    skin_inputs::Builder builder;
+    unsigned skin_reads=0,skin_misses=0;
 public:
     Frame()=default;
     Frame(const Frame&)=delete;
@@ -40,11 +49,15 @@ public:
         current=outer;
         if (serial) std::fprintf(stderr,"Fork mesh inputs serial=%llu frozen=%u lights=%u draws=%u skipped=%u\n",
                                  serial,count,lights,draws,skipped);
+        if (serial && (builder.tasks || skin_misses))
+            std::fprintf(stderr,"Fork skin inputs serial=%llu tasks=%u shared=%u rows=%u indices=%u reads=%u misses=%u\n",
+                         serial,builder.tasks,builder.shared,builder.rows,builder.indices,skin_reads,skin_misses);
         if (!spare) spare=std::move(storage);
     }
     // The caller owns the complete context through Clear_Render_Tasks,
     // including unwind and nested renders. No task survives this frame.
-    bool Seal(Render_Task_Context& context,const void* table,unsigned long long id) noexcept {
+    using Check=bool(*)(const Mesh_Render_Task&) noexcept;
+    bool Seal(Render_Task_Context& context,const void* table,unsigned long long id,Check trusted=nullptr) noexcept {
         if (storage || !table) return false;
         unsigned total=0;
         for (auto& list:context.Lists) {
@@ -66,15 +79,31 @@ public:
                 const auto key=reinterpret_cast<std::uintptr_t>(task.Matrix);
                 if (!owner || key!=owner+0x38 || reinterpret_cast<std::uintptr_t>(base->Argument)!=owner+0x98 ||
                     !task.Mesh || count==limit) { ++skipped; continue; }
-                // A skin has another mutable source (the bone palette).
-                // Keep its original complete binding until that is owned.
-                std::int32_t bones;
-                std::memcpy(&bones,static_cast<Mesh_Geometry*>(task.Mesh)->Skin_Indices+0x10,4);
-                if (bones) { ++skipped; continue; }
+                auto* data=static_cast<Mesh_Geometry*>(task.Mesh)->Skin_Indices;
+                const auto* list=reinterpret_cast<const skin_inputs::Indices*>(data);
+                skin_inputs::Range palette{};
+                if (list->Count) {
+                    const bool valid=trusted && trusted(task);
+                    auto& pool=storage->pool;
+                    if (valid && !pool) pool.reset(new(std::nothrow) skin_inputs::Pool);
+                    if (!valid || !pool ||
+                        !builder.Add(*pool,*static_cast<skin_inputs::Source*>(task.Material),*list,palette)) {
+                        ++skipped;
+                        ++skin_misses;
+                        continue;
+                    }
+                }
                 auto& value=storage->data[count];
                 auto& local=storage->local[count++];
                 local={key,reinterpret_cast<std::uintptr_t>(base),
                        mesh_lifetime::active ? mesh_lifetime::active->Observe(base->Task) : mesh_lifetime::Ticket{}};
+                if (palette.count) {
+                    local.palette=palette;
+                    local.pool=storage->pool.get();
+                    local.skeleton=task.Material;
+                    local.indices=data;
+                    local.reads=&skin_reads;
+                }
                 std::memcpy(value.matrix,task.Matrix,sizeof value.matrix);
                 std::memcpy(value.bounds,base->Argument,sizeof value.bounds);
                 if (base->SelectedContext) {

@@ -8,6 +8,8 @@
 #include "game/leaf/leaf_bn/leaf_api_bn.hpp"
 #include "mesh_render.hpp"
 #include "mesh_inputs.hpp"
+#include "hierarchy_model.hpp"
+#include "tick_attachments.hpp"
 #include "mesh_packet.hpp"
 #include "motion_samples.hpp"
 #include "rigid_scene.hpp"
@@ -72,7 +74,17 @@ static_assert(offsetof(Material_Context, Index) == 0xb0);
 
 }
 void mesh_inputs::Seal(mesh_inputs::Frame& inputs,Render_Task_Context& context,unsigned long long serial) noexcept {
-    if (!inputs.Seal(context,Mesh_Task_Table,serial))
+    auto trusted=[](const Mesh_Render_Task& task) noexcept {
+        auto* child=static_cast<const Renderable*>(task.Base.Task);
+        void** table;
+        std::memcpy(&table,child,sizeof table);
+        if (!table || table!=collision_children::mesh_table.load(std::memory_order_relaxed) ||
+            !tick_attachments::Known(child->Parent)) return false;
+        const auto* skeleton=static_cast<const Hierarchy_Model*>(child->Parent)->Skeleton;
+        return skeleton && skeleton==task.Material && skeleton->Count>0 &&
+            tick_attachments::Count(skeleton->Matrices[1])>=unsigned(skeleton->Count);
+    };
+    if (!inputs.Seal(context,Mesh_Task_Table,serial,trusted))
         std::fprintf(stderr,"Fork mesh inputs unavailable serial=%llu reason=capacity\n",serial);
 }
 float* Mesh_Level_Scale() noexcept {static float value=1.0f;return &value;}
@@ -108,6 +120,10 @@ static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferre
 std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pass_r8,std::uintptr_t pass_r9) {
     auto* p=static_cast<Task_Draw_Layout*>(self);
     const auto* frozen=mesh_inputs::Frame::Resolve(self,p->Matrix);
+    // A nested draw masks the outer palette from its first callback.
+    skin_inputs::Binding palette(frozen ? frozen->pool : nullptr,
+        frozen ? frozen->palette : skin_inputs::Range{},frozen ? frozen->skeleton : nullptr,
+        frozen ? frozen->indices : nullptr,frozen ? frozen->reads : nullptr);
     mesh_lifetime::Ticket ticket;
     if (mesh_lifetime::active && frames::capturing && rigid::active && rigid::active->Main_Pass()) {
         // Only the task's own renderable can supply the lifetime witness.
@@ -128,7 +144,9 @@ std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pa
     rigid::Id sampled_id=0;
     rigid::Pose endpoints;
     const float alpha=rigid::fraction;
-    if ((motion::active || rigid::active) && !snapshot && p->Mesh) {
+    auto* indices=p->Mesh ? static_cast<Mesh_Geometry*>(p->Mesh)->Skin_Indices : nullptr;
+    const bool owned_skin=palette.Matches(p->Context,indices);
+    if ((motion::active || rigid::active) && !snapshot && p->Mesh && !owned_skin) {
         // Skinned meshes use bone uploads rather than a single rigid transform.
         std::int32_t bones;
         std::memcpy(&bones, static_cast<Mesh_Geometry*>(p->Mesh)->Skin_Indices + 0x10, 4);
@@ -147,7 +165,10 @@ std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pa
     } restore(changed, changed ? p->Matrix : nullptr);
     leaf::Set_Matrix_And_Enable_SQ(snapshot ? identity : interpolate ? sampled : p->Matrix);
     if(p->Irradiance) Stage_SH_Irradiance(p->Irradiance);
-    Transforms().Context=p->Context;Transforms().Dirty_Transforms=1; Bind_Mesh_Transforms_If_Present(p->Mesh);
+    Transforms().Context=p->Context;
+    Transforms().Dirty_Transforms=1;
+    if (owned_skin) palette.Activate(Transforms(),indices);
+    else Bind_Mesh_Transforms_If_Present(p->Mesh);
     mesh_world::Capture pose(sampled_id && interpolate ? self : nullptr,endpoints,sampled,alpha);
     pose.observe=motion_check::active && rigid::active && rigid::active->Main_Pass();
     // Signature from call site 14015e22c: RCX renderer, RDX argument, R8 self, EAX count.
