@@ -73,6 +73,13 @@ class FrameOverlap(unittest.TestCase):
         for bad in (0, 17000000, 18000001):
             self.assertFalse(accepted(analyze(log.replace('adopted=4000000', f'adopted={bad}'), 'worker')))
 
+    def test_billboard_coverage(self):
+        log = replay(2).rstrip() + ' quads=120 moved=45 meshes=80 other_meshes=0 adopted=0 billboards=90\n' + tick()
+        stats = analyze(log, 'worker')
+        self.assertTrue(accepted(stats))
+        self.assertEqual(stats['billboards'], 90)
+        self.assertFalse(accepted(analyze(log.replace('billboards=90', 'billboards=121'), 'worker')))
+
     def test_legacy_trace(self):
         log = replay(legacy=True).replace('Fork replay', 'other thread\nFork replay') + tick()
         stats = analyze(log, 'worker')

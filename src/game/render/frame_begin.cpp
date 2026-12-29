@@ -29,6 +29,7 @@ std::uintptr_t Run_Global_Render_Effect() {
 bool Begin_Render_Frame(void* target,void* depth,std::uint8_t clear,std::uint8_t color,
     std::uint8_t stencil,std::uint32_t face,Frame_Start_Policy policy,Frame_Start_Recovery recover) {
     if(!Device()||!Is_Render_Thread()||!policy||!recover)return false;
+    if(!frames::Before_Frame() || !Device() || !Is_Render_Thread())return false;
     auto* device=Device();const auto status=device->TestCooperativeLevel();
     if(status!=S_OK){if(status==D3DERR_DEVICENOTRESET)recover();return false;}
     *Lighting_Workaround_Storage()=policy();

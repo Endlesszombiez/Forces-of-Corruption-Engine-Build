@@ -18,6 +18,7 @@
 #include "core/hook.hpp"
 #include "game/render/render_thread.hpp"
 #include <atomic>
+#include <stdexcept>
 #include <algorithm>
 #include <utility>
 
@@ -26,6 +27,13 @@ namespace { IDirect3D9* api=nullptr; IDirect3DDevice9* device=nullptr; std::atom
 std::uint32_t Render_Thread_Id() noexcept { return render_thread.load(std::memory_order_acquire); }
 bool Is_Render_Thread() noexcept { return Render_Thread_Id()==GetCurrentThreadId(); }
 void Bind_Render_Thread() noexcept { render_thread.store(GetCurrentThreadId(),std::memory_order_release); }
+void frames::End_Generation(const char* reason) {
+    // Stop submission before the old mode's first mutation. A failed
+    // event query must leave the pinned packet in quarantine.
+    if (!Drain(reason)) throw std::runtime_error("Cannot retire graphics generation");
+    Check_Completion();
+    rigid::Reset();
+}
 IDirect3D9** Api_Storage() noexcept { return &api; }
 IDirect3DDevice9** Device_Storage() noexcept { submission::Fence(submission::Barrier::Binding); return &device; }
 IDirect3DDevice9* Device() noexcept { submission::Fence(); return device; }

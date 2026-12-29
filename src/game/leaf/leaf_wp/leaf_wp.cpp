@@ -1,4 +1,4 @@
-#include "game/render/frame_handoff.hpp"
+#include "game/render/frame_lifecycle.hpp"
 #include "game/ai/perception_scratch.hpp"
 #include "game/ai/execution_path.hpp"
 #include "game/signals/visibility_data.hpp"
@@ -548,7 +548,7 @@ static_assert(offsetof(Object_Type_WP,Type)==0x298);
 }
 namespace leaf {
 void Clear_All_Game_Modes_WP(void* object){
-    engine::graphics::frames::Drain("mode_clear");
+    engine::graphics::frames::End_Generation("mode_clear");
  auto* self=static_cast<Mode_Manager_WP*>(object);
  while(self->Current){
   audio::Reset_Speech_Conversation();audio::Cancel_SFX_Conversation();

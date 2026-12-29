@@ -983,7 +983,9 @@ void Emit_Particle_Vertices_SP(void* object,void* camera,void* output,std::uint8
  // Freeze a sorted run only in a tracked, unexposed 24-byte CPU mapping.
  // Other callers and unusual vertex formats retain their direct fill.
  namespace gfx=engine::graphics;
- const bool stage=quad && gfx::effects::active && gfx::rigid::active &&
+ const bool eligible=quad && gfx::effects::active && gfx::rigid::active;
+ if (eligible && Stage_Billboards_NR(self,self->First,count,columns,advance!=0,encode_direction,output)) return;
+ const bool stage=eligible &&
      gfx::frames::Stage_Quads(output,count,gfx::rigid::fraction,gfx::rigid::epoch);
  for(std::uint32_t i=1;i<=count;++i) {
   auto* array=self->Particles;const auto index=self->First[i-1].Index;auto* particle=array+index;

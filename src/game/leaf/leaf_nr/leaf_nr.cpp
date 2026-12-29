@@ -2,6 +2,11 @@
 #include "game/leaf/leaf_l/keyed_lookup.hpp"
 #include "game/foundation/angle_wrap.hpp"
 #include "game/render/particle_sampling.hpp"
+#include "game/render/particle_geometry.hpp"
+#include "game/render/particle_stream.hpp"
+#include "game/render/rigid_scene.hpp"
+#include "game/render/frame_upload.hpp"
+#include <cstdlib>
 #include "game/modes/manager.hpp"
 #include "game/simulation/frame_synchronizer.hpp"
 #include "game/leaf/leaf_jp/leaf_api_jp.hpp"
@@ -305,14 +310,14 @@ struct Particle {
     std::uint8_t Unknown24[0x18]; float AgeScale;
     std::uint8_t Unknown40[8]; float Size;
     std::int8_t ColorDelta[4]; float Unknown50; float Age;
-    std::uint8_t Unknown58[6]; std::int16_t VertexIndex;
+    std::uint8_t Unknown58[4]; std::int16_t PhaseLevel, VertexIndex;
     Vec3 WrappedPosition; std::uint8_t Unknown6c[4];
 };
 static_assert(sizeof(Particle) == 0x70);
 #define NR_PARTICLE(field, offset) static_assert(offsetof(Particle, field) == offset)
 NR_PARTICLE(Position, 0); NR_PARTICLE(Direction, 0x18); NR_PARTICLE(AgeScale, 0x3c);
 NR_PARTICLE(Size, 0x48); NR_PARTICLE(ColorDelta, 0x4c); NR_PARTICLE(Age, 0x54);
-NR_PARTICLE(VertexIndex, 0x5e); NR_PARTICLE(WrappedPosition, 0x60);
+NR_PARTICLE(PhaseLevel, 0x5c); NR_PARTICLE(VertexIndex, 0x5e); NR_PARTICLE(WrappedPosition, 0x60);
 #undef NR_PARTICLE
 struct ParticleSettings {
     std::uint8_t Unknown000[0x418]; std::int32_t BlendMode;
@@ -347,13 +352,14 @@ struct ParticleGroup { std::uint8_t Unknown00[0x1f0]; void* Attached; };
 static_assert(offsetof(ParticleGroup, Attached) == 0x1f0);
 struct ParticleSystem {
     std::uint8_t Unknown00[0xc8]; Particle* Particles;
-    std::uint8_t Unknownd0[0x30]; ParticleGroup* Group;
+    std::uint8_t Unknownd0[0x18]; const Vec3* Directions;
+    std::uint8_t Unknownf0[0x10]; ParticleGroup* Group;
     std::uint8_t Unknown108[0x10]; ParticleSettings* Settings;
     std::uint8_t Unknown120[0x38]; Matrix34 Transform;
     std::uint8_t Unknown188[0x88]; Vec3 Origin; Vec3 WrapOffset;
 };
 #define NR_SYSTEM(field, offset) static_assert(offsetof(ParticleSystem, field) == offset)
-NR_SYSTEM(Particles, 0xc8); NR_SYSTEM(Group, 0x100); NR_SYSTEM(Settings, 0x118);
+NR_SYSTEM(Particles, 0xc8); NR_SYSTEM(Directions, 0xe8); NR_SYSTEM(Group, 0x100); NR_SYSTEM(Settings, 0x118);
 NR_SYSTEM(Transform, 0x158); NR_SYSTEM(Origin, 0x210); NR_SYSTEM(WrapOffset, 0x21c);
 #undef NR_SYSTEM
 struct ParticleCamera {
@@ -974,4 +980,66 @@ void Prepare_Particle_Render_Data_NR(void* self, std::int32_t index, void* camer
     result->Vertices[2] = side;
 }
 REIMPL_REPLACE(0x140168ac0, leaf::Prepare_Particle_Render_Data_NR);
+
+// Capture the entire sorted emitter before the next callback can replace
+// its direction table. The owner commits size, phase and its RNG exactly
+// once. No group, settings, slot, or camera pointer survives the fill.
+bool Stage_Billboards_NR(void* object,const void* entries,unsigned count,int columns,
+                         bool advance,bool encode_direction,void* output) {
+    namespace gfx=engine::graphics;
+    auto* s=static_cast<ParticleSystem*>(object);
+    const auto* settings=s->Settings;
+    if (count<8 || columns<=0 || !s->Group || !s->Directions || settings->Wrap ||
+        settings->TransformDirection || settings->Stretch || settings->VertexCount!=4) return false;
+    gfx::effects::Style style;
+    style.columns=columns;
+    std::memcpy(style.frames,settings->Frames,sizeof style.frames);
+    std::memcpy(style.colors[0],settings->Red,32);
+    std::memcpy(style.colors[1],settings->Green,32);
+    std::memcpy(style.colors[2],settings->Blue,32);
+    std::memcpy(style.colors[3],settings->Alpha,32);
+    std::memcpy(style.tint,Select_Slot_Address_By_Index_Entry(s->Group,4),sizeof style.tint);
+    const bool verify=gfx::particle_stream::Setting()==gfx::particle_stream::Mode::Verify;
+    const auto* colors=encode_direction ? gfx::Particle_Color_Table<std::uint8_t>() : nullptr;
+    if (!gfx::frames::Stage_Quads(output,count,gfx::rigid::fraction,gfx::rigid::epoch,&style)) return false;
+    for (unsigned i=0;i<count;++i) {
+        int index;
+        std::memcpy(&index,static_cast<const std::byte*>(entries)+i*8,4);
+        auto& p=s->Particles[index];
+        p.Size=gfx::Sample_Particle_Size(s,index);
+        if (advance && !settings->FreezePhase) gfx::Advance_Particle_Phase(s,index);
+        gfx::effects::Billboard sample;
+        gfx::effects::Quad history;
+        history.identity=0;
+        history.previous=history.current={{p.Position.X,p.Position.Y,p.Position.Z}};
+        gfx::rigid::active->Sample_Effect(s,&p,history.current.xyz,&history);
+        sample.identity=history.identity;
+        sample.previous=history.previous;
+        sample.current=history.current;
+        sample.size=p.Size;
+        sample.age=(p.Age*p.AgeScale)*31.f;
+        std::memcpy(sample.delta,p.ColorDelta,4);
+        std::memcpy(sample.axes,s->Directions+p.VertexIndex,sizeof sample.axes);
+        sample.direction=0;
+        if (colors) {
+            auto* rgb=colors+int(p.PhaseLevel)*3;
+            sample.direction=0xff000000u|(unsigned(rgb[0])<<16)|(unsigned(rgb[1])<<8)|rgb[2];
+        }
+        if (verify) {
+            // Phase and its random draw have already been committed.
+            ParticleOutput reference;
+            Prepare_Particle_Render_Data_NR(s,index,nullptr,columns,0,&reference);
+            const auto q=sample.Sample(style);
+            const auto color=colors ? (reference.Color&0xff000000u)|(sample.direction&0xffffffu) : reference.Color;
+            if (q.color!=color || q.u!=float(reference.FramePart)*q.scale ||
+                q.v!=float(reference.FrameIndex)*q.scale ||
+                std::memcmp(q.corners,reference.Vertices,sizeof q.corners)) {
+                std::fprintf(stderr,"Fork billboard mismatch sync=%u ordinal=%u\n",gfx::rigid::tick,i);
+                std::abort();
+            }
+        }
+        std::memcpy(static_cast<std::byte*>(output)+i*sizeof sample,&sample,sizeof sample);
+    }
+    return true;
+}
 }

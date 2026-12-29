@@ -120,6 +120,7 @@ std::int32_t Prepare_Window_Reset(){
     }catch(const std::bad_alloc&){return E_OUTOFMEMORY;}
 }
 std::int32_t Restore_Window_Chains(){
+    frames::Complete("window_restore");
     try {
         auto& live=Live();auto& pending=Pending();
         if(!Device())return D3DERR_INVALIDCALL;
@@ -142,6 +143,7 @@ std::int32_t Restore_Window_Chains(){
     }catch(const std::bad_alloc&){return E_OUTOFMEMORY;}
 }
 std::int32_t Clear_Render_Windows(){
+    frames::Complete("window_clear");
     try {
         auto& live=Live();auto& pending=Pending();
         if(Device() && Current()){auto status=Select_Main();if(FAILED(status))return status;}

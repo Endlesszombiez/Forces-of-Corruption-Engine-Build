@@ -50,11 +50,13 @@ template<class Quality>void Render_Passes(void* p,std::uint32_t passes,Quality q
  Pass_Cleanup cleanup{camera};leaf::Apply_Camera_Range_TD(&camera);
  if (shader_jobs::scene) shader_jobs::scene->Submit(p,Transforms().View,Transforms().Projection);
  if (rigid::active) rigid::active->Submit(p,camera);
+ // Both camera collections have finished. Geometry fills and earlier
+ // passes may still change the live lists, so validate again at use.
+ Scene_Depth_Work depth;
+ depth.Start(p,passes);
  { Draw_Profile::Span geometry(Draw_Profile::Geometry); Prepare_Queued_Geometry(p,passes); }
  Apply_Lighting_Workaround();
  const int shader_level=quality();if(!shader_level)passes&=~0x40u;
- Scene_Depth_Work depth;
- depth.Start(p,passes);
  auto** effects=Phase_Effects<void>();
  for(unsigned pass=0;pass<12;++pass){
   if(!(passes&(1u<<pass)))continue;

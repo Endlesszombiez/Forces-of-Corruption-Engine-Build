@@ -157,6 +157,15 @@ void Detach() noexcept {
     Drain("release");
     channel.real=nullptr;
 }
+// A legacy splash or loading draw can enter without Capture::Arm.
+// Finish the previous backbuffer before any device test, bind or Clear.
+// Do not allow a draw to reenter from a Present or recovery callback.
+bool Before_Frame() noexcept {
+    if (!Enabled()) return true;
+    if (channel.inside) return false;
+    if (awaiting) Complete("legacy_begin");
+    return !channel.exception && !awaiting;
+}
 void Arm(bool eligible,unsigned frame) noexcept {
     auto& q=channel;
     if (!Enabled()) return;
@@ -227,6 +236,7 @@ bool Seal() noexcept {
     capturing=nullptr;
     Clear_Shadow();
     q.joined=false;
+    q.tick_start=q.tick_fence=0;
     awaiting=true;
     if (q.worker) q.consumer.Submit(q.current->tape);
     else {
@@ -309,24 +319,24 @@ void Complete(const char* reason) noexcept {
         frame_metrics::Finish();
     }
     q.inside=false;
-    std::fprintf(stderr,"Fork replay sync=%u serial=%llu mode=%s draws=%u commands=%u bytes=%zu queued=%lld start=%lld first_draw=%lld last_draw=%lld end=%lld wait=%lld status=%ld errors=%u producer=%u consumer=%u inside=%u sample=%lld cpu=%llu generation=%llu baseline=%lld present_id=%u quads=%u moved=%u meshes=%u other_meshes=%u adopted=%zu\n",
+    std::fprintf(stderr,"Fork replay sync=%u serial=%llu mode=%s draws=%u commands=%u bytes=%zu queued=%lld start=%lld first_draw=%lld last_draw=%lld end=%lld wait=%lld status=%ld errors=%u producer=%u consumer=%u inside=%u sample=%lld cpu=%llu generation=%llu baseline=%lld present_id=%u quads=%u moved=%u meshes=%u other_meshes=%u adopted=%zu billboards=%u\n",
         sync,serial,q.worker ? "worker" : "inline",draws,commands,bytes,queued,r.start,r.first,r.final,r.end,
-        waited,static_cast<long>(status),r.errors,producer,r.thread,inside,sample,r.cycles,generation,baseline,present_id,r.quads,r.interpolated,meshes,legacy_meshes,adopted);
+        waited,static_cast<long>(status),r.errors,producer,r.thread,inside,sample,r.cycles,generation,baseline,present_id,r.quads,r.interpolated,meshes,legacy_meshes,adopted,r.billboards);
     if (r.errors) std::fprintf(stderr,"Fork replay failure sync=%u status=%ld\n",sync,r.failure);
 }
 void Tick_Begin(unsigned frame) noexcept {
     auto& q=channel;
+    if (awaiting && (q.tick_start || q.current->tape.frame+1!=frame)) Complete("discontinuity");
     q.tick=frame;
     q.tick_fence=0;
-    if (awaiting && q.current->tape.frame+1!=frame) Complete("discontinuity");
     q.tick_start=Stamp();
 }
 void Tick_End() noexcept {
     auto& q=channel;
     const auto end=q.tick_fence ? q.tick_fence : Stamp();
     std::fprintf(stderr,"Fork tick interval sync=%u start=%lld end=%lld\n",q.tick,q.tick_start,end);
+    // Freeze the AAY interval even if presentation is deferred through
+    // later phases. Never join a slow consumer from a Step destructor.
     q.tick_fence=end;
-    Complete("tick_end");
-    q.tick_start=0;
 }
 }

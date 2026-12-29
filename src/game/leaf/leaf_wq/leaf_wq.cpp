@@ -1,4 +1,5 @@
 #include "game/ui/campaign_score.hpp"
+#include "game/render/frame_lifecycle.hpp"
 #include "game/leaf/leaf_wo/leaf_api_wo.hpp"
 #include "game/modes/terrain_grid.hpp"
 #include "game/modes/collision_grid.hpp"
@@ -548,6 +549,7 @@ void Invoke_Mode_Slot_WQ(void* object,std::size_t slot) {using Fn=void(*)(void*)
 namespace leaf {
 void Pop_Active_Mode_WQ(void* object,std::uint8_t record) {
  auto* self=static_cast<Mode_Stack_WQ*>(object);if(!self->Current)return;
+ engine::graphics::frames::End_Generation("mode_pop");
  audio::Reset_Speech_Conversation();
  audio::Cancel_SFX_Conversation(audio::SFX_Conversation_Field<void,0x10>());
  Clear_Active_Sfx_UA(audio::Primary_Sound_Manager_Field<void,0x0>());Kill_All_Active_Speech_WD(audio::Speech_Field<void,0x0>(),1);Weather_Fade_Out_Active_Loop_BZ(static_cast<void*>(&audio::Weather_Audio()));

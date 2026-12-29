@@ -2,6 +2,7 @@
 #include "mesh_submission.hpp"
 #include "mesh_render.hpp"
 #include "depth_packet.hpp"
+#include "frame_tape.hpp"
 #include "render_thread.hpp"
 #include "task_context.hpp"
 #include "game/application/development_session.hpp"
@@ -31,6 +32,11 @@ template<class T>struct Clear_Task_Scratch {
 #define FIELD(T,M,O) static_assert(offsetof(T,M)==O)
 struct Sort_Camera_XR { std::uint8_t Pad00[0xc]; float X; std::uint8_t Pad10[0xc]; float Y; std::uint8_t Pad20[0xc]; float Z; std::uint8_t Pad30[0x14]; std::int32_t Projection; std::uint8_t Pad48[0x5c]; float Plane[4]; };
 FIELD(Sort_Camera_XR,X,0xc); FIELD(Sort_Camera_XR,Y,0x1c); FIELD(Sort_Camera_XR,Z,0x2c); FIELD(Sort_Camera_XR,Projection,0x44); FIELD(Sort_Camera_XR,Plane,0xa4);
+Depth_Packet::View Depth_View(const Sort_Camera_XR& camera) noexcept {
+    Depth_Packet::View view{camera.X,camera.Y,camera.Z,camera.Projection!=0,{}};
+    if (view.projected) std::memcpy(view.plane,camera.Plane,sizeof view.plane);
+    return view;
+}
 struct Sort_Entry_XR { void** Vtable; std::uint8_t Pad08[0x18]; const float* Position; float Distance; };
 FIELD(Sort_Entry_XR,Vtable,0); FIELD(Sort_Entry_XR,Position,0x20); FIELD(Sort_Entry_XR,Distance,0x28);
 struct Sort_List_Node_XR { void* Unused; Sort_List_Node_XR* Next; void* Previous; Sort_Entry_XR* Value; };
@@ -128,18 +134,21 @@ void Process_All_Sorted_Effect_Tasks(void* context){
  }
 }
 void Scene_Depth_Work::Start(void* self, unsigned passes) noexcept {
+    enum class Mode { Off, Recording, Explicit, Verify };
     static const auto mode = []() noexcept {
         try {
             if (development::Background() && development::Environment("EAW_FORK_WORKERS") != "0") {
                 const auto value = development::Environment("EAW_FORK_ASYNC_DEPTH");
-                if (value == "verify") return 2;
-                if (value == "1") return 1;
+                if (value == "verify") return Mode::Verify;
+                if (value == "1") return Mode::Explicit;
+                if (value.empty()) return Mode::Recording;
             }
         } catch (...) {}
-        return 0;
+        return Mode::Off;
     }();
-    if (!mode || !Is_Render_Thread()) return;
-    verify = mode == 2;
+    if (mode == Mode::Off || (mode == Mode::Recording && !frames::Recording()) || !Is_Render_Thread()) return;
+    verify = mode == Mode::Verify;
+    report = mode != Mode::Recording;
     auto& context = *static_cast<Render_Task_Context*>(self);
     // Small buckets cost less to sort directly than to capture and dispatch.
     constexpr unsigned minimum = 256;
@@ -165,10 +174,8 @@ void Scene_Depth_Work::Start(void* self, unsigned passes) noexcept {
         largest = (std::max)(largest, n);
     }
     if (!largest) return;
-    const auto* camera = static_cast<Sort_Camera_XR*>(context.Context);
-    auto& view = packet->view;
-    view = {camera->X, camera->Y, camera->Z, camera->Projection != 0, {}};
-    if (view.projected) std::memcpy(view.plane, camera->Plane, sizeof view.plane);
+    if (!context.Context) return;
+    packet->view=Depth_View(*static_cast<Sort_Camera_XR*>(context.Context));
     sorted.reset(new(std::nothrow) void*[largest]);
     if (!sorted) return;
     if (!work.Submit()) return;
@@ -194,19 +201,26 @@ static std::uint64_t Draw_Depth_Bucket(void* self, void* list, Scene_Depth_Work*
     Sort_Entry_XR* entry;
     const float x=camera->X,y=camera->Y,z=camera->Z;
     const bool projected=camera->Projection!=0;
-    for(auto* node=input->Sentinel.Next;node!=&input->Sentinel;node=node->Next) {
-        entry=node->Value; const auto* position=entry->Position;
+    const bool pending=depth && depth->Captured(pass);
+    const auto distance=[&](Sort_Entry_XR* task) noexcept {
+        const auto* position=task->Position;
         if(!projected) {
             const float dx=position[0]-x,dy=position[1]-y,dz=position[2]-z;
-            entry->Distance=(dy*dy+dx*dx)+dz*dz;
+            task->Distance=(dy*dy+dx*dx)+dz*dz;
         } else {
-            entry->Distance=-((position[1]*camera->Plane[1]+camera->Plane[0]*position[0])+(position[2]*camera->Plane[2]+camera->Plane[3]));
+            task->Distance=-((position[1]*camera->Plane[1]+camera->Plane[0]*position[0])+(position[2]*camera->Plane[2]+camera->Plane[3]));
         }
+    };
+    for(auto* node=input->Sentinel.Next;node!=&input->Sentinel;node=node->Next) {
+        entry=node->Value;
+        if (!pending) distance(entry);
         foundation::Append_Qword(entries,reinterpret_cast<std::uintptr_t>(entry));
     }
     constexpr std::uint8_t predicate=0;
-    if (!depth || !depth->Apply(pass, entries->First, entries->size()))
+    if (!pending || !depth->Apply(pass,Depth_View(*camera),entries->First,entries->size(),distance)) {
+        if (pending) for (auto** it=entries->First;it!=entries->Last;++it) distance(*it);
         Sort_Descending_Objects(entries->First,entries->Last,entries->Last-entries->First,predicate);
+    }
     for(std::uint32_t i=0;i<static_cast<std::uint64_t>(entries->Last-entries->First);++i) {
         entry=entries->First[i];
         // Signature from call site 0x1401819ca: RCX=entry,RDX=self.

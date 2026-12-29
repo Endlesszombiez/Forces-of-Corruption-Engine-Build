@@ -29,6 +29,7 @@
 #include "game/render/window_activity.hpp"
 #include "game/render/window_platform.hpp"
 #include "game/render/window_state.hpp"
+#include "game/render/frame_lifecycle.hpp"
 #include "game/render/asset_manager_state.hpp"
 #include "game/render/device_state.hpp"
 #include "game/localization/database.hpp"
@@ -146,6 +147,7 @@ void Validate_Evade_Detection_ZP(void* self) {
 }
 REIMPL_REPLACE(0x1406ff390,leaf::Validate_Evade_Detection_ZP);
 I32 Reset_Device_With_Timer_ZP() {
+    engine::graphics::frames::Complete("display_change");
     Enter_Display_Timer_ZP();
     I32 result=0;
     if(*engine::graphics::Device_Field<void*>()) {
@@ -158,6 +160,7 @@ I32 Reset_Device_With_Timer_ZP() {
 }
 REIMPL_REPLACE(0x140176610,leaf::Reset_Device_With_Timer_ZP);
 I32 Toggle_Display_Mode_ZP() {
+    engine::graphics::frames::Complete("display_change");
     const auto* old=*engine::graphics::Display_Field<U8,0x0>()?*engine::graphics::Display_Field<const I32*,0x18>():*engine::graphics::Display_Field<const I32*,0x60>();
     const I32 width=old[0],height=old[1];
     Enter_Display_Timer_ZP();
@@ -184,6 +187,7 @@ I32 Toggle_Display_Mode_ZP() {
 }
 REIMPL_REPLACE(0x1401766e0,leaf::Toggle_Display_Mode_ZP);
 I32 Update_Client_Size_ZP() {
+    engine::graphics::frames::Complete("display_change");
     return engine::graphics::Update_Client_Size([]()->I32 {
         auto result=Reset_D3D_Device_ZG();
         if(result<0) {result=Normalize_Device_Error_ZP(result);Display_D3D_Error_NV(result,1);}

@@ -39,7 +39,7 @@ struct Mapping {
 thread_local Mapping mappings[8]{};
 // Staging survives a recording barrier during a native fill. Range offsets
 // are relative to this mapping and have no meaning on another buffer.
-thread_local effects::Ranges ranges[std::size(mappings)];
+thread_local std::unique_ptr<effects::Ranges> ranges[std::size(mappings)];
 Mapping* Find_Mapping(const void* buffer) noexcept {
     for(auto& item:mappings)if(item.buffer==buffer)return &item;
     return nullptr;
@@ -57,7 +57,7 @@ HRESULT Map_Upload(Buffer* buffer,UINT offset,UINT bytes,DWORD flags,void** outp
     if(frames::Recording() && bytes && bytes<=65535u*36u){
         if(auto* slot=Find_Mapping(nullptr)){
             if(auto* data=new(std::nothrow) std::byte[bytes]){
-                ranges[slot-mappings].count=0;
+                if (auto& table=ranges[slot-mappings]) table->count=0;
                 *slot={buffer,offset,bytes,flags,data};
                 *output=data;
                 return S_OK;
@@ -83,6 +83,7 @@ HRESULT Replay_Upload(Buffer* buffer,UINT offset,UINT bytes,DWORD flags,const vo
     if(result && SUCCEEDED(unlocked)) {
         result->quads+=expanded.quads;
         result->interpolated+=expanded.moved;
+        result->billboards+=expanded.billboards;
     }
     return target?unlocked:D3DERR_INVALIDCALL;
 }
@@ -110,8 +111,8 @@ HRESULT End_Upload(Buffer* buffer,const char* method) noexcept {
     }
     const auto offset=slot->offset,bytes=slot->bytes;
     const auto flags=slot->flags;
-    const auto& staged=ranges[slot-mappings];
-    const auto count=staged.count;
+    const auto* staged=ranges[slot-mappings].get();
+    const auto count=staged ? staged->count : 0u;
     const auto metadata=count*sizeof(effects::Run);
     auto* data=slot->data;
     *slot={};
@@ -121,7 +122,7 @@ HRESULT End_Upload(Buffer* buffer,const char* method) noexcept {
     // thread-local mapping was detached above. Single-use commands retain
     // these bytes through GPU retirement. Direct ABI locks still copy.
     if(count && bytes>=65536 && frames::Recording() && frames::capturing->Admit_Upload(bytes)){
-        if(auto* runs=static_cast<const effects::Run*>(frames::Copy(staged.runs,metadata))){
+        if(auto* runs=static_cast<const effects::Run*>(frames::Copy(staged->runs,metadata))){
             auto* result=&frames::capturing->result;
             return frames::Check_Submission(frames::Record(method,[resource=Microsoft::WRL::ComPtr<Buffer>(buffer),
                     owned=std::move(scratch),offset,bytes,flags,runs,count,result](IDirect3DDevice9*) noexcept -> HRESULT {
@@ -132,7 +133,7 @@ HRESULT End_Upload(Buffer* buffer,const char* method) noexcept {
     if(frames::Recording()){
         if(auto* storage=frames::Reserve(metadata+bytes)){
             auto* runs=static_cast<effects::Run*>(storage);
-            if(metadata)std::memcpy(runs,staged.runs,metadata);
+            if(metadata)std::memcpy(runs,staged->runs,metadata);
             auto* frozen=static_cast<std::byte*>(storage)+metadata;
             std::memcpy(frozen,data,bytes);
             auto* result=&frames::capturing->result;
@@ -146,7 +147,7 @@ HRESULT End_Upload(Buffer* buffer,const char* method) noexcept {
     }
     // A barrier or a full arena disarmed capture after the CPU lock.
     frames::Barrier("interrupted_dynamic_upload");
-    return frames::Check_Submission(Replay_Upload(buffer,offset,bytes,flags,data,staged.runs,count,nullptr));
+    return frames::Check_Submission(Replay_Upload(buffer,offset,bytes,flags,data,staged ? staged->runs : nullptr,count,nullptr));
 }
 
 void Cancel_Mapping(const void* buffer) noexcept {
@@ -188,14 +189,16 @@ bool frames::Discard_Upload(const void* buffer) noexcept {
     *slot={};
     return true;
 }
-bool frames::Stage_Quads(void* output,unsigned count,float alpha,std::uint64_t epoch) noexcept {
+bool frames::Stage_Quads(void* output,unsigned count,float alpha,std::uint64_t epoch,const effects::Style* style) noexcept {
     if(!Recording() || !output || !count)return false;
     const auto address=reinterpret_cast<std::uintptr_t>(output);
     for(auto& item:mappings) {
         if(!item.data)continue;
         const auto base=reinterpret_cast<std::uintptr_t>(item.data);
         if(address<base || address-base>=item.bytes)continue;
-        return ranges[&item-mappings].Add(static_cast<unsigned>(address-base),count,item.bytes,alpha,epoch);
+        auto& table=ranges[&item-mappings];
+        if(!table)table.reset(new(std::nothrow) effects::Ranges);
+        return table && table->Add(static_cast<unsigned>(address-base),count,item.bytes,alpha,epoch,style);
     }
     return false;
 }

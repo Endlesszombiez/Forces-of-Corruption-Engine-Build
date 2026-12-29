@@ -110,12 +110,26 @@ int main() {
             assert(started.load() && progress.load()==0);
             assert(!Ready(1));
             assert(awaiting && !presents);
-            release.store(true);
+            assert(!channel.tick_fence);
         }
         if (i==3) Sleep(25);
         Tick_End();
+        const auto frozen_end=channel.tick_fence;
+        assert(frozen_end>=channel.tick_start);
+        Poll_Presentation("after_mode");
+        if (i==1) {
+            // Simulation can finish other phases while the draw is blocked.
+            assert(awaiting && !presents && !progress.load());
+            release.store(true);
+            assert(Ready(2000) && channel.tick_fence==frozen_end);
+            Poll_Presentation("after_script");
+        }
+        if (i==3) assert(Before_Frame());
         assert(progress.load()==i && !retired && presents==i);
     }
+    channel.inside=true;
+    assert(!Before_Frame());
+    channel.inside=false;
     Arm(true,4);
     Begin();
     assert(!Recording() && !retired);

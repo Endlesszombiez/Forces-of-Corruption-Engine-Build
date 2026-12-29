@@ -45,6 +45,7 @@
 #include "game/render/window_activity.hpp"
 #include "game/render/window_platform.hpp"
 #include "game/render/window_state.hpp"
+#include "game/render/frame_lifecycle.hpp"
 #include "game/render/device_state.hpp"
 #include "game/localization/database.hpp"
 #include "game/players/registry_access.hpp"
@@ -231,6 +232,7 @@ void Sample_And_Apply_Camera_ZN(void* self, void* camera) {
 }
 REIMPL_REPLACE(0x1402cdeb0, leaf::Sample_And_Apply_Camera_ZN);
 std::int32_t Resize_Display_ZN(std::int32_t width, std::int32_t height) {
+    engine::graphics::frames::Complete("display_change");
     std::int32_t result = 0;
     if (*engine::graphics::Current_Window_Field<Window_Rectangles_ZN*>()) {
         (*reimpl::at<decltype(&GetWindowRect)>(reimpl::Import::USER32_GetWindowRect))(*engine::graphics::Window_Main_Field<HWND,0x0>(), engine::graphics::Window_Main_Field<RECT,0x10>());

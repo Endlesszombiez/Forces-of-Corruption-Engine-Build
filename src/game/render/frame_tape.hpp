@@ -42,7 +42,7 @@ public:
         unsigned thread=0,errors=0;
         HRESULT failure=S_OK,lost=S_OK;
         unsigned long long cycles=0;
-        unsigned samples=0,quads=0,interpolated=0;
+        unsigned samples=0,quads=0,interpolated=0,billboards=0;
     } result;
     // Instrument only successful calls, never a gap between state changes.
     long long completed[8192];

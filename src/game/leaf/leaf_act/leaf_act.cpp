@@ -818,6 +818,7 @@ void Process_Loading_Event_ACT(void* event) {
         Cancel_Mode_ACT(mode);*engine::simulation::Synchronizer_Field<U8,0x34>()=0;Close_Active_Object_Dialog_CW();return;
     }
     if(message->Kind!=12||!*engine::ui::Battle_Load_Field<U8>(engine::ui::Battle_Load().Ready))return;
+    engine::graphics::frames::End_Generation("battle_load");
     engine::maps::Load_Progress_Scope loadProgress(&leaf::Set_Load_Progress_LK);engine::application::Current().Input_Enabled=0;
     audio::Service_With_Preferences(*audio::Audio_Constants_Field<I32,0x1d0>(),*audio::Audio_Constants_Field<I32,0x1d4>());
     if(*engine::ui::Battle_Load_Field<void*>(engine::ui::Battle_Load().Object)) {
@@ -1470,6 +1471,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 (*reimpl::at<void(*)(U32)>(reimpl::Import::KERNEL32_Sleep))(pause);
                                 if(now-last_advance>500&&Skirmish_Mode_ACT()&&!*engine::modes::Manager_Field<U8,0x1e4>()){Post_Frame_Event_SX(engine::simulation::Synchronizer_Field<void,0x0>(),1);last_advance=now;}
                             }else {
+                                engine::graphics::frames::Poll_Presentation("before_step");
                                 pose_bank.Tick(frame+1u);
                                 ULONG64 cycles_before=0;
                                 if(measure_scale)QueryThreadCycleTime(GetCurrentThread(),&cycles_before);
@@ -1498,18 +1500,23 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                     Update_Active_Mode_AAY(engine::modes::Manager_Field<void,0x0>(),new_frame);
                                 }
                                 const auto mode_done=scale_stamp();
+                                engine::graphics::frames::Poll_Presentation("after_mode");
                                 if(!engine::ui::Dialog_Activity().Battle_Load)Update_Tracked_Models_RU(static_cast<float>(*engine::simulation::Synchronizer_Field<U32,0x0>())/static_cast<float>(*engine::simulation::Synchronizer_Field<I32,0x20>()));
                                 const auto models_done=scale_stamp();
+                                engine::graphics::frames::Poll_Presentation("after_models");
                                 Update_All_Player_States_ABV(::players::Primary_Field<void>());
                                 const auto players_done=scale_stamp();
+                                engine::graphics::frames::Poll_Presentation("after_players");
                                 Service_Global_Script_ZB();
                                 const auto script_done=scale_stamp();
+                                engine::graphics::frames::Poll_Presentation("after_script");
                                 float story_time=static_cast<float>(*engine::simulation::Synchronizer_Field<U32,0x0>())/static_cast<float>(*engine::simulation::Synchronizer_Field<I32,0x20>());
                                 if(auto* mode=Current_Mode_ACT()) {
                                     story_time=static_cast<float>(mode->Frame)* *engine::simulation::Synchronizer_Field<float,0x24>();Update_Story_System_ABC(mode->Story,story_time);
                                     const I32 trigger=std::bit_cast<I32>(tiny::Get_Dword_Field<0>(&mode->Trigger));leaf_fh::Send_Era_Story_Message(mode->Story,std::bit_cast<U32>(trigger));
                                 }
                                 const auto story_done=scale_stamp();
+                                engine::graphics::frames::Poll_Presentation("after_story");
                                 Update_Camera_And_Pending_Start_ABM(engine::tutorial::Field<void>(0x0),story_time);
                                 if(Skirmish_Mode_ACT()||(!engine::ui::Deferred_Dialog().Active&&Campaign_Movie_Allows_Score_ACT())) {
                                     auto* mode=Current_Mode_ACT();

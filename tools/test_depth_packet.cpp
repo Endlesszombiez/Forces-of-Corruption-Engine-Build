@@ -10,7 +10,12 @@ namespace reimpl { Registrar::Registrar(Replacement&) noexcept {} }
 namespace {
 using namespace engine::graphics;
 using engine::jobs::Snapshot_Work;
-struct Entry { unsigned char pad[0x28]; float Distance; };
+struct Entry {
+    unsigned char pad[0x20];
+    const float* Position;
+    float Distance;
+    float point[3], expected;
+};
 static_assert(offsetof(Entry,Distance)==0x28);
 struct Gated {
     HANDLE started, release;
@@ -105,9 +110,12 @@ int Run() {
                     for (unsigned i=0;i<n;++i) {
                         float* p = batch.points[i].xyz;
                         for (unsigned k=0;k<3;++k) p[k]=j ? float(random()%7) : 5.5f;
+                        auto& entry=ref.entries[i];
+                        std::memcpy(entry.point,p,sizeof entry.point);
+                        entry.Position=entry.point;
                         const auto& v=packet.view;
                         const float dx=p[0]-v.x,dy=p[1]-v.y,dz=p[2]-v.z;
-                        ref.entries[i].Distance = projected ?
+                        entry.expected = entry.Distance = projected ?
                             -((p[1]*v.plane[1]+v.plane[0]*p[0])+(p[2]*v.plane[2]+v.plane[3])) :
                             (dy*dy+dx*dx)+dz*dz;
                         ref.live.push_back(&ref.entries[i]);
@@ -121,14 +129,42 @@ int Run() {
                 while (!work.Poll() && GetTickCount64()<deadline) Sleep(1);
                 if (!work.Poll()) return 6;
                 for (int j=0;j<2;++j) {
-                    const auto& batch=work.Poll()->batches[j];
+                    const auto& ready=*work.Poll();
                     auto& ref=refs[j];
-                    if (!batch.Resolve(ref.live.data(),n,ref.result.data()) ||
+                    for (auto& entry:ref.entries) entry.Distance=-123.f;
+                    auto view=ready.view;
+                    auto resolve=[&](unsigned size,bool verify=false) {
+                        return ready.Resolve(j,view,ref.live.data(),size,ref.result.data(),verify);
+                    };
+                    auto untouched=[&] {
+                        for (unsigned i=0;i<n;++i)
+                            if (ref.live[i]!=&ref.entries[i] || ref.entries[i].Distance!=-123.f) return false;
+                        return true;
+                    };
+                    if (resolve(n-1)) return 8;
+                    if (projected) view.plane[3]+=1.f;
+                    else view.y+=1.f;
+                    if (resolve(n)) return 24;
+                    view=ready.view;
+                    view.projected=!view.projected;
+                    if (resolve(n)) return 25;
+                    view=ready.view;
+                    const auto original=_mm_getcsr();
+                    _mm_setcsr(original ^ _MM_FLUSH_ZERO_ON);
+                    const bool stale=resolve(n);
+                    _mm_setcsr(original);
+                    if (stale) return 26;
+                    // A late change must not publish even the first key.
+                    auto& last=ref.entries.back();
+                    const float saved=last.point[2];
+                    last.point[2]=saved+1.f;
+                    if (resolve(n) || ref.result[0] || !untouched()) return 9;
+                    last.point[2]=saved;
+                    if (!resolve(n,true) || !untouched() ||
                         std::memcmp(ref.result.data(),ref.expected.data(),n*sizeof(void*))) return 7;
-                    if (batch.Resolve(ref.live.data(),n-1,ref.result.data())) return 8;
-                    ref.entries.back().Distance+=1.f;
-                    ref.result[0]=nullptr;
-                    if (batch.Resolve(ref.live.data(),n,ref.result.data()) || ref.result[0]) return 9;
+                    if (!resolve(n) || std::memcmp(ref.live.data(),ref.expected.data(),n*sizeof(void*))) return 27;
+                    for (const auto& entry:ref.entries)
+                        if (std::bit_cast<unsigned>(entry.Distance)!=std::bit_cast<unsigned>(entry.expected)) return 28;
                     ++cases;
                     tasks+=n;
                 }
@@ -148,6 +184,19 @@ int Run() {
     bad.batches[0].points[0]={NAN,0,0};
     bad.Prepare();
     if (bad.batches[0].valid) return 13;
+    // A changed point at the same depth still invalidates extraction.
+    Depth_Packet equal{};
+    if (!equal.batches[0].Allocate(1)) return 29;
+    equal.batches[0].points[0]={1,0,0};
+    equal.Prepare();
+    Entry replacement{};
+    replacement.Position=replacement.point;
+    replacement.point[0]=-1;
+    Entry* live=&replacement;
+    void* scratch=nullptr;
+    if (equal.Resolve(0,equal.view,&live,1,&scratch,false) || scratch || replacement.Distance) return 30;
+    replacement.point[0]=1;
+    if (!equal.Resolve(0,equal.view,&live,1,&scratch,false) || scratch!=live || replacement.Distance!=1.f) return 31;
     std::printf("Passed %u batches, %u entries, 1000 early exits, 2000 queue reuses\n",cases,tasks);
     return 0;
 }
