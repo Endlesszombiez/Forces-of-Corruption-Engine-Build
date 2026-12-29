@@ -1,4 +1,5 @@
 #include "game/timing/draw_clock.hpp"
+#include "game/timing/fixed_step.hpp"
 #include <cassert>
 #include <cstdio>
 #include <initializer_list>
@@ -30,5 +31,41 @@ int main() {
     assert(clock.Delay(3000)==17);
     clock.Bind(0,60);
     assert(!clock.Active() && !clock.Delay(3000));
-    std::puts("Draw deadlines, split waits, unsigned wrap, stall and mode reset passed");
+    assert(!clock.Yield_To_Step(1,0,0));
+    clock.Bind(10,30);
+    clock.Begin(0xfffffff0u);
+    assert(!clock.Yield_To_Step(0,0xfffffff0u,17));
+    assert(clock.Yield_To_Step(1,0xfffffff0u,17));
+    assert(clock.Yield_To_Step(2,0,0));
+    assert(!clock.Yield_To_Step(3,0,0));
+    clock.Begin(20);
+    assert(!clock.Yield_To_Step(54,0,0));
+    assert(clock.Yield_To_Step(28,28,0));
+    clock.Bind(11,30);
+    assert(!clock.Yield_To_Step(28,28,0));
+
+    // Charge every tick after a 600 ms spawn with a 30 Hz presentation cap.
+    for (auto fps:{30u,60u,75u,144u}) {
+        engine::timing::Fixed_Step sim;
+        engine::timing::Draw_Clock draw;
+        draw.Bind(1,fps);
+        unsigned now=0,frame=0,coalesced=0,drawn=0;
+        for (unsigned pump=0;now<12000 && pump<10000;++pump) {
+            unsigned sampled=now;
+            sim.Sample(1,frame,now,30,0);
+            if (sim.Commit()) {
+                ++frame;
+                now+=frame==40 ? 600 : 4;
+                if (draw.Yield_To_Step(now,sampled,sim.Delay())) { ++coalesced; continue; }
+            }
+            now+=draw.Delay(now);
+            draw.Begin(now);
+            ++drawn;
+            now+=1;
+            now+=draw.Rest(now,sampled,sim.Delay());
+        }
+        assert(now>=12000 && frame>=359 && frame<=360 && drawn>300 && coalesced);
+        assert(frame*1000+sim.Credit()<=now*30);
+    }
+    std::puts("Draw deadlines, recovery, split waits, unsigned wrap, stall and mode reset passed");
 }

@@ -184,6 +184,7 @@ def main():
     parser.add_argument('--threat-terms', choices=('1', 'verify', 'reference', 'profile'))
     parser.add_argument('--type-index', choices=('verify', '1'))
     parser.add_argument('--draw-clock', action='store_true')
+    parser.add_argument('--catch-up', action='store_true')
     parser.add_argument('--projection', choices=('packed', 'verify'))
     parser.add_argument('--aim', choices=('verify', 'arc', '0', '1'))
     parser.add_argument('--particle-stream', choices=('1', 'verify', 'reference', 'profile'))
@@ -209,7 +210,7 @@ def main():
                     battle(exe, BUILD, sha, args.skirmish, kind, vulkan=not args.d3d9, fixed_step=args.fixed_step,
                            rigid_frames=args.rigid_frames and kind == 'space', particle_stream=args.particle_stream,
                            aim=args.aim, type_index=args.type_index, threat_terms=args.threat_terms,
-                           draw_clock=args.draw_clock and kind == 'space',
+                           draw_clock=args.draw_clock and kind == 'space', catch_up=args.catch_up and kind == 'space',
                            projection=args.projection, bindings=args.bindings, camera_frames=args.camera_frames and kind == 'space',
                            follow_combat=args.follow_combat and kind == 'space',
                            laser_frames=args.laser_frames if kind == 'space' else None,

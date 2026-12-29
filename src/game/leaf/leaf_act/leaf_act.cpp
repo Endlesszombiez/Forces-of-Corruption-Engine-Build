@@ -1295,6 +1295,8 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                     engine::timing::Draw_Clock draws;
                     const bool scheduled_draws=fixed_step &&
                         engine::development::Environment("EAW_FORK_DRAW_CLOCK")=="1";
+                    const bool recover_steps=scheduled_draws &&
+                        engine::development::Environment("EAW_FORK_CATCH_UP")=="1";
                     const bool split_pacing = !engine::development::Background() ||
                         engine::development::Environment("EAW_FORK_REFERENCE_PACING") != "1";
                     ULONGLONG next_status = 0;
@@ -1559,6 +1561,25 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                     Update_GUI_Elements_ZG(engine::ui::Command_Bar_At<void,0x140b27f60>(),delta);
                                     engine::ui::Update_Targeting_HUD(engine::ui::HUD_Field<void,0x0>());
                                     Update_Scene_Primitives_PO(engine::ui::Primary_UI_Scene<void*>(),static_cast<float>(elapsed)/1000.0f);
+                                }
+                                // Coalesce only a not-yet-due presentation. The simulation,
+                                // effects, GUI and fog still advance on the ordinary owners.
+                                // Return to the whole ACT pump, including input and SL, so
+                                // neither a queued command nor a pause is bypassed.
+                                if (recover_steps && regular && schedule && current_frame==frame+1u &&
+                                    engine::application::Current().UI_Ready && Device_Is_Ready_ACQ() &&
+                                    local==Local_Space_Battle_ACT() && !local->Tactical_Paused &&
+                                    !*engine::video::Field<void*,0x140b30690>()) {
+                                    const U32 ready=Loading_Time_ACT();
+                                    if (draws.Yield_To_Step(ready,now,clock.Delay())) {
+                                        Update_Current_Mode_LY(engine::modes::Manager_Field<void,0x0>());
+                                        engine::simulation::Add_Render_Cost(engine::simulation::Synchronizer_Field<void,0x0>(),
+                                            Loading_Time_ACT()-render_now);
+                                        if (measure_scale) std::fprintf(stderr,
+                                            "Fork deferred draw sync=%u remaining=%u credit=%llu elapsed=%u\n",
+                                            current_frame,draws.Delay(ready),clock.Credit(),ready-now);
+                                        continue;
+                                    }
                                 }
                                 // Honor the previous presentation deadline after any due
                                 // simulation work. Leave SL as the only advancement gate.

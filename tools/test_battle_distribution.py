@@ -122,6 +122,10 @@ def play(exe, folder, args, workers, warm):
     if args.draw_clock:
         require(args.fixed_step and not args.reference_pacing and not args.fast, 'Use normal fixed step pacing')
         env['EAW_FORK_DRAW_CLOCK'] = '1'
+    if args.catch_up:
+        require(args.draw_clock and args.fixed_step and not args.fast and not args.reference_pacing,
+                'Catch-up needs normal local fixed steps with scheduled draws')
+        env['EAW_FORK_CATCH_UP'] = '1'
     for name in ('laser_frames', 'threat_terms', 'type_index', 'aim', 'threat_cells', 'collision_walk', 'placement_region', 'particle_slots', 'particle_stream'):
         value = getattr(args, name, None)
         if value is not None:
@@ -266,6 +270,10 @@ def play(exe, folder, args, workers, warm):
         require(stats.get('effects', {}).get('particles', {}).get('peak'), 'No particle observations')
     if args.type_index:
         stats['type_index'] = index_coverage(raw, args.type_index, 500, args.stop)
+    if args.catch_up:
+        recovery = stats.get('deferred_draws', {})
+        print('Coalesced presentations', recovery.get('samples', 0), 'debt', stats['fixed_step'], flush=True)
+        require(stats['fixed_step']['samples'] == args.stop - 499, 'Missing recovery tick records')
     if args.draw_clock:
         slots = re.findall(r'Fork draw clock sync=(\d+) cap=(\d+) rest=(\d+)', raw)
         waits = [int(wait) for tick, cap, wait in slots if 500 <= int(tick) <= args.stop and int(cap) == args.cap]
@@ -365,6 +373,7 @@ def main():
     parser.add_argument('--threat-terms', choices=('1', 'verify', 'reference', 'profile'))
     parser.add_argument('--type-index', choices=('verify', '1'))
     parser.add_argument('--draw-clock', action='store_true')
+    parser.add_argument('--catch-up', action='store_true')
     parser.add_argument('--aim', choices=('0', '1', 'verify', 'arc'), help='Prepare weapon geometry per target')
     parser.add_argument('--threat-cells', choices=('0', '1', 'verify'), help='Share ordered cell membership during player updates')
     parser.add_argument('--collision-walk', choices=('0', '1'), help='Use predecoded collision walks for hot meshes')
@@ -402,7 +411,7 @@ def main():
                 count=args.count, workers=workers, d3d9=args.d3d9, fast=args.fast, cap=args.cap, probe=args.probe,
                 warm=bool(warm), laser_frames=args.laser_frames, effect_frames=args.effect_frames, fixed_step=args.fixed_step, rigid_frames=args.rigid_frames, motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
                 async_depth=args.async_depth, shader_packets=args.shader_packets, mesh_submit=args.mesh_submit,
-                projection=args.projection, population=args.population, bindings=args.bindings, work_profile=args.work_profile, threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
+                catch_up=args.catch_up, projection=args.projection, population=args.population, bindings=args.bindings, work_profile=args.work_profile, threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
                 aim=args.aim, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
                 placement_region=args.placement_region, particle_slots=args.particle_slots, particle_stream=args.particle_stream,
                 resources=args.resources, impacts=args.impacts, cpu=args.cpu, utilization=args.utilization), indent=2)+'\n')

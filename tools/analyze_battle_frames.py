@@ -189,6 +189,7 @@ def analyze(log, start, stop):
     hitches, regions = {}, {}
     poses = []
     clocks = []
+    deferred = []
     streams = []
     centers = []
     populations, effects, costs, draw_costs = [], [], [], []
@@ -216,6 +217,10 @@ def analyze(log, start, stop):
             row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
             if start <= row['sync'] <= stop:
                 streams.append(row)
+        elif line.startswith('Fork deferred draw '):
+            row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
+            if start <= row['sync'] <= stop:
+                deferred.append(row)
         elif line.startswith('Fork fixed step '):
             row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
             if start <= row['sync'] <= stop:
@@ -297,6 +302,14 @@ def analyze(log, start, stop):
         report['rigid']['worker_draws'] = report['rigid']['used'] - report['rigid']['owner_draws']
         for key in ('worker', 'age'):
             report['rigid'][key + '_ms'] = distribution([p[key] for p in poses if p['ready']])
+    if deferred:
+        ticks = {c['sync']: c for c in clocks}
+        for row in deferred:
+            step = ticks.get(row['sync'])
+            if (not step or not row['remaining'] or row['credit'] != step['credit'] or
+                    row['credit'] + row['elapsed'] * step['hz'] < 1000):
+                raise ValueError('Deferred presentation without a due tick or available time')
+        report['deferred_draws'] = workload(deferred)
     if clocks:
         if any(b['sync'] <= a['sync'] for a, b in zip(clocks, clocks[1:])):
             raise ValueError('Overlapping scheduler intervals')

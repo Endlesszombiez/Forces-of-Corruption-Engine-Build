@@ -121,7 +121,7 @@ def index_coverage(log, setting, first=0, last=2**32):
     return totals
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None):
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False):
     case = "space" if kind == "space" else "battle"
     label = f"{mod}-{kind}" + ("-bounty" if bounty else "")
     if overlay:
@@ -155,6 +155,9 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
         env['EAW_FORK_THREAT_TERMS'] = threat_terms
     if type_index:
         env['EAW_FORK_TYPE_INDEX'] = type_index
+    if catch_up:
+        require(draw_clock, 'Recovery needs scheduled draws')
+        env['EAW_FORK_CATCH_UP'] = '1'
     if draw_clock:
         require(fixed_step and kind == 'space', 'Draw clock requires fixed step space')
         env['EAW_FORK_DRAW_CLOCK'] = '1'

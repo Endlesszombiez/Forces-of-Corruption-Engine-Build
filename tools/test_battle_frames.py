@@ -59,6 +59,16 @@ class BattleFrames(unittest.TestCase):
         self.assertEqual(work['select']['mean'], 150)
         self.assertEqual(work['goals_calls']['peak_sync'], 20)
 
+    def test_deferred_presentation(self):
+        a = 'Fork fixed step sync=20 hz=30 credit=700 mode=2\n'
+        b = 'Fork deferred draw sync=20 remaining=1 credit=700 elapsed=10\n'
+        end = present(1, 20, 0, 0) + present(2, 21, 35, 0)
+        self.assertEqual(analyze(a + b + end, 20, 21)['deferred_draws']['samples'], 1)
+        for invalid in [b.replace('=10', '=9'), b.replace('remaining=1', 'remaining=0'),
+                        b.replace('=700', '=1000'), b.replace('=20', '=21'), b+b]:
+            with self.assertRaises(ValueError):
+                analyze(a + invalid + end, 20, 21)
+
     def test_multiple_draws_per_tick(self):
         a = 'Fork draw work sync=20 hierarchy=20 scene=100 scene_calls=2\n'
         b = 'Fork draw work sync=20 hierarchy=30 scene=300 scene_calls=2\n'

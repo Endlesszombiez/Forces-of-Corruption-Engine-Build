@@ -8,6 +8,7 @@ namespace engine::timing {
 class Draw_Clock {
     std::uint32_t stamp=0, rate=0, remaining=0;
     std::uintptr_t scene=0;
+    unsigned deferred=0;
 public:
     void Bind(std::uintptr_t owner, std::uint32_t fps) noexcept {
         if (!owner || !fps || fps>1000) {
@@ -16,6 +17,7 @@ public:
             scene=owner;
             rate=fps;
             remaining=0;
+            deferred=0;
         }
     }
     bool Active() const noexcept { return rate!=0; }
@@ -24,8 +26,17 @@ public:
         if (spent>=remaining) return 0;
         return (remaining-static_cast<std::uint32_t>(spent)+rate-1)/rate;
     }
+    // The producer may have fallen several updates behind during a spawn.
+    // Only return to the normal admission pump if the next tick is already
+    // due and a presentation is not. Never let recovery starve the consumer.
+    bool Yield_To_Step(std::uint32_t now,std::uint32_t sample,std::uint32_t step_delay) noexcept {
+        if (!Active() || deferred>=2 || now-sample<step_delay || !Delay(now)) return false;
+        ++deferred;
+        return true;
+    }
     void Begin(std::uint32_t now) noexcept {
         if (!Active()) return;
+        deferred=0;
         const auto spent=std::uint64_t(now-stamp)*rate;
         // Keep rounding error and modest wakeup jitter. Rebase after a
         // stall so that two expensive draws never cause a catch-up loop.
