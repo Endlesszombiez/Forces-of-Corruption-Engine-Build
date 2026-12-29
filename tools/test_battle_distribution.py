@@ -22,7 +22,7 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def formation(stage, data, log, count):
+def formation(stage, data, log, count, spawn_contract=False):
     # Never edit Workshop files. The overlay is under the temporary game.
     ships = re.findall(r'produced IA_([A-Za-z0-9_]+) at INSTANTACTION_MARKER_([A-Za-z0-9_]+)\.',
                        log.read_text(errors='replace'))
@@ -35,10 +35,33 @@ def formation(stage, data, log, count):
     extra = ['local setup_original = State_Setup_Start', 'function State_Setup_Start(message)',
              ' setup_original(message)', ' if message == OnUpdate and GetCurrentTime() > 4 and not perf_done then',
              ' perf_done = true']
+    if spawn_contract:
+        # Check the actual return before the next order. lc writes a short
+        # diagnostic via the existing Lua debugger and private verbose log.
+        # A large wave exhausts the verbose logger's one-second burst
+        # allowance. Save only the report text, never the Lua handles.
+        extra.insert(0, 'local spawn_report = nil')
+        extra.insert(4, ' if message == OnUpdate and spawn_report and GetCurrentTime() > 6 then lc(spawn_report) spawn_report = nil end')
+        extra += [' local checked = 0', ' local failed = 0',
+                  ' local function spawn_check(kind, position, owner, order)',
+                  '  local units = Spawn_Unit(kind, position, owner)',
+                  '  if not units or table.getn(units) == 0 then failed = order return end',
+                  '  for j = 1,table.getn(units) do',
+                  '   local unit = units[j]',
+                  '   if not unit or not unit.Is_Valid() or unit.Get_Owner() ~= owner or not unit.Get_Position() then',
+                  '    failed = order return',
+                  '   end',
+                  '   checked = checked + 1',
+                  '  end',
+                  ' end']
     for i, (ship, marker) in enumerate(ships[:count]):
         faction = re.sub('[0-9]', '', marker) if marker != 'EXTRA' else 'Independent_Forces'
-        extra.append(f' Spawn_Unit(Find_Object_Type("{ship}"),Create_Position({(i%8-4)*425},'
-                     f'{(i//8-2)*500},0),Find_Player("{faction}"))')
+        call = 'spawn_check' if spawn_contract else 'Spawn_Unit'
+        ordinal = f',{i+1}' if spawn_contract else ''
+        extra.append(f' {call}(Find_Object_Type("{ship}"),Create_Position({(i%8-4)*425},'
+                     f'{(i//8-2)*500},0),Find_Player("{faction}"){ordinal})')
+    if spawn_contract:
+        extra += [f' spawn_report = "FORK_IMMEDIATE_{count}_" .. checked .. "_" .. failed .. "_END"']
     extra += [f' DebugMessage("PERF_FLEET_READY_{count}")', ' end', 'end', '']
     (folder / script).write_bytes((data / script).read_bytes() + b'\r\n' + '\r\n'.join(extra).encode())
     xml, n = re.subn(rb'STORY_CLICK_GUI</Event_Type>(\s*)<Event_Param1>b_camera_t</Event_Param1>',
@@ -227,6 +250,14 @@ def play(exe, folder, args, workers, warm):
     if args.cpu:
         (folder / 'cpu.json').write_text(json.dumps(cpu_rows, indent=2) + '\n')
     stats = analyze(raw, 500, args.stop)
+    if args.spawn_contract:
+        matches = re.findall(r'LuaOutput [^\n]*FORK_IMMEDIATE_(\d+)_(\d+)_(\d+)_END', verbose)
+        require(len(matches) == 1, f'Expected one immediate spawn report in {folder}, got {matches}')
+        orders, checked, failed = map(int, matches[0])
+        require(orders == args.count and not failed and checked >= orders,
+                f'Spawn contract failed at order {failed} with {checked} handles in {folder}')
+        stats['spawn_contract'] = dict(orders=orders, handles=checked)
+        print('Immediate spawn checks', stats['spawn_contract'], flush=True)
     if counters:
         util = battle_utilization.summarize(counters.rows, 500, args.stop)
         stats['utilization'] = util
@@ -356,6 +387,8 @@ def main():
     parser.add_argument('game', type=Path, help='Steam game root containing corruption and GameData')
     parser.add_argument('orders', type=Path, help='Private verbose log containing Instant Action production orders')
     parser.add_argument('--count', type=int, default=36)
+    parser.add_argument('--spawn-contract', action='store_true',
+                        help='Check Lua return values in a formation where every order must spawn.')
     parser.add_argument('--stop', type=int, default=1350)
     parser.add_argument('--workers', type=int, nargs='+', choices=range(5), default=[0, 1, 4])
     parser.add_argument('--fast', action='store_true')
@@ -411,7 +444,7 @@ def main():
     data = args.game.resolve().parents[1] / 'workshop/content/32470' / WORKSHOP / 'Data'
     with tempfile.TemporaryDirectory(dir=build, prefix='battle-install-') as private:
         exe = stage_install(args.game, Path(private), package, sha)
-        files = formation(exe.parent, data, args.orders, args.count)
+        files = formation(exe.parent, data, args.orders, args.count, args.spawn_contract)
         reference = warm = None
         for workers in args.workers:
             running = subprocess.check_output(['tasklist', '/FI', 'IMAGENAME eq StarWarsG.exe', '/NH'])
@@ -419,7 +452,7 @@ def main():
             folder = Path(tempfile.mkdtemp(dir=build, prefix=f'check-battle-{workers}-'))
             print(folder, sha, flush=True)
             (folder / 'case.json').write_text(json.dumps(dict(exe=sha, overrides=files, orders=digest(args.orders),
-                count=args.count, workers=workers, d3d9=args.d3d9, fast=args.fast, cap=args.cap, probe=args.probe,
+                count=args.count, spawn_contract=args.spawn_contract, workers=workers, d3d9=args.d3d9, fast=args.fast, cap=args.cap, probe=args.probe,
                 warm=bool(warm), laser_frames=args.laser_frames, effect_frames=args.effect_frames, fixed_step=args.fixed_step, rigid_frames=args.rigid_frames, motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
                 async_depth=args.async_depth, shader_packets=args.shader_packets, mesh_submit=args.mesh_submit,
                 catch_up=args.catch_up, rays=args.rays, projection=args.projection, population=args.population, bindings=args.bindings, work_profile=args.work_profile, threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,

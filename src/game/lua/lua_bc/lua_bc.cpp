@@ -9,6 +9,7 @@
 #include "game/modes/manager.hpp"
 #include "game/lua/lua_bc/leaf_api_lua_bc.hpp"
 
+#include <cstdio>
 #include <cstring>
 #include "game/gameobject/game_object.hpp"
 #include "game/gameobject/go_c/go_c.hpp"
@@ -42,16 +43,6 @@ using namespace luascript;
 const char* Text(std::uintptr_t va) { return reimpl::at<const char>(va); }
 bool Kind(LuaVar* var, std::uintptr_t type) { return var != nullptr && Is_Kind_Of(var, type); }
 
-// SmartPtr dynamic cast: the console and cinematic command first retain
-// their source temporary, then retain the successful cast, then drop source.
-LuaVar* Retained_Cast(LuaVar* var, std::uintptr_t type) {
-    if (var == nullptr) return nullptr;
-    Add_Ref(var);
-    LuaVar* result = Is_Kind_Of(var, type) ? var : nullptr;
-    if (result != nullptr) Add_Ref(result);
-    Release(var);
-    return result;
-}
 void Assign_Number(LuaVar*& retained, LuaVar* source) {
     if (source != nullptr) Add_Ref(source);
     LuaVar* cast = Kind(source, luascript::type_info::kLuaNumber) ? source : nullptr;
@@ -110,38 +101,27 @@ namespace leaf {
 using namespace luascript;
 
 LuaTable* LuaConsolePrint_Function_Call(LuaUserVar*, LuaScriptClass*, LuaTable* params) {
-    char buffer[256];
-    buffer[0] = 0;
-    LuaVar* number = Retained_Cast(Param(params, 0), luascript::type_info::kLuaNumber);
-    if (number != nullptr) {
-        Format_Narrow_Unbounded_Flagged_IY(buffer, Text(0x140857278), static_cast<LuaNumber*>(number)->Value);
+    // The invocation owns the parameter table until return. Complete the
+    // bounded copy before calling the debugger, which can reenter Lua.
+    auto* value = params && Param_Count(params) ? Param(params, 0) : nullptr;
+    char buffer[256]{};
+    if (Kind(value, luascript::type_info::kLuaNumber)) {
+        std::snprintf(buffer, sizeof buffer, "%.17g", static_cast<LuaNumber*>(value)->Value);
+    } else if (Kind(value, luascript::type_info::kLuaString)) {
+        std::snprintf(buffer, sizeof buffer, "%s", static_cast<LuaString*>(value)->Value.c_str());
+    } else if (Kind(value, luascript::type_info::kLuaTable)) {
+        std::snprintf(buffer, sizeof buffer, "table (%llu entries)", Param_Count(static_cast<LuaTable*>(value)));
+    } else if (Kind(value, luascript::type_info::kLuaBool)) {
+        std::snprintf(buffer, sizeof buffer, "%s", static_cast<LuaBool*>(value)->Value ? "true" : "false");
     } else {
-        LuaVar* value = Retained_Cast(Param(params, 0), luascript::type_info::kLuaString);
-        if (value != nullptr) {
-            Format_Narrow_Unbounded_Flagged_IY(buffer, Text(0x140857298), static_cast<LuaString*>(value)->Value.c_str());
-            Release(value);
-        } else {
-            value = Retained_Cast(Param(params, 0), luascript::type_info::kLuaTable);
-            if (value != nullptr) {
-                Format_Narrow_Unbounded_Flagged_IY(buffer, Text(0x1408572b8), Param_Count(static_cast<LuaTable*>(value)));
-                Release(value);
-            } else {
-                value = Retained_Cast(Param(params, 0), luascript::type_info::kLuaBool);
-                if (value != nullptr) {
-                    Format_Narrow_Unbounded_Flagged_IY(buffer, Text(0x1408572d8), Text(static_cast<LuaBool*>(value)->Value ? 0x1408043c0 : 0x1408043c8));
-                    Release(value);
-                } else {
-                    Format_Narrow_Unbounded_Flagged_IY(buffer, Text(0x1408572f0));
-                }
-            }
-        }
+        std::snprintf(buffer, sizeof buffer, "%s", value ? "userdata" : "nil");
     }
     game_stl::String message;
     game_stl::Construct_Empty(&message);
-    leaf::Assign_String_TA(&message, buffer, static_cast<std::uint64_t>(std::strlen(buffer)));
-    leaf::Send_Debugger_Output_TA(&message, std::int32_t{1});
-    game_stl::Tidy(&message);
-    if (number != nullptr) Release(number);
+    engine::lua::With_Cleanup(&message, engine::lua::Tidy_String, [&] {
+        leaf::Assign_String_TA(&message, buffer, static_cast<std::uint64_t>(std::strlen(buffer)));
+        leaf::Send_Debugger_Output_TA(&message, std::int32_t{1});
+    });
     return nullptr;
 }
 REIMPL_REPLACE(0x140254d80, LuaConsolePrint_Function_Call);

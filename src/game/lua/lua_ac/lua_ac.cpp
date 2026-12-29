@@ -191,11 +191,12 @@ ls::LuaTable* LuaScriptExit_Function_Call(ls::LuaUserVar*, ls::LuaScriptClass* s
 // ---- LuaScriptMessage (0x140255620) ----------------------------------------
 // Passes a string parameter to the script's message routine 0x140248420.
 ls::LuaTable* LuaScriptMessage_Function_Call(ls::LuaUserVar*, ls::LuaScriptClass* script, ls::LuaTable* params) {
+    if (!params || !ls::Param_Count(params)) return nullptr;
     ls::LuaVar* value = ls::Param(params, 0);
     if (value == nullptr || !ls::Is_Kind_Of(value, ls::type_info::kLuaString)) {
         return nullptr;
     }
-    leaf::Log_Lua_Message_UP(script, static_cast<ls::LuaString*>(value)->Value.c_str());
+    leaf::Log_Lua_Message_UP(script, "%s", static_cast<ls::LuaString*>(value)->Value.c_str());
     return nullptr;
 }
 
