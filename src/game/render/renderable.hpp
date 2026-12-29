@@ -1,5 +1,6 @@
 #pragma once
 #include "game/render/ref_count.hpp"
+#include "game/render/motion_samples.hpp"
 #include "game/render/multi_linked_list_member.hpp"
 namespace engine::graphics {
 struct Renderable_Type {std::uintptr_t Opaque;const Renderable_Type* Parent;};
@@ -27,7 +28,12 @@ public:
 class Renderable : public RefCountClass, public MultiLinkedListMember, public Cull_Interface {
 public:
     Renderable();
-    ~Renderable() override=default;
+    ~Renderable() override { motion::Invalidate(Transform); }
+    void Set_Attachment_Parent(Renderable* parent) noexcept {
+        // Reattaching to a different bone can keep the same parent pointer.
+        motion::Invalidate(Transform);
+        Parent=parent;
+    }
     virtual const Renderable_Type* Runtime_Type() const noexcept;
     virtual void* Clone()=0;
     virtual const char* Name() const noexcept=0;
@@ -57,6 +63,10 @@ static_assert(offsetof(Renderable,Transform)==0x38);
 static_assert(offsetof(Renderable,Relative)==0x68);
 static_assert(offsetof(Renderable,World_Bounds)==0x98);
 static_assert(offsetof(Renderable,Parent)==0xb0);
+// Legacy attachment and model links expose only partial renderable layouts.
+inline void Invalidate_Renderable_Motion(const void* object) noexcept {
+    if(object)motion::Invalidate(static_cast<const std::byte*>(object)+offsetof(Renderable,Transform));
+}
 void Initialize_Renderable_Fields(Renderable* object,bool preserve_flags);
 void** Base_Renderable_Table();
 void** Base_Renderable_Member_Table();

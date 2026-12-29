@@ -1479,11 +1479,27 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 const auto update_start=scale_stamp();
                                 engine::graphics::shader_jobs::Update shader_work;
                                 if(engine::ui::Dialog_Activity().Disconnect)reimpl::original<void(*)()>(0x14009b9f0)();
-                                if (clock.Commit() && measure_scale)
+                                const bool paid_step=clock.Commit();
+                                if (paid_step && measure_scale)
                                     std::fprintf(stderr,"Fork fixed step sync=%u hz=%u credit=%llu mode=%d\n",
                                         frame+1u,clock.Rate(),clock.Credit(),*engine::modes::Manager_Field<I32,0x1c>());
                                 engine::simulation::Sample_Simulation_Frame(engine::simulation::Synchronizer_Field<void,0x0>(),now);
                                 const U32 new_frame=*engine::simulation::Synchronizer_Field<U32,0x0>();
+                                // Include event spawns and deferred player work. A paused
+                                // synchronizer pump is not a simulation pose boundary.
+                                const auto pose_owner=[&]() -> Game_Mode_ACT* {
+                                    if (!rigid_frames || !paid_step || !split_pacing ||
+                                        *engine::simulation::Synchronizer_Field<U8,0xb0b5>() ||
+                                        *engine::simulation::Synchronizer_Field<U8,0x37>() ||
+                                        *engine::simulation::Synchronizer_Field<U8,0xb0b1>() ||
+                                        *engine::simulation::Synchronizer_Field<U8,0xb0b2>() ||
+                                        *engine::simulation::Synchronizer_Field<U8,0xb0b3>()) return nullptr;
+                                    auto* owner=Local_Space_Battle_ACT();
+                                    return owner && !owner->Tactical_Paused ? owner : nullptr;
+                                };
+                                auto* initial_owner=pose_owner();
+                                engine::graphics::tick_transforms::Tick transforms(initial_owner,
+                                    engine::graphics::rigid::epoch,new_frame,initial_owner ? U32(initial_owner->Frame) : 0);
                                 engine::simulation::Work_Profile costs(work_profile,new_frame);
                                 engine::simulation::Behavior_Profile behaviors(new_frame,profile_module);
                                 engine::graphics::rays::Phase ray_phase(ray_index.get(),new_frame);
@@ -1556,6 +1572,12 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 }
                                 engine::application::Trace_Fork_Campaign_Loop("UpdateReturned",true);
                                 if(::players::Deferred_Players().ActiveCount>0)Process_Leaving_Players_ABX(1);last_advance=now;
+                                if (initial_owner) {
+                                    auto* final_owner=pose_owner();
+                                    transforms.Publish(final_owner,engine::graphics::rigid::epoch,
+                                        *engine::simulation::Synchronizer_Field<U32,0x0>(),
+                                        final_owner ? U32(final_owner->Frame) : 0);
+                                }
                             }
                         }
                         if(render&&(engine::application::Current().Windowed||engine::application::Current().Active)) {
@@ -1638,6 +1660,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 if (rigid_frames && clock.Rate() && clock.Credit()<1000) {
                                     const auto age=Loading_Time_ACT()-now;
                                     alpha=(clock.Credit()+std::uint64_t(age)*clock.Rate())*.001f;
+                                    if (alpha>1) alpha=1;
                                 }
                                 engine::graphics::rigid::Frame poses(rigid_frames,
                                     share_wait && clock.Rate() && local==Current_Mode_ACT() ? local : nullptr,

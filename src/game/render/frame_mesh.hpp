@@ -25,14 +25,15 @@ struct Mesh {
         if (count) return table[unsigned(selected)<count ? unsigned(selected) : count-1];
         return {(base.vertices/levels)*selected,(base.triangles/levels)*selected};
     }
-    template<class Device> HRESULT Submit(Device* device) const noexcept {
+    template<class Device> HRESULT Submit(Device* device,const float* rebuilt=nullptr) const noexcept {
+        const auto* upload=rebuilt ? rebuilt : constants;
         HRESULT hr;
         if (change_indices && FAILED(hr=device->SetIndices(indices.Get()))) return hr;
         if (change_stream && FAILED(hr=device->SetStreamSource(0,stream.Get(),0,stride))) return hr;
         if (FAILED(hr=device->SetVertexDeclaration(declaration.Get()))) return hr;
-        if (low && FAILED(hr=device->SetVertexShaderConstantF(0,constants,low))) return hr;
+        if (low && FAILED(hr=device->SetVertexShaderConstantF(0,upload,low))) return hr;
         if (high_count && FAILED(hr=device->SetVertexShaderConstantF(
-            high_first,constants+4*low,high_count))) return hr;
+            high_first,upload+4*low,high_count))) return hr;
         const auto range=Geometry();
         return device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST,0,0,range.vertices,0,range.triangles);
     }

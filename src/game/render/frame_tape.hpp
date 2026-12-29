@@ -33,6 +33,7 @@ class Tape {
             action(std::move(fn)) {}
     };
     std::unique_ptr<std::byte[]> storage;
+    std::unique_ptr<std::byte[]> optional_storage;
     Command* head=nullptr;
     Command* last=nullptr;
     std::size_t limit=0;
@@ -43,13 +44,27 @@ public:
         HRESULT failure=S_OK,lost=S_OK;
         unsigned long long cycles=0;
         unsigned samples=0,quads=0,interpolated=0,billboards=0;
+        unsigned world_draws=0,world_rejected=0,tick_worlds=0;
     } result;
     // Instrument only successful calls, never a gap between state changes.
     long long completed[8192];
     unsigned begins=0,ends=0,meshes=0,legacy_meshes=0;
     bool malformed=false;
     unsigned count=0,draws=0,controls=0,frame=0,producer=0;
-    std::size_t used=0,adopted=0;
+    std::size_t used=0,adopted=0,optional_used=0;
+    // Transform descriptors are optional. An unusually large visible set
+    // must not force an otherwise complete scene to flush a prefix.
+    template<class T> T* Optional() noexcept {
+        static_assert(alignof(T)<=16 && std::is_trivially_destructible_v<T>);
+        constexpr std::size_t capacity=1024*1024;
+        auto at=(optional_used+15)&~std::size_t(15);
+        if (sizeof(T)>capacity-at) return nullptr;
+        if (!optional_storage) optional_storage.reset(new(std::nothrow) std::byte[capacity]);
+        if (!optional_storage) return nullptr;
+        auto* value=::new(optional_storage.get()+at) T{};
+        optional_used=at+sizeof(T);
+        return value;
+    }
     // Independently bound owned large uploads. Their closures, COM pins,
     // range tables and small uploads must still fit in the command arena.
     bool Admit_Upload(std::size_t bytes) noexcept {
@@ -79,7 +94,7 @@ public:
         head=last=nullptr;
         count=draws=begins=ends=meshes=legacy_meshes=0;
         malformed=false;
-        used=adopted=0;
+        used=adopted=optional_used=0;
         result={};
         device=nullptr;
     }

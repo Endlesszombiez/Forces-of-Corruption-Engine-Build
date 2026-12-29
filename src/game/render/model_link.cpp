@@ -1,10 +1,14 @@
 #include "game/render/model_link.hpp"
+#include "game/render/renderable.hpp"
 #include "game/leaf/leaf_f/leaf_f.hpp"
 #include "game/leaf/leaf_pc/leaf_api_pc.hpp"
 #include "core/hook.hpp"
 namespace leaf_f {
 void Set_Owned_Object_Linked(LinkedOwner* self, LinkedObject* object) {
+    const bool replacing = self->Object_48 != object;
+    const bool relinking = replacing || (object && object->Back_b8 != self);
     if (self->Object_48 != nullptr) {
+        if (replacing) engine::graphics::Invalidate_Renderable_Motion(self->Object_48);
         self->Object_48->Back_b8 = nullptr;
     }
     LinkedObject* current = self->Object_48;
@@ -21,6 +25,7 @@ void Set_Owned_Object_Linked(LinkedOwner* self, LinkedObject* object) {
         current = self->Object_48;
     }
     if (current != nullptr) {
+        if (relinking) engine::graphics::Invalidate_Renderable_Motion(current);
         current->Back_b8 = self;
     }
     leaf::Refresh_Model_Bounds_PC(self);

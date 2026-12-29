@@ -1,5 +1,5 @@
 #include "game/render/renderable.hpp"
-#include "motion_samples.hpp"
+#include "tick_transforms.hpp"
 #include "game/anim/animation_math.hpp"
 #include "game/leaf/leaf_lv/leaf_api_lv.hpp"
 #include "game/leaf/leaf_lz/leaf_api_lz.hpp"
@@ -49,6 +49,7 @@ std::uintptr_t alBlob_Set_Transform_PM(void* self,const float* transform) {
     auto* s=static_cast<Renderable*>(self);
     if(s->TransformFlags&2) multiply_resource_transforms(transform,s->Relative,s->Transform);
     else for(int i=0;i<12;++i) s->Transform[i]=transform[i];
+    if (auto* tick=engine::graphics::tick_transforms::writer) tick->Write(s->Transform,s->Parent);
     s->Flags|=0x10;
     auto result=reinterpret_cast<std::uintptr_t>(s->Parent);
     if(s->Parent && (s->Parent->Flags&0x40)) {

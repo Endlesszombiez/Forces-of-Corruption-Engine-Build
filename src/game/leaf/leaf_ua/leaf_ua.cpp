@@ -567,6 +567,8 @@ void Broadcast_Record_Removal_UA(void* self,void* record) {
 REIMPL_REPLACE(0x140339630,leaf::Broadcast_Record_Removal_UA);
 void Attach_Indexed_Object_UA(void* self,void* object,std::int32_t index) {
     if(!object) return; auto* s=static_cast<ModelOwner*>(self); auto* p=static_cast<Reference*>(object);
+    // Invalidate before slot 11 records the transform for the new attachment.
+    engine::graphics::Invalidate_Renderable_Motion(object);
     // Signature from 0x14012d7b6: rcx receiver, rdx record, r8d original index.
     reinterpret_cast<void(*)(void*,void*,std::int32_t)>(p->VTable[11])(p,s->Model->Records+static_cast<std::int64_t>(index)*0x30,index);
     Ref(p,0); static_cast<AttachedObject*>(object)->Owner=self; IndexedRef local; local.Index=index; local.Object=p;

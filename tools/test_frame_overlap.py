@@ -80,6 +80,31 @@ class FrameOverlap(unittest.TestCase):
         self.assertEqual(stats['billboards'], 90)
         self.assertFalse(accepted(analyze(log.replace('billboards=90', 'billboards=121'), 'worker')))
 
+    def test_world_coverage_and_storage(self):
+        mib = 1024 * 1024
+        suffix = (' quads=0 moved=0 meshes=80 other_meshes=0 adopted=0 billboards=0'
+                  ' worlds=80 rejected_worlds=3 tick_worlds=58 optional=512\n')
+        first = replay(1).rstrip() + suffix
+        second = (replay(2).rstrip() + suffix).replace('bytes=12345', f'bytes={33*mib}')
+        second = second.replace('adopted=0', f'adopted={16*mib}').replace('optional=512', f'optional={mib}')
+        stats = analyze(first + second + tick(), 'worker')
+        self.assertTrue(accepted(stats))
+        self.assertEqual((stats['worlds'], stats['rejected_worlds'], stats['tick_worlds']), (160, 6, 116))
+        self.assertEqual((stats['peak_optional_bytes'], stats['optional_bytes']), (mib, mib + 512))
+        self.assertEqual((stats['peak_command_bytes'], stats['peak_adopted_bytes']), (16*mib, 16*mib))
+        self.assertEqual(stats['peak_bytes'], 33*mib)
+        self.assertEqual(stats['example']['command_bytes'], 12345 - 512)
+        for before, after in ((' worlds=80', ' worlds=81'), ('tick_worlds=58', 'tick_worlds=81'),
+                              (' optional=512', ''), ('bytes=12345', 'bytes=512'),
+                              ('bytes=12345', 'bytes=511'), ('quads=0', 'quads=125')):
+            with self.subTest(change=after):
+                self.assertFalse(accepted(analyze(first.replace(before, after) + tick(), 'worker')))
+        for before, after in ((f'bytes={33*mib}', f'bytes={33*mib+1}'),
+                              (f'adopted={16*mib}', f'adopted={16*mib+1}'),
+                              (f'optional={mib}', f'optional={mib+1}')):
+            with self.subTest(change=after):
+                self.assertFalse(accepted(analyze(second.replace(before, after) + tick(), 'worker')))
+
     def test_legacy_trace(self):
         log = replay(legacy=True).replace('Fork replay', 'other thread\nFork replay') + tick()
         stats = analyze(log, 'worker')
@@ -87,6 +112,8 @@ class FrameOverlap(unittest.TestCase):
         self.assertEqual(stats['legacy_matches'], 1)
         self.assertEqual(stats['exact_matches'], 0)
         self.assertEqual(stats['baseline_ns'], {})
+        self.assertEqual((stats['worlds'], stats['rejected_worlds'], stats['tick_worlds']), (0, 0, 0))
+        self.assertEqual((stats['peak_command_bytes'], stats['peak_optional_bytes']), (12345, 0))
         self.assertFalse(accepted(analyze(log + log.split('other thread\n')[1].replace('serial=456', 'serial=7'),
                                           'worker')))
 

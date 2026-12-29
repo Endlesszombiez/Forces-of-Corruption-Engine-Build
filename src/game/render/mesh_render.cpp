@@ -1,7 +1,7 @@
 #include "game/render/draw_scope.hpp"
 #include "mesh_submission.hpp"
 #include "frame_handoff.hpp"
-#include "frame_mesh.hpp"
+#include "mesh_world.hpp"
 #include "device_cache.hpp"
 #include "game/leaf/leaf_bn/leaf_api_bn.hpp"
 #include "mesh_render.hpp"
@@ -96,7 +96,8 @@ void* Construct_Mesh_Render_Task(void* self, void* context, void* renderable, st
     if (rigid::active) rigid::active->Capture(context,renderable,task->Geometry);
     return self;
 }
-static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferred);
+static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferred,
+                                 const mesh_world::Capture* pose=nullptr);
 std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pass_r8,std::uintptr_t pass_r9) {
     auto* p=static_cast<Task_Draw_Layout*>(self);
     // Signature from call site 14015e1c1: RCX and untouched entry RDX/R8/R9; AL tested.
@@ -107,13 +108,16 @@ std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pa
     std::uint32_t sampled[12];
     bool interpolate = false;
     rigid::Id sampled_id=0;
+    rigid::Pose endpoints;
+    const float alpha=rigid::fraction;
     if ((motion::active || rigid::active) && !snapshot && p->Mesh) {
         // Skinned meshes use bone uploads rather than a single rigid transform.
         std::int32_t bones;
         std::memcpy(&bones, static_cast<Mesh_Geometry*>(p->Mesh)->Skin_Indices + 0x10, 4);
         if (!bones) interpolate = rigid::active
-            ? rigid::active->Sample(p->Matrix,sampled,&sampled_id) : motion::Sample(p->Matrix,sampled);
+            ? rigid::active->Sample(p->Matrix,sampled,&sampled_id,&endpoints) : motion::Sample(p->Matrix,sampled);
     }
+    const bool changed=interpolate && (!sampled_id || alpha<1);
     struct Restore_World {
         bool changed;
         std::uint32_t original[12];
@@ -122,18 +126,20 @@ std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pa
             if (changed) std::memcpy(original, matrix, sizeof original);
         }
         ~Restore_World() { if (changed) leaf::Set_Matrix_And_Enable_SQ(original); }
-    } restore(interpolate, interpolate ? p->Matrix : nullptr);
+    } restore(changed, changed ? p->Matrix : nullptr);
     leaf::Set_Matrix_And_Enable_SQ(snapshot ? identity : interpolate ? sampled : p->Matrix);
     if(p->Irradiance) Stage_SH_Irradiance(p->Irradiance);
     Transforms().Context=p->Context;Transforms().Dirty_Transforms=1; Bind_Mesh_Transforms_If_Present(p->Mesh);
+    mesh_world::Capture pose(sampled_id && interpolate ? self : nullptr,endpoints,sampled,alpha);
     // Signature from call site 14015e22c: RCX renderer, RDX argument, R8 self, EAX count.
     using Count=std::int32_t(*)(void*,void*,void*);
     const auto count=(*static_cast<Count**>(p->Renderer))[8](p->Renderer,argument,self);
     for(std::int32_t i=0;i<count;++i) {
         // Signature from call sites 14015e249/261: slot 9 RCX+EDX index, slot 10 RCX only.
         (*static_cast<void(***)(void*,std::int32_t)>(p->Renderer))[9](p->Renderer,i);
-        const auto status=Draw_Level(p->Mesh,snapshot,!snapshot && submission::active);
-        if (!i && !status && sampled_id && motion_check::active && rigid::active && !submission::active)
+        const auto status=Draw_Level(p->Mesh,snapshot,!snapshot && submission::active,
+                                     pose.task ? &pose : nullptr);
+        if (!i && !status && changed && sampled_id && motion_check::active && rigid::active && !submission::active)
             rigid::active->Observe_Mesh(sampled_id,sampled);
         (*static_cast<void(***)(void*)>(p->Renderer))[10](p->Renderer);
     }
@@ -148,7 +154,8 @@ std::uintptr_t Draw_Mesh_Level(void* object,std::uint8_t snapshot) {
 // Consume existing cache updates exactly once. The legacy narrow mesh queue
 // and full-scene capture are mutually exclusive. Reserve before touching
 // bindings so an unsupported range can take the ordinary path intact.
-static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result) {
+static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result,
+                         const mesh_world::Capture* pose) {
     const auto low=*Device_Cache_Field<unsigned,0x18>();
     const auto first=*High_Constant_Begin(),end=*High_Constant_End();
     if (low>255 || end>255 || first<72 || first>end) return false;
@@ -185,10 +192,18 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
         geometry.Levels,level,static_cast<unsigned>(count),table,
         reinterpret_cast<const float*>(storage),low,first,high};
     mesh.declaration=declaration;
+    if (pose) {
+        const auto& state=Transforms();
+        if (mesh_world::Record(mesh,*pose,state.World_Rows,state.View,state.Projection)) {
+            result=S_OK;
+            return true;
+        }
+    }
     result=frames::Check_Submission(frames::Record("DrawMesh",std::move(mesh)));
     return true;
 }
-static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferred) {
+static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferred,
+                                 const mesh_world::Capture* pose) {
     auto* self=static_cast<Mesh_Geometry*>(object);
     auto& stats=engine::graphics::Statistics_Field<Draw_Stats_TJ,16>()[*engine::graphics::Statistics_Field<std::int32_t,0>()];
     stats.Vertices=static_cast<float>(self->Vertices)+stats.Vertices; stats.Calls+=1.0f;
@@ -232,7 +247,7 @@ static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferre
     // Draw_Mesh_Level API and HD/snapshot paths stay synchronous.
     if (frames::Recording() && !submission::active && !submission::recording) {
         HRESULT status;
-        if (Capture_Mesh(*self,level,status)) return static_cast<std::uint32_t>(status);
+        if (Capture_Mesh(*self,level,status,pose)) return static_cast<std::uint32_t>(status);
         // Unusual level tables and shader ranges retain their ordered
         // individual device commands when capture is still active.
         if (frames::Recording()) ++frames::capturing->legacy_meshes;

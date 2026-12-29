@@ -36,9 +36,12 @@ HRESULT Load_Hierarchy(Hierarchy_Model& target,ChunkReaderClass& r,const void* c
   int maximum=-1;for(auto* p=staged.Children.First;p!=staged.Children.Last;++p)maximum=std::max(maximum,p->Object->Index);if(staged.Children.First!=staged.Children.Last&&maximum!=-1){staged.Index=0;staged.Last_Variant=-2;staged.Update_Visibility();}staged.Refresh_Bounds();
   // Retain target identity, root transform and owner. Only complete file data
   // replaces its owned state; staged destruction releases the previous contents.
+  motion::Invalidate(target.Transform);
   collision_children::Changed(&target);collision_children::Changed(&staged);
   using std::swap;target.Model_Name.swap(staged.Model_Name);swap(target.Skeleton,staged.Skeleton);swap(target.Children,staged.Children);swap(target.Bounds,staged.Bounds);swap(target.Marked_Bounds,staged.Marked_Bounds);swap(target.Index,staged.Index);swap(target.Last_Variant,staged.Last_Variant);swap(target.Last_LOD,staged.Last_LOD);
-  for(auto* p=target.Children.First;p!=target.Children.Last;++p)p->Object->Parent=&target;for(auto* p=staged.Children.First;p!=staged.Children.Last;++p)p->Object->Parent=&staged;target.Flags[0]|=0x30;return S_OK;
+  for(auto* p=target.Children.First;p!=target.Children.Last;++p)p->Object->Set_Attachment_Parent(&target);
+  for(auto* p=staged.Children.First;p!=staged.Children.Last;++p)p->Object->Set_Attachment_Parent(&staged);
+  target.Flags[0]|=0x30;return S_OK;
  }catch(const Invalid&){return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);}catch(const std::bad_alloc&){return E_OUTOFMEMORY;}catch(...){return E_FAIL;}
 }
 bool Load_Hierarchy_Entry(void* self,ChunkReaderClass* reader,const void* context){return self&&reader&&SUCCEEDED(Load_Hierarchy(*static_cast<Hierarchy_Model*>(self),*reader,context));}

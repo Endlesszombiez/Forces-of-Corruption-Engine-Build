@@ -1,4 +1,5 @@
 #include "effect_bindings.hpp"
+#include "mesh_world.hpp"
 #include "vulkan_display.hpp"
 #include "primitive_effects.hpp"
 #include <algorithm>
@@ -115,7 +116,19 @@ HRESULT Apply_Engine_Parameter(Engine_Parameter_Kind kind,void* handle,void* own
     case K::World_View_Inverse:matrix=leaf::Cached_Inverse_Of_D();break;
     default:break;
     }
-    if(matrix)return Slot<HRESULT(*)(void*,void*,const void*,unsigned)>(effect,20)(effect,handle,matrix,64);
+    if(matrix) {
+        auto* capture=mesh_world::active;
+        const bool rigid=capture && Field<void*>(owner,0x1e0)==capture->task &&
+            Field<int>(owner,0x90) && !Field<int>(owner,0x88) &&
+            !Field<int>(owner,0x8c) && !Field<void*>(owner,0xa8);
+        const auto hr=Slot<HRESULT(*)(void*,void*,const void*,unsigned)>(effect,20)(effect,handle,matrix,64);
+        if (rigid && SUCCEEDED(hr)) {
+            if (kind==K::World_View_Projection) capture->semantics|=mesh_world::Clip;
+            if (kind==K::World_View) capture->semantics|=mesh_world::World_View;
+            if (kind==K::World) capture->semantics|=mesh_world::World;
+        }
+        return hr;
+    }
     switch(kind){
     case K::Eye_Position:return Vector(effect,handle,Transform_Field<void,0x97c>());
     case K::Eye_Object_Position:return Vector(effect,handle,leaf::Cached_Product_4DC_35C());

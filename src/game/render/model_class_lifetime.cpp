@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include "game/foundation/memory.hpp"
 #include "game/render/ref_count.hpp"
+#include "game/render/renderable.hpp"
 #include "game/render/multi_linked_list_member.hpp"
 namespace {
 using Byte=std::uint8_t;using U32=std::uint32_t;using U64=std::uint64_t;
@@ -78,8 +79,9 @@ void* Model_Delete_RP(void* self,U32 flags) {
     // signature from call site 0x140263e88: rcx member, edx still the entry flags, slot 1.
     Release(model->Resource);
     model->ResourceState=nullptr;
-    if(model->Render) model->Render->Model=nullptr;
     if(model->Render) {
+        engine::graphics::Invalidate_Renderable_Motion(model->Render);
+        model->Render->Model=nullptr;
         // signature from call site 0x140263eaf: rcx member; edx flags only on the path with no preceding release.
         engine::graphics::Release_Owned_Render_Reference(reinterpret_cast<RefCountClass*>(model->Render));
         model->Render=nullptr;

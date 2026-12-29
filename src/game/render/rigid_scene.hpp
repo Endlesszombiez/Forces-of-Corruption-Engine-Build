@@ -3,7 +3,7 @@
 #include "motion_check.hpp"
 #include "task_context.hpp"
 #include "effect_history.hpp"
-#include "motion_samples.hpp"
+#include "tick_transforms.hpp"
 #include "renderable.hpp"
 #include <cstdio>
 
@@ -17,6 +17,7 @@ struct History {
         Id id, serial;
         Matrix from, to;
         unsigned index;
+        Id frozen=0;
     };
     Entry entries[motion::slots]{};
     Id next_id=0, serial=0;
@@ -42,6 +43,7 @@ public:
 };
 inline void Reset() noexcept {
     ++epoch;
+    tick_transforms::Reset();
     effects::Reset();
     history.reset();
     Queue().Reset();
@@ -64,7 +66,14 @@ public:
         fraction=-1;
         if (!enabled) return;
         auto key=reinterpret_cast<std::uintptr_t>(mode);
-        if (mode_key && (key!=mode_key || frame-sequence>1)) Reset();
+        if (mode_key && (key!=mode_key || (active && frame-sequence>1))) Reset();
+        else if (mode_key && frame-sequence>1) {
+            // A skipped draw invalidates camera and extraction history only.
+            // ACT may have published every intervening tactical tick.
+            effects::Reset();
+            history.reset();
+            Queue().Reset();
+        }
         mode_key=key;
         if (!mode) return;
         sequence=tick=frame;
@@ -92,6 +101,7 @@ class Scene {
     bool submitted=false;
     bool cut_this_tick=true,view_observed=false,translated=false;
     unsigned draws=0, matched=0, owner_draws=0;
+    unsigned sourced=0, revised=0, absent=0, endpoints_used=0, tick_samples=0;
     unsigned queued_lasers=0, laser_draws=0, laser_used=0, laser_checked=0;
     static unsigned Birth(const void* address) noexcept {
         return address ? motion::generations[motion::Index(address)].load(std::memory_order_relaxed) : 0;
@@ -116,6 +126,9 @@ public:
         if (queued_lasers || laser_draws)
             std::fprintf(stderr,"Fork lasers sync=%u queued=%u draws=%u prepared=%u checked=%u fallback=%u\n",
                 tick,queued_lasers,laser_draws,laser_used,laser_checked,laser_draws-laser_used);
+        if (sourced || absent || revised) std::fprintf(stderr,
+            "Fork pose sources sync=%u published=%u revised=%u missing=%u current=%u interpolated=%u\n",
+            tick,sourced,revised,absent,endpoints_used,tick_samples);
         if (!captured && !rejected) return;
         auto ns=[](Clock::duration t) {
             return static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(t).count());
@@ -150,7 +163,22 @@ public:
             e.from=e.to=now;
             e.serial=0;
         }
-        if (e.serial==h.serial || e.from==e.to || !(fraction<1)) return;
+        if (e.serial==h.serial) return;
+        Pose pose{e.id,e.from,e.to};
+        if (const auto* table=tick_transforms::Published(mode_key,generation,tick)) {
+            const auto* value=table->Find({address,parent,birth,pb});
+            if (!value) ++absent;
+            else if (std::memcmp(value->current,&now,sizeof now)) ++revised;
+            else {
+                pose.id=value->id;
+                std::memcpy(&pose.previous,value->previous,sizeof now);
+                std::memcpy(&pose.current,value->current,sizeof now);
+                ++sourced;
+            }
+        }
+        // Current endpoints travel straight to the graphics tape. Do not
+        // submit a fake interpolation job or count this as visual motion.
+        if (fraction<1 ? pose.previous==pose.current : !(pose.id & tick_transforms::tag)) return;
         if (input->count==Packet::limit) {
             input=nullptr;
             ++rejected;
@@ -158,7 +186,8 @@ public:
         }
         e.serial=h.serial;
         e.index=input->count++;
-        input->data->poses[e.index]={e.id,e.from,e.to};
+        e.frozen=pose.id;
+        input->data->poses[e.index]=pose;
         captured=input->count;
     }
     // Queue() has already refreshed the parent. Copy the current matrix
@@ -198,8 +227,9 @@ public:
         if (cut) { ++rejected; return; }
         cut_this_tick=false;
         if (pending->laser_count || motion_check::active) pending->view=lasers::View::Copy(camera);
-        if (pending->count && pending->alpha<1) {
+        if (pending->count) {
             published=pending;
+            if (!(pending->alpha<1)) return;
             submitted=lease.Submit();
             if (!submitted) ++rejected;
         }
@@ -240,7 +270,7 @@ public:
         motion_check::active->Draw({id,generation,history->views.Identity(),
             {value.row[3],value.row[7],value.row[11]},0,0},published->view);
     }
-    bool Sample(const void* matrix,void* out,Id* identity=nullptr) noexcept {
+    bool Sample(const void* matrix,void* out,Id* identity=nullptr,Pose* endpoints=nullptr) noexcept {
         if (!published || generation!=epoch || !matrix ||
             published->epoch!=epoch || published->tick!=tick) return false;
         ++draws;
@@ -254,7 +284,15 @@ public:
         // Do not read those until the acquire in Poll succeeds. Until then,
         // use the same pure calculation instead of snapping to the new tick.
         const auto& pose=published->data->poses[e.index];
-        if (pose.id!=e.id || std::memcmp(&pose.current,matrix,sizeof(Matrix))) return false;
+        if (pose.id!=e.frozen || std::memcmp(&pose.current,matrix,sizeof(Matrix))) return false;
+        if (!(published->alpha<1)) {
+            if (!endpoints || !(pose.id & tick_transforms::tag)) return false;
+            *endpoints=pose;
+            if (identity) *identity=pose.id;
+            std::memcpy(out,&pose.current,sizeof(Matrix));
+            ++endpoints_used;
+            return true;
+        }
         ++matched;
         if (!ready && submitted) ready=lease.Poll();
         if (ready) {
@@ -269,6 +307,8 @@ public:
             ++owner_draws;
         }
         if (identity) *identity=pose.id;
+        if (endpoints) *endpoints=pose;
+        if (pose.id & tick_transforms::tag) ++tick_samples;
         ++used;
         return true;
     }

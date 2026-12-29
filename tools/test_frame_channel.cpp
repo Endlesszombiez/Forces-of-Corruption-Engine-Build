@@ -40,6 +40,53 @@ struct Lifetime {
     unsigned& retired;
     ~Lifetime() { assert(GetCurrentThreadId()==owner); ++retired; }
 };
+static void Test_Optional_Arena(Tape& packet,Tape& other) {
+    struct alignas(16) Page {
+        unsigned value=17;
+        unsigned char payload[4096-sizeof(unsigned)];
+    };
+    static_assert(sizeof(Page)==4096);
+    constexpr std::size_t budget=1024*1024;
+    assert(!packet.optional_used && !other.optional_used);
+    assert(packet.Admit_Upload(4096));
+    auto* first=packet.Optional<Page>();
+    assert(first && first->value==17 && reinterpret_cast<std::uintptr_t>(first)%alignof(Page)==0);
+    first->value=42;
+    for (std::size_t i=1;i<budget/sizeof(Page);++i) {
+        auto* page=packet.Optional<Page>();
+        assert(page && page->value==17);
+        page->value=23;
+    }
+    assert(packet.optional_used==budget && !packet.Optional<unsigned char>());
+    assert(!packet.Optional<Page>() && packet.optional_used==budget);
+    assert(!packet.used && packet.adopted==4096 && !packet.count);
+
+    // Even a full command arena in the next slot leaves its own optional space.
+    assert(other.Space(4096) && !other.Space(1));
+    auto* independent=other.Optional<Page>();
+    assert(independent && independent->value==17 && independent!=first);
+    independent->value=76;
+    assert(other.optional_used==sizeof(Page) && other.used==4096);
+    bool drawn=false;
+    auto ok=[](IDirect3DDevice9*) noexcept { return S_OK; };
+    assert(packet.Push("BeginScene",ok));
+    assert(packet.Push("DrawPrimitive",[first,&drawn](IDirect3DDevice9*) noexcept {
+        drawn=first->value==42;
+        return S_OK;
+    }));
+    assert(packet.Push("EndScene",ok));
+    packet.controls=_mm_getcsr();
+    packet.Execute();
+    assert(drawn && packet.result.samples==1 && !packet.result.errors);
+    packet.Clear();
+    assert(!packet.optional_used && !packet.used && !packet.adopted && !packet.count);
+    assert(independent->value==76 && other.optional_used==sizeof(Page));
+    auto* fresh=packet.Optional<Page>();
+    assert(fresh && fresh->value==17 && packet.optional_used==sizeof(Page));
+    packet.Clear();
+    other.Clear();
+}
+
 int main() {
     Marker markers[3];
     auto* identity=reinterpret_cast<IDirect3DDevice9*>(&markers[0]);
@@ -52,6 +99,7 @@ int main() {
         channel.slots[i].done=&markers[i];
         assert(channel.slots[i].tape.Init(4096));
     }
+    Test_Optional_Arena(channel.slots[0].tape,channel.slots[1].tape);
     unsigned retired=0;
     DWORD worker=0;
     std::atomic<unsigned> progress{0};

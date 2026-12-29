@@ -17,13 +17,13 @@ std::uintptr_t Add_Simple_Scene_Object(void* p,void* value){
  if(!value)return 0;
  auto& scene=*static_cast<Simple_Scene_Members*>(p);auto* object=static_cast<Renderable*>(value);
  if(!scene.Renderables.Add(object))return 0;
- auto* previous=object->Parent;object->Parent=reinterpret_cast<Renderable*>(p);bool attached=false;
+ auto* previous=object->Parent;object->Set_Attachment_Parent(reinterpret_cast<Renderable*>(p));bool attached=false;
  try{
   object->Attach_Scene(p);attached=true;
   if(scene.Static_Tree&&scene.Dynamic_Tree)Add_Cull_Object(object->Flags[2]&1?scene.Dynamic_Tree:scene.Static_Tree,static_cast<Cull_Interface*>(object));
  }catch(...){
   if(attached)object->Detach_Scene(p);
-  object->Parent=previous;scene.Renderables.Remove(object);throw;
+  object->Set_Attachment_Parent(previous);scene.Renderables.Remove(object);throw;
  }
  // The original leaves the final notification/insertion's residual RAX.
  return 0;
@@ -32,7 +32,7 @@ std::uintptr_t Remove_Simple_Scene_Object(void* p,void* value){
  if(!value)return 0;
  auto& scene=*static_cast<Simple_Scene_Members*>(p);auto* object=static_cast<Renderable*>(value);
  if(!Contains(scene.Renderables,object))return 0;
- Remove_From_Trees(scene,object);object->Detach_Scene(p);object->Parent=nullptr;
+ Remove_From_Trees(scene,object);object->Detach_Scene(p);object->Set_Attachment_Parent(nullptr);
  if(net::Detach_Membership(&scene.Renderables,static_cast<MultiLinkedListMember*>(object)))return object->Release();return 0;
 }
 std::uintptr_t Clear_Simple_Scene_Culling(void* p){
@@ -56,8 +56,8 @@ void Release_Simple_Scene_Objects(void* p){
  auto& scene=*static_cast<Simple_Scene_Members*>(p);auto* n=scene.Renderables.Sentinel.RingNext;
  while(n!=&scene.Renderables.Sentinel){
   auto* object=Object(n);object->AddRef();n=n->RingNext;scene.Renderables.Remove(object);Remove_From_Trees(scene,object);
-  try{object->Detach_Scene(p);}catch(...){object->Parent=nullptr;object->Release();throw;}
-  object->Parent=nullptr;object->Release();
+  try{object->Detach_Scene(p);}catch(...){object->Set_Attachment_Parent(nullptr);object->Release();throw;}
+  object->Set_Attachment_Parent(nullptr);object->Release();
  }
 }
 std::uintptr_t Queue_Simple_Scene(void* p,void* context){

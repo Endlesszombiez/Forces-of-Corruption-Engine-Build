@@ -16,10 +16,13 @@ inline unsigned Index(const void* key) noexcept {
 }
 inline std::atomic<bool> tracking = false;
 inline std::atomic<unsigned> generations[slots]{};
-inline void Created(const void* matrix) noexcept {
+// A stale sample must fail even if the address and parent match again.
+inline void Invalidate(const void* matrix) noexcept {
     if (tracking.load(std::memory_order_relaxed))
         generations[Index(matrix)].fetch_add(1, std::memory_order_relaxed);
 }
+
+inline void Created(const void* matrix) noexcept { Invalidate(matrix); }
 
 struct Position {
     float xyz[3];

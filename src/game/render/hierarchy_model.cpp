@@ -47,7 +47,7 @@ Hierarchy_Model::Hierarchy_Model(const Hierarchy_Model& from):Hierarchy_Model(){
 void Hierarchy_Model::Release_Owned(){
  // Clear each owner only after release succeeds so Destroy can be retried.
  Passes.Clear();Release_Field(ClipB);Release_Field(ClipA);
- for(auto* p=Children.First;p!=Children.Last;++p)if(p->Object){auto* child=p->Object;auto* parent=child->Parent;child->Parent=nullptr;try{child->Release();}catch(...){if(!child->RefCount)child->AddRef();child->Parent=parent;throw;}p->Object=nullptr;}
+ for(auto* p=Children.First;p!=Children.Last;++p)if(p->Object){auto* child=p->Object;auto* parent=child->Parent;child->Set_Attachment_Parent(nullptr);try{child->Release();}catch(...){if(!child->RefCount)child->AddRef();child->Set_Attachment_Parent(parent);throw;}p->Object=nullptr;}
  collision_children::Changed(this);
  if(Children.First)game_stl::Free_Storage(&Children);Children={};delete Skeleton;Skeleton=nullptr;
 }
@@ -70,12 +70,12 @@ void Hierarchy_Model::Add_Child(Renderable* child,std::int32_t bone){
  for(auto* ancestor=Parent;ancestor;ancestor=ancestor->Parent)if(ancestor==child)throw std::invalid_argument("Hierarchy cycle");
  const auto count=Children.First?Children.Last-Children.First:0,capacity=Children.First?Children.End-Children.First:0;
  if(count==capacity){const auto n=std::max<std::size_t>(4,static_cast<std::size_t>(count)+static_cast<std::size_t>(count)/2+1);auto* next=static_cast<Hierarchy_Attachment*>(game_stl::Allocate_Bytes(n*sizeof(Hierarchy_Attachment)));if(count)std::memcpy(next,Children.First,count*sizeof(Hierarchy_Attachment));if(Children.First)game_stl::Free_Storage(&Children);Children={next,next+count,next+n};}
- child->AddRef();*Children.Last++={bone,0,child};child->Parent=this;Flags[0]|=0x30;collision_children::Changed(this);
+ child->AddRef();*Children.Last++={bone,0,child};child->Set_Attachment_Parent(this);Flags[0]|=0x30;collision_children::Changed(this);
 }
 bool Hierarchy_Model::Remove_Child(Renderable* child){
  if(!child)return false;auto* p=Children.First;for(;p!=Children.Last&&p->Object!=child;++p){}if(p==Children.Last)return false;
- if(auto* scene=Find_Renderable_Scene(this))child->Detach_Scene(scene);child->Parent=nullptr;
- try{child->Release();}catch(...){if(!child->RefCount)child->AddRef();child->Parent=this;throw;}
+ if(auto* scene=Find_Renderable_Scene(this))child->Detach_Scene(scene);child->Set_Attachment_Parent(nullptr);
+ try{child->Release();}catch(...){if(!child->RefCount)child->AddRef();child->Set_Attachment_Parent(this);throw;}
  const auto rest=Children.Last-p-1;if(rest)std::memmove(p,p+1,rest*sizeof *p);--Children.Last;*Children.Last={};collision_children::Changed(this);Flags[0]|=0x30;if(Skeleton)Refresh_Bounds();return true;
 }
 void Hierarchy_Model::Update_Visibility(std::uint8_t force){Update_Hierarchy_Visibility(this,force);}
