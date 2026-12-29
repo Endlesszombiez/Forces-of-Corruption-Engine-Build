@@ -183,6 +183,23 @@ def workload(rows, *, per_draw=False):
     return result
 
 
+def ray_summary(log, start=0, stop=2**32-1):
+    fields = 'queries trees nodes scalar packed accepted rebuilt reused moved verified'.split()
+    totals = dict.fromkeys(fields, 0)
+    for match in re.finditer(r'^Fork rays (.*)$', log, re.M):
+        row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', match[1])}
+        if not start <= row.pop('sync') <= stop:
+            continue
+        if (row.keys() != totals.keys() or row['packed'] % 4
+                or row['verified'] not in (0, row['packed'])
+                or row['accepted'] > row['packed'] + row['scalar']
+                or row['reused'] + row['rebuilt'] > row['nodes']):
+            raise ValueError('Invalid projectile collision counters')
+        for field in totals:
+            totals[field] += row[field]
+    return totals
+
+
 def analyze(log, start, stop):
     frames, steps, gpu = [], {}, {}
     phase = pending = None

@@ -50,6 +50,16 @@ class BattleFrames(unittest.TestCase):
         with self.assertRaises(ValueError):
             analyze(log + 'Fork fixed step sync=501 hz=30 credit=1\n', 500, 501)
 
+    def test_ray_counts(self):
+        import re
+        from analyze_battle_frames import ray_summary
+        row = ('Fork rays sync=27 queries=3 trees=6 nodes=5 scalar=3 packed=12 '
+               'accepted=1 rebuilt=1 reused=2 moved=1 verified=12\n')
+        self.assertEqual(ray_summary(row + row.replace('=27', '=28'), 27, 27)['verified'], 12)
+        for bad in ('verified=8', 'reused=6', 'accepted=16', 'packed=11'):
+            with self.assertRaises(ValueError):
+                ray_summary(re.sub(bad.split('=')[0]+r'=\d+', bad, row))
+
     def test_work_profile(self):
         a = 'Fork work sync=20 goals=500 goals_calls=10 select=300 select_calls=1\n'
         b = 'Fork work sync=21 goals=200 goals_calls=1 select=0 select_calls=0\n'

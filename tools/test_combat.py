@@ -121,7 +121,7 @@ def index_coverage(log, setting, first=0, last=2**32):
     return totals
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False):
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None):
     case = "space" if kind == "space" else "battle"
     label = f"{mod}-{kind}" + ("-bounty" if bounty else "")
     if overlay:
@@ -136,6 +136,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
     env = {k: v for k, v in os.environ.items() if not k.startswith(("EAW_FORK_", "EAW_DEV_", "DXVK_"))}
     env.update(LOCALAPPDATA=str(folder), EAW_DEV_BACKGROUND="1", EAW_FORK_MOUSE_INPUT="1",
                EAW_FORK_MENU_INPUT=case, EAW_FORK_COMBAT="1", EAW_FORK_CAPTURE_FRAME="600")
+    if rays:
+        env['EAW_FORK_RAYS'] = rays
     if projection:
         env['EAW_FORK_PROJECTION'] = projection
     if bindings:
@@ -260,6 +262,13 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
             and "[exit] result=0 steam=1" in verbose and "missing=0" in verbose
             and not any(s in verbose for s in ("[guard]", "[crash]", "sync_error=1")), log)
     gameplay = report.partition("Skirmish battle ready:")[2]
+    if rays:
+        from analyze_battle_frames import ray_summary
+        coverage = ray_summary(gameplay)
+        require(coverage['queries'], f'No projectile collision queries in {log}')
+        if rays == 'verify':
+            require(coverage['packed'] == coverage['verified'], 'Unverified collision candidates')
+        print('Projectile collision', coverage)
     if projection == 'verify':
         require('Fork projection pd=0 verified=' in report, f'No verified hierarchy projections in {log}')
     if threat_terms and threat_terms != '1':

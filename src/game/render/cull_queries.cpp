@@ -1,4 +1,5 @@
 #include "segment_box.hpp"
+#include "ray_packets.hpp"
 #include "cull_queries.hpp"
 #include "camera_geometry.hpp"
 #include "mesh_queries.hpp"
@@ -82,6 +83,24 @@ void Build_Cull_Frustum_Chain(void* p,const void* planes){
  owner.Results=nullptr;
  Visit_Frustum(*owner.Root,planes,0,false,Prepend{owner});
  ++Cull_Statistics().Frustum_Queries;
+}
+void Build_Projectile_Chain(void* p,const Segment_Box_Test& test,const rays::Ray& ray) {
+ auto& owner=*static_cast<Cull_Query_Owner*>(p);
+ auto& index=*rays::active;
+ owner.Results=nullptr;
+ ++index.stats.trees;
+ // All callbacks follow publication. Never reuse a result chain across
+ // opponents, because a model intersection can update other transforms.
+ auto visit=[&](auto&& recurse,Cull_Query_Node& node)->void {
+  if(node.Entries.First==node.Entries.Last&&!node.Left&&!node.Right)return;
+  if(!test.Intersects(node.Bounds))return;
+  if(node.Entries.First!=node.Entries.Last)
+   index.Visit(&node,node.Entries.First,static_cast<unsigned>(node.Entries.size()),ray,test,Prepend{owner});
+  if(node.Left)recurse(recurse,*node.Left);
+  if(node.Right)recurse(recurse,*node.Right);
+ };
+ visit(visit,*owner.Root);
+ ++Cull_Statistics().Ray_Queries;
 }
 void Build_Cull_Ray_Chain(void* p,const void* ray){
  auto& owner=*static_cast<Cull_Query_Owner*>(p);

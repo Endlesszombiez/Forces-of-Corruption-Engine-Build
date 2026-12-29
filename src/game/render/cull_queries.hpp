@@ -27,6 +27,9 @@ void Collect_Cull_Frustum(void*,const void*,std::uint32_t,void*,std::uint8_t);
 void Collect_Cull_Ray(void*,const float*,void*);
 void Build_Cull_Frustum_Chain(void*,const void*);
 void Build_Cull_Ray_Chain(void*,const void*);
+class Segment_Box_Test;
+namespace rays { class Ray; }
+void Build_Projectile_Chain(void*,const Segment_Box_Test&,const rays::Ray&);
 void Append_Cull_Ray_Objects(void*,const void*,void*);
 void Classify_Cull_Frustum(void*,const void*,void*,void*);
 void Classify_Cull_Owner_Frustum(void*,const void*,void*,void*);

@@ -1,5 +1,8 @@
 #include "game/leaf/leaf_l/flag_value_positive.hpp"
 #include "game/render/cull_queries.hpp"
+#include "game/render/ray_packets.hpp"
+#include "game/simulation/work_profile.hpp"
+#include <optional>
 #include "game/statics/tiny_templates.hpp"
 #include "game/statics/static_templates.hpp"
 #include "game/events/ev_d/object_lookup_access.hpp"
@@ -776,6 +779,18 @@ bool RevealedRN(ObjectRN* object,std::int32_t player) {
 namespace leaf {
 void* Find_First_Collidable_RN(void* self,std::int32_t player,const float* start,const float* finish,void* result,void** hit,void* excluded,std::uint32_t mask) {
     if (hit) *hit=nullptr;
+    using Profile=engine::simulation::Work_Profile;
+    Profile::Span timer(Profile::Projectile);
+    auto* packets=engine::graphics::rays::active;
+    if (packets) ++packets->stats.queries;
+    struct Prepared {
+        QueryRayRN ray;
+        engine::graphics::Segment_Box_Test test;
+        engine::graphics::rays::Ray lanes;
+        explicit Prepared(const QueryRayRN& value)
+            : ray(value), test(reinterpret_cast<const float*>(&ray)), lanes(reinterpret_cast<const float*>(&ray)) {}
+    };
+    std::optional<Prepared> ready;
     void* flags=PlayerRN(player);
     auto* table=::players::Primary_Field<PlayerTableRN>();
     const auto count=static_cast<std::int32_t>(table->Last-table->First);
@@ -786,10 +801,21 @@ void* Find_First_Collidable_RN(void* self,std::int32_t player,const float* start
         CollisionQueryRN query;
         query.Result=result; query.Hit=nullptr; query.Flag=0; query.Mask=mask;
         auto* list=&static_cast<CollisionRegistryRN*>(self)->Lists[entry->Id];
-        engine::graphics::Set_Query_Segment(&query.Ray,start,finish);
-        QueryRayRN ray; // original +0x80..+0xb8 (constructor writes all 0x38 bytes).
-        engine::graphics::Set_Query_Segment(&ray,start,finish);
-        (+[](void* owner,QueryRayRN* ray)->void{::engine::graphics::Build_Cull_Ray_Chain(owner,static_cast<const void*>(ray));})(list,&ray);
+        QueryRayRN ray;
+        if (packets) {
+            // Recheck both endpoints after a callback. The intersection
+            // routine may also overwrite its own copy of the query.
+            if (!ready || std::memcmp(ready->ray.Start,start,12) || std::memcmp(ready->ray.Finish,finish,12)) {
+                engine::graphics::Set_Query_Segment(&ray,start,finish);
+                ready.emplace(ray);
+            }
+            query.Ray=ray=ready->ray;
+            engine::graphics::Build_Projectile_Chain(list,ready->test,ready->lanes);
+        } else {
+            engine::graphics::Set_Query_Segment(&query.Ray,start,finish);
+            engine::graphics::Set_Query_Segment(&ray,start,finish);
+            engine::graphics::Build_Cull_Ray_Chain(list,&ray);
+        }
         for (auto* node=list->Head;node;node=node->Next) {
             auto* object=node->ObjectMember ? reinterpret_cast<ObjectRN*>(static_cast<std::uint8_t*>(node->ObjectMember)-offsetof(ObjectRN,BoundsVtable)) : nullptr;
             if (!object || object==excluded) continue;

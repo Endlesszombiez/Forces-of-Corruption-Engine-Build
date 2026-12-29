@@ -111,6 +111,8 @@ def play(exe, folder, args, workers, warm):
                EAW_FORK_SCALE_TIMING='1', EAW_FORK_SCALE_ALL_PHASES='1', EAW_FORK_AI_TRACE='1',
                EAW_FORK_FRAME_METRICS='1' if args.probe == 'time' else args.probe,
                EAW_FORK_CAMPAIGN='CAMPAIGN_INSTANTACTION_EMPIREOFTHEHAND', EAW_FORK_WORKERS=str(workers))
+    if args.rays:
+        env['EAW_FORK_RAYS'] = args.rays
     if args.projection:
         env['EAW_FORK_PROJECTION'] = args.projection
     if args.bindings:
@@ -249,6 +251,14 @@ def play(exe, folder, args, workers, warm):
         require(terms['items'] and (args.threat_terms == 'reference' or terms['hits']),
                 'No eligible threat work in measured interval')
         stats['threat_terms'] = terms
+    if args.rays:
+        from analyze_battle_frames import ray_summary
+        coverage = ray_summary(raw, 500, args.stop)
+        stats['rays'] = coverage
+        print('Projectile collision', coverage, flush=True)
+        require(coverage['packed'] and coverage['reused'], 'No packed ray reuse')
+        if args.rays == 'verify':
+            require(coverage['packed'] == coverage['verified'], 'Unverified collision candidates')
     if args.projection == 'verify':
         require('Fork projection pd=0 verified=' in raw, 'No verified hierarchy projections')
     if args.work_profile:
@@ -366,6 +376,7 @@ def main():
     parser.add_argument('--cpu', action='store_true', help='Sample private process and window-thread CPU and memory')
     parser.add_argument('--population', action='store_true')
     parser.add_argument('--work-profile', action='store_true')
+    parser.add_argument('--rays', choices=('packed', 'verify'))
     parser.add_argument('--projection', choices=('packed', 'verify'))
     parser.add_argument('--bindings', nargs='?', const='1', choices=('1', 'literal', 'verify', 'index', 'verify-index'))
     parser.add_argument('--laser-frames', choices=('1', 'verify'))
@@ -411,7 +422,7 @@ def main():
                 count=args.count, workers=workers, d3d9=args.d3d9, fast=args.fast, cap=args.cap, probe=args.probe,
                 warm=bool(warm), laser_frames=args.laser_frames, effect_frames=args.effect_frames, fixed_step=args.fixed_step, rigid_frames=args.rigid_frames, motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
                 async_depth=args.async_depth, shader_packets=args.shader_packets, mesh_submit=args.mesh_submit,
-                catch_up=args.catch_up, projection=args.projection, population=args.population, bindings=args.bindings, work_profile=args.work_profile, threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
+                catch_up=args.catch_up, rays=args.rays, projection=args.projection, population=args.population, bindings=args.bindings, work_profile=args.work_profile, threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
                 aim=args.aim, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
                 placement_region=args.placement_region, particle_slots=args.particle_slots, particle_stream=args.particle_stream,
                 resources=args.resources, impacts=args.impacts, cpu=args.cpu, utilization=args.utilization), indent=2)+'\n')
