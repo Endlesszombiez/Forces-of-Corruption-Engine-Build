@@ -57,7 +57,7 @@ HRESULT Map_Upload(Buffer* buffer,UINT offset,UINT bytes,DWORD flags,void** outp
     if(frames::Recording() && bytes && bytes<=65535u*36u){
         if(auto* slot=Find_Mapping(nullptr)){
             if(auto* data=new(std::nothrow) std::byte[bytes]){
-                if (auto& table=ranges[slot-mappings]) table->count=0;
+                if (auto& table=ranges[slot-mappings]) table->Reset();
                 *slot={buffer,offset,bytes,flags,data};
                 *output=data;
                 return S_OK;
@@ -70,13 +70,13 @@ HRESULT Map_Upload(Buffer* buffer,UINT offset,UINT bytes,DWORD flags,void** outp
 
 template<class Buffer>
 HRESULT Replay_Upload(Buffer* buffer,UINT offset,UINT bytes,DWORD flags,const void* source,
-                      const effects::Run* runs,unsigned count,frames::Tape::Result* result) noexcept {
+                      effects::Batch batch,frames::Tape::Result* result) noexcept {
     void* target=nullptr;
     const auto status=buffer->Lock(offset,bytes,&target,flags);
     if(FAILED(status))return status;
     effects::Expanded expanded;
     if(target) {
-        if(count)expanded=effects::Expand(target,source,bytes,runs,count);
+        if(batch.count)expanded=effects::Expand(target,source,bytes,batch);
         else std::memcpy(target,source,bytes);
     }
     const auto unlocked=buffer->Unlock();
@@ -113,7 +113,7 @@ HRESULT End_Upload(Buffer* buffer,const char* method) noexcept {
     const auto flags=slot->flags;
     const auto* staged=ranges[slot-mappings].get();
     const auto count=staged ? staged->count : 0u;
-    const auto metadata=count*sizeof(effects::Run);
+    const auto metadata=staged ? staged->Bytes() : 0;
     auto* data=slot->data;
     *slot={};
     std::unique_ptr<std::byte[]> scratch(data);
@@ -122,32 +122,32 @@ HRESULT End_Upload(Buffer* buffer,const char* method) noexcept {
     // thread-local mapping was detached above. Single-use commands retain
     // these bytes through GPU retirement. Direct ABI locks still copy.
     if(count && bytes>=65536 && frames::Recording() && frames::capturing->Admit_Upload(bytes)){
-        if(auto* runs=static_cast<const effects::Run*>(frames::Copy(staged->runs,metadata))){
+        if(auto* storage=frames::Reserve(metadata)){
+            const auto batch=staged->Freeze(storage);
             auto* result=&frames::capturing->result;
             return frames::Check_Submission(frames::Record(method,[resource=Microsoft::WRL::ComPtr<Buffer>(buffer),
-                    owned=std::move(scratch),offset,bytes,flags,runs,count,result](IDirect3DDevice9*) noexcept -> HRESULT {
-                return Replay_Upload(resource.Get(),offset,bytes,flags,owned.get(),runs,count,result);
+                    owned=std::move(scratch),offset,bytes,flags,batch,result](IDirect3DDevice9*) noexcept -> HRESULT {
+                return Replay_Upload(resource.Get(),offset,bytes,flags,owned.get(),batch,result);
             }));
         }
     }
     if(frames::Recording()){
         if(auto* storage=frames::Reserve(metadata+bytes)){
-            auto* runs=static_cast<effects::Run*>(storage);
-            if(metadata)std::memcpy(runs,staged->runs,metadata);
+            const auto batch=staged ? staged->Freeze(storage) : effects::Batch{};
             auto* frozen=static_cast<std::byte*>(storage)+metadata;
             std::memcpy(frozen,data,bytes);
             auto* result=&frames::capturing->result;
             // Record either owns the range or executes inline before the
             // arena is recycled. Only the native buffer survives the fill.
             return frames::Check_Submission(frames::Record(method,[resource=Microsoft::WRL::ComPtr<Buffer>(buffer),
-                    frozen,offset,bytes,flags,runs,count,result](IDirect3DDevice9*) noexcept -> HRESULT {
-                return Replay_Upload(resource.Get(),offset,bytes,flags,frozen,runs,count,result);
+                    frozen,offset,bytes,flags,batch,result](IDirect3DDevice9*) noexcept -> HRESULT {
+                return Replay_Upload(resource.Get(),offset,bytes,flags,frozen,batch,result);
             }));
         }
     }
     // A barrier or a full arena disarmed capture after the CPU lock.
     frames::Barrier("interrupted_dynamic_upload");
-    return frames::Check_Submission(Replay_Upload(buffer,offset,bytes,flags,data,staged ? staged->runs : nullptr,count,nullptr));
+    return frames::Check_Submission(Replay_Upload(buffer,offset,bytes,flags,data,staged ? staged->View() : effects::Batch{},nullptr));
 }
 
 void Cancel_Mapping(const void* buffer) noexcept {

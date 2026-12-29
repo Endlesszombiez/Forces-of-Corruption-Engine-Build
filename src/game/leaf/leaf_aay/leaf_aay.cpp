@@ -985,7 +985,12 @@ std::uint32_t Quick_Load_Map_AAY(){
  game_stl::WString label;label.Pointer=nullptr;label.Size=0;label.Capacity=7;Assign_Wide_Text_TC(&label,wide,std::wcslen(wide));
  void* draw=game_stl::Game_New(200);
  if(draw){float copied[4];auto* c=Copy_Float4(copied,color);float width=leaf_f::Measure_Text_Width_Ratio(reinterpret_cast<const std::wstring*>(&label),font,0);draw=Construct_Positioned_Draw_Text_TZ(draw,&label,0.5f-width/2.0f,0.75f,c,font,0,0);}
- add(draw);leaf::Begin_Render_Frame_ZO(nullptr,nullptr,1,1,1,0);Draw_All_Group_Members_UB(engine::ui::Primary_UI_Scene<void*>());End_Scene_Forward_RW();Advance_Frame_Time_AAK();
+ add(draw);
+ if(leaf::Begin_Render_Frame_ZO(nullptr,nullptr,1,1,1,0)) {
+  Draw_All_Group_Members_UB(engine::ui::Primary_UI_Scene<void*>());
+  End_Scene_Forward_RW();
+  Advance_Frame_Time_AAK();
+ }
  bool loaded=Load_Map_AAP(reimpl::at<void>(0x140a10cc0),0,0xffffffff,3,1);
  engine::ui::Release_Splash_Rectangle();
  if(draw){Remove_From_Six_Render_Lists_CE(engine::ui::Primary_UI_Scene<void*>(),draw);(*reinterpret_cast<void*(** const*)(void*,std::uint32_t)>(draw))[0](draw,1);}

@@ -714,7 +714,12 @@ bool Display_Loading_And_Play_Logo_AAH(){
  Copy_Float4(color,blue);void* text=Find_Localized_Text_UP(localization::Master_As<void>(),"TEXT_SAVELOAD_LOADING_MSG");
  Construct_Positioned_Draw_Text_TZ(&draw,text,0.01f,0.97f,color,engine::text::Startup_Font(engine::text::Startup_Font_Kind::Status),0,0);draw_constructed=true;
  engine::ui::Append_UI_Primitive(engine::ui::Primary_UI_Scene<void*>(),&draw);
- for(int i=0;i<2;++i){leaf::Begin_Render_Frame_ZO(nullptr,nullptr,1,1,1,0);Draw_All_Group_Members_UB(engine::ui::Primary_UI_Scene<void*>());End_Scene_Forward_RW();Advance_Frame_Time_AAK();}
+ for(int i=0;i<2;++i) {
+  if(!leaf::Begin_Render_Frame_ZO(nullptr,nullptr,1,1,1,0)) continue;
+  Draw_All_Group_Members_UB(engine::ui::Primary_UI_Scene<void*>());
+  End_Scene_Forward_RW();
+  Advance_Frame_Time_AAK();
+ }
  }catch(...){if(draw_constructed)DrawTextClass_Destroy_PE(&draw);Destroy_Fill_Rect_QP(&rectangle);throw;}
  DrawTextClass_Destroy_PE(&draw);Destroy_Fill_Rect_QP(&rectangle);
  return Play_Movie_WI(engine::video::Field<void,0x140b306dd>(),"Logo3",0,&Return_To_Main_Menu_ABD,1,0);

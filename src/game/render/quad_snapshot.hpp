@@ -108,14 +108,55 @@ static_assert(sizeof(Style)==276);
 struct Run {
     unsigned begin,end;
     float alpha;
+    unsigned material;
     Id epoch;
-    Style style;
+};
+struct Batch {
+    const Run* runs=nullptr;
+    const Style* styles=nullptr;
+    unsigned count=0;
 };
 struct Ranges {
-    static constexpr unsigned limit=128;
+    // Preserve space for resolved geometry even on a scene with thousands
+    // of emitters. A cache collision may cost a duplicate style, never
+    // substitute a different emitter's curves. Zero denotes a plain Quad.
+    static constexpr unsigned limit=2048, capacity=256;
     Run runs[limit];
-    unsigned count=0;
-
+    Style styles[capacity];
+    unsigned short lookup[512]{};
+    unsigned count=0,used=0;
+    void Reset() noexcept {
+        count=used=0;
+        std::memset(lookup,0,sizeof lookup);
+    }
+    unsigned Intern(const Style& style) noexcept {
+        unsigned hash=unsigned(style.columns);
+        for (auto& channel:style.colors)
+            hash=hash*16777619u ^ (channel[0]|(channel[15]<<8)|(channel[31]<<16));
+        for (unsigned i=0;i<4;++i) {
+            auto& link=lookup[(hash+i)&511];
+            if (link) {
+                if (!std::memcmp(styles+link-1,&style,sizeof style)) return link;
+            } else {
+                if (used==capacity) return 0;
+                styles[used++]=style;
+                return link=static_cast<unsigned short>(used);
+            }
+        }
+        if (used==capacity) return 0;
+        styles[used++]=style;
+        return used;
+    }
+    std::size_t Bytes() const noexcept { return count*sizeof(Run)+used*sizeof(Style); }
+    Batch View() const noexcept { return {runs,styles,count}; }
+    Batch Freeze(void* storage) const noexcept {
+        if (!count) return {};
+        auto* ranges=static_cast<Run*>(storage);
+        auto* table=reinterpret_cast<Style*>(ranges+count);
+        std::memcpy(ranges,runs,count*sizeof(Run));
+        if (used) std::memcpy(table,styles,used*sizeof(Style));
+        return {ranges,table,count};
+    }
     bool Add(unsigned offset,unsigned quads,unsigned bytes,float alpha,Id epoch,const Style* style=nullptr) noexcept {
         if (style && style->columns<=0) return false;
         if (!epoch || !quads || offset>bytes || quads>(bytes-offset)/sizeof(Quad)) return false;
@@ -124,33 +165,35 @@ struct Ranges {
             auto& last=runs[count-1];
             if (offset<last.end) return false;
             if (offset==last.end && last.alpha==alpha && last.epoch==epoch &&
-                (style ? !std::memcmp(&last.style,style,sizeof(Style)) : !last.style.columns)) {
+                (style ? last.material && !std::memcmp(styles+last.material-1,style,sizeof(Style)) : !last.material)) {
                 last.end=end;
                 return true;
             }
         }
         if (count==limit) return false;
-        runs[count++]={offset,end,alpha,epoch,style ? *style : Style{}};
+        const auto material=style ? Intern(*style) : 0;
+        if (style && !material) return false;
+        runs[count++]={offset,end,alpha,material,epoch};
         return true;
     }
 };
 struct Expanded {
     unsigned quads=0,moved=0,billboards=0;
 };
-inline Expanded Expand(void* target,const void* source,unsigned bytes,const Run* runs,unsigned count) noexcept {
+inline Expanded Expand(void* target,const void* source,unsigned bytes,Batch batch) noexcept {
     auto* out=static_cast<std::byte*>(target);
     auto* in=static_cast<const std::byte*>(source);
     Expanded result;
     unsigned cursor=0;
-    for (unsigned i=0;i<count;++i) {
-        const auto& run=runs[i];
+    for (unsigned i=0;i<batch.count;++i) {
+        const auto& run=batch.runs[i];
         if (cursor<run.begin) std::memcpy(out+cursor,in+cursor,run.begin-cursor);
         for (cursor=run.begin;cursor<run.end;cursor+=sizeof(Quad)) {
             Quad input;
-            if (run.style.columns) {
+            if (run.material) {
                 Billboard frozen;
                 std::memcpy(&frozen,in+cursor,sizeof frozen);
-                input=frozen.Sample(run.style);
+                input=frozen.Sample(batch.styles[run.material-1]);
                 ++result.billboards;
             } else std::memcpy(&input,in+cursor,sizeof input);
             result.moved+=input.Expand(run.alpha,out+cursor);

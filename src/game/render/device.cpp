@@ -33,6 +33,7 @@ void frames::End_Generation(const char* reason) {
     if (!Drain(reason)) throw std::runtime_error("Cannot retire graphics generation");
     Check_Completion();
     rigid::Reset();
+    Depth_Jobs().Reset();
 }
 IDirect3D9** Api_Storage() noexcept { return &api; }
 IDirect3DDevice9** Device_Storage() noexcept { submission::Fence(submission::Barrier::Binding); return &device; }

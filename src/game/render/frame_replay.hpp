@@ -28,6 +28,9 @@ struct Slot {
 struct Channel {
     IDirect3DDevice9* real=nullptr;
     bool worker=false,armed=false,failed=false,inside=false;
+    // Remains set after a recording barrier until the outer ACQ producer
+    // closes. A prefix flush can leave the native scene open.
+    bool producing=false;
     unsigned frame=0,tick=0,owner=0;
     unsigned submitted=0,reclaimed=0,peak=0,cancelled=0;
     void Release(Slot& slot,bool lost=false) noexcept {
@@ -136,6 +139,7 @@ IDirect3DDevice9* Attach(IDirect3DDevice9* real,bool worker) noexcept {
         return real;
     }
     q.real=real;
+    q.producing=false;
     ++q.generation;
     q.owner=GetCurrentThreadId();
     q.fault=S_OK;
@@ -146,7 +150,7 @@ IDirect3DDevice9* Attach(IDirect3DDevice9* real,bool worker) noexcept {
 bool Drain(const char* why) noexcept {
     auto& q=channel;
     if (!q.real) return true;
-    if (!Enabled()) return false;
+    if (!Enabled() || q.producing || capturing || Has_Open_Uploads()) return false;
     Complete(why);
     q.Stop();
     for (const auto& s:q.slots) if (s.busy) return false;
@@ -162,13 +166,20 @@ void Detach() noexcept {
 // Do not allow a draw to reenter from a Present or recovery callback.
 bool Before_Frame() noexcept {
     if (!Enabled()) return true;
-    if (channel.inside) return false;
+    if (channel.inside || channel.producing || capturing || Has_Open_Uploads()) return false;
     if (awaiting) Complete("legacy_begin");
     return !channel.exception && !awaiting;
+}
+bool Before_Display_Change() noexcept {
+    if (!channel.real) return true;
+    if (!Enabled() || channel.inside || channel.producing || capturing || Has_Open_Uploads()) return false;
+    if (awaiting) Complete("display_change");
+    return !awaiting && !channel.exception;
 }
 void Arm(bool eligible,unsigned frame) noexcept {
     auto& q=channel;
     if (!Enabled()) return;
+    if (!eligible) q.producing=false;
     Complete("next_frame");
     q.armed=eligible && !q.failed;
     q.frame=frame;
@@ -207,6 +218,7 @@ void Begin() noexcept {
         }
         tape.baseline=Stamp()-started;
         q.current=&slot;
+        q.producing=true;
         capturing=&tape;
         return;
     }
@@ -223,6 +235,7 @@ bool Ready(unsigned milliseconds) noexcept {
 bool Seal() noexcept {
     auto& q=channel;
     q.armed=false;
+    q.producing=false;
     if (!capturing) return false;
     if (Has_Open_Uploads() || !capturing->draws) {
         Barrier(Has_Open_Uploads() ? "open_dynamic_upload" : "empty");

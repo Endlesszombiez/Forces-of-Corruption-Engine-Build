@@ -25,6 +25,15 @@
 namespace engine::graphics {
 HRESULT Reset_Render_Device(Effect_Reset_Policy policy) {
  if(!policy||!Device()||!Is_Render_Thread()||!Windows().Current)return D3DERR_INVALIDCALL;
+ // Device reset may send synchronous WM_SIZE messages on this thread.
+ // A nested reset cannot start another teardown of the same registry.
+ static thread_local bool resetting=false;
+ if(resetting)return D3DERR_INVALIDCALL;
+ struct Reset_Scope {
+  bool& flag;
+  ~Reset_Scope(){flag=false;}
+ } scope{resetting};
+ resetting=true;
  if(!frames::Drain("reset_resources"))return D3DERR_DEVICELOST;
  auto device=[] {return *engine::graphics::Device_Field<IDirect3DDevice9*>();};
  auto window=[] {return *engine::graphics::Window_Main_Field<HWND,0x0>();};

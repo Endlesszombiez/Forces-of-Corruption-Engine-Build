@@ -582,7 +582,12 @@ std::uint32_t Quick_Load_Recording_AAZ(){Reset_Cursor_UU();game_stl::String font
  char narrow[256];wchar_t wide[264];auto* recording=reimpl::at<game_stl::String>(0x140a10ce0);Format_Narrow_Unbounded_Flagged_IY(narrow,"  Quick Loading Recording %s...",recording->c_str());reimpl::original<std::size_t(*)(wchar_t*,const char*,std::size_t)>(0x140780628)(wide,narrow,256);
  float color[4];Copy_Float4(color,static_cast<float*>(engine::graphics::Palette_Color(10)));game_stl::WString text;text.Size=0;text.Capacity=7;*reinterpret_cast<std::uint64_t*>(text.Buffer)=0;reimpl::original<void*(*)(void*,const wchar_t*,std::uint64_t)>(0x1400228a0)(&text,wide,std::wcslen(wide));
  void* label=nullptr;if(void* storage=game_stl::Game_New(200)){float copy[4];Copy_Float4(copy,color);const float width=leaf_f::Measure_Text_Width_Ratio(reinterpret_cast<const std::wstring*>(&text),font,0);label=Construct_Positioned_Draw_Text_TZ(storage,&text,0.5f-width/2.0f,0.75f,copy,font,0,0);}
- engine::ui::Append_UI_Primitive(engine::ui::Primary_UI_Scene<void*>(),label);leaf::Begin_Render_Frame_ZO(nullptr,nullptr,1,1,1,0);Draw_All_Group_Members_UB(engine::ui::Primary_UI_Scene<void*>());End_Scene_Forward_RW();Advance_Frame_Time_AAK();
+ engine::ui::Append_UI_Primitive(engine::ui::Primary_UI_Scene<void*>(),label);
+ if(leaf::Begin_Render_Frame_ZO(nullptr,nullptr,1,1,1,0)) {
+  Draw_All_Group_Members_UB(engine::ui::Primary_UI_Scene<void*>());
+  End_Scene_Forward_RW();
+  Advance_Frame_Time_AAK();
+ }
  game_stl::String key;Assign_Load_String_AAZ(key,recording->c_str());auto* resolved=static_cast<game_stl::String*>(Get_Configuration_Result_VS(events::Scheduled_Field<void,0x0>(),&key));game_stl::String filename;Copy_Load_String_AAZ(filename,*resolved);game_stl::Tidy(&key);Assign_Load_String_AAZ(key,recording->c_str());const auto player=Resolve_Changed_Name_CB(events::Scheduled_Field<void,0x0>(),reinterpret_cast<const std::string*>(&key));game_stl::Tidy(&key);
  *engine::modes::Manager_Field<std::uint32_t,0xe0>()=player;*engine::modes::Manager_Field<std::uint32_t,0x80>()=1;Shutdown_Script_Globals_ZB();Reset_Lua_Debugger_RB();foundation::set_load_flag(1);const bool loaded=Load_Map_AAP(&filename,0,0xffffffff,3,1);foundation::set_load_flag(0);
  Assign_Load_String_AAZ(key,recording->c_str());leaf::Set_Flag_If_Ok_V_Entry(events::Scheduled_Field<void,0x0>(),&key,0);game_stl::Tidy(&key);

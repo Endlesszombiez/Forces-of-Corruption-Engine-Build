@@ -100,11 +100,11 @@ void Mixed_Upload() {
     ranges={};
     std::array<std::byte,bytes+2> result;
     result.fill(std::byte{0xcc});
-    const auto stats=Expand(result.data()+1,frozen.data(),bytes,runs.runs,runs.count);
+    const auto stats=Expand(result.data()+1,frozen.data(),bytes,runs.View());
     CHECK(stats.quads==5 && stats.moved==3);
     CHECK(std::memcmp(result.data()+1,expected.data(),bytes)==0);
     CHECK(result.front()==std::byte{0xcc} && result.back()==std::byte{0xcc});
-    const auto plain=Expand(result.data()+1,frozen.data(),bytes,nullptr,0);
+    const auto plain=Expand(result.data()+1,frozen.data(),bytes,{});
     CHECK(!plain.quads && !plain.moved);
     CHECK(std::memcmp(result.data()+1,frozen.data(),bytes)==0);
 }

@@ -46,6 +46,43 @@ FIELD(Sort_List_XR,Sentinel,8);
 struct Key_Processor_XR { void** Vtable; std::uint8_t Pad08[0x1b8]; void** First; void** Last; };
 FIELD(Key_Processor_XR,Vtable,0); FIELD(Key_Processor_XR,First,0x1c0); FIELD(Key_Processor_XR,Last,0x1c8);
 
+// Each material group borrows tasks from the context. End the pass after
+// Mesh_Pass has drained, and preserve the original exception if cleanup fails.
+struct Sorted_Effect_Run {
+    Key_Processor_XR* effect;
+    std::uint8_t previous=*Alternate_Effect_Bindings_Storage();
+    bool active=false, in_pass=false;
+
+    void End_Pass() {
+        in_pass=false;
+        reinterpret_cast<std::int32_t(*)(void*)>(effect->Vtable[10])(effect);
+    }
+    void End() {
+        active=false;
+        reinterpret_cast<std::uintptr_t(*)(void*)>(effect->Vtable[11])(effect);
+    }
+    ~Sorted_Effect_Run() noexcept {
+        if (in_pass) { try { End_Pass(); } catch (...) {} }
+        if (active) { try { End(); } catch (...) {} }
+        *Alternate_Effect_Bindings_Storage()=previous;
+        effect->Last=effect->First;
+    }
+};
+
+alD3dEffect* Registered_Effect(MultiLinkedListNode* node) noexcept {
+    return static_cast<alD3dEffect*>(static_cast<MultiLinkedListMember*>(node->Reserved18));
+}
+void Discard_Sorted_Tasks() noexcept {
+    // Collection can fail halfway through, and dispatch can fail before
+    // reaching later groups. Do not dereference or delete borrowed entries.
+    auto& registry=Effect_Cache_Registry();
+    for (auto* node=registry.Sentinel.RingNext;node!=&registry.Sentinel;node=node->RingNext) {
+        if (auto* effect=Registered_Effect(node)) effect->Cached.Last=effect->Cached.First;
+    }
+    auto& pending=Postprocess().Pending;
+    pending.Last=pending.First;
+}
+
 struct Render_Material_YA {void** Vtable;std::uint8_t Reserved08[0x28];void* Object_List;};
 static_assert(offsetof(Render_Material_YA,Object_List)==0x30);
 // This pass already installed our effect state manager. Only allow the
@@ -102,6 +139,7 @@ void Append_Effect_Task(void* effect,std::uint64_t task){foundation::Append_Qwor
 void Process_Sorted_Effect_Tasks(void* self,void* context) {
     auto* p=static_cast<Key_Processor_XR*>(self);
     if((reinterpret_cast<std::uintptr_t>(p->Last)-reinterpret_cast<std::uintptr_t>(p->First)) & ~std::uintptr_t{7}) {
+        Sorted_Effect_Run run{p};
         constexpr std::uint8_t predicate=0;
         Sort_Object_Keys(p->First,p->Last,p->Last-p->First,predicate);
         *engine::graphics::Alternate_Effect_Bindings_Storage()=1;
@@ -109,8 +147,10 @@ void Process_Sorted_Effect_Tasks(void* self,void* context) {
         // RCX receiver throughout; EDX=0,R8D=0 for slot 8, EDX=index for
         // slot 9, RDX=context for child slot 2. Other registers are volatile.
         const auto passes=reinterpret_cast<std::int32_t(*)(void*,std::uint32_t,std::uint32_t)>(p->Vtable[8])(p,0,0);
+        run.active=true;
         for(std::int32_t pass=0;pass<passes;++pass) {
-            reinterpret_cast<void(*)(void*,std::int32_t)>(p->Vtable[9])(p,pass);
+            const auto status=reinterpret_cast<std::int32_t(*)(void*,std::int32_t)>(p->Vtable[9])(p,pass);
+            run.in_pass=SUCCEEDED(status);
             Mesh_Pass draws(self,p->Last-p->First);
             for(std::uint32_t i=0;i<static_cast<std::uint64_t>(p->Last-p->First);++i) {
                 void* item=p->First[i];
@@ -118,20 +158,21 @@ void Process_Sorted_Effect_Tasks(void* self,void* context) {
                 (*reinterpret_cast<void(** const*)(void*,void*)>(item))[2](item,context);
             }
             draws.Finish();
-            reinterpret_cast<void(*)(void*)>(p->Vtable[10])(p);
+            run.End_Pass();
         }
-        reinterpret_cast<void(*)(void*)>(p->Vtable[11])(p);
-        *engine::graphics::Alternate_Effect_Bindings_Storage()=0;
-        if(p->Last-p->First) p->Last=p->First;
+        run.End();
     }
 }
 
-void Process_All_Sorted_Effect_Tasks(void* context){
- auto& registry=Effect_Cache_Registry();
- for(auto* node=registry.Sentinel.RingNext;node!=&registry.Sentinel;node=node->RingNext){
-  auto* owner=node->Reserved18?static_cast<std::uint8_t*>(node->Reserved18)-0x10:nullptr;
-  Process_Sorted_Effect_Tasks(owner,context);
- }
+void Process_All_Sorted_Effect_Tasks(void* context) {
+    auto& registry=Effect_Cache_Registry();
+    try {
+        for (auto* node=registry.Sentinel.RingNext;node!=&registry.Sentinel;node=node->RingNext)
+            Process_Sorted_Effect_Tasks(Registered_Effect(node),context);
+    } catch (...) {
+        Discard_Sorted_Tasks();
+        throw;
+    }
 }
 void Scene_Depth_Work::Start(void* self, unsigned passes) noexcept {
     enum class Mode { Off, Recording, Explicit, Verify };
@@ -251,13 +292,18 @@ void Draw_Queued_Bucket(void* context,void* list,bool depth_sorted,Scene_Depth_W
                 } else {
                     auto* pending=engine::graphics::Postprocess_Pending<Queued_Render_Task*>();
                     Clear_Task_Scratch<Queued_Render_Task*> clear_scratch{pending};
-                    for(;node!=&bucket.Sentinel;node=node->RingNext) {
-                        auto* task=static_cast<Queued_Render_Task*>(node->Reserved18); auto* material=static_cast<Render_Material_YA*>(task->Material);
-                        // Signature from call site 0x1401811bb: rcx material only,
-                        // slot 4 returns the type descriptor compared with 140a12a70.
-                        if(material && reinterpret_cast<void*(*)(void*)>(material->Vtable[4])(material)==engine::graphics::Effect_Instance_Type())
-                            Append_Effect_Task(material->Object_List,reinterpret_cast<std::uint64_t>(task));
-                        else foundation::Append_Qword(pending,reinterpret_cast<std::uintptr_t>(task));
+                    try {
+                        for(;node!=&bucket.Sentinel;node=node->RingNext) {
+                            auto* task=static_cast<Queued_Render_Task*>(node->Reserved18); auto* material=static_cast<Render_Material_YA*>(task->Material);
+                            // Signature from call site 0x1401811bb: rcx material only,
+                            // slot 4 returns the type descriptor compared with 140a12a70.
+                            if(material && reinterpret_cast<void*(*)(void*)>(material->Vtable[4])(material)==engine::graphics::Effect_Instance_Type())
+                                Append_Effect_Task(material->Object_List,reinterpret_cast<std::uint64_t>(task));
+                            else foundation::Append_Qword(pending,reinterpret_cast<std::uintptr_t>(task));
+                        }
+                    } catch (...) {
+                        Discard_Sorted_Tasks();
+                        throw;
                     }
                     Process_All_Sorted_Effect_Tasks(context);
                     for(std::uint32_t n=0;n<pending->size();++n) {

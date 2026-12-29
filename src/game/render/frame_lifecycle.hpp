@@ -4,4 +4,5 @@
 namespace engine::graphics::frames {
 void Complete(const char* reason) noexcept;
 void End_Generation(const char* reason);
+bool Before_Display_Change() noexcept;
 }

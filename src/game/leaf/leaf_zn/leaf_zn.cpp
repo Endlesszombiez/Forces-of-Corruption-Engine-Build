@@ -232,7 +232,7 @@ void Sample_And_Apply_Camera_ZN(void* self, void* camera) {
 }
 REIMPL_REPLACE(0x1402cdeb0, leaf::Sample_And_Apply_Camera_ZN);
 std::int32_t Resize_Display_ZN(std::int32_t width, std::int32_t height) {
-    engine::graphics::frames::Complete("display_change");
+    if(!engine::graphics::frames::Before_Display_Change())return static_cast<std::int32_t>(0x8876086c);
     std::int32_t result = 0;
     if (*engine::graphics::Current_Window_Field<Window_Rectangles_ZN*>()) {
         (*reimpl::at<decltype(&GetWindowRect)>(reimpl::Import::USER32_GetWindowRect))(*engine::graphics::Window_Main_Field<HWND,0x0>(), engine::graphics::Window_Main_Field<RECT,0x10>());

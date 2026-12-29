@@ -1,5 +1,6 @@
 #include "game/application/development_session.hpp"
 #include "display_mode.hpp"
+#include "frame_lifecycle.hpp"
 #include "window_state.hpp"
 #include "window_platform.hpp"
 #include "game/leaf/leaf_ko/leaf_api_ko.hpp"
@@ -7,7 +8,7 @@
 namespace engine::graphics {
 Display_Mode_Result Change_Display_Mode(std::int32_t width,std::int32_t height,
  std::int32_t refresh,Display_Reset reset) {
- if(!reset)return {D3DERR_INVALIDCALL,FALSE};
+ if(!reset || !frames::Before_Display_Change())return {D3DERR_INVALIDCALL,FALSE};
  const auto previous=*Fullscreen_Field<std::int32_t,8>();
  *Fullscreen_Field<std::int32_t>()=width;*Fullscreen_Field<std::int32_t,4>()=height;
  *Fullscreen_Field<std::int32_t,8>()=refresh==-1?previous:refresh;

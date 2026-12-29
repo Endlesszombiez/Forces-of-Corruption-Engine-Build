@@ -980,6 +980,7 @@ std::uint8_t Render_Cube_Faces_ZT(void* target,void* depth,void* scene,const flo
     Dispatch_Box_Layout_By_Mode(&camera);Update_Camera_Frusta_QP(&camera);
     // signature from call sites 140181eae/140182074: RCX scene, RDX camera.
     Slot_ZT<void(*)(void*,void*)>(scene,18)(scene,&camera);
+    std::uint8_t complete=1;
     for(std::uint32_t i=0;i<6;++i) {
         float dx=0,dy=0,dz=0,ux=0,uy=1,uz=0;
         switch(i){case 0:dx=1;break;case 1:dx=-1;break;case 2:dy=1;uy=0;uz=-1;break;case 3:dy=-1;uy=0;uz=1;break;case 4:dz=1;break;case 5:dz=-1;break;}
@@ -988,14 +989,17 @@ std::uint8_t Render_Cube_Faces_ZT(void* target,void* depth,void* scene,const flo
         camera.Transform[1][0]=nz*ux-nx*uz;camera.Transform[1][1]=uy;camera.Transform[1][2]=ny;camera.Transform[1][3]=position[1];
         camera.Transform[2][0]=nx*uy-ny*ux;camera.Transform[2][1]=uz;camera.Transform[2][2]=nz;camera.Transform[2][3]=position[2];
         Invert_Affine_Matrix_RC(&camera,camera.Inverse);Update_Camera_Frusta_QP(&camera);
-        Begin_Render_Frame_ZO(target,depth,1,1,1,i);
+        if(!Begin_Render_Frame_ZO(target,depth,1,1,1,i)) {
+            complete=0;
+            break;
+        }
         // signature from call site 140182055: RCX scene, EDX=1; result unused.
         Slot_ZT<void(*)(void*,std::uint32_t)>(scene,20)(scene,1);
         End_Scene_And_Release_Targets_OS();
     }
     Slot_ZT<void(*)(void*,void*)>(scene,18)(scene,saved);
     reimpl::original<void(*)(void*)>(0x140140500)(&camera);
-    return 1;
+    return complete;
 }
 REIMPL_REPLACE(0x140181db0,leaf::Render_Cube_Faces_ZT);
 }

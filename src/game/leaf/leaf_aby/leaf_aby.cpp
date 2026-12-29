@@ -304,14 +304,12 @@ bool Initialize_Game_Resources_ABY() {
     } else {
         Debug_Printf_RZ("Failed to load splash screen %s\012", splash.c_str());
     }
-    leaf::Begin_Render_Frame_ZO(nullptr,nullptr,1,1,1,0);
-    Draw_All_Group_Members_UB(engine::ui::Primary_UI_Scene<void*>());
-    End_Scene_Forward_RW();
-    Advance_Frame_Time_AAK();
-    leaf::Begin_Render_Frame_ZO(nullptr,nullptr,1,1,1,0);
-    Draw_All_Group_Members_UB(engine::ui::Primary_UI_Scene<void*>());
-    End_Scene_Forward_RW();
-    Advance_Frame_Time_AAK();
+    for (int i=0; i<2; ++i) {
+        if (!leaf::Begin_Render_Frame_ZO(nullptr,nullptr,1,1,1,0)) continue;
+        Draw_All_Group_Members_UB(engine::ui::Primary_UI_Scene<void*>());
+        End_Scene_Forward_RW();
+        Advance_Frame_Time_AAK();
+    }
 
 
     engine::input::Initialize_Configured_Cursors(engine::input::Mouse_Database(),engine::input::Get_Cursor_Manager());

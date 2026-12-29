@@ -60,6 +60,9 @@ int main() {
         Arm(true,i);
         Begin();
         assert(Recording());
+        assert(!Before_Frame() && !Before_Display_Change());
+        assert(!Drain("mid_scene") && Recording());
+        { Capture nested(true,99); assert(!nested.Publish() && Recording()); }
         Record("BeginScene",ok);
         assert(!capturing->adopted && !capturing->Admit_Upload(0));
         assert(capturing->Admit_Upload(4096) && !capturing->Admit_Upload(1));
@@ -128,7 +131,7 @@ int main() {
         assert(progress.load()==i && !retired && presents==i);
     }
     channel.inside=true;
-    assert(!Before_Frame());
+    assert(!Before_Frame() && !Before_Display_Change());
     channel.inside=false;
     Arm(true,4);
     Begin();
@@ -139,7 +142,9 @@ int main() {
     assert(Recording() && retired==1 && !capturing->adopted);
     unsigned executed=0;
     Record("DrawPrimitive",[&](IDirect3DDevice9*) noexcept { ++executed; return S_OK; });
-    assert(!Reserve(5000) && !Recording() && executed==1 && !Seal());
+    assert(!Reserve(5000) && !Recording() && executed==1);
+    assert(!Before_Frame() && !Before_Display_Change() && !Drain("after_prefix"));
+    assert(!Seal() && Before_Frame() && Before_Display_Change());
     for (auto& marker:markers) marker.ready=true;
     Arm(true,6);
     Begin();

@@ -26,7 +26,7 @@ void Tick_End() noexcept;
 class Capture {
     bool active;
 public:
-    Capture(bool eligible,unsigned frame) noexcept : active(eligible && Enabled()) {
+    Capture(bool eligible,unsigned frame) noexcept : active(eligible && Enabled() && Before_Frame()) {
         if (active) Arm(true,frame);
     }
     bool Publish() noexcept {

@@ -1,4 +1,5 @@
 #include "game/application/tactical_controls.hpp"
+#include "game/render/frame_lifecycle.hpp"
 #include "game/modes/mode_vectors.hpp"
 #include "game/production/pending_records.hpp"
 #include "game/players/control_source_query.hpp"
@@ -350,6 +351,7 @@ bool Has_Particle_Instances_ZO(void* self) {
 REIMPL_REPLACE(0x14013c680, leaf::Has_Particle_Instances_ZO);
 
 std::int32_t Recreate_Render_Device_ZO() {
+    if(!engine::graphics::frames::Before_Display_Change())return static_cast<std::int32_t>(0x8876086c);
     *engine::graphics::Windowed_Field<std::uint8_t>() = *engine::graphics::Display_Field<std::uint8_t,0x0>();
     Shutdown_Render_Device_PY();
     std::int32_t error = Create_Render_Device_ZE();
@@ -372,6 +374,7 @@ std::int32_t Recreate_Render_Device_ZO() {
 REIMPL_REPLACE(0x140176560, leaf::Recreate_Render_Device_ZO);
 
 std::int32_t Set_Render_Mode_ZO(std::uint32_t mode) {
+    if(!engine::graphics::frames::Before_Display_Change())return static_cast<std::int32_t>(0x8876086c);
     engine::graphics::Enter_Display_Timer();
     if (*engine::graphics::Display_Field<std::uint8_t,0x0>()) *engine::graphics::Display_Field<std::uint32_t,0x34>() = mode;
     else *engine::graphics::Display_Field<std::uint32_t,0x7c>() = mode;

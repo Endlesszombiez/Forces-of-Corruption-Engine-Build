@@ -132,6 +132,23 @@ void Boundaries() {
     CHECK(ranges.Add(stride,1,bytes,.5f,1,&same));
     CHECK(ranges.count==1 && ranges.runs[0].end==bytes);
 
+    // Interleaved bare quads no longer duplicate an emitter's style.
+    ranges.Reset();
+    constexpr unsigned full=2*Ranges::limit*stride;
+    for (unsigned i=0;i<1024;++i)
+        CHECK(ranges.Add(i*stride,1,full,.5f,1,i%2 ? nullptr : &style));
+    CHECK(ranges.count==1024 && ranges.used==1);
+    CHECK(ranges.Bytes()==1024*sizeof(Run)+sizeof(Style));
+    ranges.Reset();
+    for (unsigned i=0;i<Ranges::capacity;++i) {
+        style.columns=int(i+1);
+        CHECK(ranges.Add(i*stride,1,full,.5f,1,&style));
+    }
+    style.columns=999;
+    CHECK(!ranges.Add(Ranges::capacity*stride,1,full,.5f,1,&style));
+    CHECK(ranges.Add(Ranges::capacity*stride,1,full,.5f,1));
+    CHECK(ranges.used==Ranges::capacity && ranges.count==Ranges::capacity+1);
+    style=Emitter(7);
     // Native float-to-int conversion maps invalid ages to INT_MIN.
     // Supply the corresponding first key explicitly to the finite oracle.
     auto b=Particle();
@@ -189,14 +206,16 @@ void Mixed_Upload() {
     CHECK(!ranges.Add(second+stride,1,bytes,.75f,9,&style));
 
     const auto frozen=stage;
-    const auto metadata=ranges;
+    alignas(Run) std::array<std::byte,4096> storage;
+    CHECK(ranges.used==3 && ranges.Bytes()<=storage.size());
+    const auto metadata=ranges.Freeze(storage.data());
     stage.fill(std::byte{0xdd});
     ranges={};
     style=Emitter(1);
     b={};
     std::array<std::byte,bytes+2> result;
     result.fill(std::byte{0xcc});
-    const auto stats=Expand(result.data()+1,frozen.data(),bytes,metadata.runs,metadata.count);
+    const auto stats=Expand(result.data()+1,frozen.data(),bytes,metadata);
     CHECK(stats.quads==5 && stats.billboards==4 && stats.moved==3);
     CHECK(result.front()==std::byte{0xcc} && result.back()==std::byte{0xcc});
     CHECK(std::memcmp(result.data()+1,expected.data(),bytes)==0);
