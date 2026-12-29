@@ -30,18 +30,22 @@ int main() {
     clock.Sample(1, 101, 10349, 0, 10000);
     clock.Sample(1, 101, 90349, 0, 10000);
     assert(!clock.Commit() && clock.Credit() == 10470);
-    clock.Sample(1, 101, 90349, 120, 10000);
+    for (unsigned i=0;i<50;++i) {
+        clock.Sample(1,102+i,90349+i,0,10000);
+        assert(!clock.Commit() && clock.Credit()==10470);
+    }
+    clock.Sample(1,152,90400,120,10000);
     for (unsigned i = 0; i < 10; ++i) {
         assert(clock.Delay() == 0 && clock.Commit());
-        clock.Sample(1, 102 + i, 90349, 120, 10000);
+        clock.Sample(1, 153 + i, 90400, 120, 10000);
     }
     assert(clock.Credit() == 470 && clock.Delay() == 5);
-    clock.Sample(1, 111, 90354, 30, 10000);
+    clock.Sample(1, 162, 90405, 30, 10000);
     assert(clock.Commit() && clock.Credit() == 70);
-    clock.Sample(1, 112, 90454, 30, 90354);
-    clock.Sample(1, 112, 90554, 30, 90354); // withheld command, no tick charged
+    clock.Sample(1, 163, 90505, 30, 90405);
+    clock.Sample(1, 163, 90605, 30, 90405); // withheld command, no tick charged
     assert(clock.Credit() == 6070);
-    clock.Sample(1, 0, 90554, 30, 90554); // restore in the same mode
+    clock.Sample(1, 0, 90605, 30, 90605); // restore in the same mode
     assert(!clock.Commit() && clock.Delay() == 34);
     clock.Sample(2, 0, 91000, 30, 90999);
     assert(clock.Credit() == 30);

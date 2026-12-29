@@ -1,5 +1,6 @@
 #pragma once
 #include "rigid_snapshot.hpp"
+#include "effect_history.hpp"
 #include "motion_samples.hpp"
 #include "renderable.hpp"
 #include <cstdio>
@@ -17,8 +18,7 @@ struct History {
     };
     Entry entries[motion::slots]{};
     Id next_id=0, serial=0;
-    struct View { std::uintptr_t scene; unsigned birth; Matrix camera; unsigned cut; };
-    View views[16]{};
+    Views views;
 };
 inline thread_local std::unique_ptr<History> history;
 inline thread_local Id epoch=1;
@@ -38,6 +38,7 @@ public:
 };
 inline void Reset() noexcept {
     ++epoch;
+    effects::Reset();
     history.reset();
     Queue().Reset();
     mode_key=0;
@@ -79,6 +80,7 @@ class Scene {
     const Packet* ready=nullptr;
     unsigned used=0, late=0, rejected=0, captured=0;
     bool submitted=false;
+    bool cut_this_tick=true;
     unsigned draws=0, matched=0, owner_draws=0;
     static unsigned Birth(const void* address) noexcept {
         return address ? motion::generations[motion::Index(address)].load(std::memory_order_relaxed) : 0;
@@ -149,23 +151,18 @@ public:
         if (!input || owner!=context || generation!=epoch) return;
         auto* pending=input;
         input=nullptr;
-        auto& view=history->views[motion::Index(reinterpret_cast<const void*>(scene))%16];
         const auto birth=Birth(reinterpret_cast<const void*>(scene+0x38));
-        bool cut=view.scene!=scene || view.birth!=birth;
-        for (unsigned i=0; i<12; ++i) {
-            const float delta=std::fabs(view.camera.row[i]-camera[i]);
-            if (!(delta <= (i%4==3 ? 128.f : .1f))) cut=true;
-        }
-        if (cut) view.cut=tick;
-        view.scene=scene;
-        view.birth=birth;
-        std::memcpy(&view.camera,camera,sizeof(Matrix));
-        if (view.cut==tick) { ++rejected; return; }
+        if (history->views.Cut(scene,birth,tick,camera)) { ++rejected; return; }
+        cut_this_tick=false;
         if (pending->count && pending->alpha<1) {
             published=pending;
             submitted=lease.Submit();
             if (!submitted) ++rejected;
         }
+    }
+    void Sample_Effect(const void* system,const void* record,float* position) noexcept {
+        if (generation==epoch && effects::active)
+            effects::active->Sample(scene,system,record,position,fraction,cut_this_tick);
     }
     bool Sample(const void* matrix,void* out) noexcept {
         if (!published || generation!=epoch || !matrix ||

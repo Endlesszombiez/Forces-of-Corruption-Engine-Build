@@ -1067,9 +1067,9 @@ static_assert(offsetof(Listener_Vector_ACT,Z)==8);
 static_assert(sizeof(Listener_Vector_ACT)==16);
 void* Cursor_ACT(){return engine::input::Get_Cursor_Manager();}
 bool Skirmish_Mode_ACT(){return leaf_c::Kind_Is_1_2_Or_4(engine::modes::Manager_Field<leaf_c::Kind18Object,0x0>());}
-Game_Mode_ACT* Local_Space_Battle_ACT() {
+Game_Mode_ACT* Local_Mode_ACT(I32 submode) {
     const auto kind = *engine::modes::Manager_Field<I32,0x18>();
-    if ((kind != 0 && kind != 3) || *engine::modes::Manager_Field<I32,0x1c>() != 2 ||
+    if ((kind != 0 && kind != 3) || *engine::modes::Manager_Field<I32,0x1c>() != submode ||
         *engine::simulation::Synchronizer_Field<U8,0xb0b0>() ||
         *engine::simulation::Synchronizer_Field<U8,0x34>() ||
         *engine::simulation::Synchronizer_Field<U8,0x35>() ||
@@ -1078,6 +1078,7 @@ Game_Mode_ACT* Local_Space_Battle_ACT() {
         engine::video::Frame_Capture().Request) return nullptr;
     return Current_Mode_ACT();
 }
+Game_Mode_ACT* Local_Space_Battle_ACT() { return Local_Mode_ACT(2); }
 // A hover animation may outlive the entire campaign. Leave its playback
 // intact until the normal score screen has accepted the result and retires
 // the command bar. Story and event movies still defer the transition.
@@ -1262,6 +1263,8 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                     const bool rigid_frames = fixed_step &&
                         engine::development::Environment("EAW_FORK_RIGID_FRAMES") == "1" &&
                         engine::development::Environment("EAW_FORK_WORKERS") != "0";
+                    const bool effect_frames=rigid_frames &&
+                        engine::development::Environment("EAW_FORK_EFFECT_FRAMES")=="1";
                     engine::timing::Fixed_Step clock;
                     engine::timing::Fast_Forward_Pacing pacing;
                     engine::timing::Presentation_Wait presentation;
@@ -1378,16 +1381,22 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                             if (fixed_step) {
                                 // Pauses keep the fractional phase and the debt already incurred.
                                 // Explicit steps, recorded commands and network peers use SL's own clock.
-                                const auto kind = *engine::modes::Manager_Field<I32,0x18>();
-                                auto* owner = (kind == 0 || kind == 3) &&
-                                    *engine::modes::Manager_Field<I32,0x1c>() == 2 &&
-                                    !engine::ui::Dialog_Activity().Battle_Load &&
-                                    !engine::ui::Dialog_Activity().Battle_End ? Current_Mode_ACT() : nullptr;
+                                const auto submode=*engine::modes::Manager_Field<I32,0x1c>();
+                                auto* owner=Local_Mode_ACT(submode);
+                                if (owner) {
+                                    using namespace engine::modes;
+                                    const auto expected=submode==2 ? Mode_Kind::Space :
+                                        submode==1 ? Mode_Kind::Land : Mode_Kind::Galactic;
+                                    if (submode<0 || submode>2 ||
+                                        owner->Vtable!=Native_Mode_Table(expected).data()) owner=nullptr;
+                                }
                                 auto hz = *engine::simulation::Synchronizer_Field<U32,0x18>();
                                 if (hz && *engine::simulation::Synchronizer_Field<U8,0xb0b5>()) hz = 120;
                                 if (hz && *engine::simulation::Synchronizer_Field<U8,0x37>()) hz = 30;
-                                if (!owner || !Local_Space_Battle_ACT() || hz > 1000 ||
-                                    owner->Tactical_Paused ||
+                                // Use the same pause query as Increment_Unpaused_Mode_Counter_LY.
+                                const bool paused=owner && (submode ? owner->Tactical_Paused!=0 :
+                                    reinterpret_cast<U8(*)(void*)>(owner->Vtable[9])(owner)!=0);
+                                if (!owner || hz > 1000 || paused ||
                                     *engine::simulation::Synchronizer_Field<U8,0xb0b1>() ||
                                     *engine::simulation::Synchronizer_Field<U8,0xb0b2>() ||
                                     *engine::simulation::Synchronizer_Field<U8,0xb0b3>()) hz = 0;
@@ -1419,9 +1428,9 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 const auto update_start=scale_stamp();
                                 engine::graphics::shader_jobs::Update shader_work;
                                 if(engine::ui::Dialog_Activity().Disconnect)reimpl::original<void(*)()>(0x14009b9f0)();
-                                if (clock.Rate() && clock.Commit() && measure_scale)
-                                    std::fprintf(stderr,"Fork fixed step sync=%u hz=%u credit=%llu\n",
-                                        frame+1u,clock.Rate(),clock.Credit());
+                                if (clock.Commit() && measure_scale)
+                                    std::fprintf(stderr,"Fork fixed step sync=%u hz=%u credit=%llu mode=%d\n",
+                                        frame+1u,clock.Rate(),clock.Credit(),*engine::modes::Manager_Field<I32,0x1c>());
                                 engine::simulation::Sample_Simulation_Frame(engine::simulation::Synchronizer_Field<void,0x0>(),now);
                                 const U32 new_frame=*engine::simulation::Synchronizer_Field<U32,0x0>();Process_Frame_Events_SK(events::Scheduled_Field<void,0x0>(),static_cast<I32>(new_frame));
                                 if(static_cast<I32>(new_frame)%100==0)Release_AI_Diagnostic_ACT();
@@ -1522,6 +1531,9 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 engine::graphics::rigid::Frame poses(rigid_frames,
                                     share_wait && clock.Rate() && local==Current_Mode_ACT() ? local : nullptr,
                                     current_frame,alpha);
+                                engine::graphics::effects::Frame centers(
+                                    effect_frames && engine::graphics::rigid::fraction>=0,
+                                    engine::graphics::rigid::epoch,current_frame);
                                 Render_Loop_Frame_ACQ(static_cast<U8>(regular && delta!=0.0f), midpoint,
                                                       share_wait ? &presentation : nullptr);
                                 const bool completed = engine::graphics::Completed_Render_Frames() == before + 1u;

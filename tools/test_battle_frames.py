@@ -50,6 +50,16 @@ class BattleFrames(unittest.TestCase):
         with self.assertRaises(ValueError):
             analyze(log + 'Fork fixed step sync=501 hz=30 credit=1\n', 500, 501)
 
+    def test_effect_publication(self):
+        def sample(frame, submitted, changed):
+            return (f'Fork effect history sync={frame} draws=6 matched=4 changed={changed} captured={submitted*6} '
+                    f'overflow=0 submitted={submitted} previous=1 work=12500\n')
+        log = (sample(4, 1, 2) + present(1, 5, 0, 0) + sample(5, 1, 2)
+               + present(2, 5, 10, 0) + sample(5, 0, 4) + present(3, 6, 20, 0)
+               + sample(6, 1, 3) + sample(7, 1, 1))
+        self.assertEqual(analyze(log, 5, 6)['effect_history'], dict(
+            samples=3, draws=18, matched=12, changed=9, captured=12, overflow=0, submitted=2, previous=3))
+
     def test_particle_intervals(self):
         def sample(frame):
             return (f'Fork particle stream sync={frame} batches=7 survivors=14 retired=2 '

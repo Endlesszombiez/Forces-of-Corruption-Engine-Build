@@ -72,7 +72,7 @@ def move(proc, report, x, y):
         time.sleep(.2)
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None):
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False):
     case = "space" if kind == "space" else "battle"
     label = f"{mod}-{kind}" + ("-bounty" if bounty else "")
     if overlay:
@@ -87,6 +87,9 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
     env = {k: v for k, v in os.environ.items() if not k.startswith(("EAW_FORK_", "EAW_DEV_", "DXVK_"))}
     env.update(LOCALAPPDATA=str(folder), EAW_DEV_BACKGROUND="1", EAW_FORK_MOUSE_INPUT="1",
                EAW_FORK_MENU_INPUT=case, EAW_FORK_COMBAT="1", EAW_FORK_CAPTURE_FRAME="600")
+    if effect_frames:
+        require(rigid_frames, "Effect frames require rigid frames")
+        env["EAW_FORK_EFFECT_FRAMES"] = "1"
     if aim:
         env['EAW_FORK_AIM'] = aim
     if particle_stream:
@@ -175,6 +178,11 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
             "background=1", "Skirmish battle ready:")) and "UNRESOLVED" not in report
             and "[exit] result=0 steam=1" in verbose and "missing=0" in verbose
             and not any(s in verbose for s in ("[guard]", "[crash]", "sync_error=1")), log)
+    if effect_frames:
+        play = report.partition("Skirmish battle ready:")[2]
+        rows = re.findall(r"Fork effect history sync=\d+ draws=(\d+) matched=(\d+) changed=(\d+)", play)
+        require(rows and sum(int(row[2]) for row in rows), f"No effect history used in {log}")
+        print("Effect draws, matches and changes", list(map(sum, zip(*(map(int, row) for row in rows)))), flush=True)
     if particle_stream:
         play = report.partition("Skirmish battle ready:")[2]
         batches = [tuple(map(int, row)) for row in re.findall(
@@ -190,8 +198,12 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
         workers = sum(n - owner for n, owner in counts)
         require(workers > 0, f"No worker pose results consumed in {log}")
         print("Worker pose draws", workers, "scenes", len(counts), flush=True)
-    if fixed_step and kind == "space":
-        require("Fork fixed step " in report.partition("Skirmish battle ready:")[2], "Scheduler did not engage")
+    if fixed_step:
+        kind_id = 2 if kind == "space" else 1
+        rates = re.findall(rf"Fork fixed step sync=\d+ hz=(\d+) credit=\d+ mode={kind_id}\b",
+                           report.partition("Skirmish battle ready:")[2])
+        require(rates, f"Scheduler did not engage in {kind}")
+        print("Fixed clock rates", sorted(set(map(int, rates))), flush=True)
     require(passed, f"Insufficient combat evidence in {log} ({len(hits)} hits)")
     print("PASS", label, frame, len(hits), "hits", kills, "kills", sorted({hit[3] for hit in hits}), flush=True)
 

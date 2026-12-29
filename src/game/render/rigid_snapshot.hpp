@@ -69,6 +69,41 @@ struct Pose {
     }
 };
 
+// Several active scenes can be allocated with the same address alignment.
+// Keep their camera histories separate even when all low bits coincide.
+class Views {
+    struct View {
+        std::uintptr_t scene=0;
+        Id serial=0;
+        unsigned birth=0, tick=0;
+        Matrix camera{};
+        bool cut=false;
+    } views[16];
+    Id next=0;
+public:
+    bool Cut(std::uintptr_t scene,unsigned birth,unsigned tick,const float* camera) noexcept {
+        auto* pick=views;
+        for (auto& item:views) {
+            if (item.serial && item.scene==scene) {pick=&item;break;}
+            if (item.serial<pick->serial) pick=&item;
+        }
+        auto& v=*pick;
+        bool cut=!v.serial || v.scene!=scene || v.birth!=birth || tick-v.tick>1 ||
+                 (tick==v.tick && v.cut);
+        for (unsigned i=0;i<12 && !cut;++i) {
+            const auto delta=std::fabs(v.camera.row[i]-camera[i]);
+            cut=!(delta<=(i%4==3 ? 128.f : .1f));
+        }
+        v.scene=scene;
+        v.serial=++next;
+        v.birth=birth;
+        v.tick=tick;
+        v.cut=cut;
+        std::memcpy(&v.camera,camera,sizeof(Matrix));
+        return cut;
+    }
+};
+
 struct Packet {
     static constexpr unsigned limit = 8192;
     struct Output { Matrix world; bool changed; };

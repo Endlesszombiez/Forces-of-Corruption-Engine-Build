@@ -22,6 +22,15 @@ struct Delayed {
 };
 
 int main() {
+    Views views;
+    for (unsigned frame=1;frame<=32;++frame)
+        for (unsigned i=1;i<=16;++i)
+            assert(views.Cut(i*256,1,frame,translate(float(i*1000)).row)==(frame==1));
+    assert(views.Cut(256,2,33,translate(1000).row));
+    assert(views.Cut(256,2,33,translate(1000).row));
+    assert(!views.Cut(256,2,34,translate(1001).row));
+    assert(views.Cut(256,2,35,translate(2000).row));
+    assert(views.Cut(256,2,37,translate(2000).row));
     Matrix out{};
     Pose a{1, translate(10),translate(50)};
     assert(a.Interpolate(.5f,out) && out==translate(30));

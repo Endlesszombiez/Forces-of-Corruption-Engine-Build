@@ -1,0 +1,99 @@
+#pragma once
+#include "effect_snapshot.hpp"
+#include <cstdio>
+#include <exception>
+
+namespace engine::graphics::effects {
+// Key lookup stays on the owner. The worker sees no addresses. A collision
+// replaces the identity, never transferring an existing trajectory.
+struct Identity {
+    static constexpr unsigned Size=65536;
+    struct Entry {
+        std::uintptr_t record,scene,system;
+        Id birth,token;
+    };
+    Entry entries[Size]{};
+    Id next=0;
+    static unsigned Index(const void* address) noexcept {
+        auto x=reinterpret_cast<std::uintptr_t>(address)>>4;
+        return unsigned(x^(x>>16))&(Size-1);
+    }
+    Id Get(const void* record,std::uintptr_t scene,const void* system,Id birth) noexcept {
+        auto& e=entries[Index(record)];
+        const auto key=reinterpret_cast<std::uintptr_t>(record);
+        const auto source=reinterpret_cast<std::uintptr_t>(system);
+        if (!e.token || e.record!=key || e.scene!=scene || e.system!=source || e.birth!=birth) {
+            if (next==~Id{}) return 0;
+            e={key,scene,source,birth,++next};
+        }
+        return e.token;
+    }
+};
+inline std::atomic<bool> tracking=false;
+inline std::atomic<Id> births[Identity::Size]{};
+inline void Spawn(const void* record) noexcept {
+    if (tracking.load(std::memory_order_relaxed))
+        births[Identity::Index(record)].fetch_add(1,std::memory_order_relaxed);
+}
+
+struct Stream {
+    Identity ids;
+    Timeline history;
+};
+inline thread_local std::unique_ptr<Stream> stream;
+class Frame;
+inline thread_local Frame* active=nullptr;
+inline thread_local Id serial=1;
+class Frame {
+    Frame* outer=active;
+    Id version=serial;
+    Packet* input=nullptr;
+    const Packet* previous=nullptr;
+    unsigned tick;
+    unsigned draws=0,matches=0,changed=0;
+    int exceptions=std::uncaught_exceptions();
+public:
+    Frame(bool enabled,Id epoch,unsigned step) noexcept : tick(step) {
+        active=nullptr;
+        if (!enabled || outer) return;
+        if (!stream) stream.reset(new(std::nothrow) Stream);
+        if (!stream) return;
+        tracking.store(true,std::memory_order_relaxed);
+        input=stream->history.Begin(epoch,tick);
+        previous=stream->history.Read();
+        active=this;
+    }
+    Frame(const Frame&)=delete;
+    void Sample(std::uintptr_t scene,const void* system,const void* record,float* position,float alpha,bool cut) noexcept {
+        ++draws;
+        const auto birth=births[Identity::Index(record)].load(std::memory_order_relaxed);
+        const auto token=stream->ids.Get(record,scene,system,birth);
+        if (input) input->Append(token,{{position[0],position[1],position[2]}});
+        if (!cut && previous && token) {
+            if (const auto* p=previous->Find(token)) {
+                ++matches;
+                changed+=p->Blend(position,alpha);
+            }
+        }
+    }
+    ~Frame() {
+        const bool valid=active==this;
+        active=version==serial ? outer : nullptr;
+        if (!valid || !stream || exceptions!=std::uncaught_exceptions()) return;
+        const unsigned count=input ? input->count : 0;
+        const unsigned dropped=input ? input->overflow : 0;
+        const bool submitted=stream->history.Finish();
+        if (!draws && !previous) return;
+        const auto work=previous ? std::chrono::duration_cast<std::chrono::nanoseconds>(
+            previous->end-previous->start).count() : 0;
+        std::fprintf(stderr,"Fork effect history sync=%u draws=%u matched=%u changed=%u captured=%u overflow=%u submitted=%u previous=%u work=%lld\n",
+            tick,draws,matches,changed,count,dropped,unsigned(submitted),unsigned(previous!=nullptr),static_cast<long long>(work));
+    }
+};
+inline void Reset() noexcept {
+    ++serial;
+    active=nullptr;
+    if (stream) stream->history.Reset();
+    stream.reset();
+}
+}

@@ -54,7 +54,7 @@ def archive():
     return target / package.name, sha
 
 
-def campaign(exe, sha, saved=None):
+def campaign(exe, sha, saved=None, *, fixed_step=False):
     idle()
     role = 'read' if saved else 'write'
     profile = Path(tempfile.mkdtemp(dir=BUILD, prefix=f'check-campaign-{role}-'))
@@ -70,6 +70,8 @@ def campaign(exe, sha, saved=None):
                EAW_FORK_CLICK_PLANETS='1', EAW_FORK_STORY_UPDATES='1', EAW_FORK_CAMPAIGN_FRAMES='0',
                EAW_FORK_SELECT_PLANETS='1', EAW_FORK_MOUSE_INPUT='1', EAW_FORK_SAVE_DIALOG='1',
                EAW_FORK_LOAD_GAME='1')
+    if fixed_step:
+        env.update(EAW_FORK_FIXED_STEP='1', EAW_FORK_SCALE_TIMING='1')
     if saved:
         env.update(EAW_FORK_RESTORE_EXISTING='1')
     else:
@@ -111,6 +113,10 @@ def campaign(exe, sha, saved=None):
             and 'background=1' in report and 'UNRESOLVED' not in report and 'probe failed' not in report
             and '[exit] result=0 steam=1' in verbose and 'missing=0' in verbose
             and not any(s in verbose for s in ('[guard]', '[crash]', 'sync_error=1', '[lua error]')), log)
+    if fixed_step:
+        play = report.partition('Fork load state restored:')[2] if saved else report
+        require(re.search(r'Fork fixed step sync=\d+ hz=\d+ credit=\d+ mode=0\b', play),
+                f'Galactic scheduler did not engage in {log}')
     if saved:
         match = re.search(r'Fork load state restored: saved_frame=(\d+) restored_frame=(\d+)', report)
         require(match and 0 <= int(match[2]) - int(match[1]) <= 5, log)
@@ -156,6 +162,7 @@ def main():
     parser.add_argument('game', type=Path)
     parser.add_argument('--fixed-step', action='store_true')
     parser.add_argument('--rigid-frames', action='store_true')
+    parser.add_argument('--effect-frames', action='store_true')
     parser.add_argument('--d3d9', action='store_true')
     parser.add_argument('--aim', choices=('verify', 'arc', '0', '1'))
     parser.add_argument('--particle-stream', choices=('1', 'verify', 'reference', 'profile'))
@@ -176,9 +183,11 @@ def main():
             if args.only in (None, kind):
                 idle()
                 battle(exe, BUILD, sha, 'base', kind, vulkan=not args.d3d9, fixed_step=args.fixed_step,
-                       rigid_frames=args.rigid_frames and kind == 'space', particle_stream=args.particle_stream, aim=args.aim)
+                       rigid_frames=args.rigid_frames and kind == 'space', particle_stream=args.particle_stream, aim=args.aim,
+                       effect_frames=args.effect_frames and kind == 'space')
         if args.only in (None, 'campaign'):
-            campaign(exe, sha, campaign(exe, sha))
+            saved = campaign(exe, sha, fixed_step=args.fixed_step)
+            campaign(exe, sha, saved, fixed_step=args.fixed_step)
 
 
 if __name__ == '__main__':

@@ -126,6 +126,8 @@ def play(exe, folder, args, workers, warm):
         env['EAW_FORK_SHADER_PACKETS'] = args.shader_packets
     if args.async_depth:
         env['EAW_FORK_ASYNC_DEPTH'] = args.async_depth
+    if args.effect_frames:
+        env['EAW_FORK_EFFECT_FRAMES'] = '1'
     if args.rigid_frames:
         env['EAW_FORK_RIGID_FRAMES'] = '1'
     if args.fixed_step:
@@ -191,6 +193,8 @@ def play(exe, folder, args, workers, warm):
     if args.rigid_frames:
         require(stats.get('rigid', {}).get('worker_draws', 0) > 0,
                 f'No worker poses consumed inside measured interval in {log}')
+    if args.effect_frames:
+        require(stats.get('effect_history', {}).get('changed'), 'No effect samples consumed in interval')
     if args.aim == 'verify':
         arcs = re.findall(r'Fork firing arcs classified=(\d+) exact=(\d+) reused=(\d+) mismatch=0', raw)
         require(arcs and int(arcs[-1][0]), 'No firing arc classifications checked')
@@ -269,6 +273,7 @@ def main():
                         help='Prepare shader values from the previous frame during simulation')
     parser.add_argument('--async-depth', choices=('1', 'verify'), help='Private scene depth packet experiment')
     parser.add_argument('--particle-stream', choices=('1', 'verify', 'profile', 'reference'))
+    parser.add_argument('--effect-frames', action='store_true')
     parser.add_argument('--aim', choices=('0', '1', 'verify', 'arc'), help='Prepare weapon geometry per target')
     parser.add_argument('--threat-cells', choices=('0', '1', 'verify'), help='Share ordered cell membership during player updates')
     parser.add_argument('--collision-walk', choices=('0', '1'), help='Use predecoded collision walks for hot meshes')
@@ -282,6 +287,7 @@ def main():
                         help='Diagnostic rigid motion only, requires normal speed and pixel checks')
     parser.add_argument('--timeout', type=int, default=240)
     args = parser.parse_args()
+    require(not args.effect_frames or args.rigid_frames, 'Effect frames require rigid frames')
     require(not args.rigid_frames or (args.fixed_step and not args.motion_probe and
             not args.fast and not args.reference_pacing and 0 not in args.workers),
             'Rigid frames need local normal fixed steps, workers and standard pacing')
@@ -302,7 +308,7 @@ def main():
             print(folder, sha, flush=True)
             (folder / 'case.json').write_text(json.dumps(dict(exe=sha, overrides=files, orders=digest(args.orders),
                 count=args.count, workers=workers, d3d9=args.d3d9, fast=args.fast, cap=args.cap, probe=args.probe,
-                warm=bool(warm), fixed_step=args.fixed_step, rigid_frames=args.rigid_frames, motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
+                warm=bool(warm), effect_frames=args.effect_frames, fixed_step=args.fixed_step, rigid_frames=args.rigid_frames, motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
                 async_depth=args.async_depth, shader_packets=args.shader_packets, mesh_submit=args.mesh_submit,
                 aim=args.aim, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
                 placement_region=args.placement_region, particle_slots=args.particle_slots, particle_stream=args.particle_stream,

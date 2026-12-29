@@ -1,4 +1,5 @@
 #include "game/behaviors/locomotor_runtime.hpp"
+#include "game/render/rigid_scene.hpp"
 #include "game/leaf/leaf_aa/leaf_api_aa.hpp"
 #include "game/foundation/dynamic_vector_storage.hpp"
 #include "game/ai/selection_cache.hpp"
@@ -1001,6 +1002,11 @@ void Emit_Particle_Vertices_SP(void* object,void* camera,void* output,std::uint8
    position[1]=((x*matrix[4]+y*matrix[5])+z*matrix[6])+matrix[7];
    position[2]=((x*matrix[8]+y*matrix[9])+z*matrix[10])+matrix[11];
   } else std::memcpy(position,self->Config->Alternate?particle->Alternate:particle->Position,sizeof(position));
+  // Keep callbacks, sorting and phase updates authoritative. Change only
+  // the local center used to expand the current draw's corners.
+  if (engine::graphics::effects::active && engine::graphics::rigid::active &&
+      !self->Config->Alternate && !self->Config->Transform)
+      engine::graphics::rigid::active->Sample_Effect(self,particle,position);
   const float u=static_cast<float>(render.Column)*scale,v=static_cast<float>(render.Row)*scale;
   auto color=render.Color;
   if(encode_direction) {auto offset=static_cast<std::int32_t>(self->Particles[index].PhaseLevel)*3;auto* colors=engine::graphics::Particle_Color_Table<std::uint8_t>()+offset;color=(color&0xff000000u)|(static_cast<std::uint32_t>(colors[0])<<16)|(static_cast<std::uint32_t>(colors[1])<<8)|colors[2];}

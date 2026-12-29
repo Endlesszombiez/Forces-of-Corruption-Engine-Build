@@ -36,7 +36,14 @@ public:
             (1000 - static_cast<std::uint32_t>(credit) + rate - 1) / rate;
     }
     bool Commit() noexcept {
-        if (!rate || credit < 1000) return false;
+        // A paused simulation still runs the UI/synchronizer pump. Its
+        // counter advances without consuming any game time. Follow that
+        // counter so the next Sample won't misidentify pause as a load.
+        if (!rate) {
+            if (scene) ++expected;
+            return false;
+        }
+        if (credit < 1000) return false;
         credit -= 1000;
         ++expected;
         return true;
