@@ -278,7 +278,8 @@ void Complete(const char* reason) noexcept {
     auto& t=slot.tape;
     const auto r=t.result;
     const auto sync=t.frame,draws=t.draws,commands=t.count,producer=t.producer;
-    const auto bytes=t.used,serial=t.serial;
+    const auto adopted=t.adopted;
+    const auto bytes=t.used+adopted,serial=t.serial;
     const auto meshes=t.meshes,legacy_meshes=t.legacy_meshes;
     const auto queued=t.queued,baseline=t.baseline;
     const auto generation=t.generation;
@@ -308,9 +309,9 @@ void Complete(const char* reason) noexcept {
         frame_metrics::Finish();
     }
     q.inside=false;
-    std::fprintf(stderr,"Fork replay sync=%u serial=%llu mode=%s draws=%u commands=%u bytes=%zu queued=%lld start=%lld first_draw=%lld last_draw=%lld end=%lld wait=%lld status=%ld errors=%u producer=%u consumer=%u inside=%u sample=%lld cpu=%llu generation=%llu baseline=%lld present_id=%u quads=%u moved=%u meshes=%u other_meshes=%u\n",
+    std::fprintf(stderr,"Fork replay sync=%u serial=%llu mode=%s draws=%u commands=%u bytes=%zu queued=%lld start=%lld first_draw=%lld last_draw=%lld end=%lld wait=%lld status=%ld errors=%u producer=%u consumer=%u inside=%u sample=%lld cpu=%llu generation=%llu baseline=%lld present_id=%u quads=%u moved=%u meshes=%u other_meshes=%u adopted=%zu\n",
         sync,serial,q.worker ? "worker" : "inline",draws,commands,bytes,queued,r.start,r.first,r.final,r.end,
-        waited,static_cast<long>(status),r.errors,producer,r.thread,inside,sample,r.cycles,generation,baseline,present_id,r.quads,r.interpolated,meshes,legacy_meshes);
+        waited,static_cast<long>(status),r.errors,producer,r.thread,inside,sample,r.cycles,generation,baseline,present_id,r.quads,r.interpolated,meshes,legacy_meshes,adopted);
     if (r.errors) std::fprintf(stderr,"Fork replay failure sync=%u status=%ld\n",sync,r.failure);
 }
 void Tick_Begin(unsigned frame) noexcept {

@@ -61,6 +61,16 @@ int main() {
         Begin();
         assert(Recording());
         Record("BeginScene",ok);
+        assert(!capturing->adopted && !capturing->Admit_Upload(0));
+        assert(capturing->Admit_Upload(4096) && !capturing->Admit_Upload(1));
+        assert(!capturing->Admit_Upload(SIZE_MAX) && capturing->adopted==4096);
+        auto data=std::make_unique<unsigned char[]>(4096);
+        data[0]=data[4095]=static_cast<unsigned char>(i);
+        Record("UploadVertexBuffer",[owned=std::move(data),i](IDirect3DDevice9*) noexcept {
+            assert(owned[0]==i && owned[4095]==i);
+            return S_OK;
+        });
+        assert(!data);
         unsigned input=i;
         auto* copy=static_cast<unsigned*>(Copy(&input,sizeof input));
         assert(copy);
@@ -112,7 +122,7 @@ int main() {
     markers[0].ready=true;
     Arm(true,5);
     Begin();
-    assert(Recording() && retired==1);
+    assert(Recording() && retired==1 && !capturing->adopted);
     unsigned executed=0;
     Record("DrawPrimitive",[&](IDirect3DDevice9*) noexcept { ++executed; return S_OK; });
     assert(!Reserve(5000) && !Recording() && executed==1 && !Seal());

@@ -49,7 +49,14 @@ public:
     unsigned begins=0,ends=0,meshes=0,legacy_meshes=0;
     bool malformed=false;
     unsigned count=0,draws=0,controls=0,frame=0,producer=0;
-    std::size_t used=0;
+    std::size_t used=0,adopted=0;
+    // Independently bound owned large uploads. Their closures, COM pins,
+    // range tables and small uploads must still fit in the command arena.
+    bool Admit_Upload(std::size_t bytes) noexcept {
+        if (!bytes || bytes>limit-adopted) return false;
+        adopted+=bytes;
+        return true;
+    }
     unsigned long long serial=0,generation=0;
     long long queued=0,baseline=0;
     IDirect3DDevice9* device=nullptr; // lifetime pinned by the owner until drain
@@ -72,7 +79,7 @@ public:
         head=last=nullptr;
         count=draws=begins=ends=meshes=legacy_meshes=0;
         malformed=false;
-        used=0;
+        used=adopted=0;
         result={};
         device=nullptr;
     }

@@ -116,6 +116,19 @@ HRESULT End_Upload(Buffer* buffer,const char* method) noexcept {
     auto* data=slot->data;
     *slot={};
     std::unique_ptr<std::byte[]> scratch(data);
+    // Only complete pooled quad fills can transfer a CPU allocation.
+    // The pool invalidated Locked before entering this function, and the
+    // thread-local mapping was detached above. Single-use commands retain
+    // these bytes through GPU retirement. Direct ABI locks still copy.
+    if(count && bytes>=65536 && frames::Recording() && frames::capturing->Admit_Upload(bytes)){
+        if(auto* runs=static_cast<const effects::Run*>(frames::Copy(staged.runs,metadata))){
+            auto* result=&frames::capturing->result;
+            return frames::Check_Submission(frames::Record(method,[resource=Microsoft::WRL::ComPtr<Buffer>(buffer),
+                    owned=std::move(scratch),offset,bytes,flags,runs,count,result](IDirect3DDevice9*) noexcept -> HRESULT {
+                return Replay_Upload(resource.Get(),offset,bytes,flags,owned.get(),runs,count,result);
+            }));
+        }
+    }
     if(frames::Recording()){
         if(auto* storage=frames::Reserve(metadata+bytes)){
             auto* runs=static_cast<effects::Run*>(storage);
