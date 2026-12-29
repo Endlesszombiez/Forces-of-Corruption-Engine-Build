@@ -167,3 +167,15 @@ Batch command exit 0, both build steps passed. Confirmed all 4,470 inputs unchan
 Same D3D9 commands as 152902Z. Space check-base-space-ockjsp73 53 hits one kill by 1651, 27,261 worker draws, 73,048 changed effect positions, 812,050 matched from 833,856. Land check-base-land-535i5bu7 66 hits by 1862. Both confirmed 30 and 120 Hz requests. Campaign writer check-campaign-write-ytuyckjq logged 30 Hz for mode 0. Await reader check-campaign-read-3tksmng3 and TR. Verify the actual post-load rate, camera and packet counters. Do not promote without distinct motion or performance evidence.
 
 153433Z campaign reader advanced 980 to 1007 after restore with mode 0 at 30 Hz. Both commands exited 0. TR check-battle-4-qypo1jks 500–850 at 59.88 presents and 29.98 steps/s, one overdue tick at peak, zero at end. Rigid worker draws 221,177, local draws 2,272, zero rejected. Effect centers 366 draws, 334 matches, 86 changed, 23 submissions, no overflow. 349 of 349 same-tick extra presents changed center RGB, 348 changed at least one pixel by 12, maximum 24 pixels, none changed two tiles, overall 4.03 multi-tile changes/s. This fixes the observed rejection failure but is not sufficient visual evidence. Next run the 12-order fixed-step instrumentation with workers 0 1 4, --probe time --impacts --particle-stream 1 --aim arc --cpu. Renderer experiments remain off for this worker comparison.
+
+### Worker comparison on 20261229T153433Z
+
+Ran `python -B tools/test_battle_distribution.py "$game" "$root\build\distribution\fleet.txt" --count 12 --workers 0 1 4 --stop 1100 --probe time --cap 60 --fixed-step --d3d9 --impacts --particle-stream 1 --aim arc --cpu`. Exit 0. Same 25,362 ordered AI records through 1100, 5,548 impacts, ten HP crossings and digest 071a66534fec5d33739ecc618bad1148b14f41c72da631734672d916852c7ee8. Each measured 29.99 steps/s with zero whole ticks due at end. No interpolation, pixel capture or distinct FPS claim.
+
+| Requested workers, check-battle- suffix | Presents/s and 1%, 0.1% lows | Peak steps due | CPU samples, mode frames and seconds | Window and process CPU seconds/s | Observed peak private and RSS MiB |
+|---|---|---|---|---|---|
+| 0-3vlrdvux | 60.63, 19.18, 10.52 | 2 | 78, 501–1071, 19.835 | .298, .350 | 1978.01, 1678.00 |
+| 1-0rxgu6_2 | 63.13, 18.80, 10.09 | 2 | 79, 500–1100, 20.078 | .295, .348 | 1978.39, 1680.79 |
+| 4-nsqhc_dh | 60.68, 16.22, 6.76 | 3 | 78, 506–1077, 19.816 | .293, .335 | 1968.82, 1680.13 |
+
+New optional battle_cpu.py samples the fixture window thread and its process about every 250 ms. Mode frames at log observation approximate coverage, separately from sync 500–1100. No suspension, per-core measurement, worker occupancy or multiplayer inference. Present pace exceeded requested cap in all three samples, p95 over 34 ms each despite idle CPU. Investigate limiter and synchronization. Next examine registry traversal and its lifecycle.

@@ -11,7 +11,7 @@ import tempfile
 import time
 
 from analyze_battle_frames import analyze, impact_summary
-from test_story_rewards import click, close_fixture
+from test_story_rewards import click, close_fixture, fixture_window
 from test_vulkan import checked_package, require, stage_install
 
 WORKSHOP = '1125571106'
@@ -140,6 +140,10 @@ def play(exe, folder, args, workers, warm):
     info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     info.wShowWindow = subprocess.SW_HIDE
     log = folder / 'run.log'
+    cpu_rows = []
+    thread_id = None
+    if args.cpu:
+        from battle_cpu import sample, summarize
     started = fast = done = False
     report = ''
     until = time.monotonic() + args.timeout
@@ -165,6 +169,11 @@ def play(exe, folder, args, workers, warm):
                     if not samples:
                         continue
                     frame = int(samples[-1])
+                    if args.cpu and started and frame >= 450 and proc.poll() is None:
+                        if thread_id is None:
+                            win, window = fixture_window(proc, report)
+                            thread_id = win.GetWindowThreadProcessId(window, None)
+                        cpu_rows.append(sample(proc, thread_id, frame))
                     if args.fast and frame >= 320 and not fast:
                         click(proc, report, 168, 510)
                         fast = True
@@ -187,7 +196,13 @@ def play(exe, folder, args, workers, warm):
     require('[exit] result=0 steam=1' in verbose and 'missing=0' in verbose and
             not any(t in verbose for t in ('[guard]', '[crash]', 'sync_error=1', '[lua error]')),
             f'Inspect diagnostics in {folder}')
+    if args.cpu:
+        (folder / 'cpu.json').write_text(json.dumps(cpu_rows, indent=2) + '\n')
     stats = analyze(raw, 500, args.stop)
+    if args.cpu:
+        stats['cpu'] = summarize(cpu_rows, 500, args.stop)
+        require(stats['cpu'], 'Insufficient process samples')
+        print('Process samples', stats['cpu'], flush=True)
     if args.fixed_step:
         require('fixed_step' in stats, 'No fixed steps in the timed interval')
     if args.rigid_frames:
@@ -207,6 +222,8 @@ def play(exe, folder, args, workers, warm):
         print('Particle intervals', counts, flush=True)
     if args.stop >= 1250:
         stats['peak'] = analyze(raw, 1100, 1250)
+        if args.cpu:
+            stats['peak']['cpu'] = summarize(cpu_rows, 1100, 1250)
     require(stats['steps_ms']['total']['n'] == args.stop - 499 and stats['failed'] == 0,
             'Incomplete simulation or unsuccessful presentation')
     if args.motion_probe:
@@ -273,6 +290,7 @@ def main():
                         help='Prepare shader values from the previous frame during simulation')
     parser.add_argument('--async-depth', choices=('1', 'verify'), help='Private scene depth packet experiment')
     parser.add_argument('--particle-stream', choices=('1', 'verify', 'profile', 'reference'))
+    parser.add_argument('--cpu', action='store_true', help='Sample private process and window-thread CPU and memory')
     parser.add_argument('--effect-frames', action='store_true')
     parser.add_argument('--aim', choices=('0', '1', 'verify', 'arc'), help='Prepare weapon geometry per target')
     parser.add_argument('--threat-cells', choices=('0', '1', 'verify'), help='Share ordered cell membership during player updates')
@@ -312,7 +330,7 @@ def main():
                 async_depth=args.async_depth, shader_packets=args.shader_packets, mesh_submit=args.mesh_submit,
                 aim=args.aim, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
                 placement_region=args.placement_region, particle_slots=args.particle_slots, particle_stream=args.particle_stream,
-                resources=args.resources, impacts=args.impacts), indent=2)+'\n')
+                resources=args.resources, impacts=args.impacts, cpu=args.cpu), indent=2)+'\n')
             cache, impacts = play(exe, folder, args, workers, warm)
             if reference is None:
                 reference = folder / 'run.log'
