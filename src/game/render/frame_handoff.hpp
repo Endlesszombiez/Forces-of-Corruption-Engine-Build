@@ -2,6 +2,10 @@
 #include "frame_tape.hpp"
 
 namespace engine::graphics::frames {
+// Device barriers only transfer submission ownership. Only explicit safe
+// points may present, run deferred releases, or recreate the device.
+void Complete(const char* reason) noexcept;
+HRESULT Readback() noexcept;
 void Arm(bool eligible,unsigned frame) noexcept;
 void Begin() noexcept;
 bool Seal() noexcept;

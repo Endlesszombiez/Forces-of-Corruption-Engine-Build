@@ -1,3 +1,4 @@
+#include "game/render/frame_handoff.hpp"
 #include "game/statics/static_templates.hpp"
 #include "game/statics/tiny_templates.hpp"
 #include "game/audio/weather_audio.hpp"
@@ -242,6 +243,8 @@ std::uintptr_t alTerrain_Resize_Grid_OG(void* self,std::int32_t x,std::int32_t y
 REIMPL_REPLACE(0x140131980,leaf::alTerrain_Resize_Grid_OG);
 std::uintptr_t Capture_Back_Buffer_OG(void** output,std::uint32_t* size) {
     *output=nullptr;*size=0;
+    const auto status=engine::graphics::frames::Readback();
+    if(FAILED(status))return static_cast<std::uint32_t>(status);
     auto* window=*engine::graphics::Current_Window_Field<RenderWindow*>();
     auto* device=*engine::graphics::Device_Field<IDirect3DDevice9*>();
     IDirect3DSurface9* surface=nullptr;

@@ -1552,7 +1552,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                             }
                         }
                         if(render&&(engine::application::Current().Windowed||engine::application::Current().Active)) {
-                            engine::graphics::frames::Barrier("next_draw");
+                            engine::graphics::frames::Complete("next_draw");
                             engine::graphics::frames::Check_Completion();
                             const U32 render_now=Loading_Time_ACT();const U32 current_frame=*engine::simulation::Synchronizer_Field<U32,0x0>();
                             if(engine::ui::Dialog_Activity().Battle_Load)Update_Tracked_Models_RU(static_cast<float>(render_now-engine::ui::Dialog_Activity().Battle_Load_Started)/1000.0f);

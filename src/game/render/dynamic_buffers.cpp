@@ -2,6 +2,7 @@
 #include "frame_tape.hpp"
 #include "frame_upload.hpp"
 #include <cstring>
+#include <cstdio>
 #include <memory>
 #include <new>
 #include <wrl/client.h>
@@ -77,6 +78,19 @@ HRESULT End_Upload(Buffer* buffer,const char* method) noexcept {
     if(!buffer)return D3DERR_INVALIDCALL;
     auto* slot=Find_Mapping(buffer);
     if(!slot){
+        // A callback can finish a native lock begun outside this pass.
+        // Identify its caller once per buffer type for isolated replay runs.
+        static thread_local bool reported=false;
+        if (frames::Recording() && !reported) {
+            reported=true;
+            void* stack[12]{};
+            const auto depth=CaptureStackBackTrace(0,12,stack,nullptr);
+            const auto base=reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+            std::fprintf(stderr,"Fork native unlock method=%s sync=%u rvas=",method,frames::capturing->frame);
+            for (unsigned i=0;i<depth;++i)
+                std::fprintf(stderr,"%llx,",static_cast<unsigned long long>(reinterpret_cast<std::uintptr_t>(stack[i])-base));
+            std::fputc('\n',stderr);
+        }
         frames::Barrier("direct_dynamic_unlock");
         return buffer->Unlock();
     }

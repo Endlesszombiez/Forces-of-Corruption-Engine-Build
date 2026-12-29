@@ -63,7 +63,7 @@ void Require(HRESULT status){if(FAILED(status))throw std::runtime_error("Render-
 }
 namespace engine::graphics {
 std::int32_t Add_Render_Window(std::uintptr_t window){
-    frames::Barrier("window_add");
+    frames::Complete("window_add");
     try {
         if(!*Windowed_Field())return S_OK;
         if(Preparing())return D3DERR_DEVICELOST;
@@ -76,7 +76,7 @@ std::int32_t Add_Render_Window(std::uintptr_t window){
     }catch(const std::bad_alloc&){return E_OUTOFMEMORY;}
 }
 std::int32_t Select_Render_Window(std::uintptr_t window){
-    frames::Barrier("window_select");
+    frames::Complete("window_select");
     try {
         if(!*Windowed_Field())return S_OK;
         if(!Current() || Preparing())return D3DERR_INVALIDCALL;
@@ -88,7 +88,7 @@ std::int32_t Select_Render_Window(std::uintptr_t window){
     }catch(const std::bad_alloc&){return E_OUTOFMEMORY;}
 }
 std::int32_t Remove_Render_Window(std::uintptr_t window){
-    frames::Barrier("window_remove");
+    frames::Complete("window_remove");
     try {
         if(window==Main_Key())return S_OK;
         auto& live=Live();auto& pending=Pending();auto it=live.find(window);

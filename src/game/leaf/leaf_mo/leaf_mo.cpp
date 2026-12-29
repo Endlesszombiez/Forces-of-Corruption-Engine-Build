@@ -1,3 +1,4 @@
+#include "game/render/frame_handoff.hpp"
 #include "game/lua/script/formation_status.hpp"
 #include "game/events/fleet_runtime.hpp"
 #include "game/lua/script/closure_fixups.hpp"
@@ -244,6 +245,8 @@ REIMPL_REPLACE(0x1400cb1c0,leaf::Update_Network_Load_Progress_MO);
 
 
 std::uintptr_t Save_Back_Buffer_MO(void* filename) {
+    const auto status=engine::graphics::frames::Readback();
+    if(FAILED(status))return static_cast<std::uint32_t>(status);
     auto* window=*engine::graphics::Current_Window_Field<RenderWindow*>();
     IDirect3DSurface9* surface=nullptr;
     HRESULT result;

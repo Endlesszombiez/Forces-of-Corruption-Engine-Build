@@ -97,7 +97,7 @@ void Run_Optional_Menu_Probe() {
         reinterpret_cast<Tick>((*static_cast<void***>(mode))[22])(mode,*engine::simulation::Synchronizer_Field<std::uint32_t,0>());
         leaf::Advance_Current_Mode_Counter_LY(engine::modes::Manager_Field<void,0>());
         if(render) {
-            engine::graphics::frames::Barrier("menu_render");
+            engine::graphics::frames::Complete("menu_render");
             const auto before=engine::graphics::Completed_Render_Frames();
             leaf::Render_Frame_ACQ(0);
             if(engine::graphics::Completed_Render_Frames()!=before+1)throw std::runtime_error("Menu render did not complete a native frame");
@@ -184,7 +184,7 @@ void Report_Display_State() {
 }
 
 void Render_Menu_Input() {
-    engine::graphics::frames::Barrier("menu_input");
+    engine::graphics::frames::Complete("menu_input");
     const auto before = engine::graphics::Completed_Render_Frames();
     leaf::Render_Frame_ACQ(0);
     Require_Menu(engine::graphics::Completed_Render_Frames() == before + 1, "Menu input render incomplete");

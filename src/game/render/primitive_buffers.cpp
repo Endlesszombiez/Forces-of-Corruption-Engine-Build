@@ -92,7 +92,10 @@ template<class Pool> std::uint32_t Advance(Pool* pool,std::int32_t count,void** 
     return static_cast<std::uint32_t>(*offset);
 }
 template<class Pool> HRESULT Unlock(Pool* pool) noexcept {
-    if(!pool || !pool->Buffers.First || pool->Current<0 || pool->Current>=pool->Buffers.Last-pool->Buffers.First)return D3DERR_INVALIDCALL;
+    if(!pool || !pool->Locked || !pool->Buffers.First || pool->Current<0 || pool->Current>=pool->Buffers.Last-pool->Buffers.First)return D3DERR_INVALIDCALL;
+    // Unlock invalidates the CPU mapping, including any staged scratch.
+    // The command's range metadata remains available to the draw pass.
+    pool->Locked=nullptr;
     if constexpr(std::is_same_v<Pool,Primitive_Index_Pool>)return Unlock_Dynamic_Index_Buffer(pool->Buffers.First[pool->Current]);
     else return Unlock_Dynamic_Vertex_Buffer(pool->Buffers.First[pool->Current]);
 }

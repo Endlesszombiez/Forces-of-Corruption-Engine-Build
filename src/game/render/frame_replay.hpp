@@ -46,7 +46,8 @@ struct Channel {
     }
     unsigned long long serial=0,generation=0;
     bool (*baseline)(Tape&,IDirect3DDevice9*) noexcept=Capture_State;
-    long long tick_start=0,tick_fence=0;
+    long long tick_start=0,tick_fence=0,join_ns=0;
+    bool joined=false;
     Slot slots[3];
     Consumer consumer;
     Slot* current=nullptr;
@@ -133,7 +134,7 @@ bool Drain(const char* why) noexcept {
     auto& q=channel;
     if (!q.real) return true;
     if (!Enabled()) return false;
-    Barrier(why);
+    Complete(why);
     q.Stop();
     for (const auto& s:q.slots) if (s.busy) return false;
     return true;
@@ -146,7 +147,7 @@ void Detach() noexcept {
 void Arm(bool eligible,unsigned frame) noexcept {
     auto& q=channel;
     if (!Enabled()) return;
-    Barrier("next_frame");
+    Complete("next_frame");
     q.armed=eligible && !q.failed;
     q.frame=frame;
 }
@@ -192,7 +193,7 @@ void Begin() noexcept {
 void Service_Idle(unsigned milliseconds) noexcept {
     // Only spend time that ACT would have slept. If a tick is due, SL
     // retains control and the packet continues independently.
-    if (awaiting && channel.consumer.Ready(milliseconds)) Barrier("ready");
+    if (awaiting && channel.consumer.Ready(milliseconds)) Complete("ready");
 }
 bool Seal() noexcept {
     auto& q=channel;
@@ -209,11 +210,12 @@ bool Seal() noexcept {
     capturing->queued=Stamp();
     capturing=nullptr;
     Clear_Shadow();
+    q.joined=false;
     awaiting=true;
     if (q.worker) q.consumer.Submit(q.current->tape);
     else {
         q.current->tape.Execute();
-        Synchronize("inline");
+        Complete("inline");
     }
     return true;
 }
@@ -234,11 +236,27 @@ void Synchronize(const char* reason) noexcept {
         q.current=nullptr;
         return;
     }
-    if (!awaiting) return;
+    if (!awaiting || q.joined) return;
+    // An API caller may hold a borrowed engine resource or read the pending
+    // backbuffer. Never Present, reset ranges, run callbacks or recover here.
     if (q.tick_start && !q.tick_fence) q.tick_fence=Stamp();
     const auto join=Stamp();
     if (q.worker) q.consumer.Join_Frame();
-    const auto waited=Stamp()-join;
+    q.join_ns=Stamp()-join;
+    q.joined=true;
+    q.Retire(*q.current);
+    const auto& result=q.current->tape.result;
+    if (result.errors) q.Fail(result);
+}
+HRESULT Readback() noexcept {
+    Barrier("backbuffer_read");
+    return channel.fault;
+}
+void Complete(const char* reason) noexcept {
+    Barrier(reason);
+    if (!awaiting) return;
+    auto& q=channel;
+    const auto waited=q.join_ns;
     awaiting=false;
     auto& slot=*std::exchange(q.current,nullptr);
     auto& t=slot.tape;
@@ -248,8 +266,6 @@ void Synchronize(const char* reason) noexcept {
     const auto queued=t.queued,baseline=t.baseline;
     const auto generation=t.generation;
     const auto present_id=frame_metrics::Current_Id();
-    q.Retire(slot);
-    if (r.errors) q.Fail(r);
     unsigned inside=0;
     long long sample=0;
     if (q.tick_start && q.tick==sync+1u) {
@@ -284,7 +300,7 @@ void Tick_Begin(unsigned frame) noexcept {
     auto& q=channel;
     q.tick=frame;
     q.tick_fence=0;
-    if (awaiting && q.current->tape.frame+1!=frame) Barrier("discontinuity");
+    if (awaiting && q.current->tape.frame+1!=frame) Complete("discontinuity");
     q.tick_start=Stamp();
 }
 void Tick_End() noexcept {
@@ -292,7 +308,7 @@ void Tick_End() noexcept {
     const auto end=q.tick_fence ? q.tick_fence : Stamp();
     std::fprintf(stderr,"Fork tick interval sync=%u start=%lld end=%lld\n",q.tick,q.tick_start,end);
     q.tick_fence=end;
-    Barrier("tick_end");
+    Complete("tick_end");
     q.tick_start=0;
 }
 }

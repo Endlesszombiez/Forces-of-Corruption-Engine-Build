@@ -86,6 +86,9 @@ int main() {
             other.join();
             assert(awaiting && channel.current);
             Sleep(25);
+            assert(Readback()==S_OK && awaiting && presents==1);
+            Barrier("nested_api");
+            assert(awaiting && presents==1);
             Service_Idle(2000);
             assert(!awaiting && presents==2 && progress.load()==2);
         }
@@ -126,7 +129,9 @@ int main() {
     Record("DrawPrimitive",[&](IDirect3DDevice9*) noexcept { ++executed; return S_OK; });
     Record("EndScene",[&](IDirect3DDevice9*) noexcept { closed=true; return S_OK; });
     assert(Seal());
-    Barrier("failure");
+    assert(Readback()==E_FAIL);
+    assert(awaiting && presents==3 && channel.current);
+    Complete("failure");
     assert(channel.failed && closed && executed==1 && presents==3 && Consume_Failure()==S_OK);
     markers[0].ready=true;
     const auto generation=channel.generation;
