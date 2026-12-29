@@ -94,11 +94,18 @@ def interval_work(frames, steps):
 def pose_motion(log, start=0, stop=2**32-1):
     """Join pose use to adjacent successful repeated-sync presents and their image evidence."""
     previous = region = None
+    cameras, last_cameras = {}, {}
     used = 0
     result = dict(sampled_draws=0, extra_presents=0, rgb_changes=0, covered=0,
-                  changed_pixels=0, max_changed_pixels=0, multi_tile=0)
+                  changed_pixels=0, max_changed_pixels=0, multi_tile=0,
+                  moving_extras=0, moving_multi_tile=0, stationary_multi_tile=0)
     for line in log.splitlines():
-        if line.startswith('Fork rigid '):
+        if line.startswith('Fork scene camera '):
+            values = dict(re.findall(r'(\w+)=(\S+)', line))
+            if values['cut'] == '0':
+                key = values['sync'], values['scene'], values['birth']
+                cameras[key] = (values['eye'], values['forward'])
+        elif line.startswith('Fork rigid '):
             used += int(re.search(r'\bused=(\d+)', line)[1])
         elif line.startswith('Fork region '):
             region = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
@@ -109,6 +116,9 @@ def pose_motion(log, start=0, stop=2**32-1):
                 if (used and previous and previous['sync'] == row['sync'] and
                         previous['id'] + 1 == row['id']):
                     result['extra_presents'] += 1
+                    common = cameras.keys() & last_cameras.keys()
+                    moved = any(cameras[k] != last_cameras[k] for k in common if int(k[0]) == row['sync'])
+                    result['moving_extras'] += int(moved)
                     if previous['rgb'] and row['rgb'] and previous['rgb'] != row['rgb']:
                         result['rgb_changes'] += 1
                     if region and region['id'] == row['id']:
@@ -116,9 +126,12 @@ def pose_motion(log, start=0, stop=2**32-1):
                         result['changed_pixels'] += int(region['changed'] > 0)
                         result['max_changed_pixels'] = max(result['max_changed_pixels'], region['changed'])
                         result['multi_tile'] += int(region['tiles'] >= 2)
+                        if region['tiles'] >= 2 and common and cameras.keys() == last_cameras.keys():
+                            result['moving_multi_tile' if moved else 'stationary_multi_tile'] += 1
                 previous = row
             else:
                 previous = None
+            last_cameras, cameras = cameras, {}
             region = None
             used = 0
     return result

@@ -11,7 +11,7 @@ public:
     using Clock=std::chrono::steady_clock;
     enum Kind : unsigned {
         Perception, Goals, Planning, Execution, Learning, Templates,
-        Generate, Select, Paths, Store, Scripts, Opens, Reads, Count
+        Generate, Select, Paths, Store, Scripts, Opens, Reads, Sources, Candidates, Evaluate, Lookup, Count
     };
 private:
     inline static thread_local Work_Profile* active=nullptr;
@@ -30,6 +30,9 @@ public:
         total.ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
         ++total.calls;
     }
+    static void Hit(Kind kind) noexcept {
+        if (active) ++active->totals[kind].calls;
+    }
     class Span {
         Kind kind;
         Clock::time_point start;
@@ -42,7 +45,7 @@ public:
         if (active!=this) { active=previous; return; }
         active=previous;
         constexpr const char* names[]={"perception","goals","planning","execution","learning","templates",
-            "generate","select","paths","store","scripts","opens","reads"};
+            "generate","select","paths","store","scripts","opens","reads","sources","candidates","evaluate","lookup"};
         static_assert(sizeof names/sizeof *names==Count);
         char line[1024];
         int pos=std::snprintf(line,sizeof line,"Fork work sync=%u",tick);

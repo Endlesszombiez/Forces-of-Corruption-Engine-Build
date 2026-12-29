@@ -2,6 +2,7 @@
 #include "game/render/collision_children.hpp"
 #include "game/anim/animation_math.hpp"
 #include "game/ai/perception_manager.hpp"
+#include "game/simulation/work_profile.hpp"
 #include "game/leaf/leaf_h/leaf_h.hpp"
 #include "game/leaf/leaf_ik/leaf_api_ik.hpp"
 #include "game/foundation/trivial_hash_cleanup.hpp"
@@ -908,10 +909,12 @@ void Generate_Instantiated_Goals_UA(void* self) {
   const bool generic=definition->Kind==16; Reference* source=nullptr;
   if(!generic) {
    if(s->SourceIndex>=static_cast<std::int32_t>(sources->size())) { advance(); continue; }
+   engine::simulation::Work_Profile::Hit(engine::simulation::Work_Profile::Sources);
    source=sources->First[s->SourceIndex];
    // Signature from 0x1406cb49b: rcx source, edx kind, r8 environment; slot 4, al predicate.
    if(!reinterpret_cast<bool(*)(void*,std::uint32_t,void*)>(source->VTable[4])(source,definition->Kind,environment)) { ++s->SourceIndex; --work; continue; }
   }
+  engine::simulation::Work_Profile::Span candidate(engine::simulation::Work_Profile::Candidates);
   auto* allocation=game_stl::Game_New(0x98); auto* instance=allocation?static_cast<Reference*>(InstantiatedGoalClass_Construct_RH(allocation,self,pair,source)):nullptr;
   if(instance) Ref(instance,0);
   // Signatures from 0x1406cb282/4f3 and 40f/651: rcx generator, rdx instance; slots 9/10, al predicates.

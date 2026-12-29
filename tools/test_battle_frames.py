@@ -118,6 +118,17 @@ class BattleFrames(unittest.TestCase):
                         log.replace('used=7', 'used=0'), log.replace('id=2 sync=5', 'id=2 sync=6')):
             self.assertEqual(pose_motion(skipped)['extra_presents'], 0)
 
+    def test_camera_motion(self):
+        camera = 'Fork scene camera sync=5 scene=2 birth=7 cut=0 eye=0,0,0 forward=0,0,1\n'
+        first = camera + present(1, 5, 0, 1)
+        last = ('Fork rigid sync=5 used=7\nFork region id=2 tiles=2 changed=100 area=10000\n'
+                + present(2, 5, 10, 2))
+        moving = camera.replace('eye=0', 'eye=1')
+        self.assertEqual(pose_motion(first + moving + last)['moving_multi_tile'], 1)
+        self.assertEqual(pose_motion(first + camera + last)['stationary_multi_tile'], 1)
+        for field in ('scene=2', 'birth=7', 'cut=0', 'sync=5'):
+            self.assertEqual(pose_motion(first + moving.replace(field, field + '1') + last)['moving_extras'], 0)
+
     def test_render_envelope(self):
         a = present(1, 5, 10, 1)
         b = present(2, 5, 30, 2)

@@ -173,6 +173,7 @@ def main():
     parser.add_argument('--rigid-frames', action='store_true')
     parser.add_argument('--laser-frames', choices=('1', 'verify'))
     parser.add_argument('--follow-combat', action='store_true')
+    parser.add_argument('--camera-frames', action='store_true')
     parser.add_argument('--effect-frames', action='store_true')
     parser.add_argument('--d3d9', action='store_true')
     parser.add_argument('--threat-terms', choices=('1', 'verify', 'reference', 'profile'))
@@ -203,6 +204,7 @@ def main():
                            rigid_frames=args.rigid_frames and kind == 'space', particle_stream=args.particle_stream,
                            aim=args.aim, type_index=args.type_index, threat_terms=args.threat_terms,
                            draw_clock=args.draw_clock and kind == 'space',
+                           camera_frames=args.camera_frames and kind == 'space',
                            follow_combat=args.follow_combat and kind == 'space',
                            laser_frames=args.laser_frames if kind == 'space' else None,
                            effect_frames=args.effect_frames and kind == 'space', overlay=overlay)

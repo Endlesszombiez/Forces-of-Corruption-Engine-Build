@@ -1,5 +1,6 @@
 #include "perception_function.hpp"
 #include "perception_expression.hpp"
+#include "game/simulation/work_profile.hpp"
 #include "game/leaf/leaf_qf/leaf_api_qf.hpp"
 #include "game/leaf/leaf_vt/leaf_api_vt.hpp"
 #include "game/leaf/leaf_ta/leaf_api_ta.hpp"
@@ -160,6 +161,7 @@ bool Execute(const Perception_Program_Node& node,Operand_Stack& stack,const Perc
     }
     if(node.Kind!=Expression_Kind::Lookup) {stack.push_back(node.Value);return true;}
     if(stack.size()<node.Keys.size()) {Report_Perception_Error(name,"Missing perception parameter operand");return false;}
+    simulation::Work_Profile::Hit(simulation::Work_Profile::Lookup);
     State_Owner state;
     state.Value.Context=context;state.Value.First=node.Path.data();state.Value.Last=node.Path.data()+node.Path.size();state.Value.Index=0;
     auto& binding=*reinterpret_cast<Perception_Evaluation_State*>(&state.Value);
@@ -223,6 +225,7 @@ bool Rebuild_Perception_Function(Perception_Function* function,const std::string
 }
 bool Evaluate_Perception_Function(const Perception_Function* function,const Perception_Context* context,double* output) {
     if(!services.Hash)throw std::logic_error("Perception host callbacks are not bound");
+    simulation::Work_Profile::Span cost(simulation::Work_Profile::Evaluate);
     services.Hash(*context,*function);
     Operand_Stack stack(function->Nodes.size());
     for(auto* current=function->Nodes.First;current!=function->Nodes.Last;++current)

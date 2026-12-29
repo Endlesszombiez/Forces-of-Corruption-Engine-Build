@@ -82,10 +82,22 @@ namespace {
 float Min(float a,float b){return a<b?a:b;}float Max(float a,float b){return a>b?a:b;}
 template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Quality quality,Terrain terrain,float debug_height){
  auto& scene=*static_cast<Scene*>(p);auto& members=*static_cast<Simple_Scene_Members*>(p);
+ // A sampled camera lives through task cleanup. Never install this copy
+ // in the game mode, picking controller or the scene's camera slot.
+ Camera_Geometry visual;
  Render_Task_Context context;Construct_Render_Task_Context(&context,scene.Camera,p);Context_Lifetime lifetime{context};context.Enabled=flags;
  shader_jobs::Scene shader_scene(&context);
  rigid::Scene poses(&context,p);
  Apply_Scene_Render_Settings(p);
+ rigid::Matrix sampled;
+ if(rigid::camera_frames && scene.Camera && !members.Debug_Camera && !members.Fit_Camera &&
+    !scene.Terrain && members.Submit && poses.Visual_Camera(*static_cast<Camera_Geometry*>(scene.Camera),sampled)){
+  std::memcpy(&visual,scene.Camera,sizeof visual);
+  std::memcpy(visual.Transform,sampled.row,sizeof sampled.row);
+  leaf::Invert_Affine_Matrix_RC(visual.Transform,visual.Inverse);
+  leaf::Update_Camera_Frusta_QP(&visual);
+  context.Context=&visual;
+ }
  if (development::Background() && Vulkan_Active()) {
   // Inspect the bound scene surface and viewport before composition or overlays.
   static bool reported = false;
@@ -121,7 +133,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
   if(members.Fit_Camera&&!(context.Enabled&6)){const bool fit=Fit_Camera_To_Box(&fitted,&direction.X,&bounds,scene.Camera,0);if(members.Fit_Camera&&fit&&!(context.Enabled&6)){context.Context=&fitted;Set_Render_Context_Flags(&context,0x40);Slot<void(*)(void*,void*)>(p,8)(p,&context);}}
  }
  Camera_Geometry debug;leaf::Construct_Float_Defaults_KJ(&debug);
- if(members.Debug_Camera){Build_Scene_Debug_Camera(debug,*static_cast<Camera_Geometry*>(scene.Camera),debug_height);context.Context=&debug;Set_Fog_Enable(0);}else context.Context=scene.Camera;
+ if(members.Debug_Camera){Build_Scene_Debug_Camera(debug,*static_cast<Camera_Geometry*>(scene.Camera),debug_height);context.Context=&debug;Set_Fog_Enable(0);}else if(context.Context!=&visual)context.Context=scene.Camera;
  Render_Queued_Passes(&context,0xbff,quality);Clear_Render_Tasks(&context);
  if(members.Debug_Camera){
   constexpr std::uint32_t identity[]={0x3f800000,0,0,0,0,0x3f800000,0,0,0,0,0x3f800000,0};leaf::Set_Matrix_And_Enable_SQ(identity);leaf::Apply_Camera_Range_TD(&debug);

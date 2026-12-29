@@ -78,7 +78,9 @@ class Views {
         std::uintptr_t scene=0;
         Id serial=0,identity=0;
         unsigned birth=0, tick=0;
-        Matrix camera{};
+        Matrix camera{},previous{};
+        float projection[16]{};
+        bool valid_projection=false;
         bool cut=false;
     } views[16];
     Id next=0;
@@ -87,7 +89,19 @@ public:
         for (const auto& item:views) if (item.serial==next) return item.identity;
         return 0;
     }
-    bool Cut(std::uintptr_t scene,unsigned birth,unsigned tick,const float* camera) noexcept {
+    // Only interpolate an uncut translation with an unchanged lens. A
+    // camera that already moved during this tick follows the live input.
+    bool Translate(float alpha,Matrix& result) const noexcept {
+        for (const auto& item:views) {
+            if (!next || item.serial!=next || item.cut || !item.valid_projection) continue;
+            for (unsigned r=0;r<12;r+=4)
+                if (std::memcmp(item.previous.row+r,item.camera.row+r,3*sizeof(float))) return false;
+            return Pose{item.identity,item.previous,item.camera}.Interpolate(alpha,result);
+        }
+        return false;
+    }
+    bool Cut(std::uintptr_t scene,unsigned birth,unsigned tick,const float* camera,
+             const float* projection=nullptr) noexcept {
         auto* pick=views;
         for (auto& item:views) {
             if (item.serial && item.scene==scene) {pick=&item;break;}
@@ -100,6 +114,13 @@ public:
             const auto delta=std::fabs(v.camera.row[i]-camera[i]);
             cut=!(delta<=(i%4==3 ? 128.f : .1f));
         }
+        if (projection) {
+            cut |= !v.valid_projection || std::memcmp(v.projection,projection,sizeof v.projection)!=0 ||
+                   (tick==v.tick && std::memcmp(v.camera.row,camera,sizeof v.camera)!=0);
+            std::memcpy(v.projection,projection,sizeof v.projection);
+        }
+        v.valid_projection=projection!=nullptr;
+        if (!cut && v.tick!=tick) v.previous=v.camera;
         if (!v.serial || v.scene!=scene || v.birth!=birth) v.identity=next+1;
         v.scene=scene;
         v.serial=++next;

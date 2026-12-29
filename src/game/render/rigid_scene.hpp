@@ -30,6 +30,7 @@ class Scene;
 inline thread_local Scene* active=nullptr;
 inline thread_local bool in_world=false;
 inline thread_local unsigned laser_mode=0;
+inline thread_local bool camera_frames=false;
 class World {
     bool previous=in_world;
 public:
@@ -49,12 +50,14 @@ inline void Reset() noexcept {
 // ACT supplies a single time for all passes. End the history at every
 // unsupported mode, discontinuity or load. No camera or simulation writes.
 class Frame {
+    bool old_camera=camera_frames;
     unsigned old_lasers=laser_mode;
     float old_fraction=fraction;
     unsigned old_tick=tick;
     Id initial=epoch;
 public:
-    Frame(bool enabled, const void* mode, unsigned frame, float alpha,unsigned lasers=0) noexcept {
+    Frame(bool enabled, const void* mode, unsigned frame, float alpha,unsigned lasers=0,bool camera=false) noexcept {
+        camera_frames=camera;
         laser_mode=lasers;
         fraction=-1;
         if (!enabled) return;
@@ -70,6 +73,7 @@ public:
         fraction=initial==epoch ? old_fraction : -1;
         tick=old_tick;
         laser_mode=old_lasers;
+        camera_frames=old_camera;
     }
 };
 
@@ -84,7 +88,7 @@ class Scene {
     const Packet* ready=nullptr;
     unsigned used=0, late=0, rejected=0, captured=0;
     bool submitted=false;
-    bool cut_this_tick=true;
+    bool cut_this_tick=true,view_observed=false,translated=false;
     unsigned draws=0, matched=0, owner_draws=0;
     unsigned queued_lasers=0, laser_draws=0, laser_used=0, laser_checked=0;
     static unsigned Birth(const void* address) noexcept {
@@ -168,16 +172,25 @@ public:
         input->data->shapes[input->laser_count]=lasers::Shape::Copy(object,kite,attenuation);
         input->data->poses[before].laser=++input->laser_count;
     }
+    bool Visual_Camera(const Camera_Geometry& source,Matrix& result) noexcept {
+        if (!camera_frames || active!=this || !input || generation!=epoch) return false;
+        const auto birth=Birth(reinterpret_cast<const void*>(scene+0x38));
+        auto& views=history->views;
+        view_observed=true;
+        cut_this_tick=views.Cut(scene,birth,tick,source.Transform,source.Projection);
+        translated=!source.Orthographic && !source.HasClip && views.Translate(fraction,result);
+        return translated;
+    }
     void Submit(const void* owner,const Camera_Geometry& camera) noexcept {
         if (!input || owner!=context || generation!=epoch) return;
         auto* pending=input;
         input=nullptr;
         const auto birth=Birth(reinterpret_cast<const void*>(scene+0x38));
-        const bool cut=history->views.Cut(scene,birth,tick,camera.Transform);
-        if (laser_mode) {
+        const bool cut=view_observed ? cut_this_tick : history->views.Cut(scene,birth,tick,camera.Transform);
+        if (laser_mode || camera_frames) {
             const auto* t=camera.Transform;
-            std::fprintf(stderr,"Fork scene camera sync=%u scene=%llu birth=%u cut=%u eye=%.9g,%.9g,%.9g forward=%.9g,%.9g,%.9g\n",
-                tick,history->views.Identity(),birth,unsigned(cut),t[3],t[7],t[11],t[2],t[6],t[10]);
+            std::fprintf(stderr,"Fork scene camera sync=%u scene=%llu birth=%u cut=%u eye=%.9g,%.9g,%.9g forward=%.9g,%.9g,%.9g translated=%u\n",
+                tick,history->views.Identity(),birth,unsigned(cut),t[3],t[7],t[11],t[2],t[6],t[10],unsigned(translated));
         }
         if (cut) { ++rejected; return; }
         cut_this_tick=false;

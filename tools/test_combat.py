@@ -121,7 +121,7 @@ def index_coverage(log, setting, first=0, last=2**32):
     return totals
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False):
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False):
     case = "space" if kind == "space" else "battle"
     label = f"{mod}-{kind}" + ("-bounty" if bounty else "")
     if overlay:
@@ -136,6 +136,9 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
     env = {k: v for k, v in os.environ.items() if not k.startswith(("EAW_FORK_", "EAW_DEV_", "DXVK_"))}
     env.update(LOCALAPPDATA=str(folder), EAW_DEV_BACKGROUND="1", EAW_FORK_MOUSE_INPUT="1",
                EAW_FORK_MENU_INPUT=case, EAW_FORK_COMBAT="1", EAW_FORK_CAPTURE_FRAME="600")
+    if camera_frames:
+        require(follow_combat and rigid_frames, 'Use the moving tactical camera fixture')
+        env['EAW_FORK_CAMERA_FRAMES'] = '1'
     if follow_combat:
         env.update(EAW_FORK_FOLLOW_COMBAT="1", EAW_FORK_POPULATION="1", EAW_FORK_SCALE_TIMING="1")
     if laser_frames:
@@ -258,6 +261,12 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
         require('Fork draw clock sync=' in gameplay, f'No scheduled draws in {log}')
     if follow_combat:
         require('Fork population sync=' in gameplay, 'No tactical population samples')
+    if camera_frames:
+        from analyze_battle_frames import pose_motion
+        evidence = pose_motion(gameplay)
+        print('Camera and pose motion', evidence, flush=True)
+        require(evidence['moving_extras'] and evidence['moving_multi_tile'],
+                f'No repeated-sync scene motion in {log}')
     if laser_frames:
         lasers = laser_coverage(gameplay, laser_frames)
         if follow_combat:
