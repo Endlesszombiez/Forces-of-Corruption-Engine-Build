@@ -149,6 +149,9 @@ def play(exe, folder, args, workers, warm):
         env['EAW_FORK_WORK_PROFILE'] = '1'
     if args.population:
         env['EAW_FORK_POPULATION'] = '1'
+    if args.draw_carry:
+        require(args.draw_clock, 'Carry needs scheduled draws')
+        env['EAW_FORK_DRAW_CARRY'] = '1'
     if args.draw_clock:
         require(args.fixed_step and not args.reference_pacing and not args.fast, 'Use normal fixed step pacing')
         env['EAW_FORK_DRAW_CLOCK'] = '1'
@@ -331,6 +334,9 @@ def play(exe, folder, args, workers, warm):
         slots = re.findall(r'Fork draw clock sync=(\d+) cap=(\d+) rest=(\d+)', raw)
         waits = [int(wait) for tick, cap, wait in slots if 500 <= int(tick) <= args.stop and int(cap) == args.cap]
         require(waits, 'No scheduled draws at requested cap')
+        if args.draw_carry:
+            require(len(re.findall(r'Fork draw clock sync=\d+ cap=\d+ rest=\d+ carry=1', raw)) == len(slots),
+                    'Missing carry for scheduled draw')
         stats['draw_clock'] = dict(slots=len(waits), requested_rest_ms=sum(waits))
     if args.aim == 'verify':
         arcs = re.findall(r'Fork firing arcs classified=(\d+) exact=(\d+) reused=(\d+) mismatch=0', raw)
@@ -431,6 +437,7 @@ def main():
     parser.add_argument('--threat-terms', choices=('1', 'verify', 'reference', 'profile'))
     parser.add_argument('--type-index', choices=('verify', '1'))
     parser.add_argument('--draw-clock', action='store_true')
+    parser.add_argument('--draw-carry', action='store_true')
     parser.add_argument('--catch-up', action='store_true')
     parser.add_argument('--aim', choices=('0', '1', 'verify', 'arc'), help='Prepare weapon geometry per target')
     parser.add_argument('--threat-cells', choices=('0', '1', 'verify'), help='Share ordered cell membership during player updates')
@@ -469,7 +476,7 @@ def main():
                 count=args.count, spawn_contract=args.spawn_contract, workers=workers, d3d9=args.d3d9, fast=args.fast, cap=args.cap, probe=args.probe,
                 warm=bool(warm), laser_frames=args.laser_frames, effect_frames=args.effect_frames, fixed_step=args.fixed_step, rigid_frames=args.rigid_frames, motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
                 async_depth=args.async_depth, shader_packets=args.shader_packets, mesh_submit=args.mesh_submit,
-                catch_up=args.catch_up, authored_mips=args.authored_mips, rays=args.rays, projection=args.projection, population=args.population, bindings=args.bindings, work_profile=args.work_profile, behaviors=args.behaviors, threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
+                catch_up=args.catch_up, draw_carry=args.draw_carry, authored_mips=args.authored_mips, rays=args.rays, projection=args.projection, population=args.population, bindings=args.bindings, work_profile=args.work_profile, behaviors=args.behaviors, threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
                 aim=args.aim, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
                 placement_region=args.placement_region, particle_slots=args.particle_slots, particle_stream=args.particle_stream,
                 resources=args.resources, impacts=args.impacts, cpu=args.cpu, utilization=args.utilization), indent=2)+'\n')

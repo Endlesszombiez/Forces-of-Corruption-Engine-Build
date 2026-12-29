@@ -130,7 +130,7 @@ def index_coverage(log, setting, first=0, last=2**32):
     return totals
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None):
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False):
     case = "space" if kind == "space" else "battle"
     label = f"{mod}-{kind}" + ("-bounty" if bounty else "")
     if overlay:
@@ -168,6 +168,9 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
         env['EAW_FORK_THREAT_TERMS'] = threat_terms
     if type_index:
         env['EAW_FORK_TYPE_INDEX'] = type_index
+    if draw_carry:
+        require(draw_clock, 'Carry needs scheduled draws')
+        env['EAW_FORK_DRAW_CARRY'] = '1'
     if catch_up:
         require(draw_clock, 'Recovery needs scheduled draws')
         env['EAW_FORK_CATCH_UP'] = '1'
@@ -288,6 +291,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
         threat_coverage(gameplay, threat_terms)
     if type_index:
         index_coverage(gameplay, type_index)
+    if draw_carry:
+        require(re.search(r'Fork draw clock sync=\d+ cap=\d+ rest=\d+ carry=1', gameplay), 'No carried draws')
     if draw_clock:
         require('Fork draw clock sync=' in gameplay, f'No scheduled draws in {log}')
     if follow_combat:

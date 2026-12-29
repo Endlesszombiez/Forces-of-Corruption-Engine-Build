@@ -1306,6 +1306,8 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                     engine::timing::Draw_Clock draws;
                     const bool scheduled_draws=fixed_step &&
                         engine::development::Environment("EAW_FORK_DRAW_CLOCK")=="1";
+                    const bool carry_draws=scheduled_draws &&
+                        engine::development::Environment("EAW_FORK_DRAW_CARRY")=="1";
                     const bool recover_steps=scheduled_draws &&
                         engine::development::Environment("EAW_FORK_CATCH_UP")=="1";
                     const bool split_pacing = !engine::development::Background() ||
@@ -1601,7 +1603,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 if (draws.Active()) {
                                     while (const auto wait=draws.Delay(Loading_Time_ACT()))
                                         engine::timing::Sleep_Frame(wait);
-                                    draws.Begin(Loading_Time_ACT());
+                                    draws.Begin(Loading_Time_ACT(),carry_draws);
                                 }
                                 float alpha=1;
                                 if (rigid_frames && clock.Rate() && clock.Credit()<1000) {
@@ -1631,7 +1633,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 // Wake for input and admission before a due simulation tick.
                                 const auto rest=draws.Rest(Loading_Time_ACT(),now,clock.Delay());
                                 if (measure_scale) std::fprintf(stderr,
-                                    "Fork draw clock sync=%u cap=%d rest=%u\n",current_frame,cap,rest);
+                                    "Fork draw clock sync=%u cap=%d rest=%u carry=%u\n",current_frame,cap,rest,unsigned(carry_draws));
                                 if (rest) engine::timing::Sleep_Frame(rest);
                             }
                         }

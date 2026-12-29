@@ -34,14 +34,16 @@ public:
         ++deferred;
         return true;
     }
-    void Begin(std::uint32_t now) noexcept {
+    void Begin(std::uint32_t now, bool carry=false) noexcept {
         if (!Active()) return;
         deferred=0;
         const auto spent=std::uint64_t(now-stamp)*rate;
-        // Keep rounding error and modest wakeup jitter. Rebase after a
-        // stall so that two expensive draws never cause a catch-up loop.
-        auto late=remaining && spent>=remaining ? spent-remaining : 0;
-        remaining=late<=500 ? 1000-static_cast<std::uint32_t>(late) : 1000;
+        // Without carry, crossing the half-period threshold can permanently
+        // lock a 60 Hz draw stream to 30 Hz updates. Repay at most half an
+        // interval once. Never queue missed frames or draw before a deadline.
+        const auto late=remaining && spent>=remaining ? spent-remaining : 0;
+        const unsigned saved=late<=500 ? static_cast<unsigned>(late) : (carry ? 500u : 0u);
+        remaining=1000-saved;
         stamp=now;
     }
     std::uint32_t Rest(std::uint32_t now, std::uint32_t sample,

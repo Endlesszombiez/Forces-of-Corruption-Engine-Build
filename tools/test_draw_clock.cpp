@@ -44,6 +44,33 @@ int main() {
     clock.Bind(11,30);
     assert(!clock.Yield_To_Step(28,28,0));
 
+    // At 17 ms per update plus a 7 ms draw, two draws fit in 33.3 ms.
+    // Overshooting a single deadline must not halve long-run throughput.
+    for (bool carry:{false,true}) {
+        engine::timing::Fixed_Step sim;
+        engine::timing::Draw_Clock draw;
+        draw.Bind(1,60);
+        unsigned now=0,frame=0,drawn=0;
+        for (;now<20000 && drawn<2000;++drawn) {
+            unsigned sampled=now;
+            sim.Sample(1,frame,now,30,0);
+            if (sim.Commit()) { ++frame; now+=17; }
+            now+=draw.Delay(now);
+            draw.Begin(now,carry);
+            assert(draw.Delay(now)>=9 && draw.Delay(now)<=17);
+            now+=7;
+            now+=draw.Rest(now,sampled,sim.Delay());
+        }
+        assert(frame>=599 && frame<=600);
+        assert(carry ? drawn>=1199 && drawn<=1201 : drawn<650);
+    }
+    // Long stalls retain at most one half-period, even across a wrap.
+    clock.Bind(2,60);
+    clock.Begin(0xffffff00u,true);
+    clock.Begin(800,true);
+    assert(clock.Delay(800)==9);
+    clock.Begin(809,true);
+    assert(clock.Delay(809)==16);
     // Charge every tick after a 600 ms spawn with a 30 Hz presentation cap.
     for (auto fps:{30u,60u,75u,144u}) {
         engine::timing::Fixed_Step sim;
