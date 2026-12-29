@@ -176,7 +176,7 @@ def main():
     parser.add_argument('--laser-frames', choices=('1', 'verify'))
     parser.add_argument('--follow-combat', action='store_true')
     parser.add_argument('--camera-frames', action='store_true')
-    parser.add_argument('--bindings', nargs='?', const='1', choices=('1', 'literal', 'verify'))
+    parser.add_argument('--bindings', nargs='?', const='1', choices=('1', 'literal', 'verify', 'index', 'verify-index'))
     parser.add_argument('--effect-frames', action='store_true')
     parser.add_argument('--d3d9', action='store_true')
     parser.add_argument('--threat-terms', choices=('1', 'verify', 'reference', 'profile'))

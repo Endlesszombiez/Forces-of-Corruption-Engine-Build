@@ -234,9 +234,11 @@ def play(exe, folder, args, workers, warm):
                 'Missing simulation or AI service samples')
         if args.bindings:
             require(work.get('reused_calls', {}).get('peak'), 'No binding reuse')
-            if args.bindings in ('literal', 'verify'):
+            if args.bindings in ('literal', 'verify', 'index', 'verify-index'):
                 require(work.get('literal_calls', {}).get('peak'), 'No literal type cache hits')
-                if args.bindings == 'verify':
+                if args.bindings in ('index', 'verify-index'):
+                    require(work.get('indexed_calls', {}).get('peak'), 'No secondary type index hits')
+                if args.bindings in ('verify', 'verify-index'):
                     require('Fork literal verified=' in raw, 'No reference comparisons')
     if args.population:
         require(stats.get('population', {}).get('projectiles', {}).get('peak'), 'No live projectile samples')
@@ -331,7 +333,7 @@ def main():
     parser.add_argument('--cpu', action='store_true', help='Sample private process and window-thread CPU and memory')
     parser.add_argument('--population', action='store_true')
     parser.add_argument('--work-profile', action='store_true')
-    parser.add_argument('--bindings', nargs='?', const='1', choices=('1', 'literal', 'verify'))
+    parser.add_argument('--bindings', nargs='?', const='1', choices=('1', 'literal', 'verify', 'index', 'verify-index'))
     parser.add_argument('--laser-frames', choices=('1', 'verify'))
     parser.add_argument('--effect-frames', action='store_true')
     parser.add_argument('--threat-terms', choices=('1', 'verify', 'reference', 'profile'))

@@ -11,7 +11,7 @@ public:
     using Clock=std::chrono::steady_clock;
     enum Kind : unsigned {
         Perception, Goals, Planning, Execution, Learning, Templates,
-        Generate, Select, Paths, Store, Scripts, Opens, Reads, Sources, Candidates, Evaluate, Lookup, Reused, Literal, Count
+        Generate, Select, Paths, Store, Scripts, Opens, Reads, Sources, Candidates, Evaluate, Lookup, Reused, Literal, Indexed, Count
     };
 private:
     inline static thread_local Work_Profile* active=nullptr;
@@ -86,7 +86,7 @@ public:
         active=previous;
         if (!previous) Token::Report(tick);
         constexpr const char* names[]={"perception","goals","planning","execution","learning","templates",
-            "generate","select","paths","store","scripts","opens","reads","sources","candidates","evaluate","lookup","reused","literal"};
+            "generate","select","paths","store","scripts","opens","reads","sources","candidates","evaluate","lookup","reused","literal","indexed"};
         static_assert(sizeof names/sizeof *names==Count);
         char line[1024];
         int pos=std::snprintf(line,sizeof line,"Fork work sync=%u",tick);

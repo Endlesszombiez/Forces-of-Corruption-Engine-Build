@@ -1,4 +1,6 @@
 #include "game/ai/literal_cache.hpp"
+#include "game/ai/literal_index.hpp"
+#include <cassert>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -14,6 +16,35 @@ struct Node {
 };
 
 int main() {
+    using Index=engine::ai::Literal_Index;
+    Index::Session session(true);
+    auto* index=Index::Current();
+    assert(index);
+    double value=0;
+    index->Remember(16,32,1.5);
+    assert(index->Find(16,32,value) && value==1.5);
+    assert(!index->Find(32,16,value));
+    {
+        Index::Write mutation(reinterpret_cast<void*>(32));
+        assert(!index->Find(16,32,value));
+        { Index::Write inner(nullptr); }
+        index->Remember(16,32,2.5);
+    }
+    assert(!index->Find(16,32,value));
+    index->Remember(16,32,3.5);
+    Index::Retire(reinterpret_cast<void*>(32));
+    assert(!index->Find(16,32,value));
+    index->Remember(16,32,4.5);
+    { Index::Session disabled(false); assert(!Index::Current()); }
+    assert(Index::Current()==index && !index->Find(16,32,value));
+    for (unsigned i=1;i<=200000;++i) {
+        index->Remember(i*16,64,double(i));
+        assert(index->Find(i*16,64,value) && value==i);
+    }
+    for (unsigned i=1;i<=200000;++i)
+        if (index->Find(i*16,64,value)) assert(value==i);
+    Index::Retire_Programs();
+    for (unsigned i=1;i<=200000;++i) assert(!index->Find(i*16,64,value));
     std::mt19937 rng(5761);
     unsigned probes=0;
     Node head{};

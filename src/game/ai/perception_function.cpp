@@ -1,6 +1,7 @@
 #include "perception_function.hpp"
 #include "perception_expression.hpp"
 #include "perceptual_wrappers.hpp"
+#include "literal_index.hpp"
 #include <algorithm>
 #include "game/simulation/work_profile.hpp"
 #include "game/leaf/leaf_qf/leaf_api_qf.hpp"
@@ -193,8 +194,8 @@ bool Execute(const Perception_Program_Node& node,Operand_Stack& stack,const Perc
     simulation::Work_Profile::Hit(simulation::Work_Profile::Lookup);
     simulation::Work_Profile::Token timing(node.Path.empty() ? -1 : node.Path.back());
     static const auto mode=development::Background() ? development::Environment("EAW_FORK_BINDINGS") : "";
-    static const bool verify=mode=="verify";
-    static const bool probe=mode=="literal" || verify;
+    static const bool verify=mode=="verify" || mode=="verify-index";
+    static const bool probe=mode=="literal" || mode=="index" || verify;
     static const bool reuse=mode=="1" || probe;
     double predicted=0;
     const bool hit=probe && node.LiteralList && Try_Literal_Type(context,node.Path.data(),node.Keys[0],
@@ -250,6 +251,7 @@ void Report_Perception_Error(const char* name,const char* message) {
     }
 }
 void Reset_Perception_Function(Perception_Function* function) noexcept {
+    Literal_Index::Retire_Programs();
     for(auto* current=function->Nodes.First;current!=function->Nodes.Last;++current)Delete_Node(*current);
     function->Nodes.Last=function->Nodes.First;
 }

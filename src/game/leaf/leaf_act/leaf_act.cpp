@@ -120,6 +120,7 @@
 #include "game/simulation/type_index.hpp"
 #include "game/simulation/population.hpp"
 #include "game/simulation/work_profile.hpp"
+#include "game/ai/literal_index.hpp"
 #include "game/render/effect_census.hpp"
 #include "game/timing/presentation_wait.hpp"
 #include "game/timing/draw_clock.hpp"
@@ -1265,6 +1266,9 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                     U32 last_advance=0,last_render_cost=0;U8 previously_advanced=0;
                     const bool fixed_step = engine::development::Background() &&
                         engine::development::Environment("EAW_FORK_FIXED_STEP") == "1";
+                    const auto bindings=engine::development::Background() ?
+                        engine::development::Environment("EAW_FORK_BINDINGS") : "";
+                    engine::ai::Literal_Index::Session literal_index(bindings=="index" || bindings=="verify-index");
                     const bool work_profile=measure_scale && engine::development::Background() &&
                         engine::development::Environment("EAW_FORK_WORK_PROFILE")=="1";
                     const bool census=measure_scale && engine::development::Environment("EAW_FORK_POPULATION")=="1";

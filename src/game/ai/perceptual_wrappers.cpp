@@ -38,6 +38,8 @@
 #include "game/foundation/dynamic_vector_storage.hpp"
 #include "perceptual_wrappers.hpp"
 #include "literal_cache.hpp"
+#include "literal_index.hpp"
+#include "game/simulation/work_profile.hpp"
 #include "perception_runtime.hpp"
 #include "game/lua/script/lua_script.hpp"
 #include <bit>
@@ -499,7 +501,9 @@ void Destroy_Cache_Nodes(Cache_Node* node,std::exception_ptr& failure){
   game_stl::Game_Delete(node,0x80);node=left;
  }
 }
-void Destroy_Cache(void* p){auto* c=static_cast<Cached*>(p);auto* head=c->Head;c->Head=nullptr;c->Count=0;std::exception_ptr failure;
+void Destroy_Cache(void* p){
+ Literal_Index::Retire(p);
+ auto* c=static_cast<Cached*>(p);auto* head=c->Head;c->Head=nullptr;c->Count=0;std::exception_ptr failure;
  if(head){Destroy_Cache_Nodes(head->Parent,failure);game_stl::Game_Delete(head,0x80);}if(failure)std::rethrow_exception(failure);
 }
 void Finish(void* p,bool remove,std::uint64_t bytes,engine::signals::Owner_Destruction completion){
@@ -878,7 +882,8 @@ void* New_Galactic_Player_Callback(std::uintptr_t callback,std::int32_t age){
 }
 void* Delete_Cached_Evaluator(void* p,std::uint32_t flags){Finish_Cached(p,(flags&1)!=0);return p;}
 // Probe only the exact, native, pure MI -> MI -> WP IsType chain.
-// Resolve live maps on every invocation. No address survives a lookup.
+// Resolve live maps on every invocation. Do not retain borrowed objects.
+// The optional index retains only a copied double and opaque keys.
 // Missing entries still populate the original serializable cache via WF.
 bool Try_Literal_Type(const Perception_Context* context, const std::int32_t* path,
                       std::int32_t parameter, std::span<const double> args, double& value) {
@@ -902,6 +907,14 @@ bool Try_Literal_Type(const Perception_Context* context, const std::int32_t* pat
     const auto& evaluator=*static_cast<Cached*>(owner);
     if (evaluator.Age!=-1 || evaluator.Callback!=reinterpret_cast<void*>(Callback_Name)) return false;
 
+    // A nonempty path is private to its immutable program node.
+    const auto program=reinterpret_cast<std::uintptr_t>(path);
+    const auto id=reinterpret_cast<std::uintptr_t>(owner);
+    auto* index=Literal_Index::Current();
+    if (index && index->Find(program,id,value)) {
+        simulation::Work_Profile::Hit(simulation::Work_Profile::Indexed);
+        return true;
+    }
     // Literal nodes push stable addresses of uppercased game strings.
     // TO binds operands in reverse and folds repeated keys into a table.
     const auto literal=[&](std::size_t i) -> const game_stl::String& {
@@ -935,9 +948,11 @@ bool Try_Literal_Type(const Perception_Context* context, const std::int32_t* pat
     std::memcpy(&frame,hit->Bindings+0x50,sizeof frame);
     if (!frame) return false;
     std::memcpy(&value,hit->Bindings+0x48,sizeof value);
+    if (index) index->Remember(program,id,value);
     return true;
 }
 void* New_Cached_Evaluator(Cached_Evaluator_Kind kind,std::uintptr_t callback,std::int32_t age){auto* p=static_cast<Cached*>(game_stl::Game_New(0xb0));
+ Literal_Index::Retire(p);
  try{game::Construct_Perceptual_Evaluator(p);}catch(...){game_stl::Game_Delete(p,0xb0);throw;}
  *reinterpret_cast<const Table**>(p)=kind==Cached_Evaluator_Kind::Game?&game_cached:kind==Cached_Evaluator_Kind::TacticalGame?&tactical_game_cached:kind==Cached_Evaluator_Kind::Player?&player_cached:kind==Cached_Evaluator_Kind::TacticalPlayer?&tactical_player_cached:kind==Cached_Evaluator_Kind::Ship?&ship_cached:kind==Cached_Evaluator_Kind::TacticalLocation?&tactical_location_cached:kind==Cached_Evaluator_Kind::TacticalUnit?&tactical_unit_cached:kind==Cached_Evaluator_Kind::TacticalObject?&tactical_object_cached:&cached;*reinterpret_cast<const Diagnostics_Table**>(p->Base+0x18)=kind==Cached_Evaluator_Kind::Visible?&visible_diagnostics:kind==Cached_Evaluator_Kind::Type?&cached_type_diagnostics:kind==Cached_Evaluator_Kind::Game?&game_diagnostics:kind==Cached_Evaluator_Kind::TacticalGame?&tactical_game_diagnostics:kind==Cached_Evaluator_Kind::Player?&cached_player_diagnostics:kind==Cached_Evaluator_Kind::TacticalPlayer?&cached_tactical_player_diagnostics:kind==Cached_Evaluator_Kind::Ship?&cached_ship_diagnostics:kind==Cached_Evaluator_Kind::TacticalLocation?&cached_tactical_location_diagnostics:kind==Cached_Evaluator_Kind::TacticalUnit?&cached_tactical_unit_diagnostics:kind==Cached_Evaluator_Kind::TacticalObject?&cached_tactical_object_diagnostics:&cached_planet_diagnostics;
  if(kind==Cached_Evaluator_Kind::GalacticGame)*reinterpret_cast<const Diagnostics_Table**>(p->Base+0x18)=&galactic_game_cached_diagnostics;

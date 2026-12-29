@@ -1,4 +1,5 @@
 #include "game/modes/collision_grid.hpp"
+#include "game/ai/literal_index.hpp"
 #include "game/ai/perception_selectors.hpp"
 #include "game/io/dynamic_vector.hpp"
 #include "game/gameobject/lifetime_resources.hpp"
@@ -372,7 +373,9 @@ bool Find_Range_Escape_Angle_WB(void*,void* targetRaw,float* output){auto* targe
  if(radius*radius>(x*x+y*y)+z*z){p=gameobject::Get_Position_With_Type_Offset(reinterpret_cast<GameObjectClass*>(object),position);float direction[3]={target->Position[0]-p[0],target->Position[1]-p[1],target->Position[2]-p[2]};if(direction[0]==0 && direction[1]==0 && direction[2]==0){direction[0]=1;direction[1]=direction[2]=0;}float origin[3]={0,0,0};float angle[3];auto* result=static_cast<float*>(Direction_To_Euler_BV(angle,origin,direction));output[0]=result[0];output[1]=result[1];output[2]=result[2];return true;}}
  count=radius_objects->ActiveCount;}return false;}
 REIMPL_REPLACE(0x1404c6e30,leaf::Find_Range_Escape_Angle_WB);
-U32 Load_Binding_Tree_WB(void* raw,void* readerRaw){auto* s=static_cast<BindingTreeOwner*>(raw);auto* r=static_cast<ChunkReaderClass*>(readerRaw);U32 key=0;U8 ok=1;
+U32 Load_Binding_Tree_WB(void* raw,void* readerRaw){
+ engine::ai::Literal_Index::Write mutation(raw);
+ auto* s=static_cast<BindingTreeOwner*>(raw);auto* r=static_cast<ChunkReaderClass*>(readerRaw);U32 key=0;U8 ok=1;
  while(r->Open_Chunk()){auto id=r->Cur_Chunk_Id();if(id==0x10002){BaseBindings base;engine::ai::Install_Parameter_Bindings_Table(&base);base.Map.Flags[0]=0;base.Map.Size=0;base.Map.Head=static_cast<game_stl::ListNode*>(game_stl::Game_New(0x20));base.Map.Buckets.End=nullptr;base.Map.Mask=7;base.Map.Head->Next=base.Map.Head;base.Map.Head->Prev=base.Map.Head;base.Map.Buckets.First=nullptr;base.Map.Buckets.Last=nullptr;base.Map.Count=8;base.Map.Load=1;
  Assign_Qword_Storage_KO(&base.Map.Buckets,16,reinterpret_cast<Word>(base.Map.Head));base.State=0;base.Context=0;
  struct Record {BaseBindings Value;U32 Key;U8 Pad5c[4];};static_assert(offsetof(Record,Key)==0x58);Record copy;copy.Key=key;Copy_Parameter_Bindings_QB(&copy.Value,&base);

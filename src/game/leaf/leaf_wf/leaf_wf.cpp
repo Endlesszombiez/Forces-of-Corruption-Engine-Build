@@ -1,4 +1,5 @@
 #include "game/ui/story_summary.hpp"
+#include "game/ai/literal_index.hpp"
 #include <iterator>
 #include "game/modes/mode_vectors.hpp"
 #include "game/ai/perception_selectors.hpp"
@@ -625,6 +626,7 @@ bool Cache_Callback_Evaluation_WF(void* raw,void* data,const double* result,U32 
     if(!input->State || (input->First!=input->Last && *input->First!=0xffffffff))return false;
     // Signature from call site 14064d9e0: RCX context plus signed adjustment, RDX input, untouched entry R8 result/R9D key; AL.
     if(!self->Callback(reinterpret_cast<std::uint8_t*>(input->State)+self->Offset,input,result,key))return false;
+    engine::ai::Literal_Index::Write mutation(raw);
     auto& tree=self->Tree;auto* candidate=tree.Head;auto* node=tree.Head->Parent;
     while(!node->Nil){if(node->Key>=key){candidate=node;node=node->Left;}else node=node->Right;}
     if(!candidate->Nil && key>=candidate->Key)for(auto* n=candidate;n!=tree.Head && n->Key==key;n=Next_Cache_WF(n))if(Lua_Maps_Equal_VX(&n->Value,input)){std::memcpy(&n->Value.Value,result,8);n->Value.State=*engine::simulation::Synchronizer_Field<U32,0x0>();return true;}
