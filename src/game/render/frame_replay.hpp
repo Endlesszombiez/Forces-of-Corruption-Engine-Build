@@ -1,6 +1,8 @@
 #pragma once
 // Included by device.cpp only. The owner drives the queue and reclaims
-// resource references. A single callback is the exclusive command consumer.
+// resource references. One graphics thread consumes complete scenes.
+#include "frame_consumer.hpp"
+#include "frame_state.hpp"
 #include "frame_handoff.hpp"
 #include "frame_device.hpp"
 #include "frame_upload.hpp"
@@ -25,24 +27,34 @@ struct Slot {
 };
 struct Channel {
     IDirect3DDevice9* real=nullptr;
-    bool worker=false,armed=false,running=false,failed=false,inside=false;
+    bool worker=false,armed=false,failed=false,inside=false;
     unsigned frame=0,tick=0,owner=0;
+    unsigned submitted=0,reclaimed=0,peak=0,cancelled=0;
+    void Release(Slot& slot,bool lost=false) noexcept {
+        if (slot.busy) {
+            if (lost) ++cancelled;
+            else ++reclaimed;
+            slot.busy=false;
+        }
+        slot.tape.Clear();
+    }
     HRESULT fault=S_OK;
     std::exception_ptr exception;
     void Fail(const Tape::Result& result) noexcept {
         failed=true;
         fault=FAILED(result.lost) ? result.lost : result.failure;
     }
-    unsigned long long serial=0;
+    unsigned long long serial=0,generation=0;
+    bool (*baseline)(Tape&,IDirect3DDevice9*) noexcept=Capture_State;
     long long tick_start=0,tick_fence=0;
-    PTP_WORK work=nullptr;
     Slot slots[3];
+    Consumer consumer;
     Slot* current=nullptr;
-    static void CALLBACK Run(PTP_CALLBACK_INSTANCE,void* p,PTP_WORK) noexcept {
-        static_cast<Channel*>(p)->current->tape.Execute();
-    }
     void Retire(Slot& slot) noexcept {
         slot.busy=true;
+        ++submitted;
+        const auto outstanding=submitted-reclaimed-cancelled;
+        if (outstanding>peak) peak=outstanding;
         const auto issue=slot.done->Issue(D3DISSUE_END);
         slot.issued=issue==S_OK;
         if (issue==D3DERR_DEVICELOST || issue==D3DERR_DEVICENOTRESET) fault=issue;
@@ -52,11 +64,7 @@ struct Channel {
         }
     }
     void Stop() noexcept {
-        if (work) {
-            WaitForThreadpoolWorkCallbacks(work,FALSE);
-            CloseThreadpoolWork(work);
-            work=nullptr;
-        }
+        consumer.Stop();
         Clear_Shadow();
         for (auto& s:slots) {
             if (s.busy && s.done) {
@@ -75,13 +83,20 @@ struct Channel {
                     std::fprintf(stderr,"Fork fallback sync=%u reason=%s\n",s.tape.frame,
                         lost ? "gpu_drain_device_lost" : hr==S_FALSE ? "gpu_drain_timeout" : "gpu_drain_error");
                     if (!lost) continue;
+                    Release(s,true);
                 }
             }
-            s.tape.Clear();
+            Release(s);
             s.done.Reset();
-            s.busy=false;
         }
-        armed=running=false;
+        if (submitted) {
+            const auto unresolved=submitted-reclaimed-cancelled;
+            std::fprintf(stderr,"Fork retirement generation=%llu submitted=%u reclaimed=%u cancelled=%u peak=%u unresolved=%u owner=%u\n",
+                generation,submitted,reclaimed,cancelled,peak,unresolved,owner);
+            if (!unresolved) submitted=reclaimed=cancelled=peak=0;
+        }
+        ++generation;
+        armed=false;
         current=nullptr;
         capturing=nullptr;
         awaiting=false;
@@ -107,17 +122,21 @@ IDirect3DDevice9* Attach(IDirect3DDevice9* real,bool worker) noexcept {
         return real;
     }
     q.real=real;
+    ++q.generation;
     q.owner=GetCurrentThreadId();
     q.fault=S_OK;
     q.worker=worker;
     q.failed=false;
     return wrapped;
 }
-void Drain(const char* why) noexcept {
+bool Drain(const char* why) noexcept {
     auto& q=channel;
-    if (!Enabled()) return;
+    if (!q.real) return true;
+    if (!Enabled()) return false;
     Barrier(why);
     q.Stop();
+    for (const auto& s:q.slots) if (s.busy) return false;
+    return true;
 }
 void Detach() noexcept {
     if (!Enabled()) return;
@@ -140,10 +159,7 @@ void Begin() noexcept {
     };
     if (capturing || awaiting || q.current || q.inside || Has_Open_Uploads()) return fallback("nested");
     if ((_mm_getcsr()&_MM_MASK_MASK)!=_MM_MASK_MASK) return fallback("fp_environment");
-    if (q.worker && !q.work) {
-        q.work=CreateThreadpoolWork(Channel::Run,&q,nullptr);
-        if (!q.work) return fallback("worker_creation");
-    }
+    if (q.worker && !q.consumer.Start()) return fallback("worker_creation");
     for (auto& slot:q.slots) {
         const auto poll=slot.Poll(0);
         if (poll==S_FALSE) continue;
@@ -151,8 +167,7 @@ void Begin() noexcept {
             q.failed=true;
             return fallback("gpu_fence_poll");
         }
-        slot.busy=false;
-        slot.tape.Clear();
+        q.Release(slot);
         if (!slot.done && FAILED(q.real->CreateQuery(D3DQUERYTYPE_EVENT,&slot.done))) return fallback("gpu_event");
         auto& tape=slot.tape;
         if (!tape.Init(16u*1024*1024)) return fallback("arena");
@@ -161,18 +176,23 @@ void Begin() noexcept {
         tape.producer=GetCurrentThreadId();
         tape.frame=q.frame;
         tape.device=q.real;
+        tape.generation=q.generation;
+        const auto started=Stamp();
+        if (!q.baseline(tape,q.real)) {
+            tape.Clear();
+            return fallback("device_state");
+        }
+        tape.baseline=Stamp()-started;
         q.current=&slot;
         capturing=&tape;
         return;
     }
     fallback("gpu_backpressure");
 }
-void Dispatch() noexcept {
-    auto& q=channel;
-    if (!awaiting || q.running) return;
-    q.running=true;
-    if (q.worker) SubmitThreadpoolWork(q.work);
-    else q.current->tape.Execute();
+void Service_Idle(unsigned milliseconds) noexcept {
+    // Only spend time that ACT would have slept. If a tick is due, SL
+    // retains control and the packet continues independently.
+    if (awaiting && channel.consumer.Ready(milliseconds)) Barrier("ready");
 }
 bool Seal() noexcept {
     auto& q=channel;
@@ -190,7 +210,11 @@ bool Seal() noexcept {
     capturing=nullptr;
     Clear_Shadow();
     awaiting=true;
-    if (!q.worker) Synchronize("inline");
+    if (q.worker) q.consumer.Submit(q.current->tape);
+    else {
+        q.current->tape.Execute();
+        Synchronize("inline");
+    }
     return true;
 }
 void Synchronize(const char* reason) noexcept {
@@ -212,17 +236,18 @@ void Synchronize(const char* reason) noexcept {
     }
     if (!awaiting) return;
     if (q.tick_start && !q.tick_fence) q.tick_fence=Stamp();
-    Dispatch();
     const auto join=Stamp();
-    if (q.worker) WaitForThreadpoolWorkCallbacks(q.work,FALSE);
+    if (q.worker) q.consumer.Join_Frame();
     const auto waited=Stamp()-join;
-    awaiting=q.running=false;
+    awaiting=false;
     auto& slot=*std::exchange(q.current,nullptr);
     auto& t=slot.tape;
     const auto r=t.result;
     const auto sync=t.frame,draws=t.draws,commands=t.count,producer=t.producer;
     const auto bytes=t.used,serial=t.serial;
-    const auto queued=t.queued;
+    const auto queued=t.queued,baseline=t.baseline;
+    const auto generation=t.generation;
+    const auto present_id=frame_metrics::Current_Id();
     q.Retire(slot);
     if (r.errors) q.Fail(r);
     unsigned inside=0;
@@ -250,17 +275,16 @@ void Synchronize(const char* reason) noexcept {
         frame_metrics::Finish();
     }
     q.inside=false;
-    std::fprintf(stderr,"Fork replay sync=%u serial=%llu mode=%s draws=%u commands=%u bytes=%zu queued=%lld start=%lld first_draw=%lld last_draw=%lld end=%lld wait=%lld status=%ld errors=%u producer=%u consumer=%u inside=%u sample=%lld cpu=%llu\n",
+    std::fprintf(stderr,"Fork replay sync=%u serial=%llu mode=%s draws=%u commands=%u bytes=%zu queued=%lld start=%lld first_draw=%lld last_draw=%lld end=%lld wait=%lld status=%ld errors=%u producer=%u consumer=%u inside=%u sample=%lld cpu=%llu generation=%llu baseline=%lld present_id=%u\n",
         sync,serial,q.worker ? "worker" : "inline",draws,commands,bytes,queued,r.start,r.first,r.final,r.end,
-        waited,static_cast<long>(status),r.errors,producer,r.thread,inside,sample,r.cycles);
+        waited,static_cast<long>(status),r.errors,producer,r.thread,inside,sample,r.cycles,generation,baseline,present_id);
     if (r.errors) std::fprintf(stderr,"Fork replay failure sync=%u status=%ld\n",sync,r.failure);
 }
 void Tick_Begin(unsigned frame) noexcept {
     auto& q=channel;
     q.tick=frame;
     q.tick_fence=0;
-    if (awaiting && q.current->tape.frame+1==frame) Dispatch();
-    else Barrier("discontinuity");
+    if (awaiting && q.current->tape.frame+1!=frame) Barrier("discontinuity");
     q.tick_start=Stamp();
 }
 void Tick_End() noexcept {

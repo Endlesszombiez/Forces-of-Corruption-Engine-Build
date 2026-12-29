@@ -71,6 +71,47 @@ def formation(stage, data, log, count, spawn_contract=False):
     return {path.name: digest(folder / path) for path in (script, story)}
 
 
+def replay_summary(log, mode, start, stop):
+    import analyze_frame_overlap
+
+    # Reject errors anywhere, including failures during warm-up or shutdown.
+    audit = analyze_frame_overlap.analyze(log, mode)
+    require(not audit['issues'] and set(audit['recorded']) <= {mode},
+            f'Invalid frame replay trace: {audit["first_issues"]}, modes={audit["recorded"]}')
+    retirement = [tuple(map(int, row)) for row in re.findall(
+        r'^Fork retirement generation=\d+ submitted=(\d+) reclaimed=(\d+) cancelled=(\d+) peak=(\d+) unresolved=(\d+) owner=\d+$',
+        log, re.M)]
+    require(retirement and len(retirement) == log.count('Fork retirement ') and
+            sum(row[0] for row in retirement) >= audit['presented'] and
+            all(total == retired and not cancelled and 1 <= peak <= 3 and not unresolved
+                for total, retired, cancelled, peak, unresolved in retirement) and
+            'Fork graphics shutdown: registered=0 device_refs=0' in log, 'Unverified frame retirement')
+
+    # Instant Action starts in the campaign. Require a continuous run of
+    # space updates after the battle event. Keep both snapshot N and tick
+    # N+1 in the measured interval even when the tick is logged first.
+    space = {int(sync) for sync in re.findall(r'^Fork fixed step sync=(\d+) hz=\d+ credit=\d+ mode=2$', log, re.M)}
+    require(all(sync in space for sync in range(start, stop + 1)), 'Incomplete timed space battle')
+    records = re.compile(r'Fork (tick interval|replay|fallback|present id=\d+|scene camera|rigid) sync=(\d+) ')
+    gameplay = []
+    for line in log.splitlines():
+        if line.startswith(('Fork region ', 'Fork object motion ')):
+            # These measurements are joined by present ID, not by sync.
+            gameplay.append(line)
+        elif match := records.match(line):
+            sync = int(match[2])
+            if match[1] == 'tick interval':
+                sync -= 1
+            if start <= sync < stop:
+                gameplay.append(line)
+    stats = analyze_frame_overlap.analyze('\n'.join(gameplay), mode)
+    stats['retirement_all_frames'] = retirement
+    print('Frame replay', stats, flush=True)
+    require(analyze_frame_overlap.accepted(stats) and stats['exact_matches'] == stats['presented'],
+            'No valid frame replay with exact present IDs in the measured space battle')
+    return stats
+
+
 def submission_summary(log, mode, workers):
     rows = [line for line in log.splitlines() if line.startswith('Fork submission ')]
     barriers = re.findall(r'Fork mesh fences device=(\d+) binding=(\d+) pixel=(\d+) pass=(\d+) '
@@ -157,6 +198,8 @@ def play(exe, folder, args, workers, warm):
     if args.draw_clock:
         require(args.fixed_step and not args.reference_pacing and not args.fast, 'Use normal fixed step pacing')
         env['EAW_FORK_DRAW_CLOCK'] = '1'
+    if args.frame_replay:
+        env['EAW_FORK_FRAME_REPLAY'] = args.frame_replay
     if args.catch_up:
         require(args.draw_clock and args.fixed_step and not args.fast and not args.reference_pacing,
                 'Catch-up needs normal local fixed steps with scheduled draws')
@@ -344,6 +387,8 @@ def play(exe, folder, args, workers, warm):
             require(len(re.findall(r'Fork draw clock sync=\d+ cap=\d+ rest=\d+ carry=1', raw)) == len(slots),
                     'Missing carry for scheduled draw')
         stats['draw_clock'] = dict(slots=len(waits), requested_rest_ms=sum(waits))
+    if args.frame_replay:
+        stats['frame_replay'] = replay_summary(raw, args.frame_replay, 500, args.stop)
     if args.aim == 'verify':
         arcs = re.findall(r'Fork firing arcs classified=(\d+) exact=(\d+) reused=(\d+) mismatch=0', raw)
         require(arcs and int(arcs[-1][0]), 'No firing arc classifications checked')
@@ -422,6 +467,8 @@ def main():
     parser.add_argument('--resources', action='store_true')
     parser.add_argument('--impacts', action='store_true',
                         help='Compare ordered direct damage records through --stop. Adds logging overhead.')
+    parser.add_argument('--frame-replay', choices=('inline', 'worker'),
+                        help='Replay complete frames on hidden D3D9 with normal fixed steps and scheduled draws')
     parser.add_argument('--mesh-submit', choices=('inline', '1'),
                         help='Record sorted mesh draws and submit inline or on a worker (hidden DXVK only)')
     parser.add_argument('--shader-packets', choices=('1', 'verify'),
@@ -464,6 +511,9 @@ def main():
     require(not args.rigid_frames or (args.fixed_step and not args.motion_probe and
             not args.fast and not args.reference_pacing and 0 not in args.workers),
             'Rigid frames need local normal fixed steps, workers and standard pacing')
+    require(not args.frame_replay or (args.d3d9 and args.fixed_step and args.draw_clock and
+            not args.fast and not args.reference_pacing and not args.mesh_submit and args.probe != 'gpu'),
+            'Frame replay requires --d3d9 --fixed-step --draw-clock, normal pacing, no mesh submission or GPU probe')
     require(args.stop >= 550, 'Expected a usable combat interval')
     require(not args.motion_probe or (args.probe == 'pixels' and not args.fast and not args.reference_pacing),
             'Use --motion-probe with --probe pixels at normal speed and standard pacing')
@@ -483,6 +533,7 @@ def main():
                 count=args.count, spawn_contract=args.spawn_contract, workers=workers, d3d9=args.d3d9, fast=args.fast, cap=args.cap, probe=args.probe,
                 warm=bool(warm), laser_frames=args.laser_frames, effect_frames=args.effect_frames, fixed_step=args.fixed_step, rigid_frames=args.rigid_frames, motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
                 async_depth=args.async_depth, shader_packets=args.shader_packets, mesh_submit=args.mesh_submit,
+                frame_replay=args.frame_replay,
                 catch_up=args.catch_up, draw_carry=args.draw_carry, pose_bank=args.pose_bank, authored_mips=args.authored_mips, rays=args.rays, projection=args.projection, population=args.population, bindings=args.bindings, work_profile=args.work_profile, behaviors=args.behaviors, threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
                 aim=args.aim, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
                 placement_region=args.placement_region, particle_slots=args.particle_slots, particle_stream=args.particle_stream,

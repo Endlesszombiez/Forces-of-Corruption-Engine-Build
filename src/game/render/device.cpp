@@ -151,7 +151,7 @@ HRESULT Create_Device(UINT adapter,D3DDEVTYPE type,HWND focus,DWORD flags,D3DPRE
         if(!parameters->Windowed || IsWindowVisible(focus) || IsWindowVisible(parameters->hDeviceWindow)) return D3DERR_INVALIDCALL;
         flags|=D3DCREATE_NOWINDOWCHANGES;
     }
-    // Only the opt-in, hidden DXVK fixture can transfer draw ownership.
+    // D3D9 scene submission and DXVK mesh submission are mutually exclusive.
     // Keep window operations, creation, reset and final Release on this thread.
     submission::mode=submission::Mode::Off;
     if (vulkan && development::Background() && !HD_Units_Active()) {
@@ -195,7 +195,7 @@ HRESULT Create_Device(UINT adapter,D3DDEVTYPE type,HWND focus,DWORD flags,D3DPRE
 HRESULT Reset_Device(D3DPRESENT_PARAMETERS* parameters) noexcept {
     if(!device || !parameters) return D3DERR_INVALIDCALL;
     if(engine::development::Background() && (!parameters->Windowed || IsWindowVisible(parameters->hDeviceWindow))) return D3DERR_INVALIDCALL;
-    frames::Drain("reset");
+    if (!frames::Drain("reset")) return D3DERR_DEVICELOST;
     submission::Stop();
     rigid::Reset();
     shader_jobs::Reset();

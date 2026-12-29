@@ -5,8 +5,8 @@ namespace engine::graphics::frames {
 void Arm(bool eligible,unsigned frame) noexcept;
 void Begin() noexcept;
 bool Seal() noexcept;
-void Drain(const char* reason) noexcept;
-void Dispatch() noexcept;
+bool Drain(const char* reason) noexcept;
+void Service_Idle(unsigned milliseconds) noexcept;
 bool Enabled() noexcept;
 HRESULT Consume_Failure() noexcept;
 void Check_Completion();

@@ -1646,13 +1646,14 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                             const U32 cost=Loading_Time_ACT()-render_now;engine::simulation::Add_Render_Cost(engine::simulation::Synchronizer_Field<void,0x0>(),cost);last_render_cost=cost;
                             if (draws.Active()) {
                                 // Wake for input and admission before a due simulation tick.
-                                const auto rest=draws.Rest(Loading_Time_ACT(),now,clock.Delay());
+                                auto rest=draws.Rest(Loading_Time_ACT(),now,clock.Delay());
                                 if (measure_scale) std::fprintf(stderr,
                                     "Fork draw clock sync=%u cap=%d rest=%u carry=%u\n",current_frame,cap,rest,unsigned(carry_draws));
-                                // If the next wakeup is a draw rather than a tick, let the
-                                // graphics consumer run now. Otherwise hand off at admission.
-                                if (engine::graphics::frames::awaiting && Loading_Time_ACT()-now+rest<clock.Delay())
-                                    engine::graphics::frames::Dispatch();
+                                if (engine::graphics::frames::awaiting && rest) {
+                                    engine::graphics::frames::Service_Idle(rest);
+                                    engine::graphics::frames::Check_Completion();
+                                    rest=draws.Rest(Loading_Time_ACT(),now,clock.Delay());
+                                }
                                 if (rest) engine::timing::Sleep_Frame(rest);
                             }
                         }

@@ -50,8 +50,8 @@ public:
     bool malformed=false;
     unsigned count=0,draws=0,controls=0,frame=0,producer=0;
     std::size_t used=0;
-    unsigned long long serial=0;
-    long long queued=0;
+    unsigned long long serial=0,generation=0;
+    long long queued=0,baseline=0;
     IDirect3DDevice9* device=nullptr; // lifetime pinned by the owner until drain
     Tape()=default;
     Tape(const Tape&)=delete;

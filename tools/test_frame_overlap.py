@@ -6,20 +6,105 @@ from unittest.mock import patch
 from analyze_frame_overlap import accepted, analyze, main
 
 
-def replay(serial=456, mode='worker', inside=2, sample=380):
+def replay(serial=456, mode='worker', inside=2, sample=380, legacy=False):
+    pid = serial + 10
+    present = (f'Fork present id={pid} sync=123 status=0 at={700 + serial} draw=460 present=32 after=17 rgb=332\n')
+    suffix = '' if legacy else f' generation=4 baseline=27 present_id={pid}'
     if mode == 'inline':
         inside = sample = 0
     consumer = 123 if mode == 'inline' else 456
-    return (f'Fork replay sync=123 serial={serial} mode={mode} draws=123 commands=456 bytes=12345 '
+    return (present + f'Fork replay sync=123 serial={serial} mode={mode} draws=123 commands=456 bytes=12345 '
             'queued=111 start=222 first_draw=333 last_draw=444 end=555 wait=123 status=0 errors=0 '
-            f'producer=123 consumer={consumer} inside={inside} sample={sample} cpu=22242\n')
+            f'producer=123 consumer={consumer} inside={inside} sample={sample} cpu=22242{suffix}\n')
 
 
 def tick(start=360, end=600, sync=124):
     return f'Fork tick interval sync={sync} start={start} end={end}\n'
 
 
+def visual(pid, x):
+    return (f'Fork scene camera sync=123 scene=1 birth=0 cut=0 eye={x},2,3 forward=0,0,1 translated=1\n'
+            f'Fork scene camera sync=123 scene=2 birth=0 cut=0 eye={x},2,3 forward=0,0,1 translated=1\n'
+            'Fork rigid sync=123 poses=12 submitted=1 ready=1 used=6 late=0 rejected=0\n'
+            f'Fork object motion id={pid} tracked=11 moved=4 nearby=2 lost=0\n'
+            f'Fork region id={pid} tiles=3 changed=176 area=12345\n')
+
+
 class FrameOverlap(unittest.TestCase):
+    def test_present_timeline(self):
+        log = replay(1, inside=0, sample=0) + replay(2) + tick()
+        stats = analyze(log, 'worker')
+        self.assertTrue(accepted(stats))
+        self.assertEqual(stats['exact_matches'], 2)
+        self.assertEqual(stats['legacy_matches'], 0)
+        self.assertEqual(stats['baseline_ns']['mean'], 27)
+        self.assertEqual(stats['present_gap_ns']['mean'], 1)
+        self.assertEqual(stats['age_at_present_ns']['maximum'], 591)
+        self.assertEqual(stats['end_to_present_ns']['maximum'], 147)
+        self.assertEqual(stats['present_ns']['mean'], 32)
+        self.assertEqual(stats['example']['present_id'], 12)
+        self.assertEqual(stats['example']['at'], 702)
+        self.assertEqual(stats['region_and_motion_extras'], 0)
+        self.assertIsNone(stats['motion_example'])
+
+    def test_legacy_trace(self):
+        log = replay(legacy=True).replace('Fork replay', 'other thread\nFork replay') + tick()
+        stats = analyze(log, 'worker')
+        self.assertTrue(accepted(stats))
+        self.assertEqual(stats['legacy_matches'], 1)
+        self.assertEqual(stats['exact_matches'], 0)
+        self.assertEqual(stats['baseline_ns'], {})
+        self.assertFalse(accepted(analyze(log + log.split('other thread\n')[1].replace('serial=456', 'serial=7'),
+                                          'worker')))
+
+    def test_thread_lifetime(self):
+        first = replay(1, inside=0, sample=0)
+        second = replay(2).replace('consumer=456', 'consumer=999')
+        self.assertFalse(accepted(analyze(first + second + tick(), 'worker')))
+        self.assertTrue(accepted(analyze(first + second.replace('generation=4', 'generation=5') + tick(), 'worker')))
+
+    def test_present_pairing(self):
+        present, record = replay(2).split('\n', 1)
+        for bad in (record, present + '\n' + present + '\n' + record,
+                    replay(2).replace(' present_id=12', ''),
+                    replay(2).replace('present_id=12', 'present_id=13'),
+                    replay(2).replace('sync=123', 'sync=122', 1),
+                    replay(2).replace('status=0', 'status=-1', 1),
+                    replay(2).replace('at=702', 'at=500'),
+                    replay(2).replace('at=702', 'at=invalid')):
+            with self.subTest(bad=bad):
+                self.assertFalse(accepted(analyze(bad + tick(), 'worker')))
+        stats = analyze(replay(2).replace('status=0', 'status=-1') + replay(3) + tick(), 'worker')
+        self.assertEqual(stats['failed_presents'], 1)
+        self.assertEqual(stats['presented'], 1)
+        self.assertFalse(accepted(stats))
+
+    def test_motion_intersection(self):
+        prev = visual(11, 10) + replay(1, inside=0, sample=0)
+        current = visual(12, 12) + replay(2)
+        stats = analyze(prev + current + tick(), 'worker')
+        self.assertTrue(accepted(stats))
+        self.assertEqual(stats['moving_extras'], 1)
+        self.assertEqual(stats['nearby_moving_extras'], 1)
+        self.assertEqual(stats['overlapping_nearby_moving_extras'], 1)
+        self.assertEqual(stats['motion_example']['nearby'], 2)
+        self.assertEqual(stats['motion_example']['tiles'], 3)
+        for before, after in (('eye=12', 'eye=10'), ('birth=0', 'birth=1'), ('cut=0', 'cut=1'),
+                              ('eye=12', 'eye=nan'), ('tiles=3', 'tiles=1'), ('nearby=2', 'nearby=0'),
+                              ('region id=12', 'region id=11'), ('motion id=12', 'motion id=11')):
+            with self.subTest(change=after):
+                stats = analyze(prev + current.replace(before, after, 1) + tick(), 'worker')
+                self.assertTrue(accepted(stats))
+                self.assertEqual(stats['overlapping_nearby_moving_extras'], 0)
+        for other in (current.replace('generation=4', 'generation=5'), visual(13, 12) + replay(3)):
+            stats = analyze(prev + other + tick(), 'worker')
+            self.assertEqual(stats['present_gap_ns'], {})
+            self.assertEqual(stats['nearby_moving_extras'], 0)
+        stats = analyze(visual(11, 10) + replay(1) + visual(12, 12) + replay(2, inside=0, sample=0)
+                        + tick(), 'worker')
+        self.assertEqual(stats['nearby_moving_extras'], 1)
+        self.assertEqual(stats['overlapping_nearby_moving_extras'], 0)
+
     def test_order_and_repeated_sync(self):
         log = (tick() + 'unrelated message\nFork fallback sync=123 reason=Method\n'
                + replay(1, 'inline') + replay(2, inside=0, sample=0)

@@ -18,6 +18,7 @@ HRESULT Advance_Render_Frame_Time() {
     ++presents;
     return S_OK;
 }
+std::uint32_t frame_metrics::Current_Id() noexcept { return presents+1; }
 void frame_metrics::Finish() noexcept {}
 bool frames::Has_Open_Uploads() noexcept { return false; }
 }
@@ -25,14 +26,14 @@ using namespace engine::graphics;
 using namespace engine::graphics::frames;
 struct Marker final:IDirect3DQuery9 {
     ULONG refs=1;
-    bool ready=true;
+    bool ready=true,broken=false,immediate=false;
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID,void**) override { return E_NOINTERFACE; }
     ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
     ULONG STDMETHODCALLTYPE Release() override { return --refs; }
     HRESULT STDMETHODCALLTYPE GetDevice(IDirect3DDevice9**) override { return E_NOTIMPL; }
     D3DQUERYTYPE STDMETHODCALLTYPE GetType() override { return D3DQUERYTYPE_EVENT; }
     DWORD STDMETHODCALLTYPE GetDataSize() override { return sizeof(BOOL); }
-    HRESULT STDMETHODCALLTYPE Issue(DWORD) override { ready=false; return S_OK; }
+    HRESULT STDMETHODCALLTYPE Issue(DWORD) override { if (broken) return E_FAIL; ready=immediate; return S_OK; }
     HRESULT STDMETHODCALLTYPE GetData(void*,DWORD,DWORD) override { return ready ? S_OK : S_FALSE; }
 };
 struct Lifetime {
@@ -45,12 +46,14 @@ int main() {
     channel.real=identity;
     channel.owner=owner;
     channel.worker=true;
+    channel.baseline=[](Tape&,IDirect3DDevice9*) noexcept { return true; };
     auto ok=[](IDirect3DDevice9*) noexcept { return S_OK; };
     for (unsigned i=0;i<3;++i) {
         channel.slots[i].done=&markers[i];
         assert(channel.slots[i].tape.Init(4096));
     }
     unsigned retired=0;
+    DWORD worker=0;
     std::atomic<unsigned> progress{0};
     std::atomic<bool> release{false},started{false};
     for (unsigned i=1;i<=3;++i) {
@@ -62,8 +65,10 @@ int main() {
         auto* copy=static_cast<unsigned*>(Copy(&input,sizeof input));
         assert(copy);
         auto held=std::shared_ptr<Lifetime>(new Lifetime{retired});
-        Record("DrawPrimitive",[held,copy,i,identity,&progress,&release,&started](IDirect3DDevice9* d) noexcept -> HRESULT {
+        Record("DrawPrimitive",[held,copy,i,identity,&worker,&progress,&release,&started](IDirect3DDevice9* d) noexcept -> HRESULT {
             assert(d==identity && *copy==i && GetCurrentThreadId()!=owner);
+            if (!worker) worker=GetCurrentThreadId();
+            assert(worker==GetCurrentThreadId());
             if (i==1) {
                 started.store(true);
                 while (!release.load()) Sleep(1);
@@ -81,12 +86,16 @@ int main() {
             other.join();
             assert(awaiting && channel.current);
             Sleep(25);
+            Service_Idle(2000);
+            assert(!awaiting && presents==2 && progress.load()==2);
         }
         Tick_Begin(i+1);
         if (i==1) {
             const auto deadline=GetTickCount64()+2000;
             while (!started.load() && GetTickCount64()<deadline) Sleep(1);
             assert(started.load() && progress.load()==0);
+            Service_Idle(1);
+            assert(awaiting && !presents);
             release.store(true);
         }
         if (i==3) Sleep(25);
@@ -120,8 +129,27 @@ int main() {
     Barrier("failure");
     assert(channel.failed && closed && executed==1 && presents==3 && Consume_Failure()==S_OK);
     markers[0].ready=true;
+    const auto generation=channel.generation;
+    assert(Drain("retire") && channel.generation!=generation && retired==3);
+    // A failed Issue must not recycle even when the previous query read S_OK.
+    channel.failed=false;
+    channel.slots[0].done=&markers[0];
+    markers[0].broken=true;
+    Arm(true,8);
+    Begin();
+    Record("BeginScene",ok);
+    auto keep=std::shared_ptr<Lifetime>(new Lifetime{retired});
+    Record("DrawPrimitive",[keep](IDirect3DDevice9*) noexcept { return S_OK; });
+    keep.reset();
+    Record("EndScene",ok);
+    assert(Seal());
+    Service_Idle(2000);
+    assert(channel.failed && !Drain("failed_marker") && retired==3);
+    markers[0].broken=false;
+    markers[0].immediate=true;
+    assert(Drain("retry") && retired==4);
     Detach();
-    assert(retired==3 && !Enabled() && !awaiting);
+    assert(retired==4 && !Enabled() && !awaiting);
     for (auto& marker:markers) assert(marker.refs==1);
     std::puts("Delayed producer and consumer, ordered retirement, saturation, capacity fallback and drain passed");
 }

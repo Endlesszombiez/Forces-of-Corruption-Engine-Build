@@ -208,6 +208,7 @@ void Begin(std::uint32_t sync) noexcept {
         }
     }
 }
+std::uint32_t Current_Id() noexcept { return mode==Mode::Off ? 0 : current.id; }
 void Before_Present() noexcept {
     if (mode == Mode::Off || current.present != Clock::time_point{}) return;
     if (current.active && !current.active->Stop(current.id)) Disable_GPU();

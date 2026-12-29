@@ -298,9 +298,18 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
     gameplay = report.partition("Skirmish battle ready:")[2]
     if frame_replay:
         from analyze_frame_overlap import accepted, analyze
+        require('Fork replay failure' not in report and not re.search(r'Fork fallback sync=\d+ reason=gpu_(?:fence|drain)', report),
+                f'Invalid replay lifecycle in {log}')
+        retirement = [tuple(map(int, row)) for row in re.findall(
+            r'Fork retirement generation=\d+ submitted=(\d+) reclaimed=(\d+) cancelled=(\d+) peak=(\d+) unresolved=(\d+) owner=\d+', report)]
+        require(retirement and all(total == retired and not cancelled and 1 <= peak <= 3 and not unresolved
+                                   for total, retired, cancelled, peak, unresolved in retirement)
+                and 'Fork graphics shutdown: registered=0 device_refs=0' in report, f'Unverified frame retirement in {log}')
+        print('Retirement', retirement, flush=True)
         replay_stats = analyze(gameplay, frame_replay)
         print('Frame replay', replay_stats, flush=True)
-        require(accepted(replay_stats), f'Replay validation failed in {log}')
+        require(accepted(replay_stats) and replay_stats['exact_matches'] == replay_stats['presented'],
+                f'Replay validation failed in {log}')
     if authored_mips:
         print('Authored mips', mip_coverage(report, authored_mips))
     if rays:
