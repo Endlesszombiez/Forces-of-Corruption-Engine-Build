@@ -77,6 +77,8 @@ public:
         unsigned retimed_worlds=0,retimed_quads=0;
         unsigned shared_uploads=0,shared_bytes=0,shared_quads=0;
         unsigned view_meshes=0,view_poses=0,view_moved=0;
+        unsigned pose_draws=0,pose_endpoints=0;
+        unsigned long long endpoint_id=0;
         unsigned world_draws=0,world_rejected=0,tick_worlds=0,derived_worlds=0;
     } result;
     // A second submission owns its own results and timestamps. Source
@@ -94,7 +96,7 @@ public:
     Tape* view_source=nullptr;
     bool view_open=false;
     const void* visibility=nullptr;
-    void *upload_index=nullptr,*mesh_index=nullptr,*view_camera=nullptr;
+    void *upload_index=nullptr,*mesh_index=nullptr,*view_camera=nullptr,*pose_camera=nullptr;
     // Per-destination accounting only. Reusing the same source range twice
     // transfers twice the bytes, but pins only one copy of that payload.
     struct Borrowed_Geometry {
@@ -136,6 +138,9 @@ public:
     }
     // Instrument only successful calls, never a gap between state changes.
     long long completed[8192];
+    // Aligned by actual successful command index. Zero for any draw
+    // except a one-use mesh reconstructed at the simulation endpoint.
+    unsigned long long endpoint_ids[8192];
     // Numeric draw receipts only. The owner projects these after joining,
     // using the exact camera of the source range. Never read a live camera.
     struct Receipt { unsigned long long id; long long at; float xyz[3]; };
@@ -194,7 +199,7 @@ public:
         view_open=false;
         borrowed={};
         visibility=nullptr;
-        upload_index=mesh_index=view_camera=nullptr;
+        upload_index=mesh_index=view_camera=pose_camera=nullptr;
         sampled_serial=0;
         rejected=nullptr;
         malformed=false;
@@ -241,8 +246,11 @@ public:
     }
     void Note_Draw(HRESULT hr) noexcept {
         result.final=Stamp();
-        if (SUCCEEDED(hr) && result.samples<sizeof(completed)/sizeof(*completed))
+        if (SUCCEEDED(hr) && result.samples<sizeof(completed)/sizeof(*completed)) {
+            endpoint_ids[result.samples]=result.endpoint_id;
             completed[result.samples++]=result.final;
+        }
+        result.endpoint_id=0;
     }
     HRESULT Resample(const Tape& previous,float alpha) noexcept;
     void Execute() noexcept {

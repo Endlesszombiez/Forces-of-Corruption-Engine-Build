@@ -178,7 +178,7 @@ struct World_Sample {
    } else if (same_world && key.translated_track && key.translated_track==published.translated_track &&
               frames::Translated_View(published.view,key.view)) {
     if (frames::Pin_View(published.serial,rigid::fraction)) {
-     rigid::active->Bind_Translated_View();
+     rigid::active->Bind_Endpoint();
      collection=packet=tape;
      packet->scene_view=lasers::View::Copy(key.view);
      packet->view_identity=key.translated_track;
@@ -192,8 +192,10 @@ struct World_Sample {
   }
   if (frames::Open_World(rigid::fraction)) collection=packet=tape;
   else if (rigid::fraction==1.f && tape==frames::capturing && !tape->world.before &&
-           !tape->source && !tape->view_source && tape->begins==1 && !tape->ends)
+           !tape->source && !tape->view_source && tape->begins==1 && !tape->ends) {
+   rigid::active->Bind_Endpoint();
    collection=tape;
+  }
   return false;
  }
  void Close(const Scene& scene,const Simple_Scene_Members& members) noexcept {

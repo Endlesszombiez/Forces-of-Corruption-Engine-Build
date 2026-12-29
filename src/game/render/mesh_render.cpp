@@ -1,7 +1,9 @@
 #include "game/render/draw_scope.hpp"
 #include "mesh_submission.hpp"
+#include "mesh_lifetime.hpp"
 #include "frame_handoff.hpp"
 #include "view_mesh.hpp"
+#include "pose_command.hpp"
 #include "device_cache.hpp"
 #include "game/leaf/leaf_bn/leaf_api_bn.hpp"
 #include "mesh_render.hpp"
@@ -100,6 +102,15 @@ static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferre
                                  const mesh_world::Capture* pose=nullptr);
 std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pass_r8,std::uintptr_t pass_r9) {
     auto* p=static_cast<Task_Draw_Layout*>(self);
+    mesh_lifetime::Ticket ticket;
+    if (mesh_lifetime::active && frames::capturing && rigid::active && rigid::active->Main_Pass()) {
+        // Only the task's own renderable can supply the lifetime witness.
+        // Save its identity before any effect callback can release it.
+        const auto* task=static_cast<const Mesh_Task_Layout*>(self);
+        const auto object=reinterpret_cast<std::uintptr_t>(task->Renderable);
+        if (object && object+offsetof(Renderable,Transform)==reinterpret_cast<std::uintptr_t>(task->Geometry))
+            ticket=mesh_lifetime::active->Observe(task->Renderable);
+    }
     // Signature from call site 14015e1c1: RCX and untouched entry RDX/R8/R9; AL tested.
     using Test=std::uint8_t(*)(void*,void*,std::uintptr_t,std::uintptr_t);
     auto snapshot=(*static_cast<Test**>(p->Renderer))[7](p->Renderer,argument,pass_r8,pass_r9);
@@ -138,8 +149,12 @@ std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pa
     for(std::int32_t i=0;i<count;++i) {
         // Signature from call sites 14015e249/261: slot 9 RCX+EDX index, slot 10 RCX only.
         (*static_cast<void(***)(void*,std::int32_t)>(p->Renderer))[9](p->Renderer,i);
+        auto* tape=ticket.id && !snapshot ? frames::capturing : nullptr;
+        const auto draws=tape ? tape->draws : 0u,meshes=tape ? tape->meshes : 0u;
         const auto status=Draw_Level(p->Mesh,snapshot,!snapshot && submission::active,
                                      pose.task ? &pose : nullptr);
+        if (tape && !status && tape==frames::capturing && mesh_lifetime::active)
+            mesh_lifetime::active->Record(ticket,*tape,draws,meshes);
         // Translated snapshot observations must come from a successful
         // consumer draw. An earlier prediction would occupy its history slot.
         if (!i && !status && changed && sampled_id && motion_check::active && rigid::active && !submission::active &&
@@ -207,7 +222,9 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
     }
     if (pose) {
         const auto& state=Transforms();
-        if (mesh_world::Record(mesh,*pose,state.World_Rows,state.View,state.Projection)) {
+        if (mesh_world::Record_Pose(tape,mesh,*pose,state.World_Rows,state.View,state.Projection,
+                                    storage,bytes+count*sizeof(*table)) ||
+            mesh_world::Record(mesh,*pose,state.World_Rows,state.View,state.Projection)) {
             result=S_OK;
             return true;
         }

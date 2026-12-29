@@ -3,6 +3,7 @@
 #define NOMINMAX
 #endif
 #include "game/render/view_mesh.hpp"
+#include "game/render/pose_command.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -411,6 +412,107 @@ void View_Cases() {
     CHECK(!std::memcmp(out,expected,sizeof out));
 }
 
+void Compact_Cases() {
+    for (float alpha:{.25f,1.f}) for (bool transpose:{true,false})
+    for (unsigned semantic:{mw::World,mw::World_View,mw::Clip})
+    for (unsigned start:{0u,2u,6u,8u}) for (unsigned capacity:{208u,4096u}) {
+        Tape tape;
+        CHECK(tape.Init(capacity));
+        tape.serial=42;
+        tape.controls=_mm_getcsr();
+        gfx::frames::capturing=&tape;
+        gfx::rigid::Pose pair{};
+        pair.id=(1ull<<62)|23;
+        pair.previous={{1,0,0,2,0,1,0,4,0,0,1,6}};
+        pair.current={{1,0,0,6,0,1,0,8,0,0,1,10}};
+        auto rows=pair.current;
+        if (alpha<1) CHECK(pair.Interpolate(alpha,rows));
+        mw::Capture capture(&pair,pair,&rows,alpha);
+        capture.semantics=semantic;
+        float view[16],projection[16],ref[3][16];
+        engine::math::Matrix_Translation(view,-8,3,6);
+        engine::math::Matrix_Perspective_Fov_RH(projection,1.1f,1.65f,1,1000);
+        mw::Snapshot::Project(rows,view,projection,semantic,ref);
+        const auto* matrix=ref[semantic==mw::World ? 0 : semantic==mw::Clip ? 2 : 1];
+        float expected[48];
+        for (auto& x:expected) x=-12;
+        if (transpose) engine::math::Matrix_Transpose(expected+4*start,matrix);
+        else std::memcpy(expected+4*start,matrix,64);
+        auto* data=static_cast<std::byte*>(tape.Space(208));
+        std::memcpy(data,expected,192);
+        auto* table=reinterpret_cast<Mesh::Level*>(data+192);
+        table[0]={12,6}; table[1]={16,10};
+        Mesh mesh{};
+        mesh.table=table; mesh.selected=1; mesh.count=mesh.levels=2;
+        mesh.constants=reinterpret_cast<float*>(data);
+        mesh.low=6; mesh.high_first=249; mesh.high_count=6;
+        auto record=[&] { return mw::Record_Pose(tape,mesh,capture,&rows,view,projection,data,208); };
+        tape.offer=true;
+        CHECK(!record());
+        tape.offer=false;
+        ++tape.serial;
+        CHECK(!record());
+        --tape.serial;
+        rows.row[0]=5.f;
+        CHECK(!record());
+        rows.row[0]=1.f;
+        auto* command=record();
+        if (capacity==208) {
+            CHECK(!command && !tape.count && !tape.pose_camera && !tape.optional_used);
+            CHECK(tape.used==208 && mesh.table==table && mesh.Geometry().triangles==10);
+            CHECK(!std::memcmp(data,expected,192));
+        } else {
+            CHECK(command && command->offset==start && command->transpose==transpose);
+            CHECK(command->mesh.Geometry().triangles==10);
+            CHECK(command->mesh.table==reinterpret_cast<Mesh::Level*>(data+128));
+            CHECK(tape.meshes==1 && tape.pose_camera==command->camera);
+            CHECK(mw::Pose_Camera::Intern(tape,view,projection)==command->camera);
+            pair={}; rows={};
+            std::memset(view,0x33,64);
+            std::memset(projection,0x33,64);
+            gfx::frames::capturing=nullptr;
+            Mesh original{};
+            original.constants=expected; original.low=6; original.high_first=249; original.high_count=6;
+            Device out{&original,true};
+            CHECK(command->Submit(&out)==S_OK && out.calls==4);
+            CHECK(tape.result.derived_worlds==1 && tape.result.pose_draws==1 &&
+                  tape.result.pose_endpoints==unsigned(alpha==1));
+            tape.Note_Draw(S_OK);
+            tape.Note_Draw(S_OK);
+            CHECK(tape.endpoint_ids[0]==(alpha==1 ? command->id : 0) && !tape.endpoint_ids[1]);
+            Device failed{&original,true,0,E_FAIL};
+            CHECK(command->Submit(&failed)==E_FAIL && tape.result.pose_draws==1);
+            tape.Clear();
+            CHECK(!tape.pose_camera && !tape.result.pose_draws);
+        }
+        gfx::frames::capturing=nullptr;
+    }
+}
+
+void Entire_Upload() {
+    Tape tape;
+    CHECK(tape.Init(1024));
+    tape.serial=8;
+    tape.controls=_mm_getcsr();
+    gfx::frames::capturing=&tape;
+    gfx::rigid::Pose pair{};
+    pair.id=7;
+    pair.current={{1,0,0,6,0,1,0,8,0,0,1,10}};
+    mw::Capture capture(&pair,pair,&pair.current,1);
+    capture.semantics=mw::World;
+    float expected[16];
+    engine::math::Matrix_Translation(expected,6,8,10);
+    auto* data=static_cast<std::byte*>(tape.Space(64));
+    std::memcpy(data,expected,64);
+    Mesh mesh{};
+    mesh.constants=reinterpret_cast<const float*>(data);
+    mesh.low=4;
+    auto* cmd=mw::Record_Pose(tape,mesh,capture,&pair.current,expected,expected,data,64);
+    CHECK(cmd && !cmd->mesh.constants && !cmd->mesh.table && !cmd->previous);
+    gfx::frames::capturing=nullptr;
+    float output[16];
+    CHECK(cmd->Expand(output) && !std::memcmp(output,expected,64));
+}
 void Storage() {
     Tape tape;
     CHECK(tape.Init(4096));
@@ -450,6 +552,8 @@ int main() {
     Cases();
     Retime_Cases();
     View_Cases();
+    Compact_Cases();
+    Entire_Upload();
     Storage();
     std::puts("Mesh pose reconstruction, resampling, register restoration and arena fallback passed");
 }

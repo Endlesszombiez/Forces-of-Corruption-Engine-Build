@@ -97,6 +97,10 @@ struct Snapshot {
         return matched;
     }
     void Matrices(const rigid::Matrix& rows,float (&out)[3][16]) const noexcept {
+        Project(rows,view,projection,semantics,out);
+    }
+    static void Project(const rigid::Matrix& rows,const void* view,const void* projection,
+                        unsigned semantics,float (&out)[3][16]) noexcept {
         for (unsigned r=0;r<4;++r) {
             for (unsigned c=0;c<3;++c) out[0][4*r+c]=rows.row[4*c+r];
             out[0][4*r+3]=r==3 ? 1.f : 0.f;

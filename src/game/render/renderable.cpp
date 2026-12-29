@@ -112,6 +112,7 @@ Renderable* Find_Renderable_Scene(Renderable* object) noexcept {
     return nullptr;
 }
 void Initialize_Renderable_Fields(Renderable* p,bool preserve_flags){
+    mesh_lifetime::End_Object(p,false); // cancel any observation of previous storage
     motion::Created(p->Transform);
     p->Flags[2]=preserve_flags?static_cast<std::uint8_t>(p->Flags[2]&0xfe):0;
     p->State=1;p->Flags[0]=0x10;p->Flags[1]=1;

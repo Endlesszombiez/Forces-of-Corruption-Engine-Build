@@ -287,6 +287,7 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
         env.update(EAW_FORK_SCENE_REUSE='1', EAW_FORK_FRAME_METRICS='regions')
         if verify_visibility:
             env['EAW_FORK_TICK_CULL'] = 'verify'
+            env['EAW_FORK_MESH_LIFETIME'] = '1'
     if fixed_step:
         env.update(EAW_FORK_FIXED_STEP="1", EAW_FORK_SCALE_TIMING="1")
     command = [exe, "WINDOWED", "SCREENWIDTH=1280", "SCREENHEIGHT=720", "FPSCAP=60"]
@@ -424,6 +425,10 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
                         f'No verified entry reuse with changed camera planes in {log}')
             print('Verified tick visibility', len(checked), 'trees', sum(int(row[4]) for row in checked),
                   'visible entries', flush=True)
+            from analyze_pose_commands import verify as verify_commands
+            receipts = verify_commands(gameplay)
+            print('Fresh pose commands', receipts, flush=True)
+            require(receipts['checked_packets'], f'No concurrent tick-derived endpoint on a verified list in {log}')
         replay_stats = analyze(gameplay, frame_replay)
         print('Frame replay', replay_stats, flush=True)
         require(accepted(replay_stats) and replay_stats['exact_matches'] == replay_stats['presented'],

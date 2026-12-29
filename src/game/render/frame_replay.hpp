@@ -2,6 +2,7 @@
 // Included by device.cpp only. The owner drives the queue and reclaims
 // resource references. One graphics thread consumes complete scenes.
 #include "frame_consumer.hpp"
+#include "mesh_lifetime.hpp"
 #include "frame_state.hpp"
 #include "frame_handoff.hpp"
 #include "frame_device.hpp"
@@ -22,10 +23,18 @@ struct Slot {
     bool acquired=false;
     ComPtr<IDirect3DQuery9> done;
     bool busy=false,issued=false;
+    mesh_lifetime::Proof lifetime;
     bool Dependent() const noexcept { return tape.source || tape.view_source; }
     HRESULT Poll(DWORD flags) noexcept {
         if (!busy) return S_OK;
-        return issued ? done->GetData(nullptr,0,flags) : E_FAIL;
+        const auto status=issued ? done->GetData(nullptr,0,flags) : E_FAIL;
+        if (lifetime.id && status!=S_FALSE) {
+            const auto retired=Stamp();
+            if (status==S_OK && lifetime.Confirm(tape,GetCurrentThreadId(),retired))
+                lifetime.Report(retired);
+            lifetime={};
+        }
+        return status;
     }
 };
 struct Channel {
@@ -58,6 +67,7 @@ struct Channel {
             else ++reclaimed;
             slot.busy=false;
         }
+        slot.lifetime={};
         slot.tape.Clear();
     }
     HRESULT fault=S_OK;
@@ -72,6 +82,7 @@ struct Channel {
     long long tick_start=0,tick_fence=0,join_ns=0;
     bool joined=false;
     Slot slots[3];
+    std::unique_ptr<mesh_lifetime::Ledger> lifetimes;
     Consumer consumer;
     Slot* current=nullptr;
     void Retire(Slot& slot) noexcept {
@@ -79,8 +90,19 @@ struct Channel {
         ++submitted;
         const auto outstanding=submitted-reclaimed-cancelled;
         if (outstanding>peak) peak=outstanding;
+        const auto issuing=mesh_lifetime::active ? Stamp() : 0;
         const auto issue=slot.done->Issue(D3DISSUE_END);
         slot.issued=issue==S_OK;
+        if (auto* ledger=mesh_lifetime::active) {
+            // Prefix flushes execute inline and have no AAY interval.
+            if (slot.issued && awaiting && joined && worker && !failed &&
+                generation==slot.tape.generation && owner==GetCurrentThreadId()) {
+                slot.lifetime=ledger->Join(slot.tape,owner,tick,tick_start,tick_fence,issuing);
+                if (tick_start && ledger->captured)
+                    std::fprintf(stderr,"Fork mesh tracking sync=%u serial=%llu captured=%u dropped=%u candidate=%u\n",
+                        slot.tape.frame,slot.tape.serial,ledger->captured,ledger->dropped,unsigned(slot.lifetime.id!=0));
+            } else mesh_lifetime::Ledger::Cancel();
+        }
         if (issue==D3DERR_DEVICELOST || issue==D3DERR_DEVICENOTRESET) fault=issue;
         if (!slot.issued) {
             failed=true;
@@ -88,6 +110,7 @@ struct Channel {
         }
     }
     void Stop() noexcept {
+        mesh_lifetime::Ledger::Cancel();
         consumer.Stop();
         Clear_Shadow();
         available=nullptr;
@@ -106,6 +129,7 @@ struct Channel {
                     hr=s.Poll(D3DGETDATA_FLUSH);
                 }
                 if (hr!=S_OK) {
+                    s.lifetime={};
                     failed=true;
                     const bool lost=hr==D3DERR_DEVICELOST || hr==D3DERR_DEVICENOTRESET;
                     std::fprintf(stderr,"Fork fallback sync=%u reason=%s\n",s.tape.frame,
@@ -168,6 +192,10 @@ IDirect3DDevice9* Attach(IDirect3DDevice9* real,bool worker) noexcept {
     q.owner=GetCurrentThreadId();
     q.fault=S_OK;
     q.worker=worker;
+    wchar_t trace[2]{};
+    if (worker && GetEnvironmentVariableW(L"EAW_FORK_MESH_LIFETIME",trace,2)==1 && trace[0]==L'1')
+        q.lifetimes.reset(new(std::nothrow) mesh_lifetime::Ledger);
+    else q.lifetimes.reset();
     q.failed=false;
     return wrapped;
 }
@@ -259,6 +287,7 @@ void Begin() noexcept {
         q.current=&slot;
         q.producing=true;
         capturing=&tape;
+        if (q.lifetimes && scene_reuse) q.lifetimes->Begin(tape.serial,tape.generation,Stamp);
         return;
     }
     fallback("gpu_backpressure");
@@ -459,13 +488,21 @@ void Complete(const char* reason) noexcept {
     const auto source=t.sampled_serial;
     q.available=nullptr;
     const auto present_id=frame_metrics::Current_Id();
-    unsigned inside=0;
-    long long sample=0;
+    unsigned inside=0,endpoint_inside=0,authoritative=0;
+    unsigned long long endpoint_id=0;
+    long long sample=0,endpoint_at=0;
     if (q.tick_start && q.tick==sync+1u) {
         for (unsigned i=0;i<r.samples;++i) {
             const auto at=t.completed[i];
             if (at>q.tick_start && at<q.tick_fence) {
                 if (!inside++) sample=at;
+                if (const auto id=t.endpoint_ids[i]) {
+                    ++endpoint_inside;
+                    if ((id>>62) && !authoritative++) {
+                        endpoint_id=id;
+                        endpoint_at=at;
+                    }
+                }
             }
         }
     }
@@ -509,6 +546,8 @@ void Complete(const char* reason) noexcept {
         frame_metrics::Finish();
     }
     q.inside=false;
+    if (r.pose_draws) std::fprintf(stderr,"Fork pose commands sync=%u serial=%llu draws=%u endpoints=%u inside=%u sourced=%u id=%llu at=%lld\n",
+        sync,serial,r.pose_draws,r.pose_endpoints,endpoint_inside,authoritative,endpoint_id,endpoint_at);
     if (view_source) std::fprintf(stderr,"Fork view snapshot sync=%u source=%llu serial=%llu present_id=%u meshes=%u poses=%u moved=%u uploads=%u bytes=%u quads=%u points=%u inside=%u first=%lld status=%ld errors=%u\n",
         sync,view_source,serial,present_id,r.view_meshes,r.view_poses,r.view_moved,r.shared_uploads,r.shared_bytes,
         r.shared_quads,points,during,first,static_cast<long>(status),r.errors);

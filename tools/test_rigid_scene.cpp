@@ -87,7 +87,7 @@ struct Fixture {
             CHECK(rigid::active==&scene);
             const auto original=f.camera;
             translated=observe && scene.Visual_Camera(f.camera,visual);
-            if (bind) scene.Bind_Translated_View();
+            if (bind) scene.Bind_Endpoint();
             scene.Capture(f.context.get(),&*f.child,f.child->Transform);
             scene.Capture(f.context.get(),&*f.child,f.child->Transform);
             auto view=f.camera;

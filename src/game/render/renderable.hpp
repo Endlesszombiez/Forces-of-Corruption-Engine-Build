@@ -1,6 +1,7 @@
 #pragma once
 #include "game/render/ref_count.hpp"
 #include "game/render/motion_samples.hpp"
+#include "game/render/mesh_lifetime.hpp"
 #include "game/render/multi_linked_list_member.hpp"
 namespace engine::graphics {
 struct Renderable_Type {std::uintptr_t Opaque;const Renderable_Type* Parent;};
@@ -28,7 +29,10 @@ public:
 class Renderable : public RefCountClass, public MultiLinkedListMember, public Cull_Interface {
 public:
     Renderable();
-    ~Renderable() override { motion::Invalidate(Transform); }
+    ~Renderable() override {
+        mesh_lifetime::End_Object(this,true);
+        motion::Invalidate(Transform);
+    }
     void Set_Attachment_Parent(Renderable* parent) noexcept {
         // Reattaching to a different bone can keep the same parent pointer.
         motion::Invalidate(Transform);

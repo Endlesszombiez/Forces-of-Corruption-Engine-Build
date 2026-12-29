@@ -1,0 +1,131 @@
+#pragma once
+#include "mesh_world.hpp"
+
+namespace engine::graphics::mesh_world {
+// A fresh one-use draw has no prior view or reference upload to restore.
+// Capture a camera once per run and omit the sampled object and the final
+// matrix from each packet. D3D effects on ACT still supply the ABI reference
+// when choosing the register span. Only the graphics owner fills the hole.
+struct Pose_Camera {
+    float view[16],projection[16];
+    static const Pose_Camera* Intern(frames::Tape& tape,const void* v,const void* p) noexcept {
+        auto* last=static_cast<const Pose_Camera*>(tape.pose_camera);
+        if (last && !std::memcmp(last->view,v,64) && !std::memcmp(last->projection,p,64)) return last;
+        auto* value=tape.Optional<Pose_Camera>();
+        if (value) {
+            std::memcpy(value->view,v,64);
+            std::memcpy(value->projection,p,64);
+            tape.pose_camera=value;
+        }
+        return value;
+    }
+};
+struct Pose_Draw {
+    frames::Mesh mesh;
+    rigid::Id id;
+    rigid::Matrix current;
+    const rigid::Matrix* previous;
+    const Pose_Camera* camera;
+    frames::Tape::Result* result;
+    float alpha;
+    unsigned offset,matrix;
+    bool transpose;
+
+    bool Expand(float* upload) const noexcept {
+        rigid::Matrix target;
+        if (alpha==1.f) target=current;
+        else if (!previous || !rigid::Pose{id,*previous,current}.Interpolate(alpha,target)) return false;
+        float matrices[3][16];
+        Snapshot::Project(target,camera->view,camera->projection,1u<<matrix,matrices);
+        const unsigned total=mesh.low+mesh.high_count;
+        if (offset) std::memcpy(upload,mesh.constants,16*offset);
+        auto* at=upload+4*offset;
+        if (transpose) math::Matrix_Transpose(at,matrices[matrix]);
+        else std::memcpy(at,matrices[matrix],64);
+        if (total>offset+4) std::memcpy(at+16,mesh.constants+4*offset,16*(total-offset-4));
+        return true;
+    }
+    template<class Device> HRESULT Submit(Device* device) const noexcept {
+        alignas(16) float upload[4*255];
+        if (!Expand(upload)) return D3DERR_INVALIDCALL;
+        const auto status=mesh.Submit(device,upload);
+        if (SUCCEEDED(status)) {
+            ++result->world_draws;
+            if (id>>63) ++result->tick_worlds;
+            else if (id>>62) ++result->derived_worlds;
+            ++result->pose_draws;
+            if (alpha==1.f) {
+                ++result->pose_endpoints;
+                result->endpoint_id=id;
+            }
+        }
+        return status;
+    }
+    HRESULT operator()(IDirect3DDevice9* device) const noexcept { return Submit(device); }
+};
+
+// The reservation is still private. Store() first acquires its complete
+// closure, so a capacity miss can restore both arenas and the original LODs.
+inline Pose_Draw* Record_Pose(frames::Tape& tape,frames::Mesh& mesh,const Capture& capture,
+                              const void* rows,const void* view,const void* projection,
+                              std::byte* storage,std::size_t reserved) noexcept {
+    const unsigned supported=capture.semantics&Supported;
+    if (tape.offer || tape.source || tape.view_source || frames::capturing!=&tape ||
+        capture.serial!=tape.serial || !capture.endpoints.id || !supported ||
+        mesh.low>255 || mesh.high_count>255-mesh.low ||
+        (mesh.high_count && (mesh.high_first<mesh.low || mesh.high_first>255-mesh.high_count)) ||
+        ((_mm_getcsr()^tape.controls)&~63u) || !storage ||
+        mesh.constants!=reinterpret_cast<const float*>(storage) ||
+        !tape.Last_Reservation(storage,reserved)) return nullptr;
+    const auto bytes=16u*(mesh.low+mesh.high_count);
+    if (bytes<64 || mesh.count>256 || reserved!=bytes+mesh.count*sizeof(*mesh.table) ||
+        (mesh.count && mesh.table!=reinterpret_cast<const frames::Mesh::Level*>(storage+bytes))) return nullptr;
+    rigid::Matrix target;
+    if (capture.alpha==1.f) target=capture.endpoints.current;
+    else if (!capture.endpoints.Interpolate(capture.alpha,target)) return nullptr;
+    if (std::memcmp(rows,&target,sizeof target) || std::memcmp(capture.sampled,&target,sizeof target)) return nullptr;
+    float reference[3][16];
+    Snapshot::Project(target,view,projection,supported,reference);
+    for (int i=2;i>=0;--i) {
+        Snapshot::Binding binding{};
+        if (!(supported&(1u<<i)) || !Snapshot::Locate(mesh,reference[i],binding) || binding.ambiguous) continue;
+        for (float x:reference[i]) if (!std::isfinite(x)) return nullptr;
+        auto* last_camera=tape.pose_camera;
+        const auto saved=tape.optional_used;
+        auto* camera=Pose_Camera::Intern(tape,view,projection);
+        if (!camera) return nullptr;
+        rigid::Matrix* previous=nullptr;
+        if (capture.alpha!=1.f) {
+            previous=tape.Optional<rigid::Matrix>();
+            if (!previous) {
+                tape.pose_camera=last_camera;
+                tape.optional_used=saved;
+                return nullptr;
+            }
+            *previous=capture.endpoints.previous;
+        }
+        auto* first=storage+16*binding.offset;
+        const auto remaining=reserved-16*binding.offset-64;
+        auto* table=mesh.table;
+        std::byte original[64];
+        std::memcpy(original,first,64);
+        std::memmove(first,first+64,remaining);
+        tape.used-=64;
+        mesh.table=mesh.count ? reinterpret_cast<const frames::Mesh::Level*>(storage+bytes-64) : nullptr;
+        if (bytes==64) mesh.constants=nullptr;
+        Pose_Draw draw{std::move(mesh),capture.endpoints.id,capture.endpoints.current,previous,
+                       camera,&tape.result,capture.alpha,binding.offset,unsigned(i),binding.transpose};
+        if (auto* placed=tape.Store("DrawMesh",std::move(draw))) return placed;
+        mesh=std::move(draw.mesh);
+        mesh.constants=reinterpret_cast<const float*>(storage);
+        mesh.table=table;
+        std::memmove(first+64,first,remaining);
+        std::memcpy(first,original,64);
+        tape.used+=64;
+        tape.pose_camera=last_camera;
+        tape.optional_used=saved;
+        return nullptr;
+    }
+    return nullptr;
+}
+}
