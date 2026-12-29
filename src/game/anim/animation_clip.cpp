@@ -1,4 +1,5 @@
 #include "game/anim/animation_clip.hpp"
+#include "game/anim/pose_session.hpp"
 
 #include <cstring>
 
@@ -25,6 +26,7 @@ REIMPL_METHOD(0x14019f3c0, AnimationClipBase, Frame_Rate);
 // ---- Quantized animation. ----
 
 QuantizedAnimation::QuantizedAnimation() {
+    engine::animation::Pose_Session::Native(this,true);
     // The original stores the reference count (+0x08) as 0 and zeroes +0x38..+0x97.
     // Initialize formerly unwritten scalar state for deterministic empty clips.
     RefCount = 0;
@@ -40,6 +42,7 @@ REIMPL_CONSTRUCTOR(0x14019f990, QuantizedAnimation);
 // +0x38 (14019fb06). Empty the vectors in that order here; automatic member
 // destruction then has no backing storage left to release after the records.
 QuantizedAnimation::~QuantizedAnimation() {
+    engine::animation::Pose_Session::Invalidate();
     std::vector<std::uint8_t>{}.swap(Bytes80);
     std::vector<std::uint16_t>{}.swap(TranslationWords);
     std::vector<std::uint16_t>{}.swap(RotationWords);
@@ -82,6 +85,7 @@ REIMPL_METHOD(0x1401a1ca0, QuantizedAnimation, Track_Flag);
 // ---- Raw animation. ----
 
 RawAnimation::RawAnimation() {
+    engine::animation::Pose_Session::Native(this,false);
     RefCount = 0;
     FrameCount=0;FrameRate=0;
     Tracks.VTable=engine::animation::Raw_Record_Table();
@@ -92,6 +96,7 @@ RawAnimation::RawAnimation() {
 REIMPL_CONSTRUCTOR(0x14019de90, RawAnimation);
 
 RawAnimation::~RawAnimation() {
+    engine::animation::Pose_Session::Invalidate();
     Tracks.VTable=engine::animation::Raw_Record_Table();
     clear_raw_animation_records(&Tracks);
 }

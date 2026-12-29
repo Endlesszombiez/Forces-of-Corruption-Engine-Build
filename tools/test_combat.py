@@ -130,7 +130,19 @@ def index_coverage(log, setting, first=0, last=2**32):
     return totals
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False):
+def pose_coverage(report, mode, start=0, stop=2**32):
+    rows = re.findall(r'Fork pose sync=(\d+) products=(\d+) checked=(\d+) fallback=(\d+) '
+                      r'leases=(\d+) stored=(\d+) hits=(\d+) reused=(\d+)', report)
+    results = [list(map(int, row[1:])) for row in rows if start <= int(row[0]) <= stop]
+    require(results, 'Missing pose data')
+    stats = dict(zip(('products', 'checked', 'fallback', 'leases', 'stored', 'hits', 'reused'),
+                     map(sum, zip(*results)), strict=True))
+    require(stats['products'] and stats['checked'] == (stats['products'] if mode == 'verify' else 0),
+            'Missing pose matrix coverage')
+    return stats
+
+
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None):
     case = "space" if kind == "space" else "battle"
     label = f"{mod}-{kind}" + ("-bounty" if bounty else "")
     if overlay:
@@ -149,6 +161,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
         env['EAW_FORK_AUTHORED_MIPS'] = authored_mips
     if rays:
         env['EAW_FORK_RAYS'] = rays
+    if pose_bank:
+        env['EAW_FORK_POSE_BANK'] = pose_bank
     if projection:
         env['EAW_FORK_PROJECTION'] = projection
     if bindings:
@@ -285,6 +299,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
         if rays == 'verify':
             require(coverage['packed'] == coverage['verified'], 'Unverified collision candidates')
         print('Projectile collision', coverage)
+    if pose_bank:
+        print('Pose sampling', pose_coverage(gameplay, pose_bank))
     if projection == 'verify':
         require('Fork projection pd=0 verified=' in report, f'No verified hierarchy projections in {log}')
     if threat_terms and threat_terms != '1':

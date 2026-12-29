@@ -138,6 +138,8 @@ def play(exe, folder, args, workers, warm):
         env['EAW_FORK_AUTHORED_MIPS'] = args.authored_mips
     if args.rays:
         env['EAW_FORK_RAYS'] = args.rays
+    if args.pose_bank:
+        env['EAW_FORK_POSE_BANK'] = args.pose_bank
     if args.projection:
         env['EAW_FORK_PROJECTION'] = args.projection
     if args.bindings:
@@ -302,6 +304,10 @@ def play(exe, folder, args, workers, warm):
         require(coverage['packed'] and coverage['reused'], 'No packed ray reuse')
         if args.rays == 'verify':
             require(coverage['packed'] == coverage['verified'], 'Unverified collision candidates')
+    if args.pose_bank:
+        from test_combat import pose_coverage
+        stats['pose_bank'] = pose_coverage(raw, args.pose_bank, 500, args.stop)
+        print('Pose sampling', stats['pose_bank'])
     if args.projection == 'verify':
         require('Fork projection pd=0 verified=' in raw, 'No verified hierarchy projections')
     if args.behaviors:
@@ -431,6 +437,7 @@ def main():
     parser.add_argument('--authored-mips', choices=('1', 'verify'))
     parser.add_argument('--rays', choices=('packed', 'verify'))
     parser.add_argument('--projection', choices=('packed', 'verify'))
+    parser.add_argument('--pose-bank', choices=('packed', 'verify'))
     parser.add_argument('--bindings', nargs='?', const='1', choices=('1', 'literal', 'verify', 'index', 'verify-index'))
     parser.add_argument('--laser-frames', choices=('1', 'verify'))
     parser.add_argument('--effect-frames', action='store_true')
@@ -476,7 +483,7 @@ def main():
                 count=args.count, spawn_contract=args.spawn_contract, workers=workers, d3d9=args.d3d9, fast=args.fast, cap=args.cap, probe=args.probe,
                 warm=bool(warm), laser_frames=args.laser_frames, effect_frames=args.effect_frames, fixed_step=args.fixed_step, rigid_frames=args.rigid_frames, motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
                 async_depth=args.async_depth, shader_packets=args.shader_packets, mesh_submit=args.mesh_submit,
-                catch_up=args.catch_up, draw_carry=args.draw_carry, authored_mips=args.authored_mips, rays=args.rays, projection=args.projection, population=args.population, bindings=args.bindings, work_profile=args.work_profile, behaviors=args.behaviors, threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
+                catch_up=args.catch_up, draw_carry=args.draw_carry, pose_bank=args.pose_bank, authored_mips=args.authored_mips, rays=args.rays, projection=args.projection, population=args.population, bindings=args.bindings, work_profile=args.work_profile, behaviors=args.behaviors, threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
                 aim=args.aim, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
                 placement_region=args.placement_region, particle_slots=args.particle_slots, particle_stream=args.particle_stream,
                 resources=args.resources, impacts=args.impacts, cpu=args.cpu, utilization=args.utilization), indent=2)+'\n')

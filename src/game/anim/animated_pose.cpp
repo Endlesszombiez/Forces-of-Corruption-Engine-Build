@@ -1,4 +1,5 @@
 #include "game/anim/animated_pose.hpp"
+#include "game/anim/pose_session.hpp"
 #include "game/anim/animation_math.hpp"
 #include "game/anim/skeleton.hpp"
 #include "game/foundation/memory.hpp"
@@ -10,7 +11,13 @@ namespace engine::animation {
 namespace {
 // Both inlined matrix products use this grouping; translation's final pair is
 // added separately in the machine code (unlike a left-associated four-term sum).
+void Compose_Bone_Scalar(const Bone_Matrix* parent,const Bone_Matrix* local,Bone_Matrix* result,bool bind);
 void Compose_Bone(const Bone_Matrix* parent,const Bone_Matrix* local,Bone_Matrix* result,bool bind) {
+    Pose_Session::Compose(*parent,*local,*result,[&](Bone_Matrix& matrix) {
+        Compose_Bone_Scalar(parent,local,&matrix,bind);
+    });
+}
+void Compose_Bone_Scalar(const Bone_Matrix* parent,const Bone_Matrix* local,Bone_Matrix* result,bool bind) {
     for(std::size_t r=0;r<3;++r) {
         const auto* a=parent->Row[r];
         result->Row[r][0]=(a[0]*local->Row[0][0]+local->Row[1][0]*a[1])+a[2]*local->Row[2][0];
@@ -29,13 +36,23 @@ void Evaluate_Animated_Skeleton(void* self,std::uintptr_t,const void* root,void*
     const auto count=static_cast<std::size_t>(skeleton->Count);
     // Per-evaluation storage supports concurrent and reentrant sampling. Allocate
     // before mutating the pose so allocation failure preserves the prior state.
+    const bool native=Pose_Session::Known(animation);
+    // Raw and quantized counts both return the track count in EAX.
+    const auto tracks=native ? reinterpret_cast<unsigned (*)(void*)>(
+        (*static_cast<void***>(animation))[8])(animation) : 0u;
+    Sample_Lease<Bone_Matrix> lease(native && tracks==count-1 ? count : 0);
+    const auto capacity=tracks>count ? tracks : count;
     std::unique_ptr<Bone_Matrix,decltype(&foundation::Deallocate)> storage(
-        static_cast<Bone_Matrix*>(foundation::Allocate(count*sizeof(Bone_Matrix))),
+        lease.Get() ? nullptr : static_cast<Bone_Matrix*>(foundation::Allocate(capacity*sizeof(Bone_Matrix))),
         &foundation::Deallocate);
-    auto* matrices=storage.get();
+    auto* matrices=lease.Get() ? lease.Get() : storage.get();
     // Signature from call site 0x140146907, slot 11: rcx animation,
     // xmm1 sample time, r8 output matrices (rdx is volatile scratch).
-    reinterpret_cast<void (*)(void*,float,void*)>((*static_cast<void***>(animation))[11])(animation,time,matrices);
+    auto sample=[&] {
+        reinterpret_cast<void (*)(void*,float,void*)>((*static_cast<void***>(animation))[11])(animation,time,matrices);
+    };
+    if (lease.Get()) Pose_Session::Current()->Sample_Local(animation,time,tracks,matrices,sample);
+    else sample();
     skeleton->Matrices[0].First[0]=*transform;
     for(std::int32_t bone=1;bone<skeleton->Count;++bone) {
         const auto parent=skeleton->Constants->Parents.First[bone];
@@ -80,7 +97,13 @@ template<class Fn> Fn Slot(void* object,std::size_t slot){return reinterpret_cas
 }
 
 namespace {
+void Compose_Skeleton_Scalar(const Bone_Matrix& parent, const Bone_Matrix& local, Bone_Matrix& output, bool bind_pose);
 void Compose_Skeleton(const Bone_Matrix& parent, const Bone_Matrix& local, Bone_Matrix& output, bool bind_pose) {
+    Pose_Session::Compose(parent,local,output,[&](Bone_Matrix& matrix) {
+        Compose_Skeleton_Scalar(parent,local,matrix,bind_pose);
+    });
+}
+void Compose_Skeleton_Scalar(const Bone_Matrix& parent, const Bone_Matrix& local, Bone_Matrix& output, bool bind_pose) {
     for (std::size_t r = 0; r < 3; ++r) {
         const auto& p = parent.Row[r]; auto& d = output.Row[r];
         // The unanimated first component adds x then y; animated/bind adds y then x.
@@ -128,7 +151,13 @@ REIMPL_REPLACE(0x140146310,engine::animation::Evaluate_Static_Skeleton);
 namespace {
 void Copy_Bone(Bone_Matrix& out,const Bone_Matrix& in) { out=in; }
 // Preserve the evaluator's scalar SSE addition order (different from its helper).
+void Compose_Blended_Scalar(const Bone_Matrix& parent,const Bone_Matrix& local,Bone_Matrix& out,bool bind);
 void Compose_Blended(const Bone_Matrix& parent,const Bone_Matrix& local,Bone_Matrix& out,bool bind) {
+    Pose_Session::Compose(parent,local,out,[&](Bone_Matrix& matrix) {
+        Compose_Blended_Scalar(parent,local,matrix,bind);
+    });
+}
+void Compose_Blended_Scalar(const Bone_Matrix& parent,const Bone_Matrix& local,Bone_Matrix& out,bool bind) {
     const auto* m=&local.Row[0][0];
     for(int row=0;row<3;++row) {
         const auto* p=parent.Row[row]; auto* q=out.Row[row];

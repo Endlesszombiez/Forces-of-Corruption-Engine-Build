@@ -126,6 +126,7 @@
 #include "game/render/effect_census.hpp"
 #include "game/timing/presentation_wait.hpp"
 #include "game/timing/draw_clock.hpp"
+#include "game/anim/pose_session.hpp"
 #include "game/timing/frame_pacing.hpp"
 #include "game/video/frame_capture_state.hpp"
 #include "game/application/restart.hpp"
@@ -1275,6 +1276,10 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                         engine::development::Environment("EAW_FORK_WORK_PROFILE")=="1";
                     const auto profile_module=work_profile && engine::development::Environment("EAW_FORK_BEHAVIORS")=="1" ?
                         reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) : 0;
+                    const auto pose_mode=engine::development::Background() ?
+                        engine::development::Environment("EAW_FORK_POSE_BANK") : "";
+                    engine::animation::Pose_Session pose_bank(pose_mode=="packed" || pose_mode=="verify",
+                                                              pose_mode=="verify");
                     const auto ray_mode=engine::development::Background() ?
                         engine::development::Environment("EAW_FORK_RAYS") : "";
                     std::unique_ptr<engine::graphics::rays::Index<>> ray_index;
@@ -1464,6 +1469,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 (*reimpl::at<void(*)(U32)>(reimpl::Import::KERNEL32_Sleep))(pause);
                                 if(now-last_advance>500&&Skirmish_Mode_ACT()&&!*engine::modes::Manager_Field<U8,0x1e4>()){Post_Frame_Event_SX(engine::simulation::Synchronizer_Field<void,0x0>(),1);last_advance=now;}
                             }else {
+                                pose_bank.Tick(frame+1u);
                                 ULONG64 cycles_before=0;
                                 if(measure_scale)QueryThreadCycleTime(GetCurrentThread(),&cycles_before);
                                 if (measure_scale) engine::graphics::particle_stream::Report(frame);
