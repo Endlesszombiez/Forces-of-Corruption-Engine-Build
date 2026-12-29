@@ -5,6 +5,8 @@
 #include "primitive_effects.hpp"
 #include "postprocess_resources.hpp"
 #include "scene_frame.hpp"
+#include "scene_retirement.hpp"
+#include "particle_owner_dispatch.hpp"
 #include "mesh_packet.hpp"
 #include "mesh_inputs.hpp"
 #include "rigid_scene.hpp"
@@ -67,15 +69,17 @@ void Accumulate_Queued_Task_Bounds(void* p,float* out){
  out[0]=(low[0]+high[0])*.5f;out[3]=std::fabs(high[0]-low[0]);out[2]=(high[2]+low[2])*.5f;out[1]=(low[1]+high[1])*.5f;
  out[4]=std::fabs(high[1]-low[1]);out[3]*=.5f;out[5]=std::fabs(high[2]-low[2]);out[5]*=.5f;out[4]*=.5f;
 }
-std::uintptr_t Drain_Scene_Pending(void* p){
+static std::uintptr_t Drain_Pending(void* p,Scene_Retirement* proof){
  auto& scene=*static_cast<Scene*>(p);std::uintptr_t result=0;
  while(scene.Objects.Sentinel.RingNext!=&scene.Objects.Sentinel){
   void* removed=nullptr;auto* member=static_cast<MultiLinkedListMember*>(net::Take_Membership(&scene.Objects,&removed));
   auto* object=member&&reinterpret_cast<std::uintptr_t>(member)!=0x10?static_cast<Renderable*>(member):nullptr;
+  if (proof) proof->Take(object,static_cast<Simple_Scene_Members*>(p)->Renderables.Count,Membership_Revision(p));
   if(object){object->AddRef();try{Slot<std::uintptr_t(*)(void*,void*)>(p,22)(p,object);}catch(...){object->Release();throw;}result=object->Release();}
   else result=Slot<std::uintptr_t(*)(void*,void*)>(p,22)(p,nullptr);
  }return result;
 }
+std::uintptr_t Drain_Scene_Pending(void* p){return Drain_Pending(p,nullptr);}
 void Build_Scene_Debug_Camera(Camera_Geometry& debug,const Camera_Geometry& camera,float height){
  leaf::Copy_View_State_QI(&debug,&camera);
  const float x=camera.Transform[3],y=camera.Transform[7],z=camera.Transform[11];
@@ -117,6 +121,52 @@ struct World_Sample {
  // range for replay. Keep the two admissions independent at alpha one.
  frames::Tape* collection=nullptr;
  World_Key key{};
+ Scene_Retirement retiring;
+ bool Track(const Scene& scene,const Simple_Scene_Members& members) noexcept {
+  const auto& pending=scene.Objects;
+  for (auto* node=pending.Sentinel.RingNext;node!=&pending.Sentinel;node=node->RingNext) {
+   const auto* member=static_cast<const MultiLinkedListMember*>(node->Reserved18);
+   if (!member || reinterpret_cast<std::uintptr_t>(member)==0x10) return false;
+   const auto* group=static_cast<const Renderable*>(member);
+   if (!Native_Particle_Group(group) || group->Parent!=&scene || !retiring.Add(group)) return false;
+  }
+  return retiring.Start(pending.Count,members.Renderables.Count,key.membership);
+ }
+ void Check_Tasks(const Render_Task_Context& context) noexcept {
+  if (!retiring.Active() || !packet || packet!=frames::capturing) return;
+  for (const auto& list:context.Lists) {
+   unsigned remaining=list.Count;
+   for (auto* node=list.Sentinel.Next;node!=&list.Sentinel;node=node->Next) {
+    auto* task=static_cast<const Render_Task*>(node->Links[1]);
+    if (!remaining || !task) { retiring.Reject("retirement_tasks"); return; }
+    --remaining;
+    retiring.Task(task->Task);
+    if (retiring.Error()) return;
+   }
+   if (remaining) { retiring.Reject("retirement_tasks"); return; }
+  }
+ }
+ void Drain(Scene& scene,const Simple_Scene_Members& members) {
+  if (!retiring.Active() || !packet || packet!=frames::capturing || packet->rejected) {
+   Drain_Scene_Pending(&scene);
+   return;
+  }
+  retiring.Check(scene.Objects.Count,members.Renderables.Count,Membership_Revision(&scene));
+  Drain_Pending(&scene,&retiring);
+  if (packet!=frames::capturing || packet->serial!=key.serial) return;
+  const auto version=Membership_Revision(&scene);
+  if (!retiring.Finish(scene.Objects.Count,members.Renderables.Count,version)) {
+   packet->rejected=retiring.Error();
+   frames::Reject_World(packet->rejected);
+   return;
+  }
+  // Only the membership change proven above may be reflected in the new
+  // key. No pre-drain cull ordinals are exposed to a translated view.
+  key.count=members.Renderables.Count;
+  key.membership=version;
+  published=key;
+  std::fprintf(stderr,"Fork scene retired serial=%llu groups=%u\n",key.serial,retiring.Count());
+ }
  ~World_Sample() {
   if (packet && packet==frames::capturing) packet->view_open=false;
  }
@@ -137,14 +187,17 @@ struct World_Sample {
   // a replay range, pin a previous view or rename uploads on this branch.
   key.membership=Membership_Revision(&scene);
   key.birth=motion::generations[motion::Index(scene.Transform)].load(std::memory_order_relaxed);
-  const char* obstruction=scene.Objects.Count ? "pending_removal" :
-      Postprocess().Mode ? "postprocess" :
+  const char* obstruction=Postprocess().Mode ? "postprocess" :
       Primitive_Render_Queue().First!=Primitive_Render_Queue().Last ? "pending_primitives" : nullptr;
+  if (!obstruction && scene.Objects.Count) {
+   if (rigid::fraction>=1.f || !visibility::ticks.Owns(&scene,rigid::epoch,tape->frame,key.birth))
+    obstruction="pending_removal";
+   else if (!Track(scene,members)) obstruction="untracked_removal";
+  }
   if (obstruction) {
    frames::Reject_World(obstruction);
    if (tape->begins==1 && !tape->ends && !frames::Has_Open_Uploads() &&
-       visibility::ticks.Matches(&scene,rigid::epoch,tape->frame) &&
-       visibility::ticks.birth==key.birth) {
+       visibility::ticks.Owns(&scene,rigid::epoch,tape->frame,key.birth)) {
     collection=tape;
     rigid::active->Bind_Endpoint();
    }
@@ -179,6 +232,12 @@ struct World_Sample {
   key.time=scene.Time;
   std::memcpy(key.light,&light.Ambient,sizeof key.light);
   std::memcpy(key.fog,scene.Background,sizeof key.fog);
+  if (retiring.Active()) {
+   // The source draw is compulsory. Only a later identical view may
+   // consume it after all callbacks and the exact drain have finished.
+   published={};
+   key.translated_track=0;
+  }
   if (published.serial && published.sync==key.sync) {
    const bool same_world=published.Same_World(key);
    const bool same_view=!std::memcmp(&key.view,&published.view,sizeof key.view);
@@ -219,6 +278,7 @@ struct World_Sample {
    packet->view_open=false;
    return;
   }
+  if (retiring.Error()) packet->Reject_Reuse(retiring.Error());
   if (frames::Has_Open_Uploads()) packet->Reject_Reuse("open_world_mapping");
   if (rigid::history) {
    packet->scene_view=lasers::View::Copy(key.view);
@@ -237,11 +297,14 @@ struct World_Sample {
                                       &scene,key.generation,key.membership,key.birth))
     frames::Reject_World(a && b ? "visibility_capacity" : "visibility_no_tree");
   }
-  published=key;
+  if (!retiring.Active()) published=key;
  }
 };
 float Min(float a,float b){return a<b?a:b;}float Max(float a,float b){return a>b?a:b;}
 template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Quality quality,Terrain terrain,float debug_height){
+ // Nested callbacks append to the outer command range but have their
+ // own membership and drain. Never reuse the combined range.
+ if (frames::capturing) frames::capturing->Reject_Reuse("nested_scene");
  Draw_Profile::Span timer(Draw_Profile::Scene);
  auto& scene=*static_cast<Scene*>(p);auto& members=*static_cast<Simple_Scene_Members*>(p);
  // A sampled camera lives through task cleanup. Never install this copy
@@ -293,6 +356,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
   Drain_Scene_Pending(p);
   return;
  }
+ Retirement_Watch watch(sample.retiring);
  if(scene.Terrain)terrain(scene.Terrain,&context);
  Renderable_Bounds bounds; // Original leaves this unwritten when Submit==false.
  if(members.Submit){
@@ -315,6 +379,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  if(members.Debug_Camera){Build_Scene_Debug_Camera(debug,*static_cast<Camera_Geometry*>(scene.Camera),debug_height);context.Context=&debug;Set_Fog_Enable(0);}else context.Context=view();
  if (sample.collection && sample.collection==frames::capturing && rigid::active==&poses)
   mesh_inputs::Seal(inputs,context,sample.collection->serial);
+ sample.Check_Tasks(context);
  Render_Queued_Passes(&context,0xbff,quality);Clear_Render_Tasks(&context);
  sample.Close(scene,members);
  if(members.Debug_Camera){
@@ -322,7 +387,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
   Fit_Camera_To_Box(&fitted,&direction.X,&bounds,scene.Camera,1);
   if(members.Static_Tree){Box_Vectors boxes;Classify_Cull_Owner_Frustum(members.Static_Tree,static_cast<Camera_Geometry*>(scene.Camera)->Frustum,&boxes.Full,&boxes.Partial);Draw_Boxes(boxes.Full,0,255,255);Draw_Boxes(boxes.Partial,255,0,255);}
  }
- context.QueueB[context.QueueB_Count]=nullptr;--context.QueueB_Count;Drain_Scene_Pending(p);
+ context.QueueB[context.QueueB_Count]=nullptr;--context.QueueB_Count;sample.Drain(scene,members);
 }
 }
 void Render_Simple_Scene(void* p,std::uint32_t flags,const Scene_Frame_Options& options){

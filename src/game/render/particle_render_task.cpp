@@ -1,5 +1,6 @@
 #include "particle_render_task.hpp"
 #include "render_task.hpp"
+#include "scene_retirement.hpp"
 #include "game/leaf/leaf_xa/leaf_api_xa.hpp"
 #include "game/leaf/leaf_ze/leaf_api_ze.hpp"
 #include "core/hook.hpp"
@@ -14,6 +15,7 @@ void Install_Particle_Render_Task_Table(void* object) noexcept {
         reinterpret_cast<void*>(Particle_Render_Task_Identity),
         reinterpret_cast<void*>(leaf::Draw_Filtered_Primitives_XA),
         reinterpret_cast<void*>(leaf::Prepare_Particle_Task_ZE)};
+    Retirement_Watch::Task(static_cast<Render_Task*>(object)->Task);
     static_cast<Render_Task*>(object)->VTable=const_cast<void**>(table);
 }
 }

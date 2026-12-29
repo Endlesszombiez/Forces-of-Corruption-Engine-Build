@@ -6,6 +6,97 @@
 using namespace engine::graphics;
 using namespace tick_transforms;
 
+static_assert(Table::limit>=32768);
+
+static void Collisions() {
+    // Synthetic addresses are opaque identity keys and are never dereferenced.
+    // Exercise more distinct matrices in one bucket than the former probe cap.
+    auto table=std::make_unique<Table>();
+    table->Clear();
+    std::array<Key,48> keys{};
+    unsigned found=0;
+    for (std::uintptr_t address=16;address<(1u<<27) && found<keys.size();address+=16) {
+        if (Table::Bucket(address)!=Table::Bucket(16)) continue;
+        keys[found++]={address,123,4,5,6,7};
+    }
+    assert(found==keys.size());
+    Id next=0;
+    float rows[12]{};
+    for (unsigned n=0;n<found;++n) {
+        rows[3]=float(n);
+        table->Write(keys[n],rows,nullptr,next);
+    }
+    for (unsigned n=0;n<found;++n) {
+        const auto* v=table->Find(keys[n]);
+        assert(v && v->current[3]==float(n) && v->id==(tag|(n+1)));
+    }
+    // Replace one non-head record with a new incarnation at the same address.
+    auto changed=keys[1];
+    ++changed.birth;
+    rows[3]=100;
+    table->Write(changed,rows,nullptr,next);
+    assert(!table->Find(keys[1]) && table->Find(changed)->id==(tag|(found+1)));
+    assert(table->Find(keys[0]) && table->Find(keys.back()));
+    for (unsigned field=0;field<4;++field) {
+        auto wrong=changed;
+        if (field==0) ++wrong.parent;
+        if (field==1) ++wrong.parent_birth;
+        if (field==2) ++wrong.root;
+        if (field==3) ++wrong.bone;
+        assert(!table->Find(wrong));
+    }
+    assert(table->count==found && table->rewrites==1 && !table->dropped);
+    table->Clear();
+    assert(!table->Find(changed) && !table->count && !table->rewrites && !table->dropped);
+    table->Write(keys.back(),rows,nullptr,next);
+    for (unsigned n=0;n+1<found;++n) assert(!table->Find(keys[n]));
+    assert(!table->Find(changed) && table->Find(keys.back())->current[3]==100);
+}
+
+static void Saturation() {
+    int mode;
+    const auto owner=reinterpret_cast<std::uintptr_t>(&mode);
+    std::vector<std::array<float,12>> inputs(2*Table::limit);
+    std::vector<Id> ids(Table::limit);
+    for (unsigned frame=1;frame<=3;++frame) {
+        Tick tick(&mode,9,frame,frame-1);
+        // Alternate insertion order while cycling both publication buffers.
+        // A valid key must keep its identity independent of its dense index.
+        for (unsigned j=0;j<Table::limit;++j) {
+            const auto i=frame==2 ? Table::limit-1-j : j;
+            inputs[i][3]=float(frame*Table::limit+i);
+            tick.Write(inputs[i].data(),nullptr);
+        }
+        for (unsigned i=Table::limit;i<inputs.size();++i) tick.Write(inputs[i].data(),nullptr);
+        // The highest one-based index must remain writable at capacity.
+        const unsigned last=frame==2 ? 0 : Table::limit-1;
+        tick.Write(inputs[last].data(),nullptr);
+        const bool ok=tick.Publish(&mode,9,frame,frame);
+        assert(ok);
+        const auto* table=Published(owner,9,frame);
+        assert(table && table->count==Table::limit && table->dropped==Table::limit && table->rewrites==1);
+        for (unsigned i=Table::limit;i<inputs.size();++i)
+            assert(!table->Find(Key::Read(inputs[i].data(),nullptr)));
+        for (unsigned i=0;i<Table::limit;++i) {
+            const auto* v=table->Find(Key::Read(inputs[i].data(),nullptr));
+            assert(v && (v->id&tag) && v->current[3]==inputs[i][3]);
+            if (frame==1) ids[i]=v->id;
+            assert(v->id==ids[i]);
+            assert(v->previous[3]==float((frame==1 ? 1 : frame-1)*Table::limit+i));
+        }
+    }
+    Tick sparse(&mode,9,4,3);
+    sparse.Write(inputs.back().data(),nullptr);
+    const bool ok=sparse.Publish(&mode,9,4,4);
+    assert(ok);
+    const auto* table=Published(owner,9,4);
+    assert(table && table->count==1 && !table->dropped && !table->rewrites);
+    assert(table->Find(Key::Read(inputs.back().data(),nullptr)));
+    for (unsigned i=0;i<Table::limit;++i)
+        assert(!table->Find(Key::Read(inputs[i].data(),nullptr)));
+    Reset();
+}
+
 int main() {
     int mode;
     alignas(16) std::byte parent[128]{};
@@ -80,17 +171,8 @@ int main() {
         Reset();
         assert(!writer && !cancelled.Publish(&mode,9,9,90));
     }
-    {
-        std::vector<std::array<float,12>> inputs(2*Table::limit);
-        Tick full(&mode,9,10,90);
-        for (auto& m:inputs) writer->Write(m.data(),nullptr);
-        assert(full.Publish(&mode,9,10,91));
-        const auto& table=*Published(owner,9,10);
-        assert(table.count==Table::limit && table.dropped==Table::limit);
-        assert(table.Find(Key::Read(inputs[0].data(),nullptr)));
-        assert(!table.Find(Key::Read(inputs.back().data(),nullptr)));
-    }
-    Reset();
+    Collisions();
+    Saturation();
     assert(saved.current[3]==8);
 
     Id root_id=0;
@@ -166,5 +248,5 @@ int main() {
         assert(value && value->previous[3]==(n%2 ? value->current[3] : value->current[3]-1));
     }
     Reset();
-    std::puts("Verified tick publication, repeat writes, reuse, wrap, invalidation, cancellation and saturation");
+    std::puts("Verified tick publication, collisions, identity, reuse, wrap, invalidation, cancellation and saturation");
 }

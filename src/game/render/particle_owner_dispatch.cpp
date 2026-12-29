@@ -47,6 +47,9 @@ void Install_Emitter_Tables(void* p) noexcept {
     static void* cull[]={Code(Delete_Emitter_Cull),Base_Renderable_Cull_Table()[1]};
     Install(p,Emitter_Table(),member,cull);
 }
+bool Native_Particle_Group(const void* p) noexcept {
+    return p && *static_cast<void* const* const*>(p)==Group_Table().data();
+}
 void Install_Particle_Group_Tables(void* p) noexcept {
     static void* member[]={Code(Delete_Group_Member)};
     static void* cull[]={Code(Delete_Group_Cull),Base_Renderable_Cull_Table()[1]};

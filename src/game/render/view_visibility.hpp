@@ -270,7 +270,10 @@ struct Snapshot {
 // Simulation publishes a separate CPU packet at the paid tick boundary.
 // No device, producer keys, scene addresses or borrowed storage in the job.
 struct Tick_Packet : Snapshot {
-    static constexpr unsigned capacity=1024*1024;
+    // Both paid trees must fit even if each has retained empty branches.
+    // Do not change the optional graphics tape budget for translated views.
+    static constexpr unsigned capacity=2*Tree::limit*
+        (sizeof(Tree::Node)+sizeof(Tree::Box)+2*sizeof(unsigned));
     std::unique_ptr<std::byte[]> data;
     unsigned used,controls;
     void Prepare() noexcept { Snapshot::Prepare(true); }
@@ -306,6 +309,7 @@ struct Publication {
 
     void Invalidate() noexcept {
         ++sequence;
+        layer=0;
         lease.reset();
     }
     void Reset() noexcept {
@@ -317,7 +321,15 @@ struct Publication {
     bool Publish(const void* scene,unsigned long long generation,unsigned frame,
                  const Cull_Query_Owner& a,unsigned n,const Cull_Query_Owner& b,unsigned m,
                  const Camera_Geometry& camera,unsigned long long revision=0,unsigned created=0) noexcept {
-        ++sequence;
+        // The paid scene identity is a separate ACT product. A failed
+        // visibility reservation still permits fresh mesh extraction, but
+        // cannot supply a directory or any worker classification.
+        Invalidate();
+        layer=reinterpret_cast<std::uintptr_t>(scene);
+        epoch=generation;
+        sync=frame;
+        membership=revision;
+        birth=created;
         if (!local) local.reset(new(std::nothrow) Directory[2]);
         mutation=Cull_Mutation;
         auto* packet=lease.emplace().Acquire(queue);
@@ -328,15 +340,17 @@ struct Publication {
             std::fprintf(stderr,"Fork cull unavailable sync=%u reason=%s\n",frame,error);
             return false;
         }
-        layer=reinterpret_cast<std::uintptr_t>(scene);
-        epoch=generation;
-        sync=frame;
-        membership=revision;
-        birth=created;
         return true;
     }
+    bool Same_Tick(const void* scene,unsigned long long generation,unsigned frame) const noexcept {
+        return layer && layer==reinterpret_cast<std::uintptr_t>(scene) &&
+               epoch==generation && sync==frame;
+    }
+    bool Owns(const void* scene,unsigned long long generation,unsigned frame,unsigned created) const noexcept {
+        return Same_Tick(scene,generation,frame) && birth==created;
+    }
     bool Matches(const void* scene,unsigned long long generation,unsigned frame) const noexcept {
-        return lease && epoch==generation && sync==frame && layer==reinterpret_cast<std::uintptr_t>(scene);
+        return lease && Same_Tick(scene,generation,frame);
     }
 };
 inline thread_local Publication ticks;

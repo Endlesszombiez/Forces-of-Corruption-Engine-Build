@@ -14,7 +14,7 @@ class Cull_Dispatch {
     bool removed=false;
     const void* system=nullptr;
 public:
-    static constexpr unsigned limit=8192;
+    static constexpr unsigned limit=16384;
     Cull_Dispatch()=default;
     Cull_Dispatch(const Cull_Dispatch&)=delete;
     ~Cull_Dispatch() {

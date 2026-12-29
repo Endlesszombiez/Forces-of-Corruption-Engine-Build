@@ -28,37 +28,49 @@ struct Key {
     }
 };
 struct Table {
-    static constexpr unsigned limit=16384, buckets=2*limit;
-    static_assert(buckets==(1u<<15));
-    unsigned short index[buckets];
+    static constexpr unsigned limit=32768, bucket_bits=16, buckets=1u<<bucket_bits;
+    static_assert(limit<=UINT16_MAX && buckets==2*limit);
+    // One-based links into the dense records. Even a long cluster consumes
+    // only its own records and cannot evict another matrix. Reset just the
+    // 8 KiB occupancy map. No stale head or link is read after Clear().
+    std::uint64_t occupied[buckets/64];
+    std::uint16_t heads[buckets],links[limit];
     Key keys[limit];
     bool paired[limit];
     Value values[limit];
     unsigned count,rewrites,dropped;
     void Clear() noexcept {
-        std::memset(index,0,sizeof index);
+        std::memset(occupied,0,sizeof occupied);
         count=rewrites=dropped=0;
     }
-    unsigned Slot(Key key) const noexcept {
-        auto x=key.matrix>>4;
-        unsigned slot=unsigned((x^(x>>17))*0x9e3779b97f4a7c15ull>>49);
-        for (unsigned probe=0;probe<32;++probe,slot=(slot+1)&(buckets-1)) {
-            if (!index[slot] || keys[index[slot]-1].matrix==key.matrix) return slot;
+    static unsigned Bucket(std::uintptr_t matrix) noexcept {
+        const auto x=matrix>>4;
+        return unsigned(((x^(x>>17))*0x9e3779b97f4a7c15ull)>>(64-bucket_bits));
+    }
+    std::uint16_t Head(unsigned bucket) const noexcept {
+        return occupied[bucket/64] & (std::uint64_t{1}<<(bucket%64)) ? heads[bucket] : 0;
+    }
+    // The address chooses a record, never its lifetime or attachment.
+    unsigned Index(std::uintptr_t matrix) const noexcept {
+        for (auto n=Head(Bucket(matrix));n;n=links[n-1])
+            if (keys[n-1].matrix==matrix) return n-1;
+        return limit;
+    }
+    const Value* Find(const Key& key) const noexcept {
+        const auto i=Index(key.matrix);
+        return i!=limit && keys[i]==key ? &values[i] : nullptr;
+    }
+    const Value* Write(const Key& key,const float* rows,const Table* previous,Id& next,bool observed=false,bool cut=false,bool qualify=false) noexcept {
+        auto i=Index(key.matrix);
+        const bool replace=i!=limit;
+        if (!replace) {
+            if (count==limit) { ++dropped; return nullptr; }
+            const auto bucket=Bucket(key.matrix);
+            i=count++;
+            links[i]=Head(bucket);
+            heads[bucket]=static_cast<std::uint16_t>(i+1);
+            occupied[bucket/64]|=std::uint64_t{1}<<(bucket%64);
         }
-        return buckets;
-    }
-    const Value* Find(Key key) const noexcept {
-        const auto s=Slot(key);
-        if (s==buckets || !index[s]) return nullptr;
-        const unsigned i=index[s]-1;
-        return keys[i]==key ? &values[i] : nullptr;
-    }
-    void Write(Key key,const float* rows,const Table* previous,Id& next,bool observed=false,bool cut=false,bool qualify=false) noexcept {
-        const auto s=Slot(key);
-        if (s==buckets || (!index[s] && count==limit)) { ++dropped; return; }
-        const bool replace=index[s]!=0;
-        if (!replace) index[s]=static_cast<unsigned short>(++count);
-        const unsigned i=index[s]-1;
         auto& value=values[i];
         if (replace) ++rewrites;
         if (!replace || keys[i]!=key) {
@@ -74,6 +86,7 @@ struct Table {
             paired[i]=false;
         if (!paired[i]) std::memcpy(value.previous,rows,sizeof value.previous);
         std::memcpy(value.current,rows,sizeof value.current);
+        return &value;
     }
 };
 struct Journal {
@@ -138,17 +151,15 @@ public:
         ++observed;
         if (value && !std::memcmp(value->current,rows,sizeof value->current)) return value->id;
         const auto before=output->count;
-        output->Write(key,rows,previous,next_id,true);
+        value=output->Write(key,rows,previous,next_id,true);
         inserted+=output->count-before;
-        value=output->Find(key);
         return value ? value->id : 0;
     }
     void Child(const float* rows,const void* parent,Id id,int bone) noexcept {
         if (writer!=this || !rows || !parent || !id || bone<0) return;
         const auto* root_rows=reinterpret_cast<const float*>(static_cast<const std::byte*>(parent)+0x38);
-        const auto slot=output->Slot(Key::Read(root_rows,nullptr));
-        if (slot==Table::buckets || !output->index[slot]) return;
-        const auto i=output->index[slot]-1;
+        const auto i=output->Index(reinterpret_cast<std::uintptr_t>(root_rows));
+        if (i==Table::limit) return;
         auto k=Key::Read(rows,parent);
         if (output->values[i].id!=id || output->keys[i].birth!=k.parent_birth) return;
         // A setter recorded earlier in the same tick knows only the parent.
@@ -158,8 +169,7 @@ public:
         const bool paid=raw && !std::memcmp(raw->current,rows,sizeof raw->current);
         k.root=id;
         k.bone=bone;
-        output->Write(k,rows,previous,next_id,!paid,!output->paired[i],paid);
-        ++clean;
+        if (output->Write(k,rows,previous,next_id,!paid,!output->paired[i],paid)) ++clean;
     }
     bool Accepts(const void* owner,Id epoch,unsigned frame,unsigned after) const noexcept {
         return writer==this && mode==reinterpret_cast<std::uintptr_t>(owner) &&
@@ -192,9 +202,8 @@ inline const Table* Published(std::uintptr_t mode,Id epoch,unsigned sync) noexce
 }
 inline const Value* Evaluated(Key key) noexcept {
     const auto& table=*journal->evaluated;
-    const auto s=table.Slot(key);
-    if (s==Table::buckets || !table.index[s]) return nullptr;
-    const auto i=table.index[s]-1;
+    const auto i=table.Index(key.matrix);
+    if (i==Table::limit) return nullptr;
     const auto& source=table.keys[i];
     key.root=source.root;
     key.bone=source.bone;

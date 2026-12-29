@@ -72,12 +72,25 @@ public:
     bool Seal(Render_Task_Context& context,const void* table,unsigned long long id,
               Check trusted=nullptr,Layout layout=nullptr) noexcept {
         if (storage || !table) return false;
-        unsigned total=0;
-        for (auto& list:context.Lists) {
-            if (list.Count>limit-total) return false;
-            total+=list.Count;
-        }
+        std::uint64_t total=0;
+        for (auto& list:context.Lists) total+=list.Count;
         if (!total) return true;
+        // Only mesh tasks occupy the arena. In large battles the same
+        // lists can hold thousands of particle and overlay tasks.
+        if (total>limit) {
+            unsigned meshes=0;
+            for (auto& list:context.Lists) {
+                unsigned remaining=list.Count;
+                for (auto* n=list.Sentinel.Next;n!=&list.Sentinel;n=n->Next) {
+                    if (!remaining) return false;
+                    --remaining;
+                    const auto* base=static_cast<const Render_Task*>(n->Links[1]);
+                    if (base && base->VTable==table && ++meshes>limit) return false;
+                }
+                if (remaining) return false;
+            }
+            if (!meshes) return true;
+        }
         storage=std::move(spare);
         if (!storage) storage.reset(new(std::nothrow) Storage);
         if (!storage) return false;

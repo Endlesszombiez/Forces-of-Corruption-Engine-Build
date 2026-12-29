@@ -173,7 +173,52 @@ void Reentrancy() {
     });
     assert(result==1 && seen==42 && outer.Removed());
 }
+void Full_Trees() {
+    constexpr unsigned n=Tree::limit;
+    auto nodes=std::make_unique<Cull_Query_Node[]>(n);
+    auto entries=std::make_unique<Cull_Query_Entry[]>(n);
+    auto values=std::make_unique<Cull_Query_Entry*[]>(n);
+    auto directories=std::make_unique<Directory[]>(2);
+    for (unsigned i=0;i<n;++i) {
+        auto& p=nodes[i];
+        auto** slot=values.get()+i;
+        *slot=entries.get()+i;
+        entries[i].Object=*slot;
+        p.Entries={slot,slot+1,slot+1};
+        if (2*i+1<n) p.Left=&nodes[2*i+1];
+        if (2*i+2<n) p.Right=&nodes[2*i+2];
+    }
+    Cull_Query_Owner owner{nullptr,nullptr,nodes.get()};
+    Camera_Geometry camera{};
+    auto planes=Frustum(0);
+    std::memcpy(camera.Frustum,&planes,sizeof planes);
+    std::memcpy(camera.FullFrustum,&planes,sizeof planes);
+    Tick_Packet packet{};
+    assert(!packet.Open(owner,n+1,owner,n,camera,directories.get()));
+    assert(!packet.Open(owner,n,owner,n+1,camera,directories.get()));
+    assert(packet.Open(owner,n,owner,n,camera,directories.get()));
+    assert(packet.used==packet.capacity && !packet.Optional<unsigned>(1));
+    packet.Prepare();
+    for (unsigned i=0;i<2;++i) {
+        auto& tree=packet.trees[i];
+        assert(tree.accepted==n);
+        Cull_Dispatch callbacks;
+        auto** selected=callbacks.Reserve(n);
+        assert(selected && directories[i].Resolve(tree,owner,selected));
+        callbacks.Seal(n);
+        std::vector<bool> seen(n);
+        unsigned count=0;
+        callbacks.Run([&](void* object) {
+            auto index=static_cast<Cull_Query_Entry*>(object)-entries.get();
+            assert(unsigned(index)<n && !seen[index]);
+            seen[index]=true;
+            return ++count;
+        });
+        assert(count==n);
+    }
+}
 int main() {
+    Full_Trees();
     Reentrancy();
     Compare();
     auto f=std::make_unique<Fixture>();
@@ -329,6 +374,18 @@ int main() {
         assert(!scope.Bind(f.get(),&target,&b,dynamic,second));
     }
     assert(!publish_tick(n-1) && !ticks.lease);
+    assert(ticks.Owns(f.get(),4,target.frame,2));
+    assert(!ticks.Matches(f.get(),4,target.frame));
+    assert(!ticks.Owns(f.get(),4,target.frame+1,2));
+    assert(!ticks.Owns(f.get(),5,target.frame,2));
+    assert(!ticks.Owns(f.get(),4,target.frame,3));
+    assert(!ticks.Owns(&target,4,target.frame,2));
+    {
+        Collection no_job(f.get(),&target,&f->owner,&dynamic,&target,4,9,2);
+        assert(!current);
+    }
+    ticks.Invalidate();
+    assert(!ticks.Owns(f.get(),4,target.frame,2));
     assert(publish_tick(n));
     ticks.Invalidate();
     f.reset();

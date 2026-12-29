@@ -4,6 +4,7 @@ namespace engine::graphics {
 // ABI tables preserve the recovered integer/void bounds entries.
 void Install_Emitter_Tables(void*) noexcept;
 void Install_Particle_Group_Tables(void*) noexcept;
+bool Native_Particle_Group(const void*) noexcept;
 const char* Particle_Group_Name() noexcept;
 const char* Emitter_Name(void*) noexcept;
 const char* Particle_Group_Object_Name(void*) noexcept;

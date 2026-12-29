@@ -261,6 +261,24 @@ void Frozen_Tasks() {
     const auto* live=task.Matrix;
     mesh_inputs::Frame inputs;
     CHECK(!inputs.Seal(context,&mesh,1) && task.Matrix==live);
+    auto extra=std::make_unique<Render_Context_Node[]>(b.Count-1);
+    Render_Task unrelated{};
+    for (unsigned i=0;i<b.Count-1;++i) {
+        extra[i].Next=i+2==b.Count ? &b.Sentinel : extra.get()+i+1;
+        extra[i].Links[1]=&unrelated;
+    }
+    node.Next=extra.get();
+    {
+        mesh_inputs::Frame mixed;
+        CHECK(mixed.Seal(context,&mesh,1) && task.Matrix!=live);
+        CHECK(mesh_inputs::Frame::Resolve(&task,task.Matrix));
+        task.Matrix=live;
+        task.Base.Argument=&f.child->World_Bounds;
+        task.Base.SelectedContext=sh;
+    }
+    unrelated.VTable=&mesh;
+    CHECK(!inputs.Seal(context,&mesh,1) && task.Matrix==live);
+    node.Next=&b.Sentinel;
     b.Count=1;
     {
         mesh_inputs::Frame skin;
