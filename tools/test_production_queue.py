@@ -18,14 +18,16 @@ def cancel(proc, report, x, y):
         time.sleep(.1)
 
 
-def check(exe, build, digest, tr=False, control=False):
+def check(exe, build, digest, tr=False, control=False, d3d9=False):
+    running = subprocess.check_output(["tasklist", "/FI", "IMAGENAME eq StarWarsG.exe", "/NH"])
+    require(b"starwarsg.exe" not in running.lower(), "Another game is active")
     label = ("tr" if tr else "base") + ("-queue-control" if control else "-queue-cancel")
     folder = Path(tempfile.mkdtemp(dir=build, prefix=f"check-{label}-"))
     print(label, folder, flush=True)
     root = folder / "EngineFork/FoC"
     root.mkdir(parents=True)
     (folder / "package.txt").write_text(f"{digest}\n{label}\n")
-    (root / "enhancements.ini").write_text("Enabled=1\nVerboseLogging=1\nVulkan=1\n")
+    (root / "enhancements.ini").write_text(f"Enabled=1\nVerboseLogging=1\nVulkan={int(not d3d9)}\n")
     env = {k: v for k, v in os.environ.items() if not k.startswith(("EAW_FORK_", "EAW_DEV_", "DXVK_"))}
     env.update(LOCALAPPDATA=str(folder), EAW_DEV_BACKGROUND="1", EAW_FORK_MOUSE_INPUT="1",
                EAW_FORK_CAPTURE_FRAME="0")
@@ -105,6 +107,8 @@ def check(exe, build, digest, tr=False, control=False):
                 proc.wait()
     report = log.read_text(errors="replace")
     verbose = next((root / "logs").glob("verbose-*.log")).read_text(errors="replace")
+    backend = "Direct3D 9" if d3d9 else "Vulkan"
+    require(f"Graphics backend: {backend}" in report, log)
     require(proc.returncode == 0 and settled and "phase=ShutdownReturned" in report
             and "background=1" in report and "Steam enabled=1" in report and "UNRESOLVED" not in report
             and "[exit] result=0 steam=1" in verbose and "missing=0" in verbose and not any(
@@ -118,6 +122,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("game", type=Path)
     parser.add_argument("--tr", action="store_true", help="also check Thrawn's Revenge")
+    parser.add_argument("--d3d9", action="store_true")
     args = parser.parse_args()
     build = Path(__file__).resolve().parents[1] / "build"
     package, digest = checked_package(build)
@@ -125,4 +130,4 @@ if __name__ == "__main__":
         exe = stage_install(args.game, Path(stage), package, digest)
         for tr in ([False, True] if args.tr else [False]):
             for control in (True, False):
-                check(exe, build, digest, tr, control)
+                check(exe, build, digest, tr, control, args.d3d9)

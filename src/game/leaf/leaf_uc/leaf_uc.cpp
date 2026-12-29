@@ -1,4 +1,7 @@
 #include "game/gameobject/aim_query.hpp"
+#include "game/gameobject/firing_arc.hpp"
+#include "game/application/development_session.hpp"
+#include <cstdlib>
 #include "game/production/saved_queue.hpp"
 #include "game/modes/perception_grid_lists.hpp"
 #include "game/foundation/angle_wrap.hpp"
@@ -635,12 +638,20 @@ std::uint32_t Load_Membership_List_UC(void* input,void** output) {
 }
 REIMPL_REPLACE(0x1404f9590,leaf::Load_Membership_List_UC);
 bool Within_Attachment_Angles_UC(void* self,const float* point) {
+    static const auto mode=[] {
+        if (!engine::development::Background()) return 0;
+        const auto value=engine::development::Environment("EAW_FORK_AIM");
+        return value=="arc" ? 1 : value=="verify" ? 2 : 0;
+    }();
     Aim_Angles once;
+    once.Classify=mode!=0;
+    once.Verify=mode==2;
     return Test_Attachment_Angles(self, point, once);
 }
 bool Test_Attachment_Angles(void* self, const float* point, Aim_Angles& angles_cache) {
     auto* p=static_cast<AngleOwnerUC*>(self);auto* config=p->Config;if(config->Kind-5>5||!p->Object) return false;
     auto* inverse = angles_cache.Inverse;
+    bool reused=false;
     if (!angles_cache.Ready || config->Bone) {
         float matrix[12];std::memcpy(matrix,engine::math::Identity_Affine_Data<0>(),sizeof(matrix));
         if(!config->Bone) {
@@ -655,17 +666,45 @@ bool Test_Attachment_Angles(void* self, const float* point, Aim_Angles& angles_c
             }
             alHModel_Copy_Matrix_NF(render,p->Bone,matrix);
         }
-        Invert_Uniform_Scale_Transform_BW(matrix,inverse);
-        // A separate bone can belong to a different hierarchy. Always
-        // refresh it, including the parent and lazy pose callbacks.
+        // Preserve every lazy pose/parent callback. Reuse only the inverse
+        // of the exact 12 floats returned by the most recent call.
+        if (config->Bone && angles_cache.Classify && angles_cache.Bone_Ready &&
+            !std::memcmp(matrix,angles_cache.Bone_Matrix,sizeof matrix)) {
+            reused=true;
+        } else {
+            Invert_Uniform_Scale_Transform_BW(matrix,inverse);
+            angles_cache.Bone_Ready=config->Bone && angles_cache.Classify;
+            if (angles_cache.Bone_Ready) std::memcpy(angles_cache.Bone_Matrix,matrix,sizeof matrix);
+        }
         angles_cache.Ready = !config->Bone;
     }
     float transformed[3];
     for(int i=0;i<3;++i) transformed[i]=((inverse[i*4]*point[0]+inverse[i*4+1]*point[1])+inverse[i*4+2]*point[2])+inverse[i*4+3];
+    const auto exact=[&] {
     float zero[3]{},angles[4];Direction_To_Euler_BV(angles,zero,transformed);
     if(config->Bone) {float angle=::Wrap_Degrees_180(angles[2]+90.0f);U32 bits;std::memcpy(&bits,&angle,4);bits&=0x7fffffff;std::memcpy(&angle,&bits,4);return !(angle>p->Config->BoneYaw);}
     float yaw=angles[2];if(yaw>180.0f) yaw-=360.0f;float absYaw=static_cast<float>(foundation::Absolute(static_cast<double>(yaw)));if(absYaw>p->Config->Yaw/2.0f) return false;
     float pitch=static_cast<float>(foundation::Absolute(static_cast<double>(angles[1])));return !(pitch>p->Config->Pitch/2.0f);
+    };
+    if (!angles_cache.Classify) return exact();
+    using namespace engine::targeting;
+    const auto result=Test_Arc(transformed,config->Bone!=0,
+        config->Bone ? config->BoneYaw : config->Yaw*.5f,config->Bone ? 0.f : config->Pitch*.5f);
+    const bool answer=result==Arc::Uncertain ? exact() : result==Arc::Inside;
+    if (angles_cache.Verify) {
+        if (result!=Arc::Uncertain && answer!=exact()) {
+            std::fprintf(stderr,"Fork firing arcs mismatch=1\n");
+            std::fflush(stderr);
+            std::abort();
+        }
+        static thread_local std::uint64_t classified=0, fallback=0, hits=0;
+        if (result==Arc::Uncertain) ++fallback; else ++classified;
+        hits+=reused;
+        const auto n=classified+fallback;
+        if (!(n&(n-1))) std::fprintf(stderr,
+            "Fork firing arcs classified=%llu exact=%llu reused=%llu mismatch=0\n",classified,fallback,hits);
+    }
+    return answer;
 }
 REIMPL_REPLACE(0x140383ba0,leaf::Within_Attachment_Angles_UC);
 }

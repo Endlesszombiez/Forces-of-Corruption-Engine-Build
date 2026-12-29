@@ -1,3 +1,4 @@
+#include "game/gameobject/expiry.hpp"
 #include "game/story/dialog_runtime.hpp"
 #include <windows.h>
 namespace {
@@ -464,22 +465,12 @@ bool Remove_Expired_Key_Records_KS(void* object) {
     const auto cutoff=static_cast<std::uint32_t>(Get_Registry_Value10());
     std::int32_t removed=0;
     while (node!=self->Head) {
-        auto* current=node->Records.First;
-        auto* end=node->Records.Last;
-        auto* following=current==end ? current : current+1;
-        while (current!=end) {
-            if (current->Expiry<cutoff) {
-                for (auto* src=following; src!=end; ++src) {
-                    auto* dst=src-1;
-                    _mm_storeu_ps(reinterpret_cast<float*>(dst),_mm_loadu_ps(reinterpret_cast<const float*>(src)));
-                    _mm_storeu_ps(reinterpret_cast<float*>(dst->ObjectKey),_mm_loadu_ps(reinterpret_cast<const float*>(src->ObjectKey)));
-                    _mm_storeu_ps(reinterpret_cast<float*>(dst->ObjectKey+0x10),_mm_loadu_ps(reinterpret_cast<const float*>(src->ObjectKey+0x10)));
-                }
-                Clear_Object_Key_Record((node->Records.Last-1)->ObjectKey);
-                --node->Records.Last;
-                end=node->Records.Last;
-                ++removed;
-            } else { ++current; ++following; }
+        auto& records=node->Records;
+        auto* end=engine::gameobject::Compact_Expired(records.First,records.Last,cutoff,
+            [](void* key){Clear_Object_Key_Record(key);});
+        if (records.Last!=end) {
+            records.Last=end;
+            removed=1;
         }
         if (!node->Right->IsNil) {
             node=node->Right;

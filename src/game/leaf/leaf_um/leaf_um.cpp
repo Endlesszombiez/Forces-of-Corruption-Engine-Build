@@ -1640,13 +1640,14 @@ static_assert(offsetof(Aim_Matrix_UM, Elements) == 0);
 }
 namespace leaf {
 namespace {
-enum class Aim_Mode { Serial, Prepared, Verify };
+enum class Aim_Mode { Serial, Prepared, Arc, Verify };
 Aim_Mode Aim_Setting() {
     static const auto mode = [] {
         if (engine::development::Background()) {
             const auto value = engine::development::Environment("EAW_FORK_AIM");
             if (value == "0") return Aim_Mode::Serial;
             if (value == "verify") return Aim_Mode::Verify;
+            if (value == "arc") return Aim_Mode::Arc;
         }
         return Aim_Mode::Prepared;
     }();
@@ -1708,6 +1709,8 @@ float* Reachable_Point(void* self, float* output, void* target, std::uint8_t* fo
     Aim_Model* prepared = nullptr;
     float origin[3];
     Aim_Angles angles;
+    angles.Classify=Mode==Aim_Mode::Arc || Mode==Aim_Mode::Verify;
+    angles.Verify=Mode==Aim_Mode::Verify;
     auto resolve = [&](float* position) -> Aim_Model* {
         auto* model = static_cast<Aim_Model*>(Resolve_Model_Hierarchy_TC(self));
         Aim_Matrix_UM first, second;
@@ -1731,6 +1734,7 @@ float* Reachable_Point(void* self, float* output, void* target, std::uint8_t* fo
             auto* model = resolve(cached);
             if constexpr (prepare) {
                 angles.Ready = false;
+                angles.Bone_Ready = false;
                 prepared = Clean_Root(model) ? model : nullptr;
                 if (prepared) std::memcpy(origin, cached, sizeof origin);
             }
@@ -1764,7 +1768,11 @@ float* Reachable_Point(void* self, float* output, void* target, std::uint8_t* fo
     auto within = [&](const float* point) {
         if (!prepare || !Clean_Root(prepared)) return Within_Attachment_Angles_UC(self, point);
         const bool result = Test_Attachment_Angles(self, point, angles);
-        if constexpr (Mode == Aim_Mode::Verify) check(result == Within_Attachment_Angles_UC(self, point));
+        if constexpr (Mode == Aim_Mode::Verify) {
+            // Recheck inverse reuse independently from the arc classification.
+            Aim_Angles reference;
+            check(result == Test_Attachment_Angles(self,point,reference));
+        }
         return result;
     };
     auto* type = object->Type;
@@ -1814,6 +1822,7 @@ float* Reachable_Point(void* self, float* output, void* target, std::uint8_t* fo
 }
 float* Find_Reachable_Target_Point_UM(void* self, float* output, void* target, std::uint8_t* found) {
     switch (Aim_Setting()) {
+    case Aim_Mode::Arc: return Reachable_Point<Aim_Mode::Arc>(self, output, target, found);
     case Aim_Mode::Serial: return Reachable_Point<Aim_Mode::Serial>(self, output, target, found);
     case Aim_Mode::Verify: return Reachable_Point<Aim_Mode::Verify>(self, output, target, found);
     default: return Reachable_Point<Aim_Mode::Prepared>(self, output, target, found);

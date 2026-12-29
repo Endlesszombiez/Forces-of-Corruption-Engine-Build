@@ -191,6 +191,10 @@ def play(exe, folder, args, workers, warm):
     if args.rigid_frames:
         require(stats.get('rigid', {}).get('worker_draws', 0) > 0,
                 f'No worker poses consumed inside measured interval in {log}')
+    if args.aim == 'verify':
+        arcs = re.findall(r'Fork firing arcs classified=(\d+) exact=(\d+) reused=(\d+) mismatch=0', raw)
+        require(arcs and int(arcs[-1][0]), 'No firing arc classifications checked')
+        stats['arc_checkpoint'] = dict(zip(('classified', 'exact', 'reused'), map(int, arcs[-1])))
     if args.particle_stream:
         counts = stats.get('particle_stream', {})
         require(counts.get('survivors'), 'Particle stream did not engage')
@@ -265,7 +269,7 @@ def main():
                         help='Prepare shader values from the previous frame during simulation')
     parser.add_argument('--async-depth', choices=('1', 'verify'), help='Private scene depth packet experiment')
     parser.add_argument('--particle-stream', choices=('1', 'verify', 'profile', 'reference'))
-    parser.add_argument('--aim', choices=('0', '1', 'verify'), help='Prepare weapon geometry per target')
+    parser.add_argument('--aim', choices=('0', '1', 'verify', 'arc'), help='Prepare weapon geometry per target')
     parser.add_argument('--threat-cells', choices=('0', '1', 'verify'), help='Share ordered cell membership during player updates')
     parser.add_argument('--collision-walk', choices=('0', '1'), help='Use predecoded collision walks for hot meshes')
     parser.add_argument('--particle-slots', choices=('0', '1', 'verify'), help='Index occupied particle slots')

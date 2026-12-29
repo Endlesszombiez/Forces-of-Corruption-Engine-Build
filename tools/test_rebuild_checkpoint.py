@@ -157,6 +157,7 @@ def main():
     parser.add_argument('--fixed-step', action='store_true')
     parser.add_argument('--rigid-frames', action='store_true')
     parser.add_argument('--d3d9', action='store_true')
+    parser.add_argument('--aim', choices=('verify', 'arc', '0', '1'))
     parser.add_argument('--particle-stream', choices=('1', 'verify', 'reference', 'profile'))
     parser.add_argument('--only', choices=('archive', 'space', 'campaign', 'land'))
     parser.add_argument('--cross-load', nargs=3, metavar=('PREVIOUS_BUILD', 'OLD_WRITER', 'NEW_WRITER'))
@@ -175,7 +176,7 @@ def main():
             if args.only in (None, kind):
                 idle()
                 battle(exe, BUILD, sha, 'base', kind, vulkan=not args.d3d9, fixed_step=args.fixed_step,
-                       rigid_frames=args.rigid_frames and kind == 'space', particle_stream=args.particle_stream)
+                       rigid_frames=args.rigid_frames and kind == 'space', particle_stream=args.particle_stream, aim=args.aim)
         if args.only in (None, 'campaign'):
             campaign(exe, sha, campaign(exe, sha))
 
