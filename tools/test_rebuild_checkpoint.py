@@ -123,6 +123,34 @@ def campaign(exe, sha, saved=None):
     return profile
 
 
+def cross_load(game, previous, current, old_save, new_save):
+    """Exercise both directions with copies of previously verified fixture saves."""
+    for profile, writer, reader in ((old_save, previous, current), (new_save, current, previous)):
+        idle()
+        require(re.fullmatch(r'check-campaign-write-[\w-]+', profile), profile)
+        saved = BUILD / profile
+        require(saved.resolve() == saved, profile)
+        require((saved / 'package.txt').read_text().strip() == writer[1], 'Incorrect writer')
+        with tempfile.TemporaryDirectory(dir=BUILD, prefix='rollback-install-') as private:
+            exe = stage_install(game, Path(private), *reader)
+            print('Load', profile, 'with', reader[1], flush=True)
+            campaign(exe, reader[1], saved)
+
+
+def retained(build_id):
+    require(re.fullmatch(r'\d{8}T\d{6}Z', build_id), build_id)
+    folder = BUILD / 'milestones' / build_id
+    record = json.loads((folder / 'result.json').read_bytes())
+    require(folder.resolve() == folder and Path(record['source']) == BUILD.parent and
+            record['steps'] == [dict(name=name, exit_code=0) for name in ('configure', 'compile')]
+            and record['source_unchanged'], build_id)
+    package = folder / 'StarWarsG.exe'
+    sha = digest(package)
+    require(sha == record['artifacts']['starwars_engine.exe'] and
+            digest(folder / 'starwars_engine.pdb') == record['artifacts']['starwars_engine.pdb'], build_id)
+    return package, sha
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('game', type=Path)
@@ -130,9 +158,14 @@ def main():
     parser.add_argument('--rigid-frames', action='store_true')
     parser.add_argument('--d3d9', action='store_true')
     parser.add_argument('--only', choices=('archive', 'space', 'campaign', 'land'))
+    parser.add_argument('--cross-load', nargs=3, metavar=('PREVIOUS_BUILD', 'OLD_WRITER', 'NEW_WRITER'))
     args = parser.parse_args()
     idle()
     package, sha = archive()
+    if args.cross_load:
+        build_id, old, new = args.cross_load
+        cross_load(args.game, retained(build_id), (package, sha), old, new)
+        return
     if args.only == 'archive':
         return
     with tempfile.TemporaryDirectory(dir=BUILD, prefix='rebuild-install-') as private:
