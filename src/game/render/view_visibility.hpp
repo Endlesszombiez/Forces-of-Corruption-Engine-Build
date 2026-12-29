@@ -371,6 +371,11 @@ struct Collection {
             tick=true;
             publication=ticks.sequence;
             current=this;
+        } else if (!tape->source && !tape->view_source) {
+            const auto* why=!ticks.lease ? "no_publication" :
+                !ticks.Matches(scene,generation,tape->frame) ? "identity" :
+                ticks.birth!=created ? "birth" : "membership";
+            std::fprintf(stderr,"Fork collection miss serial=%llu reason=%s\n",tape->serial,why);
         }
     }
     Collection(const Collection&)=delete;

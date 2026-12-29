@@ -128,10 +128,26 @@ struct World_Sample {
   // Exclude sky layers and preview scenes. Only the populated tactical
   // layer has enough independent objects to justify a retained range.
   if (members.Renderables.Count<16) return false;
-  if (!members.Submit || members.Debug_Camera || scene.Terrain || (flags&6) ||
-      scene.Objects.Count || Postprocess().Mode || camera.Orthographic ||
-      Primitive_Render_Queue().First!=Primitive_Render_Queue().Last) {
+  if (!members.Submit || members.Debug_Camera || scene.Terrain || (flags&6) || camera.Orthographic) {
    frames::Reject_World("unsupported_layer");
+   return false;
+  }
+  // A fresh collection still runs every callback, postprocess and deferred
+  // removal. Only skipping that work requires empty queues. Do not publish
+  // a replay range, pin a previous view or rename uploads on this branch.
+  key.membership=Membership_Revision(&scene);
+  key.birth=motion::generations[motion::Index(scene.Transform)].load(std::memory_order_relaxed);
+  const char* obstruction=scene.Objects.Count ? "pending_removal" :
+      Postprocess().Mode ? "postprocess" :
+      Primitive_Render_Queue().First!=Primitive_Render_Queue().Last ? "pending_primitives" : nullptr;
+  if (obstruction) {
+   frames::Reject_World(obstruction);
+   if (tape->begins==1 && !tape->ends && !frames::Has_Open_Uploads() &&
+       visibility::ticks.Matches(&scene,rigid::epoch,tape->frame) &&
+       visibility::ticks.birth==key.birth) {
+    collection=tape;
+    rigid::active->Bind_Endpoint();
+   }
    return false;
   }
   // All draws from the preceding layer are closed. Force allocation
@@ -143,12 +159,10 @@ struct World_Sample {
    tape->uploaded=false;
   }
   key.scene=reinterpret_cast<std::uintptr_t>(&scene);
-  key.membership=Membership_Revision(&scene);
   key.mode=rigid::mode_key;
   key.generation=rigid::epoch;
   key.serial=tape->serial;
   key.sync=tape->frame;
-  key.birth=motion::generations[motion::Index(scene.Transform)].load(std::memory_order_relaxed);
   key.count=members.Renderables.Count;
   key.flags=flags | (unsigned(members.Fit_Camera)<<31);
   key.view=camera;
