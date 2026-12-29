@@ -55,7 +55,7 @@ def archive():
     return target / package.name, sha
 
 
-def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_terms=None):
+def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_terms=None, bindings=False):
     idle()
     role = 'read' if saved else 'write'
     profile = Path(tempfile.mkdtemp(dir=BUILD, prefix=f'check-campaign-{role}-'))
@@ -71,6 +71,8 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
                EAW_FORK_CLICK_PLANETS='1', EAW_FORK_STORY_UPDATES='1', EAW_FORK_CAMPAIGN_FRAMES='0',
                EAW_FORK_SELECT_PLANETS='1', EAW_FORK_MOUSE_INPUT='1', EAW_FORK_SAVE_DIALOG='1',
                EAW_FORK_LOAD_GAME='1')
+    if bindings:
+        env['EAW_FORK_BINDINGS'] = '1'
     if threat_terms:
         env['EAW_FORK_THREAT_TERMS'] = threat_terms
     if type_index:
@@ -174,6 +176,7 @@ def main():
     parser.add_argument('--laser-frames', choices=('1', 'verify'))
     parser.add_argument('--follow-combat', action='store_true')
     parser.add_argument('--camera-frames', action='store_true')
+    parser.add_argument('--bindings', action='store_true')
     parser.add_argument('--effect-frames', action='store_true')
     parser.add_argument('--d3d9', action='store_true')
     parser.add_argument('--threat-terms', choices=('1', 'verify', 'reference', 'profile'))
@@ -204,13 +207,13 @@ def main():
                            rigid_frames=args.rigid_frames and kind == 'space', particle_stream=args.particle_stream,
                            aim=args.aim, type_index=args.type_index, threat_terms=args.threat_terms,
                            draw_clock=args.draw_clock and kind == 'space',
-                           camera_frames=args.camera_frames and kind == 'space',
+                           bindings=args.bindings, camera_frames=args.camera_frames and kind == 'space',
                            follow_combat=args.follow_combat and kind == 'space',
                            laser_frames=args.laser_frames if kind == 'space' else None,
                            effect_frames=args.effect_frames and kind == 'space', overlay=overlay)
         if args.only in (None, 'campaign'):
-            saved = campaign(exe, sha, fixed_step=args.fixed_step, type_index=args.type_index, threat_terms=args.threat_terms)
-            campaign(exe, sha, saved, fixed_step=args.fixed_step, type_index=args.type_index, threat_terms=args.threat_terms)
+            saved = campaign(exe, sha, bindings=args.bindings, fixed_step=args.fixed_step, type_index=args.type_index, threat_terms=args.threat_terms)
+            campaign(exe, sha, saved, bindings=args.bindings, fixed_step=args.fixed_step, type_index=args.type_index, threat_terms=args.threat_terms)
 
 
 if __name__ == '__main__':

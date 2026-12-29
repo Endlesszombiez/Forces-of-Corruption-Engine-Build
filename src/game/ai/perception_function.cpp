@@ -9,6 +9,8 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <optional>
+#include "game/application/development_session.hpp"
 #include <new>
 #include <stdexcept>
 #include <vector>
@@ -47,7 +49,24 @@ struct State_Owner {
         try { leaf::Construct_Perception_Bindings_QF(&Value); }
         catch(...) { if(Value.Parameters.Head)leaf::Destroy_Perception_Bindings_VT(&Value);throw; }
     }
+    State_Owner(const State_Owner&)=delete;
     ~State_Owner() { leaf::Destroy_Perception_Bindings_VT(&Value); }
+    // Clear has already performed all Lua releases. Retain only a pristine
+    // eight-bucket map in the invoking expression. Reentrant calls always
+    // get separate storage, including calls from a release callback.
+    bool Reset() noexcept {
+        auto& m=Value.Parameters;
+        if (m.Size || m.Mask!=7 || m.MaxIndex!=8 || m.MaxLoadFactor!=1 ||
+            m.Head->Next!=m.Head || m.Head->Prev!=m.Head ||
+            m.BucketsEnd-m.BucketsBegin!=16 || m.BucketsCapacity!=m.BucketsEnd) return false;
+        for (auto p=m.BucketsBegin;p!=m.BucketsEnd;++p) if (*p!=m.Head) return false;
+        Value.Value=0;
+        Value.State=Value.Padding=0;
+        Value.Context=nullptr;
+        Value.First=Value.Last=nullptr;
+        Value.Index=0;
+        return true;
+    }
 };
 struct Function_Table { void* (*Delete)(void*,std::uint32_t); };
 const Function_Table function_table{Delete_Perception_Function};
@@ -143,6 +162,7 @@ class Operand_Stack {
     double* data;
     std::size_t used=0;
 public:
+    std::optional<State_Owner> bindings;
     explicit Operand_Stack(std::size_t nodes)
         : large(nodes>32 ? new double[nodes] : nullptr), data(large ? large.get() : local) {}
     std::size_t size() const noexcept { return used; }
@@ -162,7 +182,12 @@ bool Execute(const Perception_Program_Node& node,Operand_Stack& stack,const Perc
     if(node.Kind!=Expression_Kind::Lookup) {stack.push_back(node.Value);return true;}
     if(stack.size()<node.Keys.size()) {Report_Perception_Error(name,"Missing perception parameter operand");return false;}
     simulation::Work_Profile::Hit(simulation::Work_Profile::Lookup);
-    State_Owner state;
+    simulation::Work_Profile::Token timing(node.Path.empty() ? -1 : node.Path.back());
+    static const bool reuse=development::Background() &&
+        development::Environment("EAW_FORK_BINDINGS")=="1";
+    if (stack.bindings) simulation::Work_Profile::Hit(simulation::Work_Profile::Reused);
+    else stack.bindings.emplace();
+    auto& state=*stack.bindings;
     state.Value.Context=context;state.Value.First=node.Path.data();state.Value.Last=node.Path.data()+node.Path.size();state.Value.Index=0;
     auto& binding=*reinterpret_cast<Perception_Evaluation_State*>(&state.Value);
     for(auto i=node.Keys.size();i>0;--i) {
@@ -172,6 +197,7 @@ bool Execute(const Perception_Program_Node& node,Operand_Stack& stack,const Perc
     double result=0;
     const bool success=services.Evaluate(context,binding,result);
     (binding.*services.Clear)();
+    if (!reuse || !state.Reset()) stack.bindings.reset();
     if(success)stack.push_back(result);
     return success;
 }

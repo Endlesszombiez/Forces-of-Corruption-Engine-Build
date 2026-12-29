@@ -91,6 +91,34 @@ def interval_work(frames, steps):
         worst_gap_sync=[frames[index]['sync'], frames[index + 1]['sync']])
 
 
+def paired_camera_views(log):
+    """The tether fixture submits two scene layers from a common view per frame."""
+    views = {}
+    pairs = missing = inconsistent = translated = 0
+    for line in log.splitlines():
+        if line.startswith('Fork scene camera '):
+            fields = dict(re.findall(r'(\w+)=(\S+)', line))
+            scene = int(fields['scene'])
+            if scene in views:
+                inconsistent += 1
+            vector = tuple(float(x) for k in ('eye', 'forward') for x in fields[k].split(','))
+            if len(vector) != 6 or not all(map(math.isfinite, vector)):
+                inconsistent += 1
+            views[scene] = (int(fields['sync']), fields['cut'], fields['translated'], vector)
+        elif line.startswith('Fork present '):
+            row = dict(re.findall(r'(\w+)=(-?\d+)', line))
+            if views and int(row['status']) == 0:
+                if views.keys() != {1, 2}:
+                    missing += 1
+                elif views[1] != views[2] or views[1][0] != int(row['sync']):
+                    inconsistent += 1
+                else:
+                    pairs += 1
+                    translated += int(views[1][2] == '1')
+            views.clear()
+    return dict(pairs=pairs, missing=missing, inconsistent=inconsistent, translated=translated)
+
+
 def pose_motion(log, start=0, stop=2**32-1):
     """Join pose use to adjacent successful repeated-sync presents and their image evidence."""
     previous = region = None
@@ -98,7 +126,7 @@ def pose_motion(log, start=0, stop=2**32-1):
     used = 0
     result = dict(sampled_draws=0, extra_presents=0, rgb_changes=0, covered=0,
                   changed_pixels=0, max_changed_pixels=0, multi_tile=0,
-                  moving_extras=0, moving_multi_tile=0, stationary_multi_tile=0)
+                  moving_extras=0, moving_multi_tile=0, stationary_multi_tile=0, mixed_views=0)
     for line in log.splitlines():
         if line.startswith('Fork scene camera '):
             values = dict(re.findall(r'(\w+)=(\S+)', line))
@@ -117,7 +145,9 @@ def pose_motion(log, start=0, stop=2**32-1):
                         previous['id'] + 1 == row['id']):
                     result['extra_presents'] += 1
                     common = cameras.keys() & last_cameras.keys()
-                    moved = any(cameras[k] != last_cameras[k] for k in common if int(k[0]) == row['sync'])
+                    movement = {cameras[k] != last_cameras[k] for k in common if int(k[0]) == row['sync']}
+                    moved = movement == {True} and cameras.keys() == last_cameras.keys()
+                    result['mixed_views'] += int(len(movement) > 1)
                     result['moving_extras'] += int(moved)
                     if previous['rgb'] and row['rgb'] and previous['rgb'] != row['rgb']:
                         result['rgb_changes'] += 1
@@ -126,7 +156,7 @@ def pose_motion(log, start=0, stop=2**32-1):
                         result['changed_pixels'] += int(region['changed'] > 0)
                         result['max_changed_pixels'] = max(result['max_changed_pixels'], region['changed'])
                         result['multi_tile'] += int(region['tiles'] >= 2)
-                        if region['tiles'] >= 2 and common and cameras.keys() == last_cameras.keys():
+                        if region['tiles'] >= 2 and len(movement) == 1 and cameras.keys() == last_cameras.keys():
                             result['moving_multi_tile' if moved else 'stationary_multi_tile'] += 1
                 previous = row
             else:

@@ -178,7 +178,8 @@ public:
         auto& views=history->views;
         view_observed=true;
         cut_this_tick=views.Cut(scene,birth,tick,source.Transform,source.Projection);
-        translated=!source.Orthographic && !source.HasClip && views.Translate(fraction,result);
+        // QP reapplies the custom clip plane to both reconstructed frusta.
+        translated=!source.Orthographic && views.Translate(fraction,result);
         return translated;
     }
     void Submit(const void* owner,const Camera_Geometry& camera) noexcept {

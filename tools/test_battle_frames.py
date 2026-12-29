@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from analyze_battle_frames import analyze, impact_summary, pose_motion
+from analyze_battle_frames import analyze, impact_summary, paired_camera_views, pose_motion
 
 
 def present(i, sync, t, rgb, status=0):
@@ -126,8 +126,24 @@ class BattleFrames(unittest.TestCase):
         moving = camera.replace('eye=0', 'eye=1')
         self.assertEqual(pose_motion(first + moving + last)['moving_multi_tile'], 1)
         self.assertEqual(pose_motion(first + camera + last)['stationary_multi_tile'], 1)
+        other = camera.replace('scene=2', 'scene=1')
+        partial = pose_motion(other + first + other + moving + last)
+        self.assertEqual(partial['mixed_views'], 1)
+        self.assertEqual(partial['moving_multi_tile'], 0)
         for field in ('scene=2', 'birth=7', 'cut=0', 'sync=5'):
             self.assertEqual(pose_motion(first + moving.replace(field, field + '1') + last)['moving_extras'], 0)
+
+    def test_paired_camera_views(self):
+        a = 'Fork scene camera sync=5 scene=1 birth=7 cut=0 eye=1,0,0 forward=0,0,1 translated=1\n'
+        b = a.replace('scene=1', 'scene=2')
+        end = present(1, 5, 10, 1)
+        self.assertEqual(paired_camera_views(a + b.replace('eye=1', 'eye=1.0') + end),
+                         dict(pairs=1, translated=1, missing=0, inconsistent=0))
+        self.assertEqual(paired_camera_views(a + end + b + end)['missing'], 2)
+        for old, new in [('eye=1', 'eye=2'), ('eye=1', 'eye=nan'), ('sync=5', 'sync=4'),
+                         ('cut=0', 'cut=1'), ('translated=1', 'translated=0')]:
+            self.assertGreater(paired_camera_views(a + b.replace(old, new) + end)['inconsistent'], 0)
+        self.assertGreater(paired_camera_views(a + a + b + end)['inconsistent'], 0)
 
     def test_render_envelope(self):
         a = present(1, 5, 10, 1)

@@ -90,8 +90,9 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  rigid::Scene poses(&context,p);
  Apply_Scene_Render_Settings(p);
  rigid::Matrix sampled;
- if(rigid::camera_frames && scene.Camera && !members.Debug_Camera && !members.Fit_Camera &&
-    !scene.Terrain && members.Submit && poses.Visual_Camera(*static_cast<Camera_Geometry*>(scene.Camera),sampled)){
+ const bool translated=rigid::camera_frames && scene.Camera && !members.Debug_Camera &&
+    members.Submit && poses.Visual_Camera(*static_cast<Camera_Geometry*>(scene.Camera),sampled);
+ if(translated){
   std::memcpy(&visual,scene.Camera,sizeof visual);
   std::memcpy(visual.Transform,sampled.row,sizeof sampled.row);
   leaf::Invert_Affine_Matrix_RC(visual.Transform,visual.Inverse);
@@ -119,6 +120,9 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  Camera_Geometry fitted;leaf::Construct_Float_Defaults_KJ(&fitted);const auto direction=light.Directions[0];
  if(flags&6){Initialize_Render_Context_Defaults(&context.Defaults);*reinterpret_cast<std::uint16_t*>(context.Defaults.Storage)=0;Set_Render_Context_Flags(&context,0x12b);}
  else{std::memcpy(&context.Defaults,&scene.Defaults,sizeof scene.Defaults);Set_Render_Context_Flags(&context,0xbbf);}
+ // Shadow fitting temporarily replaces Context. Derive its volume from
+ // the visual view and restore that same view for all queued passes.
+ const auto view=[&]() -> void* {return translated ? &visual : scene.Camera;};
  if(scene.Terrain)terrain(scene.Terrain,&context);
  Renderable_Bounds bounds; // Original leaves this unwritten when Submit==false.
  if(members.Submit){
@@ -130,10 +134,10 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
     bounds.Center[2]=(top+bottom)*.5f;bounds.Extent[2]=std::fabs(top-bottom)*.5f;
    }
   }
-  if(members.Fit_Camera&&!(context.Enabled&6)){const bool fit=Fit_Camera_To_Box(&fitted,&direction.X,&bounds,scene.Camera,0);if(members.Fit_Camera&&fit&&!(context.Enabled&6)){context.Context=&fitted;Set_Render_Context_Flags(&context,0x40);Slot<void(*)(void*,void*)>(p,8)(p,&context);}}
+  if(members.Fit_Camera&&!(context.Enabled&6)){const bool fit=Fit_Camera_To_Box(&fitted,&direction.X,&bounds,view(),0);if(members.Fit_Camera&&fit&&!(context.Enabled&6)){context.Context=&fitted;Set_Render_Context_Flags(&context,0x40);Slot<void(*)(void*,void*)>(p,8)(p,&context);}}
  }
  Camera_Geometry debug;leaf::Construct_Float_Defaults_KJ(&debug);
- if(members.Debug_Camera){Build_Scene_Debug_Camera(debug,*static_cast<Camera_Geometry*>(scene.Camera),debug_height);context.Context=&debug;Set_Fog_Enable(0);}else if(context.Context!=&visual)context.Context=scene.Camera;
+ if(members.Debug_Camera){Build_Scene_Debug_Camera(debug,*static_cast<Camera_Geometry*>(scene.Camera),debug_height);context.Context=&debug;Set_Fog_Enable(0);}else context.Context=view();
  Render_Queued_Passes(&context,0xbff,quality);Clear_Render_Tasks(&context);
  if(members.Debug_Camera){
   constexpr std::uint32_t identity[]={0x3f800000,0,0,0,0,0x3f800000,0,0,0,0,0x3f800000,0};leaf::Set_Matrix_And_Enable_SQ(identity);leaf::Apply_Camera_Range_TD(&debug);

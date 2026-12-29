@@ -11,7 +11,7 @@ public:
     using Clock=std::chrono::steady_clock;
     enum Kind : unsigned {
         Perception, Goals, Planning, Execution, Learning, Templates,
-        Generate, Select, Paths, Store, Scripts, Opens, Reads, Sources, Candidates, Evaluate, Lookup, Count
+        Generate, Select, Paths, Store, Scripts, Opens, Reads, Sources, Candidates, Evaluate, Lookup, Reused, Count
     };
 private:
     inline static thread_local Work_Profile* active=nullptr;
@@ -30,6 +30,47 @@ public:
         total.ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
         ++total.calls;
     }
+    static bool Enabled() noexcept { return active!=nullptr; }
+    // Child lookups are timed separately. Only copied XML token numbers
+    // survive a call. Never keep a pointer to a perception program or state.
+    class Token {
+        struct Entry { int id; unsigned calls; long long ns; };
+        static inline thread_local Entry table[64]{};
+        static inline thread_local unsigned count=0;
+        static inline thread_local Token* top=nullptr;
+        Token* parent=nullptr;
+        int id;
+        Clock::time_point start;
+        Clock::duration children{};
+    public:
+        explicit Token(int value) noexcept : id(value) {
+            if (!active) return;
+            parent=top;
+            top=this;
+            start=Clock::now();
+        }
+        Token(const Token&)=delete;
+        ~Token() {
+            if (!active) return;
+            const auto elapsed=Clock::now()-start;
+            top=parent;
+            if (parent) parent->children+=elapsed;
+            unsigned slot=0;
+            while (slot<count && table[slot].id!=id) ++slot;
+            if (slot==64) return;
+            if (slot==count) table[count++]={id,0,0};
+            ++table[slot].calls;
+            table[slot].ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed-children).count();
+        }
+        static void Report(unsigned tick) noexcept {
+            for (unsigned i=0;i<count;++i) {
+                const auto& e=table[i];
+                if (e.ns>=100000)
+                    std::fprintf(stderr,"Fork perception sync=%u token=%d calls=%u ns=%lld\n",tick,e.id,e.calls,e.ns);
+            }
+            count=0;
+        }
+    };
     static void Hit(Kind kind) noexcept {
         if (active) ++active->totals[kind].calls;
     }
@@ -44,8 +85,9 @@ public:
     ~Work_Profile() {
         if (active!=this) { active=previous; return; }
         active=previous;
+        if (!previous) Token::Report(tick);
         constexpr const char* names[]={"perception","goals","planning","execution","learning","templates",
-            "generate","select","paths","store","scripts","opens","reads","sources","candidates","evaluate","lookup"};
+            "generate","select","paths","store","scripts","opens","reads","sources","candidates","evaluate","lookup","reused"};
         static_assert(sizeof names/sizeof *names==Count);
         char line[1024];
         int pos=std::snprintf(line,sizeof line,"Fork work sync=%u",tick);
