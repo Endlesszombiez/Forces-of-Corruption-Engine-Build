@@ -17,6 +17,7 @@ std::uintptr_t Add_Simple_Scene_Object(void* p,void* value){
  if(!value)return 0;
  auto& scene=*static_cast<Simple_Scene_Members*>(p);auto* object=static_cast<Renderable*>(value);
  if(!scene.Renderables.Add(object))return 0;
+ ++Membership_Revision(p);
  auto* previous=object->Parent;object->Set_Attachment_Parent(reinterpret_cast<Renderable*>(p));bool attached=false;
  try{
   object->Attach_Scene(p);attached=true;
@@ -32,10 +33,12 @@ std::uintptr_t Remove_Simple_Scene_Object(void* p,void* value){
  if(!value)return 0;
  auto& scene=*static_cast<Simple_Scene_Members*>(p);auto* object=static_cast<Renderable*>(value);
  if(!Contains(scene.Renderables,object))return 0;
+ ++Membership_Revision(p);
  Remove_From_Trees(scene,object);object->Detach_Scene(p);object->Set_Attachment_Parent(nullptr);
  if(net::Detach_Membership(&scene.Renderables,static_cast<MultiLinkedListMember*>(object)))return object->Release();return 0;
 }
 std::uintptr_t Clear_Simple_Scene_Culling(void* p){
+ ++Membership_Revision(p);
  auto& scene=*static_cast<Simple_Scene_Members*>(p);
  for(auto* n=scene.Renderables.Sentinel.RingNext;n!=&scene.Renderables.Sentinel;n=n->RingNext)Remove_From_Trees(scene,Object(n));
  Delete_Tree(scene.Static_Tree);scene.Static_Tree=nullptr;Delete_Tree(scene.Dynamic_Tree);scene.Dynamic_Tree=nullptr;return 0;
@@ -53,6 +56,7 @@ void Construct_Simple_Scene_Culling(void* p){
 }
 void Enable_Simple_Scene_Culling(void* p,std::uint8_t enabled){auto& scene=*static_cast<Simple_Scene_Members*>(p);if(enabled==1){if(!scene.Static_Tree)Construct_Simple_Scene_Culling(p);}else if(enabled==0&&scene.Static_Tree)Clear_Simple_Scene_Culling(p);}
 void Release_Simple_Scene_Objects(void* p){
+ ++Membership_Revision(p);
  auto& scene=*static_cast<Simple_Scene_Members*>(p);auto* n=scene.Renderables.Sentinel.RingNext;
  while(n!=&scene.Renderables.Sentinel){
   auto* object=Object(n);object->AddRef();n=n->RingNext;scene.Renderables.Remove(object);Remove_From_Trees(scene,object);

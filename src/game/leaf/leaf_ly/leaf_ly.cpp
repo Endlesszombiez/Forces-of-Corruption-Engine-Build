@@ -1,3 +1,4 @@
+#include "game/render/frame_tape.hpp"
 #include "game/foundation/enum_conversion.hpp"
 #include "game/ui/retry_callbacks.hpp"
 #include "game/render/atlas_index.hpp"
@@ -98,7 +99,8 @@ REIMPL_REPLACE(0x14013eee0, leaf::Evict_Managed_Resources_LY);
 
 bool Unlock_Texture_Level_Zero_LY(void* self) {
     auto* owner = static_cast<Texture_Lock*>(self);
-    owner->Texture->UnlockRect(0);
+    const auto status=owner->Texture->UnlockRect(0);
+    engine::graphics::frames::display_updates.End(owner->Texture,status);
     owner->Locked = 0;
     return true;
 }

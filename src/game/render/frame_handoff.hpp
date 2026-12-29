@@ -13,6 +13,12 @@ bool Drain(const char* reason) noexcept;
 bool Ready(unsigned milliseconds) noexcept;
 long long Publication_Time() noexcept;
 bool Enabled() noexcept;
+// Only scheduled local space frames may publish or sample a world range.
+// The owner checks scene identity and effective camera before calling Reuse.
+inline thread_local bool scene_reuse=false;
+bool Open_World(float alpha) noexcept;
+bool Reuse_World(unsigned long long source,float alpha) noexcept;
+void Reject_World(const char* why) noexcept;
 HRESULT Consume_Failure() noexcept;
 HRESULT Check_Submission(HRESULT status) noexcept;
 void Check_Completion();

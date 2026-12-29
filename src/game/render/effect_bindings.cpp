@@ -89,6 +89,26 @@ void Append_Binding(void* self,Effect_Binding* binding){
         auto* data=static_cast<void**>(game_stl::Allocate_Bytes(capacity*sizeof(void*)));if(size)std::memcpy(data,v.First,size*sizeof(void*));if(v.First)game_stl::Free_Storage(&v);v={data,data+size,data+capacity};}
     *v.Last++=binding;
 }
+// Only observe the declared float lanes. D3DX can leave an arbitrary
+// fourth component in a float3 register. Never retain handles on the tape.
+void Observe_Object_Vector(void* effect,void* handle,mesh_world::Capture& capture,
+                           unsigned semantic,const void* input,HRESULT status) {
+    if (!frames::capturing || !frames::capturing->offer || capture.serial!=frames::Serial()) return;
+    Effect_Parameter_Description desc{};
+    if (FAILED(status) || (capture.semantics&semantic) ||
+        FAILED(Slot<HRESULT(*)(void*,void*,Effect_Parameter_Description*)>(effect,4)(effect,handle,&desc)) ||
+        desc.Class!=1 || desc.Type!=3 || desc.Rows!=1 || desc.Elements>1 ||
+        (desc.Columns!=4 && !(semantic==mesh_world::Light && desc.Columns==3))) {
+        capture.semantics|=mesh_world::Fixed_Pose;
+        return;
+    }
+    capture.semantics|=semantic;
+    if (semantic==mesh_world::Eye) std::memcpy(capture.inputs.eye,input,16);
+    else {
+        std::memcpy(capture.inputs.light,input,16);
+        capture.inputs.light_lanes=desc.Columns;
+    }
+}
 struct Transform_Source {std::byte Pad[8];std::int32_t Count;std::byte PadC[0x34];float (*Rows)[12];};
 struct Transform_Indices {std::byte Pad[8];std::int32_t* Values;std::int32_t Count;};
 static_assert(offsetof(Transform_Source,Rows)==0x40);
@@ -103,6 +123,13 @@ Effect_Binding* Create_Engine_Parameter(const char* semantic,void* handle){
 HRESULT Apply_Engine_Parameter(Engine_Parameter_Kind kind,void* handle,void* owner){
     if(!owner)return E_POINTER;auto* effect=Field<void*>(owner,0x68);if(!effect||!handle)return E_POINTER;
     using K=Engine_Parameter_Kind;const void* matrix=nullptr;
+    auto* capture=mesh_world::active;
+    if (capture && Field<void*>(owner,0x1e0)!=capture->task) capture=nullptr;
+    // These material inputs depend on the original world. They can still
+    // use verified reference replay but cannot be partially resampled.
+    if (capture && (kind==K::World_Inverse || kind==K::World_Inverse_Transpose ||
+                    kind==K::World_View_Inverse))
+        capture->semantics|=mesh_world::Fixed_Pose;
     switch(kind){
     case K::World:matrix=Transforms().World_Upload;break;
     case K::View:matrix=Transforms().View;break;
@@ -117,11 +144,10 @@ HRESULT Apply_Engine_Parameter(Engine_Parameter_Kind kind,void* handle,void* own
     default:break;
     }
     if(matrix) {
-        auto* capture=mesh_world::active;
-        const bool rigid=capture && Field<void*>(owner,0x1e0)==capture->task &&
-            Field<int>(owner,0x90) && !Field<int>(owner,0x88) &&
+        const bool rigid=capture && Field<int>(owner,0x90) && !Field<int>(owner,0x88) &&
             !Field<int>(owner,0x8c) && !Field<void*>(owner,0xa8);
         const auto hr=Slot<HRESULT(*)(void*,void*,const void*,unsigned)>(effect,20)(effect,handle,matrix,64);
+        if (capture && (!rigid || FAILED(hr))) capture->semantics|=mesh_world::Fixed_Pose;
         if (rigid && SUCCEEDED(hr)) {
             if (kind==K::World_View_Projection) capture->semantics|=mesh_world::Clip;
             if (kind==K::World_View) capture->semantics|=mesh_world::World_View;
@@ -131,7 +157,11 @@ HRESULT Apply_Engine_Parameter(Engine_Parameter_Kind kind,void* handle,void* own
     }
     switch(kind){
     case K::Eye_Position:return Vector(effect,handle,Transform_Field<void,0x97c>());
-    case K::Eye_Object_Position:return Vector(effect,handle,leaf::Cached_Product_4DC_35C());
+    case K::Eye_Object_Position:{
+        const auto hr=Vector(effect,handle,leaf::Cached_Product_4DC_35C());
+        if (capture) Observe_Object_Vector(effect,handle,*capture,mesh_world::Eye,Transform_Field<void,0x97c>(),hr);
+        return hr;
+    }
     case K::Cloud_Texture:return Texture(effect,handle,Cloud_Texture());
     case K::Fow_Texture:return Texture(effect,handle,Fog_Of_War_Texture());
     case K::Sky_Texture:return Texture(effect,handle,Sky_Cube_Texture());
@@ -196,6 +226,10 @@ std::uint8_t* Copy_Indexed_Transforms(void* self,std::int32_t* count){
 HRESULT Apply_Effect_Bindings(void* owner,void* context_a,void* context_b){
     if(!owner)return E_POINTER;auto* effect=Field<void*>(owner,0x68);if(!effect)return E_POINTER;
     Field<void*>(owner,0x1d8)=context_a;Field<void*>(owner,0x1e0)=context_b;
+    // DIR_LIGHT_OBJ_VEC is applied outside the generic binding list.
+    if (auto* capture=mesh_world::active; capture && capture->task==context_b &&
+        (Field<void*>(owner,0x128) || Field<void*>(owner,0x130)))
+        capture->semantics|=mesh_world::Fixed_Pose;
     struct Reset{void* Owner;~Reset(){Field<void*>(Owner,0x1d8)=nullptr;Field<void*>(Owner,0x1e0)=nullptr;}}reset{owner};
     if(Field<int>(owner,0x90)==0){if(!Device())return D3DERR_INVALIDCALL;leaf::Flush_Dirty_Transforms(0);}
     auto& bindings=Field<game_stl::Vector<Effect_Binding*>>(owner,0x138);
@@ -211,7 +245,12 @@ HRESULT Apply_Effect_Bindings(void* owner,void* context_a,void* context_b){
     hr=bind(0xd8,Lighting_Field<void,0x140a703b8>());if(FAILED(hr))return hr;
     hr=bind(0xf0,Lighting_Field<void,0x140a700e8>());if(FAILED(hr))return hr;
     if(Field<void*>(owner,0x108)){hr=bind(0x108,Transformed_Light_Basis(false,0));if(FAILED(hr))return hr;}
-    if(Field<void*>(owner,0x120)){hr=bind(0x120,Transformed_Light_Basis(true,0));if(FAILED(hr))return hr;}
+    if(auto* handle=Field<void*>(owner,0x120)){
+        hr=bind(0x120,Transformed_Light_Basis(true,0));
+        if (auto* capture=mesh_world::active; capture && capture->task==context_b)
+            Observe_Object_Vector(effect,handle,*capture,mesh_world::Light,Lighting_Field<void,0x140a700e8>(),hr);
+        if(FAILED(hr))return hr;
+    }
     return S_OK;
 }
 }

@@ -1293,6 +1293,8 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                     const bool rigid_frames = fixed_step &&
                         engine::development::Environment("EAW_FORK_RIGID_FRAMES") == "1" &&
                         engine::development::Environment("EAW_FORK_WORKERS") != "0";
+                    engine::graphics::frames::scene_reuse=rigid_frames && engine::development::Background() &&
+                        engine::development::Environment("EAW_FORK_SCENE_REUSE")=="1";
                     const auto lasers=rigid_frames ? engine::development::Environment("EAW_FORK_LASER_FRAMES") : "";
                     const unsigned laser_mode=lasers=="verify" ? 2u : lasers=="1" ? 1u : 0u;
                     const bool camera_frames=rigid_frames &&

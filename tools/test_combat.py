@@ -142,7 +142,82 @@ def pose_coverage(report, mode, start=0, stop=2**32):
     return stats
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None):
+RESAMPLE = re.compile(
+    r'Fork resample sync=(\d+) source=(\d+) serial=(\d+) present_id=(\d+) '
+    r'worlds=(\d+) quads=(\d+) status=(-?\d+) errors=(\d+)')
+
+
+def scene_reuse_coverage(log):
+    """Join independent resample records to the exact stock replay and region traces."""
+    from analyze_frame_overlap import FRAME, PRESENT, REGION
+
+    def fields(line):
+        return dict(token.split('=', 1) for token in line.split()[2:])
+
+    presents, regions, replays, samples = {}, {}, {}, {}
+    for line in log.splitlines():
+        if line.startswith('Fork resample'):
+            match = RESAMPLE.fullmatch(line)
+            require(match, f'Malformed resample record {line}')
+            sync, source, serial, pid, worlds, quads, status, errors = map(int, match.groups())
+            require(0 < source < serial and serial not in samples and not status and not errors,
+                    f'Invalid resample record {line}')
+            samples[serial] = (sync, source, pid, worlds, quads)
+        elif match := FRAME.fullmatch(line):
+            serial = int(match[2])
+            require(serial not in replays, f'Duplicate replay serial={serial}')
+            replays[serial] = fields(line)
+        elif match := PRESENT.fullmatch(line):
+            pid = int(match[1])
+            require(pid not in presents, f'Duplicate Present id={pid}')
+            presents[pid] = fields(line)
+        elif match := REGION.fullmatch(line):
+            pid, tiles, changed, area = map(int, match.groups())
+            require(pid not in regions and tiles <= 12 and tiles <= changed <= area
+                    and area > 0 and tiles * ((area + 11999) // 12000) <= changed,
+                    f'Invalid region record {line}')
+            regions[pid] = tiles
+
+    moving = visible = world_count = quad_count = 0
+    example = None
+    for serial, (sync, source, pid, worlds, quads) in samples.items():
+        first, second = replays.get(source), replays.get(serial)
+        require(first and second and source not in samples and pid > 1,
+                f'Missing original or second replay for resample serial={serial}')
+        require(int(first.get('generation', 0)) and
+                all(first[k] == second.get(k) for k in ('generation', 'producer', 'consumer')),
+                f'Changed generation or owner for resample serial={serial}')
+        for replay, frame_id in ((first, pid - 1), (second, pid)):
+            present = presents.get(frame_id)
+            require(present and int(present['sync']) == sync and not int(present['status'])
+                    and int(replay['sync']) == sync and replay['mode'] == 'worker'
+                    and not int(replay['status']) and not int(replay['errors'])
+                    and 0 < int(replay['producer']) != int(replay['consumer']) > 0
+                    and int(replay.get('present_id', 0)) == frame_id,
+                    f'Unmatched worker replay for resample serial={serial} Present id={frame_id}')
+        require(int(presents[pid - 1]['at']) < int(presents[pid]['at']),
+                f'Non-increasing resample Present times serial={serial}')
+        require(worlds <= int(second.get('worlds', 0)) and quads <= int(second.get('quads', 0)),
+                f'Retimed geometry exceeds second replay coverage serial={serial}')
+        if worlds or quads:
+            moving += 1
+            world_count += worlds
+            quad_count += quads
+            if regions.get(pid, 0) >= 2:
+                visible += 1
+                if example is None:
+                    example = dict(sync=sync, source=source, serial=serial, generation=int(first['generation']),
+                                   present_ids=[pid - 1, pid], worlds=worlds, quads=quads, tiles=regions[pid])
+    require(visible, f'No visible retimed second sample among {len(samples)} resamples ({moving} retimed)')
+    return dict(samples=len(samples), retimed=moving, visible=visible,
+                worlds=world_count, quads=quad_count, example=example)
+
+
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False):
+    if scene_reuse:
+        require(frame_replay == 'worker' and fixed_step and draw_clock and not vulkan
+                and mod == 'base' and kind == 'space' and not overlay and not bounty,
+                'Scene reuse requires worker replay in scheduled fixed-step D3D9 stock space combat')
     case = "space" if kind == "space" else "battle"
     label = f"{mod}-{kind}" + ("-bounty" if bounty else "")
     if overlay:
@@ -203,6 +278,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
                 'Frame replay requires scheduled fixed-step D3D9 space combat')
         env['EAW_FORK_FRAME_REPLAY'] = frame_replay
         env.setdefault('EAW_FORK_FRAME_METRICS', '1')
+    if scene_reuse:
+        env.update(EAW_FORK_SCENE_REUSE='1', EAW_FORK_FRAME_METRICS='regions')
     if fixed_step:
         env.update(EAW_FORK_FIXED_STEP="1", EAW_FORK_SCALE_TIMING="1")
     command = [exe, "WINDOWED", "SCREENWIDTH=1280", "SCREENHEIGHT=720", "FPSCAP=60"]
@@ -310,6 +387,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
         print('Frame replay', replay_stats, flush=True)
         require(accepted(replay_stats) and replay_stats['exact_matches'] == replay_stats['presented'],
                 f'Replay validation failed in {log}')
+        if scene_reuse:
+            print('Scene reuse', scene_reuse_coverage(gameplay), flush=True)
     if authored_mips:
         print('Authored mips', mip_coverage(report, authored_mips))
     if rays:

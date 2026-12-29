@@ -234,9 +234,10 @@ REIMPL_REPLACE(0x140177a30, leaf::Set_Render_State_MS);
 std::uint32_t Lock_Texture_Level_Zero_MS(void* self, void** out, const RECT* rectangle) {
     auto* texture = static_cast<Texture2D*>(self);
     // Radar and minimap updates can modify a texture held by a submitted frame.
-    engine::graphics::frames::Barrier("texture_write");
+    engine::graphics::frames::Barrier("display_texture_update");
     // IDirect3DTexture9 slot 19: LockRect, established by 14018d9f0.
     if (texture->Native->LockRect(0, &texture->Rectangle, rectangle, 0) == 0) {
+        engine::graphics::frames::display_updates.Begin(texture->Native);
         texture->Locked = 1;
         if (out) *out = &texture->Rectangle;
     }

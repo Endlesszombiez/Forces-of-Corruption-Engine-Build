@@ -2,6 +2,7 @@
 #include "frame_handoff.hpp"
 #include "frame_upload.hpp"
 #include "quad_snapshot.hpp"
+#include "upload_sequence.hpp"
 #include <cstring>
 #include <cstdio>
 #include <memory>
@@ -19,11 +20,17 @@ std::int32_t Add(std::int32_t a,std::int32_t b) noexcept {return std::bit_cast<s
 void Report(HRESULT status) noexcept {
     if(FAILED(status)){OutputDebugStringA(Diagnostic_Name(status));OutputDebugStringA("\n");}
 }
+thread_local frames::Upload_Sequence upload_sequence;
+void Created_Buffer(const void* buffer) noexcept {
+    if(buffer && frames::Recording() && frames::capturing->offer)
+        upload_sequence.Created(frames::Serial(),buffer);
+}
 void* Construct_Vertex(void* storage,std::uint32_t format,std::uint32_t bytes) {
     auto* state=static_cast<Dynamic_Vertex_Buffer*>(storage);
     state->Format=format;state->Buffer=nullptr;state->Capacity=0;
     state->Position=0;state->Pending=0;state->Discard=0;
     const auto status=Device()?Device()->CreateVertexBuffer(bytes,D3DUSAGE_DYNAMIC|D3DUSAGE_WRITEONLY,format,D3DPOOL_DEFAULT,&state->Buffer,nullptr):D3DERR_INVALIDCALL;
+    if(SUCCEEDED(status))Created_Buffer(state->Buffer);
     state->Capacity=0xffff;Report(status);return state;
 }
 // Keep caller-visible writes separate from the tape until Unlock. Several
@@ -76,14 +83,16 @@ HRESULT Replay_Upload(Buffer* buffer,UINT offset,UINT bytes,DWORD flags,const vo
     if(FAILED(status))return status;
     effects::Expanded expanded;
     if(target) {
-        if(batch.count)expanded=effects::Expand(target,source,bytes,batch);
+        if(batch.count)expanded=effects::Expand(target,source,bytes,batch,frames::sample_alpha);
         else std::memcpy(target,source,bytes);
     }
     const auto unlocked=buffer->Unlock();
     if(result && SUCCEEDED(unlocked)) {
-        result->quads+=expanded.quads;
-        result->interpolated+=expanded.moved;
-        result->billboards+=expanded.billboards;
+        auto& stats=frames::Results(*result);
+        stats.quads+=expanded.quads;
+        stats.interpolated+=expanded.moved;
+        stats.billboards+=expanded.billboards;
+        stats.retimed_quads+=expanded.retimed;
     }
     return target?unlocked:D3DERR_INVALIDCALL;
 }
@@ -110,7 +119,17 @@ HRESULT End_Upload(Buffer* buffer,const char* method) noexcept {
         return buffer->Unlock();
     }
     const auto offset=slot->offset,bytes=slot->bytes;
-    const auto flags=slot->flags;
+    auto flags=slot->flags;
+    if(auto* tape=frames::capturing) {
+        tape->uploaded=true;
+        if(tape->offer) {
+            using Action=frames::Upload_Sequence::Action;
+            const auto action=(flags==D3DLOCK_DISCARD || flags==D3DLOCK_NOOVERWRITE)
+                ? upload_sequence.Commit(tape->serial,buffer,offset,bytes,flags==D3DLOCK_DISCARD) : Action::Reject;
+            if(action==Action::Reject) tape->Reject_Reuse("upload_order");
+            else if(action==Action::Discard) flags=D3DLOCK_DISCARD;
+        }
+    }
     const auto* staged=ranges[slot-mappings].get();
     const auto count=staged ? staged->count : 0u;
     const auto metadata=staged ? staged->Bytes() : 0;
@@ -119,7 +138,7 @@ HRESULT End_Upload(Buffer* buffer,const char* method) noexcept {
     std::unique_ptr<std::byte[]> scratch(data);
     // Only complete pooled quad fills can transfer a CPU allocation.
     // The pool invalidated Locked before entering this function, and the
-    // thread-local mapping was detached above. Single-use commands retain
+    // thread-local mapping was detached above. Recorded commands retain
     // these bytes through GPU retirement. Direct ABI locks still copy.
     if(count && bytes>=65536 && frames::Recording() && frames::capturing->Admit_Upload(bytes)){
         if(auto* storage=frames::Reserve(metadata)){
@@ -210,6 +229,7 @@ void* Construct_Dynamic_Index_Buffer(void* storage) {
     auto* state=static_cast<Dynamic_Index_Buffer*>(storage);
     state->Buffer=nullptr;state->Capacity=0;state->Position=0;state->Pending=0;state->Discard=0;
     const auto status=Device()?Device()->CreateIndexBuffer(0x1fffe,D3DUSAGE_DYNAMIC|D3DUSAGE_WRITEONLY,D3DFMT_INDEX16,D3DPOOL_DEFAULT,&state->Buffer,nullptr):D3DERR_INVALIDCALL;
+    if(SUCCEEDED(status))Created_Buffer(state->Buffer);
     state->Capacity=0xffff;Report(status);return state;
 }
 void* Construct_Dynamic_Vertex_24(void* storage,std::uint32_t format){return Construct_Vertex(storage,format,0x17ffe8);}
@@ -238,6 +258,7 @@ std::uint32_t Release_Dynamic_Vertex_Storage(void* storage) noexcept {
 bool Recreate_Dynamic_Index_Buffer(void* storage,std::int32_t count) {
     auto* state=static_cast<Dynamic_Index_Buffer*>(storage);Release_Dynamic_Index_Storage(storage);
     const auto status=Device() && count>0?Device()->CreateIndexBuffer(std::uint32_t(count)*2,D3DUSAGE_DYNAMIC|D3DUSAGE_WRITEONLY,D3DFMT_INDEX16,D3DPOOL_DEFAULT,&state->Buffer,nullptr):D3DERR_INVALIDCALL;
+    if(SUCCEEDED(status))Created_Buffer(state->Buffer);
     state->Capacity=count;Report(status);return SUCCEEDED(status);
 }
 void Destroy_Dynamic_Vertex_Buffer(void* storage) noexcept {if(storage){Release_Dynamic_Vertex_Storage(storage);foundation::Deallocate_Sized(storage,sizeof(Dynamic_Vertex_Buffer));}}

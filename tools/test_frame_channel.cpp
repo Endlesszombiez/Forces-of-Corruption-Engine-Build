@@ -87,6 +87,46 @@ static void Test_Optional_Arena(Tape& packet,Tape& other) {
     other.Clear();
 }
 
+static void Check_Resample() {
+    auto& source=channel.slots[0];
+    auto& later=channel.slots[1];
+    auto& a=source.tape;
+    auto& b=later.tape;
+    unsigned calls=0,owner_calls=0;
+    a.controls=b.controls=_mm_getcsr();
+    a.frame=b.frame=18;
+    a.generation=b.generation=5;
+    auto unrelated=[&](IDirect3DDevice9*) noexcept { ++owner_calls; return S_OK; };
+    assert(a.Push("BeginScene",unrelated));
+    a.Start_World(.25f);
+    assert(a.Push("DrawMesh",[&](IDirect3DDevice9*) noexcept -> HRESULT {
+        ++calls;
+        ++Results(a.result).world_draws;
+        return sample_alpha==1 ? D3DERR_DEVICELOST : S_OK;
+    }));
+    a.Close_World();
+    assert(a.Push("DrawPrimitive",unrelated));
+    assert(a.Push("EndScene",unrelated));
+    a.Execute();
+    assert(calls==1 && owner_calls==3 && a.result.samples==2);
+    assert(FAILED(b.Resample(a,.25f)));
+    ++b.generation;
+    assert(FAILED(b.Resample(a,.5f)));
+    --b.generation;
+    ++b.frame;
+    assert(FAILED(b.Resample(a,.5f)));
+    --b.frame;
+    assert(b.Resample(a,.75f)==S_OK && calls==2 && owner_calls==3);
+    assert(a.result.world_draws==1 && b.result.world_draws==1 && b.result.samples==1);
+    assert(b.Resample(a,1)==D3DERR_DEVICELOST && b.result.samples==1);
+    assert(!sample_result && sample_alpha<0 && calls==3);
+    b.source=&a;
+    assert(channel.Pinned(source) && !channel.Pinned(later));
+    channel.Release(later);
+    assert(!channel.Pinned(source) && a.result.samples==2);
+    channel.Release(source);
+}
+
 int main() {
     Marker markers[3];
     auto* identity=reinterpret_cast<IDirect3DDevice9*>(&markers[0]);
@@ -99,6 +139,34 @@ int main() {
         channel.slots[i].done=&markers[i];
         assert(channel.slots[i].tape.Init(4096));
     }
+    frame_state_detail::Output_State lhs,rhs;
+    lhs.targets=rhs.targets=1;
+    assert(lhs.Same_Output(rhs));
+    rhs.viewport.Width=1280;
+    assert(!lhs.Same_Output(rhs));
+    rhs.viewport=lhs.viewport;
+    rhs.scissor.bottom=720;
+    assert(!lhs.Same_Output(rhs));
+    rhs.scissor=lhs.scissor;
+    rhs.targets=2;
+    assert(!lhs.Same_Output(rhs));
+    channel.available=&channel.slots[2];
+    Invalidate_Window_Output();
+    assert(!channel.available);
+    channel.available=&channel.slots[2];
+    Begin();
+    assert(!channel.available);
+    Display_Updates changes;
+    changes.Begin(&markers[0]);
+    changes.Begin(&markers[1]);
+    changes.End(&markers[0],S_OK);
+    assert(!changes.Closed() && changes.version==1);
+    changes.End(&markers[1],S_OK);
+    assert(changes.Closed() && changes.version==2);
+    changes.Begin(&markers[0]);
+    changes.End(&markers[0],E_FAIL);
+    assert(!changes.Closed() && changes.version==2);
+    Check_Resample();
     Test_Optional_Arena(channel.slots[0].tape,channel.slots[1].tape);
     unsigned retired=0;
     DWORD worker=0;

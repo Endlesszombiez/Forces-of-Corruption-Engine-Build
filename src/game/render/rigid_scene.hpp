@@ -217,6 +217,15 @@ public:
         translated=!source.Orthographic && views.Translate(fraction,result);
         return translated;
     }
+    bool Main_Pass() const noexcept {
+        return published && generation==epoch &&
+            static_cast<const Render_Task_Context*>(context)->Zero18!=6;
+    }
+    void Reused(const Camera_Geometry& camera) noexcept {
+        // No pose work was enqueued. Advance view tracking as usual so
+        // the next fresh draw cannot inherit the sky layer's identity.
+        if (input && !input->count) Submit(context,camera);
+    }
     void Submit(const void* owner,const Camera_Geometry& camera) noexcept {
         if (!input || owner!=context || generation!=epoch) return;
         auto* pending=input;

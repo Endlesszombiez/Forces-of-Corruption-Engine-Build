@@ -6,53 +6,74 @@ namespace engine::graphics::frames {
 namespace frame_state_detail {
 using Microsoft::WRL::ComPtr;
 
-// Construct on the owner before Clear. Never recapture a block while its tape
-// is outstanding. Tape retirement releases the block and the retained bindings
-// together. Buffer writes still need ordered uploads or a producer barrier.
-struct Starting_State {
-    ComPtr<IDirect3DDevice9> device;
-    ComPtr<IDirect3DStateBlock9> block;
+// State blocks do not own the output surfaces. A retained world may only
+// draw into this presentation's actual outputs, including absent MRTs.
+struct Output_State {
     ComPtr<IDirect3DSurface9> colors[4],depth;
-    ComPtr<IDirect3DVertexBuffer9> stream;
     DWORD targets=0;
-    UINT offset=0,stride=0;
     D3DVIEWPORT9 viewport{};
     RECT scissor{};
+
+    HRESULT Read_Output(IDirect3DDevice9* real,DWORD count) noexcept {
+        if (!count || count>4) return D3DERR_INVALIDCALL;
+        targets=count;
+        for (DWORD i=0;i<targets;++i) {
+            const auto hr=real->GetRenderTarget(i,&colors[i]);
+            if (i && hr==D3DERR_NOTFOUND) continue;
+            if (FAILED(hr)) return hr;
+            if (!i && !colors[i]) return D3DERR_INVALIDCALL;
+        }
+        auto hr=real->GetDepthStencilSurface(&depth);
+        if (FAILED(hr) && hr!=D3DERR_NOTFOUND) return hr;
+        hr=real->GetViewport(&viewport);
+        if (FAILED(hr)) return hr;
+        return real->GetScissorRect(&scissor);
+    }
+    bool Same_Output(const Output_State& other) const noexcept {
+        if (!targets || targets!=other.targets || depth.Get()!=other.depth.Get() ||
+            std::memcmp(&viewport,&other.viewport,sizeof viewport) ||
+            std::memcmp(&scissor,&other.scissor,sizeof scissor)) return false;
+        for (DWORD i=0;i<targets;++i)
+            if (colors[i].Get()!=other.colors[i].Get()) return false;
+        return true;
+    }
+};
+
+// Never recapture a block while its tape is outstanding. Tape retirement
+// releases the block and retained bindings together. Buffer writes still
+// need ordered uploads or a producer barrier.
+struct Starting_State : Output_State {
+    ComPtr<IDirect3DDevice9> device;
+    ComPtr<IDirect3DStateBlock9> block;
+    ComPtr<IDirect3DVertexBuffer9> stream;
+    UINT offset=0,stride=0;
     D3DMATRIX world{},view{},projection{};
     bool mixed=false;
     BOOL software=FALSE;
 
-    bool Acquire(IDirect3DDevice9* real) noexcept {
+    HRESULT Acquire(IDirect3DDevice9* real) noexcept {
         D3DDEVICE_CREATION_PARAMETERS creation{};
         D3DCAPS9 caps{};
-        if (FAILED(real->GetCreationParameters(&creation)) ||
-            (creation.BehaviorFlags&D3DCREATE_PUREDEVICE) ||
-            FAILED(real->GetDeviceCaps(&caps)) ||
-            !caps.NumSimultaneousRTs || caps.NumSimultaneousRTs>4) return false;
+        auto hr=real->GetCreationParameters(&creation);
+        if (FAILED(hr)) return hr;
+        if (creation.BehaviorFlags&D3DCREATE_PUREDEVICE) return D3DERR_INVALIDCALL;
+        if (FAILED(hr=real->GetDeviceCaps(&caps))) return hr;
         device=real;
         mixed=(creation.BehaviorFlags&D3DCREATE_MIXED_VERTEXPROCESSING)!=0;
         if (mixed) software=real->GetSoftwareVertexProcessing();
 
-        // CreateStateBlock captures immediately. Render and depth targets are
-        // separate bindings. Preserve absent optional targets explicitly too.
-        if (FAILED(real->CreateStateBlock(D3DSBT_ALL,&block)) || !block) return false;
-        targets=caps.NumSimultaneousRTs;
-        for (DWORD i=0;i<targets;++i) {
-            const auto hr=real->GetRenderTarget(i,&colors[i]);
-            if (i && hr==D3DERR_NOTFOUND) continue;
-            if (FAILED(hr) || (!i && !colors[i])) return false;
-        }
-        const auto hr=real->GetDepthStencilSurface(&depth);
-        if (FAILED(hr) && hr!=D3DERR_NOTFOUND) return false;
+        // CreateStateBlock captures immediately. Return the native error
+        // unchanged so a failed restoration can still trigger device recovery.
+        if (FAILED(hr=real->CreateStateBlock(D3DSBT_ALL,&block))) return hr;
+        if (!block) return E_FAIL;
+        if (FAILED(hr=Read_Output(real,caps.NumSimultaneousRTs))) return hr;
 
         // The engine can suppress clean transform and stream bindings. Keep
         // their exact native values, including the offset of stream zero.
-        return SUCCEEDED(real->GetViewport(&viewport)) &&
-               SUCCEEDED(real->GetScissorRect(&scissor)) &&
-               SUCCEEDED(real->GetTransform(D3DTS_WORLD,&world)) &&
-               SUCCEEDED(real->GetTransform(D3DTS_VIEW,&view)) &&
-               SUCCEEDED(real->GetTransform(D3DTS_PROJECTION,&projection)) &&
-               SUCCEEDED(real->GetStreamSource(0,&stream,&offset,&stride));
+        if (FAILED(hr=real->GetTransform(D3DTS_WORLD,&world))) return hr;
+        if (FAILED(hr=real->GetTransform(D3DTS_VIEW,&view))) return hr;
+        if (FAILED(hr=real->GetTransform(D3DTS_PROJECTION,&projection))) return hr;
+        return real->GetStreamSource(0,&stream,&offset,&stride);
     }
 
     HRESULT Apply(IDirect3DDevice9* real) const noexcept {
@@ -91,7 +112,7 @@ struct Starting_State {
 inline bool Capture_State(Tape& tape,IDirect3DDevice9* real) noexcept {
     if (!real || tape.count || (tape.device && tape.device!=real)) return false;
     frame_state_detail::Starting_State state;
-    if (!state.Acquire(real)) return false;
+    if (FAILED(state.Acquire(real))) return false;
     // A failed Push destroys this temporary without touching device state.
     return tape.Push("RestoreFrameState",[state=std::move(state)](IDirect3DDevice9* d) noexcept {
         return state.Apply(d);

@@ -1,3 +1,4 @@
+#include "frame_tape.hpp"
 #include "texture_budget.hpp"
 #include "game/render/texture.hpp"
 #include "game/render/render_thread.hpp"
@@ -39,6 +40,7 @@ void alD3dTexture::Schedule_Create() {
     else g::Enqueue_Before(+[](void* object) {(void)static_cast<alD3dTexture*>(object)->Create_GPU();},this);
 }
 void alD3dTexture::Reload_File(std::uint32_t quality) {
+    ++g::frames::resource_revision;
     auto path=g::Texture_Path_Base(Label.c_str());
     for(const char* suffix:{".tga",".dds"}) {
         FileClass file(path+suffix);

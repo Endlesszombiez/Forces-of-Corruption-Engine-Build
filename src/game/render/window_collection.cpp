@@ -69,6 +69,7 @@ std::int32_t Add_Render_Window(std::uintptr_t window){
         if(Preparing())return D3DERR_DEVICELOST;
         auto status=Main_Surface();if(FAILED(status))return status;
         if(window==Main_Key())return S_OK;
+        frames::Invalidate_Window_Output();
         Window_Record record{};ComPtr<IDirect3DSwapChain9> chain;status=Make_Chain(window,record,chain);if(FAILED(status))return status;
         auto& map=Live();auto [it,inserted]=map.try_emplace(window);auto& entry=it->second;
         if(Current()==&entry){status=Select_Entry(record);if(FAILED(status))return status;}
@@ -81,6 +82,7 @@ std::int32_t Select_Render_Window(std::uintptr_t window){
         if(!*Windowed_Field())return S_OK;
         if(!Current() || Preparing())return D3DERR_INVALIDCALL;
         if(Current()->Window==window)return S_OK;
+        frames::Invalidate_Window_Output();
         if(window==Main_Key())return Select_Main();
         auto& map=Live();auto it=map.find(window);
         if(it==map.end()){auto status=Add_Render_Window(window);if(FAILED(status))return status;it=map.find(window);}
@@ -91,6 +93,7 @@ std::int32_t Remove_Render_Window(std::uintptr_t window){
     frames::Complete("window_remove");
     try {
         if(window==Main_Key())return S_OK;
+        frames::Invalidate_Window_Output();
         auto& live=Live();auto& pending=Pending();auto it=live.find(window);
         if(it!=live.end() && Current()==&it->second){auto status=Select_Main();if(FAILED(status))return status;}
         if(it!=live.end())live.erase(it);pending.erase(window);
@@ -121,6 +124,7 @@ std::int32_t Prepare_Window_Reset(){
 }
 std::int32_t Restore_Window_Chains(){
     frames::Complete("window_restore");
+    frames::Invalidate_Window_Output();
     try {
         auto& live=Live();auto& pending=Pending();
         if(!Device())return D3DERR_INVALIDCALL;
@@ -144,6 +148,7 @@ std::int32_t Restore_Window_Chains(){
 }
 std::int32_t Clear_Render_Windows(){
     frames::Complete("window_clear");
+    frames::Invalidate_Window_Output();
     try {
         auto& live=Live();auto& pending=Pending();
         if(Device() && Current()){auto status=Select_Main();if(FAILED(status))return status;}

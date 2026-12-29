@@ -1,5 +1,6 @@
 // Standalone C++20 test. No device, game state or worker pool required.
 #include "game/render/quad_snapshot.hpp"
+#include "game/render/upload_sequence.hpp"
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -101,12 +102,91 @@ void Mixed_Upload() {
     std::array<std::byte,bytes+2> result;
     result.fill(std::byte{0xcc});
     const auto stats=Expand(result.data()+1,frozen.data(),bytes,runs.View());
-    CHECK(stats.quads==5 && stats.moved==3);
+    CHECK(stats.quads==5 && stats.moved==3 && !stats.retimed);
+    CHECK(std::memcmp(result.data()+1,expected.data(),bytes)==0);
+    CHECK(result.front()==std::byte{0xcc} && result.back()==std::byte{0xcc});
+    // Sample again after the owner's mapping was overwritten. Preserve gaps,
+    // already-matching centers, history cuts and records without identities.
+    Legacy(expected.data()+prefix,Moving(),{{4,-2,13}});
+    Legacy(expected.data()+second,Moving(),{{4,-2,13}});
+    const auto later=Expand(result.data()+1,frozen.data(),bytes,runs.View(),.75f);
+    CHECK(later.quads==5 && later.moved==3 && later.retimed==2);
     CHECK(std::memcmp(result.data()+1,expected.data(),bytes)==0);
     CHECK(result.front()==std::byte{0xcc} && result.back()==std::byte{0xcc});
     const auto plain=Expand(result.data()+1,frozen.data(),bytes,{});
     CHECK(!plain.quads && !plain.moved);
     CHECK(std::memcmp(result.data()+1,frozen.data(),bytes)==0);
+}
+
+void Resample() {
+    auto q=Moving();
+    Ranges r{};
+    CHECK(r.Add(0,1,stride,.25f,1));
+    std::array<std::byte,stride> output{},reference{};
+    auto sample=[&](float alpha,Point expected,unsigned retimed) {
+        const auto stats=Expand(output.data(),&q,stride,r.View(),alpha);
+        Legacy(reference.data(),q,expected);
+        CHECK(output==reference && stats.retimed==retimed);
+    };
+    sample(-1,{{-4,2,11}},0);
+    sample(.25f,{{-4,2,11}},0);
+    sample(std::numeric_limits<float>::quiet_NaN(),{{-4,2,11}},0);
+    sample(1.25f,{{-4,2,11}},0);
+    sample(1,q.current,1);
+    sample(0,q.previous,1);
+    r.runs[0].alpha=-1;
+    sample(.5f,q.current,0);
+    r.runs[0].alpha=.25f;
+    q.previous.xyz[0]=-1000;
+    sample(.75f,q.current,0);
+    q.previous.xyz[0]=std::numeric_limits<float>::quiet_NaN();
+    sample(.75f,q.current,0);
+    q.previous={{16777216.f,0,0}};
+    q.current={{16777218.f,0,0}};
+    sample(.375f,q.previous,0); // distinct fractions round to one center
+
+    r.Reset();
+    Style style{};
+    style.columns=1;
+    CHECK(r.Add(0,1,stride,.25f,1,&style));
+    Billboard billboard{};
+    billboard.identity=1;
+    billboard.previous=Moving().previous;
+    billboard.current=Moving().current;
+    const auto stats=Expand(output.data(),&billboard,stride,r.View(),.75f);
+    CHECK(stats.billboards==1 && stats.retimed==1 && stats.moved==1);
+    Legacy(reference.data(),billboard.Sample(style),{{4,-2,13}});
+    CHECK(output==reference);
+}
+
+void Uploads() {
+    using Sequence=engine::graphics::frames::Upload_Sequence;
+    using Action=Sequence::Action;
+    Sequence sequence;
+    int vb=0,ib=0;
+    CHECK(sequence.Commit(1,&vb,0,96,false)==Action::Reject);
+    CHECK(sequence.Commit(1,&vb,96,96,true)==Action::Reject);
+    CHECK(sequence.Commit(2,&vb,0,96,true)==Action::Discard);
+    CHECK(sequence.Commit(2,&ib,0,12,true)==Action::Discard);
+    CHECK(sequence.Commit(2,&vb,96,96,false)==Action::Append);
+    CHECK(sequence.Commit(2,&ib,24,12,false)==Action::Append);
+    CHECK(sequence.Commit(2,&vb,191,96,false)==Action::Reject);
+    CHECK(sequence.Commit(2,&ib,0,12,false)==Action::Reject);
+    CHECK(sequence.Commit(2,&ib,0,12,true)==Action::Discard);
+    CHECK(sequence.Commit(2,&ib,12,12,false)==Action::Append);
+    CHECK(sequence.Commit(2,&vb,~0u-1,2,false)==Action::Reject);
+    CHECK(sequence.Commit(2,&vb,192,0,false)==Action::Reject);
+    CHECK(sequence.Commit(3,&ib,24,12,false)==Action::Reject);
+    sequence.Created(3,&vb);
+    CHECK(sequence.Commit(3,&vb,0,96,false)==Action::Discard);
+    CHECK(sequence.Commit(3,&vb,0,96,false)==Action::Reject);
+    sequence.Created(3,&ib);
+    CHECK(sequence.Commit(4,&ib,0,12,false)==Action::Reject);
+    int buffers[Sequence::capacity+1]{};
+    for (unsigned i=0;i<Sequence::capacity;++i)
+        CHECK(sequence.Commit(5,buffers+i,0,12,true)==Action::Discard);
+    CHECK(sequence.Commit(5,buffers+Sequence::capacity,0,12,true)==Action::Reject);
+    CHECK(sequence.Commit(6,buffers+Sequence::capacity,0,12,true)==Action::Discard);
 }
 
 void Bounds() {
@@ -138,6 +218,8 @@ void Bounds() {
 int main() {
     Motion();
     Mixed_Upload();
+    Resample();
+    Uploads();
     Bounds();
-    std::puts("Quad snapshots passed motion, byte parity, frozen mapping and range checks");
+    std::puts("Quad snapshots passed motion, resampling, byte parity, frozen mapping and upload order checks");
 }

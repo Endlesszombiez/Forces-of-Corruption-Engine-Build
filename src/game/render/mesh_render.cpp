@@ -131,6 +131,7 @@ std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pa
     if(p->Irradiance) Stage_SH_Irradiance(p->Irradiance);
     Transforms().Context=p->Context;Transforms().Dirty_Transforms=1; Bind_Mesh_Transforms_If_Present(p->Mesh);
     mesh_world::Capture pose(sampled_id && interpolate ? self : nullptr,endpoints,sampled,alpha);
+    pose.observe=motion_check::active && rigid::active && rigid::active->Main_Pass();
     // Signature from call site 14015e22c: RCX renderer, RDX argument, R8 self, EAX count.
     using Count=std::int32_t(*)(void*,void*,void*);
     const auto count=(*static_cast<Count**>(p->Renderer))[8](p->Renderer,argument,self);

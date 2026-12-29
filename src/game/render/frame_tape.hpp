@@ -1,5 +1,6 @@
 #pragma once
 #include <d3d9.h>
+#include "motion_check.hpp"
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -13,9 +14,38 @@ inline long long Stamp() noexcept {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+// Owner-only write leases for the existing radar and visibility texture
+// update ABI. A new display sees the last closed version of these surfaces.
+// Every writer first fences a pending reader, including resampled packets.
+struct Display_Updates {
+    const void* mapped[16]{};
+    unsigned pending=0;
+    unsigned long long version=0;
+    bool failed=false;
+    void Begin(const void* texture) noexcept {
+        if (!texture || pending==16) { failed=true; return; }
+        for (unsigned i=0;i<pending;++i)
+            if (mapped[i]==texture) { failed=true; return; }
+        mapped[pending++]=texture;
+    }
+    void End(const void* texture,HRESULT status) noexcept {
+        for (unsigned i=0;i<pending;++i) if (mapped[i]==texture) {
+            mapped[i]=mapped[--pending];
+            if (FAILED(status)) failed=true;
+            else ++version;
+            return;
+        }
+    }
+    bool Closed() const noexcept { return !failed && !pending; }
+};
+inline thread_local Display_Updates display_updates;
+
 // One immutable packet owns all command closures and variable length inputs.
 // Only the owner constructs/destroys a tape. The consumer may touch the
 // command values, retained D3D references and its own timing result only.
+inline thread_local unsigned long long resource_revision=0;
+inline thread_local float sample_alpha=-1.f;
+
 class Tape {
     struct Command {
         Command* next;
@@ -44,10 +74,52 @@ public:
         HRESULT failure=S_OK,lost=S_OK;
         unsigned long long cycles=0;
         unsigned samples=0,quads=0,interpolated=0,billboards=0;
+        unsigned retimed_worlds=0,retimed_quads=0;
         unsigned world_draws=0,world_rejected=0,tick_worlds=0,derived_worlds=0;
     } result;
+    // A second submission owns its own results and timestamps. Source
+    // commands are read-only and remain pinned through the second GPU event.
+    struct Range {
+        Command *before=nullptr,*through=nullptr;
+        unsigned draws=0,meshes=0,other=0,count=0;
+        float alpha=0;
+    } world;
+    bool offer=false,uploaded=false;
+    const char* rejected=nullptr;
+    Tape* source=nullptr;
+    unsigned long long sampled_serial=0,revision=0;
+    std::size_t world_bytes=0,world_optional=0,world_upload=0;
+    void Reject_Reuse(const char* reason) noexcept {
+        if (offer && !rejected) rejected=reason;
+    }
+    void Start_World(float alpha) noexcept {
+        world={last,nullptr,draws,meshes,legacy_meshes,count,alpha};
+        offer=true;
+        revision=resource_revision;
+        world_bytes=used;
+        world_optional=optional_used;
+        world_upload=adopted;
+    }
+    void Close_World() noexcept {
+        offer=false;
+        world.through=last;
+        world_bytes=used-world_bytes;
+        world_optional=optional_used-world_optional;
+        world_upload=adopted-world_upload;
+        world.draws=draws-world.draws;
+        world.meshes=meshes-world.meshes;
+        world.other=legacy_meshes-world.other;
+        world.count=count-world.count;
+    }
     // Instrument only successful calls, never a gap between state changes.
     long long completed[8192];
+    // Numeric draw receipts only. The owner projects these after joining,
+    // using the exact camera of the source range. Never read a live camera.
+    struct Receipt { unsigned long long id; long long at; float xyz[3]; };
+    Receipt receipts[2048];
+    unsigned points=0;
+    lasers::View scene_view{};
+    unsigned long long view_identity=0,view_epoch=0;
     unsigned begins=0,ends=0,meshes=0,legacy_meshes=0;
     bool malformed=false;
     unsigned count=0,draws=0,controls=0,frame=0,producer=0;
@@ -93,8 +165,15 @@ public:
         }
         head=last=nullptr;
         count=draws=begins=ends=meshes=legacy_meshes=0;
+        world={};
+        offer=uploaded=false;
+        source=nullptr;
+        sampled_serial=0;
+        rejected=nullptr;
         malformed=false;
         used=adopted=optional_used=0;
+        points=0;
+        view_identity=view_epoch=0;
         result={};
         device=nullptr;
     }
@@ -124,6 +203,12 @@ public:
         meshes+=draw && !std::strcmp(method,"DrawMesh");
         return true;
     }
+    void Note_Draw(HRESULT hr) noexcept {
+        result.final=Stamp();
+        if (SUCCEEDED(hr) && result.samples<sizeof(completed)/sizeof(*completed))
+            completed[result.samples++]=result.final;
+    }
+    HRESULT Resample(const Tape& previous,float alpha) noexcept;
     void Execute() noexcept {
         auto saved=_mm_getcsr();
         _mm_setcsr(controls);
@@ -136,11 +221,7 @@ public:
             if (result.errors && !c->cleanup && !(c->end && open)) continue;
             if (c->draw && !result.first) result.first=Stamp();
             const auto hr=c->run(c,device);
-            if (c->draw) {
-                result.final=Stamp();
-                if (SUCCEEDED(hr) && result.samples<sizeof(completed)/sizeof(*completed))
-                    completed[result.samples++]=result.final;
-            }
+            if (c->draw) Note_Draw(hr);
             if (c->begin) open=SUCCEEDED(hr);
             if (c->end) open=false;
             if (hr==D3DERR_DEVICELOST || hr==D3DERR_DEVICENOTRESET) result.lost=hr;
@@ -151,12 +232,44 @@ public:
         _mm_setcsr(saved);
     }
 };
+inline thread_local Tape* sampling=nullptr;
+inline void Observe_Retimed(unsigned long long id,const float* rows,long long at) noexcept {
+    if (!sampling || sampling->points>=2048) return;
+    sampling->receipts[sampling->points++]={id,at,{rows[3],rows[7],rows[11]}};
+}
+inline thread_local Tape::Result* sample_result=nullptr;
+inline Tape::Result& Results(Tape::Result& original) noexcept {
+    return sample_result ? *sample_result : original;
+}
+inline HRESULT Tape::Resample(const Tape& previous,float alpha) noexcept {
+    const auto& range=previous.world;
+    if (sample_result || !range.before || !range.through || !range.draws ||
+        previous.device!=device || previous.generation!=generation || previous.frame!=frame ||
+        !(range.alpha>=0 && alpha>range.alpha && alpha<=1)) return D3DERR_INVALIDCALL;
+    sampling=this;
+    sample_result=&result;
+    sample_alpha=alpha;
+    HRESULT hr=D3DERR_INVALIDCALL;
+    for (auto* c=range.before->next;c;c=c->next) {
+        if (c->begin || c->end) { hr=D3DERR_INVALIDCALL; break; }
+        if (c->draw && !result.first) result.first=Stamp();
+        hr=c->run(c,device);
+        if (c->draw) Note_Draw(hr);
+        if (FAILED(hr) || c==range.through) break;
+        hr=D3DERR_INVALIDCALL;
+    }
+    sampling=nullptr;
+    sample_alpha=-1.f;
+    sample_result=nullptr;
+    return hr;
+}
 inline thread_local Tape* capturing=nullptr;
 inline thread_local bool awaiting=false;
 inline bool Recording() noexcept { return capturing!=nullptr; }
 inline unsigned long long Serial() noexcept { return capturing ? capturing->serial : 0; }
 void Synchronize(const char* reason) noexcept;
 inline void Barrier(const char* reason) noexcept {
+    if (reason && !std::strcmp(reason,"texture_write")) ++resource_revision;
     if (capturing || awaiting) Synchronize(reason);
 }
 inline void* Reserve(std::size_t bytes) noexcept {

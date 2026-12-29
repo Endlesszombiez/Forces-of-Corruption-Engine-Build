@@ -36,7 +36,8 @@ struct Shadow {
     unsigned long long serial=0;
     Surface colors[4],depth;
     D3DVIEWPORT9 viewport{};
-    bool has_viewport=false;
+    RECT scissor{};
+    bool has_viewport=false,has_scissor=false;
     Scalar sampler[16][14]{},render[256]{};
 };
 inline Shadow state;
@@ -215,11 +216,13 @@ public:
     }
     HRESULT STDMETHODCALLTYPE UpdateSurface(IDirect3DSurface9* pSourceSurface,const RECT* pSourceRect,
         IDirect3DSurface9* pDestinationSurface,const POINT* pDestPoint) noexcept override {
+        ++resource_revision;
         Barrier("UpdateSurface");
         return real->UpdateSurface(pSourceSurface,pSourceRect,pDestinationSurface,pDestPoint);
     }
     HRESULT STDMETHODCALLTYPE UpdateTexture(IDirect3DBaseTexture9* pSourceTexture,
         IDirect3DBaseTexture9* pDestinationTexture) noexcept override {
+        ++resource_revision;
         Barrier("UpdateTexture");
         return real->UpdateTexture(pSourceTexture,pDestinationTexture);
     }
@@ -264,6 +267,8 @@ public:
             if (FAILED(pRenderTarget->GetDesc(&desc))) { Barrier("TargetDescription"); return real->SetRenderTarget(RenderTargetIndex,pRenderTarget); }
             s.viewport={0,0,desc.Width,desc.Height,0.f,1.f};
             s.has_viewport=true;
+            s.scissor={0,0,static_cast<LONG>(desc.Width),static_cast<LONG>(desc.Height)};
+            s.has_scissor=true;
         }
         s.colors[RenderTargetIndex].Set(pRenderTarget);
         return Record("SetRenderTarget",[=,held=ComPtr<IDirect3DSurface9>(pRenderTarget)](IDirect3DDevice9* d) noexcept {
@@ -501,6 +506,9 @@ public:
         if (!Recording() || !pRect) { Barrier("SetScissorRect"); return real->SetScissorRect(pRect); }
         const auto* data=static_cast<const RECT*>(Copy(pRect,sizeof(*pRect)));
         if (!data) return real->SetScissorRect(pRect);
+        auto& s=Current();
+        s.scissor=*data;
+        s.has_scissor=true;
         return Record("SetScissorRect",[=](IDirect3DDevice9* d) noexcept {
             return d->SetScissorRect(data);
         });

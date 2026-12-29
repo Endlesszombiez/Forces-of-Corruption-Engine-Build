@@ -36,9 +36,16 @@ struct Quad {
     std::uint32_t color;
     float u,v,scale;
 
-    bool Expand(float alpha,void* destination) const noexcept {
+    bool Expand(float alpha,void* destination,unsigned* retimed=nullptr,float original=0) const noexcept {
         auto center=current;
         const bool moved=identity && previous.Blend(center.xyz,alpha);
+        if (retimed && identity) {
+            auto first=current;
+            const bool blended=previous.Blend(first.xyz,original);
+            // A valid trajectory can round to the very same center at both
+            // samples. A cut or invalid endpoint never counts as motion.
+            *retimed+=(moved || blended) && center!=first;
+        }
         Vertex vertices[4];
         for (unsigned j=0;j<4;++j) {
             auto& out=vertices[j];
@@ -178,15 +185,17 @@ struct Ranges {
     }
 };
 struct Expanded {
-    unsigned quads=0,moved=0,billboards=0;
+    unsigned quads=0,moved=0,billboards=0,retimed=0;
 };
-inline Expanded Expand(void* target,const void* source,unsigned bytes,Batch batch) noexcept {
+inline Expanded Expand(void* target,const void* source,unsigned bytes,Batch batch,float sample=-1) noexcept {
     auto* out=static_cast<std::byte*>(target);
     auto* in=static_cast<const std::byte*>(source);
     Expanded result;
     unsigned cursor=0;
     for (unsigned i=0;i<batch.count;++i) {
         const auto& run=batch.runs[i];
+        const bool retime=sample>=0 && sample<=1 && run.alpha>=0 && run.alpha<=1 && sample!=run.alpha;
+        const float alpha=retime ? sample : run.alpha;
         if (cursor<run.begin) std::memcpy(out+cursor,in+cursor,run.begin-cursor);
         for (cursor=run.begin;cursor<run.end;cursor+=sizeof(Quad)) {
             Quad input;
@@ -196,7 +205,7 @@ inline Expanded Expand(void* target,const void* source,unsigned bytes,Batch batc
                 input=frozen.Sample(batch.styles[run.material-1]);
                 ++result.billboards;
             } else std::memcpy(&input,in+cursor,sizeof input);
-            result.moved+=input.Expand(run.alpha,out+cursor);
+            result.moved+=input.Expand(alpha,out+cursor,retime ? &result.retimed : nullptr,run.alpha);
             ++result.quads;
         }
     }

@@ -2,6 +2,12 @@
 #include "scene.hpp"
 #include "cull_tree.hpp"
 namespace engine::graphics {
+// ACT-only invalidation for same-count replacements. Hash collisions
+// cost a missed sample, never a false match. No native layout change.
+inline unsigned long long& Membership_Revision(const void* scene) noexcept {
+ static thread_local unsigned long long revisions[256]{};
+ return revisions[motion::Index(scene)&255];
+}
 // Recovered alSimpleScene layout. simple_scene owns its complete lifetime and
 // tables; scene_frame owns orchestration. Membership helpers borrow this layout.
 struct Simple_Scene_Members {
