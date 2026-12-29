@@ -1,5 +1,6 @@
 #include "game/render/texture_decode.hpp"
 #include "game/render/texture_conversion.hpp"
+#include "game/application/development_session.hpp"
 #include <algorithm>
 #include "modern_dds.hpp"
 #include <cstdio>
@@ -78,7 +79,10 @@ HRESULT Decode_Asset_Texture_2D(IDirect3DDevice9* device,const void* data,UINT b
     TextureConversion conversion;
     constexpr UINT dds = 4; // D3DXIFF_DDS
     if (mipmaps && !reduction && info.FileFormat == dds && info.ResourceType == D3DRTYPE_TEXTURE) {
-        if (auto* restored = conversion.Try_Load(device, data, bytes, info.Width, info.Height, info.Format)) {
+        // Cache the decoder's exact generated levels only for single-level
+        // DXT inputs. Resolution and mod precedence have already been applied.
+        const auto* root = info.MipLevels <= 1 ? &development::Current().Root : nullptr;
+        if (auto* restored = conversion.Try_Load(device, data, bytes, info.Width, info.Height, info.Format, root)) {
             *output = restored;
             return S_OK;
         }

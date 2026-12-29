@@ -1,0 +1,11 @@
+#pragma once
+
+namespace leaf {
+// Only the inverse transform is shared. Test the original yaw and pitch
+// limits for every point, including unordered comparisons.
+struct Aim_Angles {
+    float Inverse[12];
+    bool Ready = false;
+};
+bool Test_Attachment_Angles(void* self, const float* point, Aim_Angles& angles);
+}

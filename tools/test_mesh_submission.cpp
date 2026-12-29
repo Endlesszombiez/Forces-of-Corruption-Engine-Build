@@ -1,0 +1,262 @@
+// Standalone MSVC x64 /std:c++20 /O2 /EHsc /Isrc /DNOMINMAX /DWIN32_LEAN_AND_MEAN.
+// Link d3d9.lib and user32.lib. Add WINDOWED with EAW_DEV_BACKGROUND=1
+// to compare overlapping translucent test geometry on a private target.
+#include "game/render/mesh_submission.hpp"
+#include <array>
+#ifdef NDEBUG
+#error Compile this test with assertions enabled
+#endif
+#include <cassert>
+#include <cstdlib>
+#include <cstdio>
+#include <vector>
+using namespace engine::graphics::submission;
+
+namespace {
+// No engine/device globals available to the consumer. The owner overwrites
+// its inputs immediately after enqueue and can retire part way through a run.
+struct Sink {
+    DWORD owner=GetCurrentThreadId();
+    std::vector<unsigned> events;
+    unsigned worker_calls=0;
+    unsigned fail_at=0;
+    HRESULT SetIndices(IDirect3DIndexBuffer9* p) {
+        assert(!p);
+        events.push_back(1);
+        return S_OK;
+    }
+    HRESULT SetStreamSource(UINT stream,IDirect3DVertexBuffer9* p,UINT offset,UINT stride) {
+        assert(!stream && !p && !offset);
+        events.push_back(2);
+        events.push_back(stride);
+        return S_OK;
+    }
+    HRESULT SetVertexDeclaration(IDirect3DVertexDeclaration9* p) {
+        assert(!p);
+        events.push_back(3);
+        return S_OK;
+    }
+    HRESULT SetVertexShaderConstantF(UINT first,const float* data,UINT count) {
+        events.push_back(4);
+        events.push_back(first);
+        events.push_back(count);
+        for (unsigned i=0;i<count*4;++i) events.push_back(static_cast<unsigned>(data[i]));
+        return S_OK;
+    }
+    HRESULT DrawIndexedPrimitive(D3DPRIMITIVETYPE type,INT base,UINT minimum,UINT n,UINT index,UINT triangles) {
+        assert(type==D3DPT_TRIANGLELIST && !base && !minimum && !index);
+        if (owner!=GetCurrentThreadId()) ++worker_calls;
+        events.push_back(5);
+        events.push_back(n);
+        events.push_back(triangles);
+        return fail_at==n ? E_FAIL : S_OK;
+    }
+};
+
+template<bool reclaim=false>
+void Test(Mode run,unsigned fail) {
+    Sink expected,actual;
+    expected.fail_at=actual.fail_at=fail;
+    mode=run;
+    metrics={};
+    auto stream=std::make_unique<Stream<Sink,8,reclaim>>();
+    std::array<float,1020> values;
+    for (unsigned n=1;n<=1025;++n) {
+        auto& draw=stream->Begin(&actual);
+        if (n%3) {
+            expected.SetIndices(nullptr);
+            draw.change_indices=true;
+        }
+        if (n%7) {
+            expected.SetStreamSource(0,nullptr,0,n);
+            draw.change_stream=true;
+            draw.stride=n;
+        }
+        expected.SetVertexDeclaration(nullptr);
+        for (unsigned j=0;j<values.size();++j) values[j]=float(n*1024+j);
+        unsigned low=n%73,high=n%184;
+        if (low) {
+            expected.SetVertexShaderConstantF(0,values.data(),low);
+            draw.Upload(0,values.data(),low);
+        }
+        if (high) {
+            expected.SetVertexShaderConstantF(72,values.data()+288,high);
+            draw.Upload(72,values.data()+288,high);
+        }
+        values.fill(0);
+        expected.DrawIndexedPrimitive(D3DPT_TRIANGLELIST,0,0,n,0,n*2);
+        draw.vertices=n;
+        draw.triangles=n*2;
+        stream->Commit();
+        if (!(n%47)) {
+            stream->Fence();
+            actual.events.push_back(6);
+            expected.events.push_back(6);
+        }
+        if (n==512) stream->Close();
+    }
+    stream.reset();
+    assert(actual.events==expected.events);
+    assert(metrics.errors==unsigned(fail!=0) && metrics.draws==1025);
+    assert(actual.worker_calls==metrics.worker_draws);
+    if (run==Mode::Worker) assert(actual.worker_calls || metrics.reclaimed);
+    else assert(!actual.worker_calls && !metrics.reclaimed);
+    assert(!fail || actual.worker_calls<=16);
+}
+}
+// Exercise the actual D3D9 command boundary on an invisible window. Use
+// private render targets only. No desktop readback or calls to Present.
+void Test_Device() {
+    using Microsoft::WRL::ComPtr;
+    auto window=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,L"STATIC",L"",WS_POPUP,
+                                0,0,128,128,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+    assert(window && !IsWindowVisible(window));
+    {
+        ComPtr<IDirect3D9> api;
+        api.Attach(Direct3DCreate9(D3D_SDK_VERSION));
+        assert(api);
+        D3DPRESENT_PARAMETERS pp{};
+        pp.BackBufferWidth=pp.BackBufferHeight=128;
+        pp.BackBufferFormat=D3DFMT_X8R8G8B8;
+        pp.SwapEffect=D3DSWAPEFFECT_DISCARD;
+        pp.Windowed=TRUE;
+        pp.hDeviceWindow=window;
+        ComPtr<IDirect3DDevice9> device;
+        auto check=[](HRESULT hr){if (FAILED(hr)) { std::fprintf(stderr,"D3D9 error %08x\n",unsigned(hr)); std::abort(); }};
+        check(api->CreateDevice(0,D3DDEVTYPE_HAL,window,D3DCREATE_MULTITHREADED |
+            D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_NOWINDOWCHANGES,&pp,&device));
+        ComPtr<IDirect3DSurface9> rt,cpu;
+        check(device->CreateRenderTarget(128,128,D3DFMT_A8R8G8B8,D3DMULTISAMPLE_NONE,0,FALSE,&rt,nullptr));
+        check(device->CreateOffscreenPlainSurface(128,128,D3DFMT_A8R8G8B8,D3DPOOL_SYSTEMMEM,&cpu,nullptr));
+        check(device->SetRenderTarget(0,rt.Get()));
+        check(device->SetRenderState(D3DRS_CULLMODE,D3DCULL_NONE));
+        check(device->SetRenderState(D3DRS_LIGHTING,FALSE));
+        check(device->SetRenderState(D3DRS_ZENABLE,FALSE));
+        check(device->SetRenderState(D3DRS_ALPHABLENDENABLE,TRUE));
+        check(device->SetRenderState(D3DRS_SRCBLEND,D3DBLEND_SRCALPHA));
+        check(device->SetRenderState(D3DRS_DESTBLEND,D3DBLEND_INVSRCALPHA));
+        D3DVERTEXELEMENT9 format[]={{0,0,D3DDECLTYPE_FLOAT4,0,D3DDECLUSAGE_POSITIONT,0},
+            {0,16,D3DDECLTYPE_D3DCOLOR,0,D3DDECLUSAGE_COLOR,0},D3DDECL_END()};
+        ComPtr<IDirect3DVertexDeclaration9> decl;
+        check(device->CreateVertexDeclaration(format,&decl));
+        ComPtr<IDirect3DIndexBuffer9> ib;
+        check(device->CreateIndexBuffer(6,D3DUSAGE_WRITEONLY,D3DFMT_INDEX16,D3DPOOL_DEFAULT,&ib,nullptr));
+        void* data;
+        check(ib->Lock(0,0,&data,0));
+        const WORD indices[]={0,1,2};
+        std::memcpy(data,indices,sizeof indices);
+        check(ib->Unlock());
+        struct Vertex {float x,y,z,w; DWORD color;};
+        std::array<ComPtr<IDirect3DVertexBuffer9>,35> buffers;
+        for (unsigned i=0;i<buffers.size();++i) {
+            DWORD c=0x71000000u|((i*707071u)&0xffffffu);
+            float x=float((i*7)%72),y=float((i*11)%72);
+            Vertex triangle[]={{x,y,.5f,1,c},{x+55,y,.5f,1,c},{x,y+55,.5f,1,c}};
+            check(device->CreateVertexBuffer(sizeof triangle,D3DUSAGE_WRITEONLY,0,D3DPOOL_DEFAULT,&buffers[i],nullptr));
+            check(buffers[i]->Lock(0,0,&data,0));
+            std::memcpy(data,triangle,sizeof triangle);
+            check(buffers[i]->Unlock());
+        }
+        auto paint=[&](bool queued) {
+            check(device->Clear(0,nullptr,D3DCLEAR_TARGET,0xff000000u,1,0));
+            check(device->BeginScene());
+            auto stream=std::make_unique<Stream<IDirect3DDevice9,8,false>>();
+            mode=Mode::Worker;
+            metrics={};
+            for (unsigned i=0;i<buffers.size();++i) {
+                float constants[]={float(i),2,3,4};
+                if (queued) {
+                    auto& draw=stream->Begin(device.Get());
+                    draw.change_indices=draw.change_stream=true;
+                    draw.indices=ib;
+                    draw.stream=buffers[i];
+                    draw.declaration=decl;
+                    draw.stride=sizeof(Vertex);
+                    draw.Upload(0,constants,1);
+                    draw.vertices=3;
+                    draw.triangles=1;
+                    buffers[i].Reset();
+                    stream->Commit();
+                } else {
+                    check(device->SetIndices(ib.Get()));
+                    check(device->SetStreamSource(0,buffers[i].Get(),0,sizeof(Vertex)));
+                    check(device->SetVertexDeclaration(decl.Get()));
+                    check(device->SetVertexShaderConstantF(0,constants,1));
+                    check(device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST,0,0,3,0,1));
+                }
+            }
+            stream->Close();
+            if (queued) assert(!metrics.errors && metrics.worker_draws==32 && metrics.draws==35);
+            check(device->EndScene());
+            check(device->GetRenderTargetData(rt.Get(),cpu.Get()));
+            D3DLOCKED_RECT lock{};
+            check(cpu->LockRect(&lock,nullptr,D3DLOCK_READONLY));
+            std::vector<DWORD> rgb(128*128);
+            for (unsigned y=0;y<128;++y)
+                std::memcpy(rgb.data()+128*y,static_cast<char*>(lock.pBits)+y*lock.Pitch,512);
+            check(cpu->UnlockRect());
+            return rgb;
+        };
+        auto serial=paint(false);
+        auto queued=paint(true);
+        assert(serial==queued);
+        unsigned colored=0;
+        for (auto p:serial) colored+=(p&0xffffff)!=0;
+        assert(colored>2000);
+        std::printf("PASS D3D9 offscreen, 16384 identical pixels, %u colored\n",colored);
+    }
+    DestroyWindow(window);
+}
+
+int main(int argc,char** argv) {
+    if (argc==2 && !std::strcmp(argv[1],"WINDOWED")) {
+        char background[2]{};
+        assert(GetEnvironmentVariableA("EAW_DEV_BACKGROUND",background,2)==1 && background[0]=='1');
+        Test_Device();
+    }
+    metrics={};
+    Pass_Budget budget;
+    for (unsigned i=0;i<4;++i) {
+        assert(!budget.Exhausted());
+        ++metrics.draws;
+        ++metrics.fences;
+    }
+    assert(budget.Exhausted());
+    assert(!Pass_Budget{}.Exhausted());
+    Test(Mode::Inline,0);
+    Test(Mode::Worker,0);
+    Test(Mode::Worker,13);
+    Test<true>(Mode::Worker,0);
+    Test<true>(Mode::Worker,13);
+    // Repeated fences often beat the worker. Stress rapid slot reuse and
+    // closure while callbacks are queued, checking every primitive in order.
+    {
+        metrics={};
+        mode=Mode::Worker;
+        Sink sink;
+        Stream<Sink,1> race;
+        constexpr unsigned total=40000;
+        for (unsigned i=0;i<total;++i) {
+            auto& cmd=race.Begin(&sink);
+            cmd.vertices=i+1;
+            cmd.triangles=1;
+            race.Commit();
+            if (i%3) race.Fence();
+            if (i%511==0) race.Close();
+        }
+        race.Close();
+        assert(sink.events.size()==4*total && metrics.draws==total);
+        assert(metrics.worker_draws+metrics.reclaimed==total);
+        for (unsigned i=0;i<total;++i) assert(sink.events[4*i+2]==i+1);
+    }
+    metrics={};
+    mode=Mode::Worker;
+    Sink actual;
+    Stream<Sink,1> single;
+    auto& draw=single.Begin(&actual);
+    draw.vertices=3;
+    draw.triangles=1;
+    single.Commit(false);
+    assert(!actual.worker_calls && metrics.draws==1);
+    std::puts("PASS ordered mesh commands, copied constants, barriers, reset, failure and shutdown");
+}

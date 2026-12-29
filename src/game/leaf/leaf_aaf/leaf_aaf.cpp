@@ -1,3 +1,4 @@
+#include "game/foundation/object_modifiers.hpp"
 #include "game/application/space_restore_trace.hpp"
 #include "game/modes/land_pathfinder.hpp"
 #include "game/modes/collision_grid.hpp"
@@ -675,7 +676,7 @@ struct Firing_Hardpoint_AAF {std::uint8_t Pad[0x10];void* Object;std::int32_t In
 struct Firing_Power_AAF {std::uint8_t Pad[0x17c];float Factor;};AAF_FIELD(Firing_Power_AAF,Factor,0x17c);
 struct Firing_Listener_AAF {std::uint8_t Pad[0x18];std::uint8_t Listener;};AAF_FIELD(Firing_Listener_AAF,Listener,0x18);
 struct Firing_Mode_AAF {std::uint8_t Pad[0x20];Frame_Mode_AAF* Time;};AAF_FIELD(Firing_Mode_AAF,Time,0x20);
-struct Firing_Tree_AAF {std::uint8_t Data[0x20];};struct Firing_Settings_AAF {Firing_Tree_AAF Trees[11];};AAF_FIELD(Firing_Settings_AAF,Trees,0);static_assert(sizeof(Firing_Settings_AAF)==0x160);
+
 }
 namespace leaf {
 bool Fire_Weapon_At_Object_AAF(void* self,void* object,void* hardpoint){
@@ -714,14 +715,13 @@ bool Fire_Weapon_At_Object_AAF(void* self,void* object,void* hardpoint){
  auto burst=s->Burst;if(burst){--burst;s->Burst=burst;}
  auto toInt=[](float value){return _mm_cvttss_si32(_mm_set_ss(value));};auto toInt64=[](float value){return _mm_cvttss_si64(_mm_set_ss(value));};
  auto factor=[&](){auto ability=collision::Type_Behavior_Index(s->Source->Type,0);float value=1.f;if(Is_Unit_Ability_Enabled_VU(s->Source,static_cast<std::int32_t>(ability),1))value=s->Definition->AbilityFactors[static_cast<std::int32_t>(ability)];value*=collision::Object_Behavior_Factor(s->Source,1);ability=collision::Type_Behavior_Index(s->Source->Type,1);if(Is_Unit_Ability_Enabled_VU(s->Source,static_cast<std::int32_t>(ability),1))value*=s->Definition->AbilityFactors[static_cast<std::int32_t>(ability)];return value;};
- Firing_Settings_AAF settings;float modifier;
- if(!burst){auto* definition=s->Definition;auto delay=foundation::random_integer(engine::simulation::Random_State_Field<std::uint32_t>(),toInt(definition->MinDelay*100.f),toInt(definition->MaxDelay*100.f));s->Delay=static_cast<std::uint32_t>(toInt64(static_cast<float>(delay)*static_cast<float>(*engine::simulation::Synchronizer_Field<std::int32_t,0x20>())))/100;auto* mode=*engine::modes::Manager_Field<Frame_Mode_AAF*,0x38>();s->Frame=mode?static_cast<std::uint32_t>(mode->Frame):0;if(s->Owner!=-1){void* owner=collision::Find_Owner_By_Index(::players::Primary_Field<void>(),s->Owner);if(owner){reimpl::original<void(*)(void*,void*)>(0x140285d70)(owner,self);s->Owner=-1;}}float multiplier=factor();if(multiplier<1.f)s->Delay=static_cast<std::uint32_t>(toInt(static_cast<float>(s->Delay)*multiplier+0.5f));modifier=collision::Object_Behavior_Factor(s->Source,9);Construct_Eleven_Tree_Settings_LA(&settings);Merge_Object_Parameters_MC(s->Source,&settings);}
- else{s->Delay=static_cast<std::uint32_t>(toInt64(static_cast<float>(*engine::simulation::Synchronizer_Field<std::int32_t,0x20>())*s->Definition->BurstDelay));float multiplier=factor();s->Delay=static_cast<std::uint32_t>(toInt(static_cast<float>(s->Delay)*multiplier+0.5f));modifier=collision::Object_Behavior_Factor(s->Source,9);Construct_Eleven_Tree_Settings_LA(&settings);Merge_Object_Parameters_MC(s->Source,&settings);}
- // The LEA rbp+0xd0 is the seventh 0x20-byte tree in settings at rbp+0x10, not an independent uninitialized local.
- void* compare;void* combine;compare=engine::modifiers::Float_Greater_Table();combine=engine::modifiers::Float_Plus_Table();modifier*=Reduce_Float_Modifiers_OV(&settings.Trees[6],&combine,&compare)+1.f;
+ if(!burst){auto* definition=s->Definition;auto delay=foundation::random_integer(engine::simulation::Random_State_Field<std::uint32_t>(),toInt(definition->MinDelay*100.f),toInt(definition->MaxDelay*100.f));s->Delay=static_cast<std::uint32_t>(toInt64(static_cast<float>(delay)*static_cast<float>(*engine::simulation::Synchronizer_Field<std::int32_t,0x20>())))/100;auto* mode=*engine::modes::Manager_Field<Frame_Mode_AAF*,0x38>();s->Frame=mode?static_cast<std::uint32_t>(mode->Frame):0;if(s->Owner!=-1){void* owner=collision::Find_Owner_By_Index(::players::Primary_Field<void>(),s->Owner);if(owner){reimpl::original<void(*)(void*,void*)>(0x140285d70)(owner,self);s->Owner=-1;}}float multiplier=factor();if(multiplier<1.f)s->Delay=static_cast<std::uint32_t>(toInt(static_cast<float>(s->Delay)*multiplier+0.5f));}
+ else{s->Delay=static_cast<std::uint32_t>(toInt64(static_cast<float>(*engine::simulation::Synchronizer_Field<std::int32_t,0x20>())*s->Definition->BurstDelay));float multiplier=factor();s->Delay=static_cast<std::uint32_t>(toInt(static_cast<float>(s->Delay)*multiplier+0.5f));}
+ const float factor9=collision::Object_Behavior_Factor(s->Source,9);
+ const float modifier=Apply_Tactical_Stat(s->Source,Tactical_Stat::Fire_Rate,factor9);
  if(!burst){if(modifier>0.f&&modifier<1.f)s->Delay=static_cast<std::uint32_t>(toInt(static_cast<float>(s->Delay)/modifier+0.5f));const float clamped=modifier>0.f?modifier:0.f;s->Burst=static_cast<std::uint32_t>(toInt(static_cast<float>(s->Definition->Burst)*clamped+0.5f));}else{std::int32_t delay=0;if(modifier>0.f)delay=toInt(static_cast<float>(s->Delay)/modifier+0.5f);else s->Burst=0;s->Delay=static_cast<std::uint32_t>(delay);}
  engine::application::Observe_Power_Shot(s->Source,target,fired,self,data->SourceId,data->Checksum,burst,s->Delay);
- Destroy_Eleven_Trees_QQ(&settings);if(s->Target!=target){if(s->Target)leaf::Clear_Weapon_Reference_AK(self,&s->Target);Set_Slot_Notify_On_Change_Entry(self,target,&s->Target);}return true;
+ if(s->Target!=target){if(s->Target)leaf::Clear_Weapon_Reference_AK(self,&s->Target);Set_Slot_Notify_On_Change_Entry(self,target,&s->Target);}return true;
 }
 REIMPL_REPLACE(0x1403825b0,leaf::Fire_Weapon_At_Object_AAF);
 }

@@ -1,5 +1,10 @@
 #include "game/render/draw_scope.hpp"
+#include "mesh_submission.hpp"
+#include "device_cache.hpp"
+#include "game/leaf/leaf_bn/leaf_api_bn.hpp"
 #include "mesh_render.hpp"
+#include "mesh_packet.hpp"
+#include "motion_samples.hpp"
 #include "unit_models.hpp"
 #include "mesh_snapshot.hpp"
 #include "transform_state.hpp"
@@ -84,8 +89,10 @@ void* Construct_Mesh_Render_Task(void* self, void* context, void* renderable, st
     // 0x14013f890 reads only this and returns this+0x38 after its update.
     using Fn = void* (*)(void*);
     task->Geometry = (*static_cast<Fn**>(renderable))[12](renderable);
+    if (shader_jobs::scene) shader_jobs::scene->Capture(context,task->Geometry);
     return self;
 }
+static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferred);
 std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pass_r8,std::uintptr_t pass_r9) {
     auto* p=static_cast<Task_Draw_Layout*>(self);
     // Signature from call site 14015e1c1: RCX and untouched entry RDX/R8/R9; AL tested.
@@ -93,7 +100,24 @@ std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pa
     auto snapshot=(*static_cast<Test**>(p->Renderer))[7](p->Renderer,argument,pass_r8,pass_r9);
     // Three RIP loads at 14015e1cb/d7/e3, checked as the 3x4 identity matrix.
     constexpr std::uint32_t identity[12]={0x3f800000,0,0,0,0,0x3f800000,0,0,0,0,0x3f800000,0};
-    leaf::Set_Matrix_And_Enable_SQ(snapshot?identity:p->Matrix);
+    std::uint32_t sampled[12];
+    bool interpolate = false;
+    if (motion::active && !snapshot && p->Mesh) {
+        // Skinned meshes use bone uploads rather than a single rigid transform.
+        std::int32_t bones;
+        std::memcpy(&bones, static_cast<Mesh_Geometry*>(p->Mesh)->Skin_Indices + 0x10, 4);
+        if (!bones) interpolate = motion::Sample(p->Matrix, sampled);
+    }
+    struct Restore_World {
+        bool changed;
+        std::uint32_t original[12];
+        explicit Restore_World(bool enabled, const std::uint32_t* matrix) : changed(enabled) {
+            // A shader callback can release the render task before restoration.
+            if (changed) std::memcpy(original, matrix, sizeof original);
+        }
+        ~Restore_World() { if (changed) leaf::Set_Matrix_And_Enable_SQ(original); }
+    } restore(interpolate, interpolate ? p->Matrix : nullptr);
+    leaf::Set_Matrix_And_Enable_SQ(snapshot ? identity : interpolate ? sampled : p->Matrix);
     if(p->Irradiance) Stage_SH_Irradiance(p->Irradiance);
     Transforms().Context=p->Context;Transforms().Dirty_Transforms=1; Bind_Mesh_Transforms_If_Present(p->Mesh);
     // Signature from call site 14015e22c: RCX renderer, RDX argument, R8 self, EAX count.
@@ -102,7 +126,7 @@ std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pa
     for(std::int32_t i=0;i<count;++i) {
         // Signature from call sites 14015e249/261: slot 9 RCX+EDX index, slot 10 RCX only.
         (*static_cast<void(***)(void*,std::int32_t)>(p->Renderer))[9](p->Renderer,i);
-        Draw_Mesh_Level(p->Mesh,snapshot);
+        Draw_Level(p->Mesh,snapshot,!snapshot && submission::active);
         (*static_cast<void(***)(void*)>(p->Renderer))[10](p->Renderer);
     }
     // Signature from tail call 14015e285: RAX forwarded, other integer positions volatile/don't-care.
@@ -110,6 +134,9 @@ std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pa
     return (*static_cast<End**>(p->Renderer))[11](p->Renderer,0,0,0);
 }
 std::uintptr_t Draw_Mesh_Level(void* object,std::uint8_t snapshot) {
+    return Draw_Level(object,snapshot,false);
+}
+static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferred) {
     auto* self=static_cast<Mesh_Geometry*>(object);
     auto& stats=engine::graphics::Statistics_Field<Draw_Stats_TJ,16>()[*engine::graphics::Statistics_Field<std::int32_t,0>()];
     stats.Vertices=static_cast<float>(self->Vertices)+stats.Vertices; stats.Calls+=1.0f;
@@ -139,15 +166,34 @@ std::uintptr_t Draw_Mesh_Level(void* object,std::uint8_t snapshot) {
         level=_mm_cvttss_si32(_mm_set_ss(value));
         if(level<1) return 0;
     }
+    // Only Draw_Mesh_Render_Task discards the HRESULT. The ordinary
+    // Draw_Mesh_Level API and HD/snapshot paths stay synchronous.
+    auto* queue=deferred ? submission::active : nullptr;
+    if (queue && (*Device_Cache_Field<unsigned,0x18>()>255 || *High_Constant_End()>255 ||
+        *High_Constant_Begin()<72 || *High_Constant_Begin()>*High_Constant_End())) {
+        queue->Fence();
+        queue=nullptr;
+    }
+    if (queue) submission::recording=&queue->Begin(submission::target);
     leaf::Set_Cached_Indices_LY(self->Indices);
     leaf::Set_Stream_Source_MS(0,self->Vertices_Buffer,0,self->Stride);
-    Device()->SetVertexDeclaration(model::Vertex_Declaration(static_cast<std::size_t>(self->Format)));
+    auto* declaration=model::Vertex_Declaration(static_cast<std::size_t>(self->Format));
+    if (queue) submission::recording->declaration=declaration;
+    else Device()->SetVertexDeclaration(declaration);
     std::int32_t vertices,primitives;
     if(!multiple) { vertices=self->Vertices; primitives=self->Primitives; }
     else {
         auto count=static_cast<std::int32_t>(self->Primitive_Levels.Last-self->Primitive_Levels.First);
         if(count<1) { primitives=(self->Primitives/self->Levels)*level; vertices=(self->Vertices/self->Levels)*level; }
         else { auto i=std::min(level,count-1); primitives=self->Primitive_Levels.First[i]; vertices=self->Vertex_Levels.First[i]; }
+    }
+    if (queue) {
+        leaf::Flush_Vertex_Shader_Constants();
+        submission::recording->vertices=vertices;
+        submission::recording->triangles=primitives;
+        submission::recording=nullptr;
+        queue->Commit(submission::has_next);
+        return 0;
     }
     return static_cast<std::uint32_t>(leaf::Draw_Indexed_Primitive_NA(4,0,0,static_cast<std::uint32_t>(vertices),0,static_cast<std::uint32_t>(primitives)));
 }

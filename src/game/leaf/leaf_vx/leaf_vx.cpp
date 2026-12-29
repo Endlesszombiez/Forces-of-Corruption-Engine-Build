@@ -221,7 +221,16 @@ REIMPL_REPLACE(0x1401d1270,leaf::Select_Listbox_Text_VX);
 bool Lua_Maps_Equal_VX(void* left,void* right) {
     auto* a=static_cast<LuaMap_VX*>(left); auto* b=static_cast<LuaMap_VX*>(right);
     if(a->Size!=b->Size) return false;
+    // AI evaluations commonly copy the same ordered parameter keys. Only
+    // skip the hash lookup when the corresponding key matches exactly.
+    auto* peer=b->Head->Next;
     for(auto* node=a->Head->Next;node!=a->Head;node=node->Next) {
+        if(peer!=b->Head && peer->Key==node->Key) {
+            if(!Lua_Values_Equal_VP(peer->Value,node->Value)) return false;
+            peer=peer->Next;
+            continue;
+        }
+        peer=b->Head;
         const auto& bucket=b->Buckets[Hash_Key_VX(static_cast<U32>(node->Key))&b->Mask];
         auto* found=bucket.Last;
         if(found==b->Head) return false;

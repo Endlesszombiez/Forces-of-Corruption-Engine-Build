@@ -1,3 +1,4 @@
+#include "game/foundation/object_modifiers.hpp"
 #include "game/application/space_restore_trace.hpp"
 #include "game/gameobject/registry_resources.hpp"
 #include "game/modes/land_pathfinder.hpp"
@@ -973,10 +974,7 @@ std::uint32_t Update_Firing_Behavior_AAC(void* self,void* object,std::uint32_t f
     Projectile_Record_AAC projectile;Construct_Object_Scale_Record_WS(&projectile,object);projectile.Bone=boneId;void* combat=nullptr;
     if(s->PointSet==1) std::memcpy(projectile.Point,s->Point,sizeof s->Point);
     else {combat=Get_Combat_Target_OZ(self);projectile.Target=combat;if(s->Hardpoint) projectile.Hardpoint=static_cast<Hardpoint*>(s->Hardpoint)->Index;}
-    // Eleven tree settings occupy [rbp-20,rbp+1c0); modifiers begin at +100.
-    struct Settings {std::uint8_t Trees[0x100];std::uint8_t Modifiers[0xe0];};static_assert(sizeof(Settings)==0x1e0);AAC_OFF(Settings,Modifiers,0x100);
-    Settings settings;Construct_Eleven_Tree_Settings_LA(&settings);
-    if(static_cast<std::uint8_t>(Merge_Object_Parameters_MC(object,&settings))) {void* plus=engine::modifiers::Float_Plus_Table();void* greater=engine::modifiers::Float_Greater_Table();projectile.Scale*=Reduce_Float_Modifiers_OV(settings.Modifiers,&plus,&greater)+1.0f;}
+    projectile.Scale=Apply_Tactical_Stat(object,Tactical_Stat::Range,projectile.Scale);
     void* spawned=Spawn_Projectile_ZU(&projectile);
     observed(spawned?"spawn":"rejected");
     if(spawned) {
@@ -997,7 +995,7 @@ std::uint32_t Update_Firing_Behavior_AAC(void* self,void* object,std::uint32_t f
         if(oldRemaining==delay) Update_Production_Time_RR(self,object,s);
         if(o->Flag369!=-1) {s->PointSet=0;s->DelayOverride=0;s->Point[0]=0;s->Point[1]=0;s->Point[2]=0;}
     }
-    Destroy_Eleven_Trees_QQ(&settings);return 0x650000;
+    return 0x650000;
 }
 REIMPL_REPLACE(0x14054d090,leaf::Update_Firing_Behavior_AAC);
 }

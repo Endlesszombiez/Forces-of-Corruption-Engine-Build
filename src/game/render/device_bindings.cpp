@@ -1,4 +1,5 @@
 #include "core/hook.hpp"
+#include "mesh_submission.hpp"
 #include "game/render/device_cache.hpp"
 #include "game/render/device_state.hpp"
 #include "game/render/transform_state.hpp"
@@ -74,6 +75,11 @@ std::int32_t Set_Cached_Indices_LY(void* value) {
     }
     ++*engine::graphics::Device_Cache_Field<std::uint32_t,0x1ce8>();
     cached = indices;
+    if (auto* draw=engine::graphics::submission::recording) {
+        draw->change_indices=true;
+        draw->indices=indices;
+        return 0;
+    }
     return (*engine::graphics::Device_Field<IDirect3DDevice9*>())->SetIndices(indices);
 }
 REIMPL_REPLACE(0x140177e50,leaf::Set_Cached_Indices_LY);
@@ -142,6 +148,12 @@ std::uint32_t Set_Stream_Source_MS(std::uint32_t stream, void* buffer, std::uint
     }
     ++*engine::graphics::Device_Cache_Field<std::uint32_t,0x1ce0>();
     cached[stream] = key;
+    if (auto* draw=engine::graphics::submission::recording) {
+        draw->change_stream=true;
+        draw->stream=static_cast<IDirect3DVertexBuffer9*>(buffer);
+        draw->stride=stride;
+        return 0;
+    }
     // IDirect3DDevice9 slot 100: SetStreamSource. Cache deliberately uses a sum.
     return static_cast<std::uint32_t>((*engine::graphics::Device_Field<IDirect3DDevice9*>())->SetStreamSource(stream, static_cast<IDirect3DVertexBuffer9*>(buffer), offset, stride));
 }
@@ -170,8 +182,9 @@ REIMPL_REPLACE(0x140177860,leaf::Cache_Vertex_Shader_Constants);
 void Flush_Vertex_Shader_Constants() {
     const auto low_end = *engine::graphics::Device_Cache_Field<std::uint32_t,0x18>();
     if (low_end != 0) {
-        auto* device = *engine::graphics::Device_Field<IDirect3DDevice9*>();
-        device->SetVertexShaderConstantF(0, engine::graphics::Device_Cache_Field<float,0xce0>(), low_end);
+        const auto* data=engine::graphics::Device_Cache_Field<float,0xce0>();
+        if (auto* draw=engine::graphics::submission::recording) draw->Upload(0,data,low_end);
+        else (*engine::graphics::Device_Field<IDirect3DDevice9*>())->SetVertexShaderConstantF(0,data,low_end);
         ++*engine::graphics::Device_Cache_Field<std::uint32_t,0x1cf4>();
     }
     const auto high_end = *engine::graphics::High_Constant_End();
@@ -179,8 +192,9 @@ void Flush_Vertex_Shader_Constants() {
         const auto high_begin = *engine::graphics::High_Constant_Begin();
         // This path sign-extends the wrapped index, unlike the cache writer.
         const auto float_index = static_cast<std::int32_t>(high_begin * 4u);
-        auto* device = *engine::graphics::Device_Field<IDirect3DDevice9*>();
-        device->SetVertexShaderConstantF(high_begin, engine::graphics::Device_Cache_Field<float,0xce0>() + float_index, high_end - high_begin);
+        const auto* data=engine::graphics::Device_Cache_Field<float,0xce0>() + float_index;
+        if (auto* draw=engine::graphics::submission::recording) draw->Upload(high_begin,data,high_end - high_begin);
+        else (*engine::graphics::Device_Field<IDirect3DDevice9*>())->SetVertexShaderConstantF(high_begin,data,high_end - high_begin);
         ++*engine::graphics::Device_Cache_Field<std::uint32_t,0x1cf4>();
     }
     ++*engine::graphics::Device_Cache_Field<std::uint32_t,0x1d00>();

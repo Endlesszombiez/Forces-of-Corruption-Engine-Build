@@ -1,4 +1,5 @@
 #include "game/render/renderable.hpp"
+#include "motion_samples.hpp"
 #include "game/anim/animation_math.hpp"
 #include "game/leaf/leaf_lv/leaf_api_lv.hpp"
 #include "game/leaf/leaf_lz/leaf_api_lz.hpp"
@@ -110,6 +111,7 @@ Renderable* Find_Renderable_Scene(Renderable* object) noexcept {
     return nullptr;
 }
 void Initialize_Renderable_Fields(Renderable* p,bool preserve_flags){
+    motion::Created(p->Transform);
     p->Flags[2]=preserve_flags?static_cast<std::uint8_t>(p->Flags[2]&0xfe):0;
     p->State=1;p->Flags[0]=0x10;p->Flags[1]=1;
     for(unsigned i=0;i<12;++i)p->Transform[i]=p->Relative[i]=(i%5==0)?1.0f:0.0f;
@@ -130,7 +132,9 @@ void Destroy(void* p){static_cast<R*>(p)->RefCountClass::Destroy();}
 void* Delete(void* p,std::uint32_t f){leaf::Destroy_Al_Renderable_LK(p);if(f&1)foundation::Deallocate(p);return p;}
 const Renderable_Type* Type(void*){return Base_Renderable_Type();}
 void Empty(){} // Original table entries7/8/9/13/14 are verified RET-only.
-bool False(void*){return false;}
+// Slot 16 has both byte and full-width callers. Returning only AL
+// leaves the high bytes of a hierarchy's accumulated hit undefined.
+std::uint32_t False(void*,void*){return 0;}
 std::uintptr_t Transform(void* p,const float* m){return leaf::alBlob_Set_Transform_PM(p,m);}
 void* Matrix_Get(void* p){return leaf::alHModel_Get_Transform_LZ(p);}
 void Parent(void* p){leaf::alRenderable_Update_Parent_LV(p);}

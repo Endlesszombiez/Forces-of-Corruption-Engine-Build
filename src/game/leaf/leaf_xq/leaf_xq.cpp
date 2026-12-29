@@ -1,3 +1,4 @@
+#include "game/foundation/object_modifiers.hpp"
 #include "game/ai/task_force.hpp"
 #include "game/datapack/dp_b/dynamic_transform_data_pack.hpp"
 #include <new>
@@ -589,10 +590,7 @@ void Update_Object_Visibility_Radius_XQ(void* self,std::int32_t player,void* obj
         if (owner) {
             base=base*(engine::modifiers::Sum_Extremes(&static_cast<Player_Modifiers_XQ*>(owner)->Modifiers)+1);
         }
-        engine::modifiers::SettingsOwner settings;
-        if (Merge_Object_Parameters_MC(target,&settings.Value)) {
-            base=base*(engine::modifiers::Sum_Maxima(&settings.Value.Trees[7])+1);
-        }
+        base=Apply_Tactical_Stat(target,Tactical_Stat::Sight,base);
         if (!(10>base)) radius=base;
         std::memcpy(position,target->Position,sizeof position);
         scaled=radius*target->Type->Scale;

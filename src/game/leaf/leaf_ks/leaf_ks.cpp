@@ -459,9 +459,10 @@ void Clear_Owned_Name_Map_KS(void* object) {
 REIMPL_REPLACE(0x14048c510, leaf::Clear_Owned_Name_Map_KS);
 bool Remove_Expired_Key_Records_KS(void* object) {
     auto* self=static_cast<ExpiringTreeKS*>(object);
+    auto* node=self->Head->Left;
+    if (node==self->Head) return false;
     const auto cutoff=static_cast<std::uint32_t>(Get_Registry_Value10());
     std::int32_t removed=0;
-    auto* node=self->Head->Left;
     while (node!=self->Head) {
         auto* current=node->Records.First;
         auto* end=node->Records.Last;

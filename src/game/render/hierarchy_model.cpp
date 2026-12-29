@@ -1,4 +1,9 @@
 #include "hierarchy_model.hpp"
+#include "collision_children.hpp"
+#include "segment_box.hpp"
+#include "game/application/development_session.hpp"
+#include <bit>
+#include <cstdlib>
 #include "vulkan_display.hpp"
 #include "hierarchy_pose.hpp"
 #include "model_access.hpp"
@@ -43,6 +48,7 @@ void Hierarchy_Model::Release_Owned(){
  // Clear each owner only after release succeeds so Destroy can be retried.
  Passes.Clear();Release_Field(ClipB);Release_Field(ClipA);
  for(auto* p=Children.First;p!=Children.Last;++p)if(p->Object){auto* child=p->Object;auto* parent=child->Parent;child->Parent=nullptr;try{child->Release();}catch(...){if(!child->RefCount)child->AddRef();child->Parent=parent;throw;}p->Object=nullptr;}
+ collision_children::Changed(this);
  if(Children.First)game_stl::Free_Storage(&Children);Children={};delete Skeleton;Skeleton=nullptr;
 }
 Hierarchy_Model::~Hierarchy_Model(){Release_Owned();}
@@ -64,13 +70,13 @@ void Hierarchy_Model::Add_Child(Renderable* child,std::int32_t bone){
  for(auto* ancestor=Parent;ancestor;ancestor=ancestor->Parent)if(ancestor==child)throw std::invalid_argument("Hierarchy cycle");
  const auto count=Children.First?Children.Last-Children.First:0,capacity=Children.First?Children.End-Children.First:0;
  if(count==capacity){const auto n=std::max<std::size_t>(4,static_cast<std::size_t>(count)+static_cast<std::size_t>(count)/2+1);auto* next=static_cast<Hierarchy_Attachment*>(game_stl::Allocate_Bytes(n*sizeof(Hierarchy_Attachment)));if(count)std::memcpy(next,Children.First,count*sizeof(Hierarchy_Attachment));if(Children.First)game_stl::Free_Storage(&Children);Children={next,next+count,next+n};}
- child->AddRef();*Children.Last++={bone,0,child};child->Parent=this;Flags[0]|=0x30;
+ child->AddRef();*Children.Last++={bone,0,child};child->Parent=this;Flags[0]|=0x30;collision_children::Changed(this);
 }
 bool Hierarchy_Model::Remove_Child(Renderable* child){
  if(!child)return false;auto* p=Children.First;for(;p!=Children.Last&&p->Object!=child;++p){}if(p==Children.Last)return false;
  if(auto* scene=Find_Renderable_Scene(this))child->Detach_Scene(scene);child->Parent=nullptr;
  try{child->Release();}catch(...){if(!child->RefCount)child->AddRef();child->Parent=this;throw;}
- const auto rest=Children.Last-p-1;if(rest)std::memmove(p,p+1,rest*sizeof *p);--Children.Last;*Children.Last={};Flags[0]|=0x30;if(Skeleton)Refresh_Bounds();return true;
+ const auto rest=Children.Last-p-1;if(rest)std::memmove(p,p+1,rest*sizeof *p);--Children.Last;*Children.Last={};collision_children::Changed(this);Flags[0]|=0x30;if(Skeleton)Refresh_Bounds();return true;
 }
 void Hierarchy_Model::Update_Visibility(std::uint8_t force){Update_Hierarchy_Visibility(this,force);}
 std::uint32_t Update_Hierarchy_Visibility(void* self,std::uint8_t force){
@@ -103,12 +109,126 @@ std::uintptr_t Refresh_Hierarchy_Bounds(void* self){
  m.Flags[0]|=0x20;auto result=reinterpret_cast<std::uintptr_t>(m.Parent);
  if(m.Parent&&(m.Parent->Flags[0]&0x40)){m.Cull_Bounds();struct Node{void* Owner;void* Prev;Node* Next;};for(auto* n=static_cast<Node*>(m.Cull_Link);n;n=n->Next)result=reinterpret_cast<std::uintptr_t(*)(void*,void*,const Renderable_Bounds*)>((*static_cast<void***>(n->Owner))[4])(n->Owner,n,&m.World_Bounds);}return result;
 }
+namespace {
+enum class Child_Mode { Serial, Indexed, Verify };
+Child_Mode Query_Mode() {
+    static const auto mode = [] {
+        if (!engine::development::Background()) return Child_Mode::Indexed;
+        const auto value = engine::development::Environment("EAW_FORK_COLLISION_CHILDREN");
+        return value == "0" ? Child_Mode::Serial :
+               value == "verify" ? Child_Mode::Verify : Child_Mode::Indexed;
+    }();
+    return mode;
+}
+
+std::uint32_t Walk_Children(Hierarchy_Model& model, Mesh_Query& q, unsigned start) {
+    std::uint32_t hit = 0;
+    auto& list = model.Children;
+    if (list.First == list.Last || list.Last - list.First <= start) return 0;
+    for (auto* p = list.First + start; p != list.Last; ++p) hit |= p->Object->Intersect(&q);
+    return hit;
+}
+
+struct Checks {
+    std::uint64_t queries = 0, empty = 0, rejected = 0, calls = 0;
+    void Miss(Renderable* child, Mesh_Query& query) {
+        // Run the omitted dispatch in situ, exactly once. Never replay
+        // callbacks, or run a second walk on an already updated pose.
+        Mesh_Query before;
+        Query_Hit result;
+        std::memcpy(&before, &query, sizeof before);
+        if (query.Hit) std::memcpy(&result, query.Hit, sizeof result);
+        auto** table = *reinterpret_cast<void***>(child);
+        const auto value = child->Intersect(&query);
+        const bool query_changed = std::memcmp(&before, &query, sizeof before) != 0;
+        const bool hit_changed = before.Hit && std::memcmp(&result, before.Hit, sizeof result) != 0;
+        if (value || query_changed || hit_changed) {
+            std::fprintf(stderr, "Fork collision children mismatch=1 value=%08x query=%d hit=%d noop=%d mesh=%d flags=%02x\n",
+                value, query_changed, hit_changed, table[16] == Base_Renderable_Table()[16],
+                table == collision_children::mesh_table.load(), child->Flags[0]);
+            std::abort();
+        }
+    }
+};
+
+std::uint32_t Query_Children(Hierarchy_Model& model, Mesh_Query& q) {
+    using namespace collision_children;
+    auto& list = model.Children;
+    if (list.First == list.Last) return 0;
+    const auto size = list.Last - list.First;
+    const auto mode = Query_Mode();
+    if (mode == Child_Mode::Serial || q.Flag || size < 4 || size > Limit)
+        return Walk_Children(model, q, 0);
+
+    const unsigned count = static_cast<unsigned>(size);
+    const auto* noop = Base_Renderable_Table()[16];
+    const auto* parent = Base_Renderable_Table()[15];
+    const auto* native_mesh = mesh_table.load(std::memory_order_relaxed);
+    static thread_local Index cache;
+    static thread_local Checks checks;
+    const bool verify = mode == Child_Mode::Verify;
+    const auto& index = cache.Get(&model, list.First, count, [&](unsigned i) {
+        return (*reinterpret_cast<void***>(list.First[i].Object))[16] != noop;
+    });
+    const auto ray = q.Ray;
+    const Segment_Box_Test segment(reinterpret_cast<const float*>(&ray));
+    std::uint32_t hit = 0;
+    unsigned checked = 0;
+    for (unsigned offset = 0; offset < count; offset += 64) {
+        auto bits = index.words[offset / 64];
+        while (bits) {
+            const unsigned i = offset + std::countr_zero(bits);
+            bits &= bits - 1;
+            if (verify) {
+                for (; checked < i; ++checked) {
+                    ++checks.empty;
+                    checks.Miss(list.First[checked].Object, q);
+                }
+                checked = i + 1;
+            }
+            auto* child = list.First[i].Object;
+            // A clean root (or one under the base scene's empty parent
+            // chain) makes all three parent walks no-ops. Never bypass
+            // lazy pose or world bounds publication for dirty meshes.
+            if (*reinterpret_cast<void***>(child) == native_mesh && child->Parent == &model &&
+                !(model.Flags[0] & 0x20) && (!model.Parent || (!model.Parent->Parent &&
+                (*reinterpret_cast<void***>(model.Parent))[15] == parent))) {
+                const auto flags = child->Flags[0];
+                if ((flags & 2) || !(flags & 0x80) || !(child->Enabled & q.Mask) ||
+                    (!(flags & 0x10) && !segment.Intersects(child->World_Bounds.Center))) {
+                    if (verify) { ++checks.rejected; checks.Miss(child, q); }
+                    continue;
+                }
+                hit |= Intersect_Renderable_Mesh(child, &q);
+            } else {
+                hit |= child->Intersect(&q);
+                // An arbitrary callback may change the ray, the list or
+                // the cache slot via a nested query. Resume in order.
+                if (!index.Current(&model, list.First, count) || list.Last != list.First + count ||
+                    q.Flag || std::memcmp(&ray, &q.Ray, sizeof ray))
+                    return hit | Walk_Children(model, q, i + 1);
+            }
+            if (verify) ++checks.calls;
+        }
+    }
+    if (verify) {
+        for (; checked < count; ++checked) {
+            ++checks.empty;
+            checks.Miss(list.First[checked].Object, q);
+        }
+        if (!(++checks.queries % 65536))
+            std::fprintf(stderr, "Fork collision children queries=%llu empty=%llu rejected=%llu calls=%llu mismatch=0\n",
+                         checks.queries, checks.empty, checks.rejected, checks.calls);
+    }
+    return hit;
+}
+}
 std::uint32_t Intersect_Hierarchy(void* self,void* input){
  auto& m=*static_cast<Hierarchy_Model*>(self);auto& q=*static_cast<Mesh_Query*>(input);if(static_cast<std::int8_t>(m.Flags[0])>=0&&!q.Flag)return 0;bool marked=false;
- for(auto* p=m.Children.First;p!=m.Children.Last;++p)if(static_cast<std::int8_t>(p->Object->Flags[0])<0){marked=true;break;}
+ if(q.Flag==1 || Query_Mode()==Child_Mode::Serial)for(auto* p=m.Children.First;p!=m.Children.Last;++p)if(static_cast<std::int8_t>(p->Object->Flags[0])<0){marked=true;break;}
  std::uint32_t hit=0;if(!marked&&q.Flag==1){auto* world=static_cast<float*>(m.Get_Transform());float inverse[12];Invert_Query_Transform(world,inverse);float start[3],end[3];for(int i=0;i<3;++i){const auto* row=inverse+i*4;start[i]=((row[1]*q.Ray.Start[1]+row[0]*q.Ray.Start[0])+row[2]*q.Ray.Start[2])+row[3];end[i]=i==0?((row[1]*q.Ray.End[1]+row[0]*q.Ray.End[0])+row[2]*q.Ray.End[2])+row[3]:((row[0]*q.Ray.End[0]+row[1]*q.Ray.End[1])+row[2]*q.Ray.End[2])+row[3];}Query_Segment ray;Set_Query_Segment(&ray,start,end);hit=Query_Ray_Box(reinterpret_cast<float*>(&ray),reinterpret_cast<float*>(&m.Bounds),q.Hit)?1:0;
   if(hit){if(q.Hit->Want_Normal){float point[3];std::memcpy(point,q.Hit->Point,12);for(int a=0;a<3;++a){const auto* row=world+a*4;q.Hit->Point[a]=(point[1]*row[1]+point[0]*row[0])+(point[2]*row[2]+row[3]);}}float normal[3];std::memcpy(normal,q.Hit->Normal,12);for(int a=0;a<3;++a){const auto* row=world+a*4;q.Hit->Normal[a]=(a==0?normal[1]*row[1]+normal[0]*row[0]:normal[0]*row[0]+normal[1]*row[1])+normal[2]*row[2];}q.Object=&m;}
- }else for(auto* p=m.Children.First;p!=m.Children.Last;++p)hit|=p->Object->Intersect(&q);return hit;
+ }else hit=Query_Children(m,q);return hit;
 }
 void* Construct_Hierarchy(void* p){return ::new(p)Hierarchy_Model;}
 void* Copy_Hierarchy(void* p,const void* from){return ::new(p)Hierarchy_Model(*static_cast<const Hierarchy_Model*>(from));}
