@@ -72,6 +72,22 @@ def move(proc, report, x, y):
         time.sleep(.2)
 
 
+def threat_coverage(log, setting, first=0, last=2**32):
+    keys = ('queries', 'cells', 'items', 'hits', 'checked', 'ns')
+    totals = dict.fromkeys(keys, 0)
+    for match in re.finditer(r'Fork threat terms sync=(\d+) queries=(\d+) cells=(\d+) items=(\d+) '
+                             r'hits=(\d+) checked=(\d+) ns=(\d+)', log):
+        tick, *values = map(int, match.groups())
+        if first <= tick <= last:
+            for key, value in zip(keys, values):
+                totals[key] += value
+    require('Fork threat term mismatch' not in log, 'Threat contribution mismatch')
+    if setting == 'verify':
+        require(totals['checked'] == totals['hits'], 'Unchecked threat terms')
+    print('Threat terms', totals, flush=True)
+    return totals
+
+
 def index_coverage(log, setting, first=0, last=2**32):
     rows = re.findall(r'Fork type index sync=(\d+) queries=(\d+) reused=(\d+) avoided=(\d+) '
                       r'returned=(\d+) checked=(\d+) fallback=(\d+)', log)
@@ -88,7 +104,7 @@ def index_coverage(log, setting, first=0, last=2**32):
     return totals
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False):
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None):
     case = "space" if kind == "space" else "battle"
     label = f"{mod}-{kind}" + ("-bounty" if bounty else "")
     if overlay:
@@ -106,6 +122,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
     if effect_frames:
         require(rigid_frames, "Effect frames require rigid frames")
         env["EAW_FORK_EFFECT_FRAMES"] = "1"
+    if threat_terms:
+        env['EAW_FORK_THREAT_TERMS'] = threat_terms
     if type_index:
         env['EAW_FORK_TYPE_INDEX'] = type_index
     if draw_clock:
@@ -200,6 +218,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
             and "[exit] result=0 steam=1" in verbose and "missing=0" in verbose
             and not any(s in verbose for s in ("[guard]", "[crash]", "sync_error=1")), log)
     gameplay = report.partition("Skirmish battle ready:")[2]
+    if threat_terms and threat_terms != '1':
+        threat_coverage(gameplay, threat_terms)
     if type_index:
         index_coverage(gameplay, type_index)
     if draw_clock:

@@ -11,7 +11,7 @@ import tempfile
 import time
 
 from analyze_battle_frames import analyze, impact_summary
-from test_combat import index_coverage
+from test_combat import index_coverage, threat_coverage
 from test_story_rewards import click, close_fixture, fixture_window
 from test_vulkan import checked_package, require, stage_install
 
@@ -114,7 +114,7 @@ def play(exe, folder, args, workers, warm):
     if args.draw_clock:
         require(args.fixed_step and not args.reference_pacing and not args.fast, 'Use normal fixed step pacing')
         env['EAW_FORK_DRAW_CLOCK'] = '1'
-    for name in ('type_index', 'aim', 'threat_cells', 'collision_walk', 'placement_region', 'particle_slots', 'particle_stream'):
+    for name in ('threat_terms', 'type_index', 'aim', 'threat_cells', 'collision_walk', 'placement_region', 'particle_slots', 'particle_stream'):
         value = getattr(args, name, None)
         if value is not None:
             env['EAW_FORK_' + name.upper()] = value
@@ -214,6 +214,11 @@ def play(exe, folder, args, workers, warm):
                 f'No worker poses consumed inside measured interval in {log}')
     if args.effect_frames:
         require(stats.get('effect_history', {}).get('changed'), 'No effect samples consumed in interval')
+    if args.threat_terms and args.threat_terms != '1':
+        terms = threat_coverage(raw, args.threat_terms, 500, args.stop)
+        require(terms['items'] and (args.threat_terms == 'reference' or terms['hits']),
+                'No eligible threat work in measured interval')
+        stats['threat_terms'] = terms
     if args.type_index:
         stats['type_index'] = index_coverage(raw, args.type_index, 500, args.stop)
     if args.draw_clock:
@@ -303,6 +308,7 @@ def main():
     parser.add_argument('--particle-stream', choices=('1', 'verify', 'profile', 'reference'))
     parser.add_argument('--cpu', action='store_true', help='Sample private process and window-thread CPU and memory')
     parser.add_argument('--effect-frames', action='store_true')
+    parser.add_argument('--threat-terms', choices=('1', 'verify', 'reference', 'profile'))
     parser.add_argument('--type-index', choices=('verify', '1'))
     parser.add_argument('--draw-clock', action='store_true')
     parser.add_argument('--aim', choices=('0', '1', 'verify', 'arc'), help='Prepare weapon geometry per target')
@@ -341,7 +347,7 @@ def main():
                 count=args.count, workers=workers, d3d9=args.d3d9, fast=args.fast, cap=args.cap, probe=args.probe,
                 warm=bool(warm), effect_frames=args.effect_frames, fixed_step=args.fixed_step, rigid_frames=args.rigid_frames, motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
                 async_depth=args.async_depth, shader_packets=args.shader_packets, mesh_submit=args.mesh_submit,
-                type_index=args.type_index, draw_clock=args.draw_clock,
+                threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
                 aim=args.aim, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
                 placement_region=args.placement_region, particle_slots=args.particle_slots, particle_stream=args.particle_stream,
                 resources=args.resources, impacts=args.impacts, cpu=args.cpu), indent=2)+'\n')

@@ -1,4 +1,6 @@
 #include "game/modes/threat_cells.hpp"
+#include "game/modes/threat_terms.hpp"
+#include "game/simulation/frame_synchronizer.hpp"
 #include "game/application/development_session.hpp"
 #include "game/application/content_title.hpp"
 #include "game/render/model_asset_names.hpp"
@@ -537,6 +539,18 @@ void Update_All_Player_States_ABV(void* self) {
         return Cells::Mode::Run;
     }();
     Cells cells(layout);
+    using Profile=engine::modes::Threat_Profile;
+    static const auto terms=[] {
+        if (engine::development::Background()) {
+            const auto option=engine::development::Environment("EAW_FORK_THREAT_TERMS");
+            if (option=="reference") return Profile::Reference;
+            if (option=="verify") return Profile::Verify;
+            if (option=="profile") return Profile::Measure;
+            if (option=="1") return Profile::Run;
+        }
+        return Profile::Disabled;
+    }();
+    Profile profile(terms,*engine::simulation::Synchronizer_Field<std::uint32_t,0>());
     engine::io::ScriptProbeScope script_probes;
     engine::lua::ScriptChunkScope script_chunks;
     auto* list = static_cast<Player_List_ABV*>(self);

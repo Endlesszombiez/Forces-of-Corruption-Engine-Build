@@ -422,14 +422,17 @@ inline float ThreatQuery::Weight(Entry& entry) {
 }
 
 float ThreatQuery::Score(I32 x,I32 y) {
+    if (traversal_.profile) ++traversal_.profile->cells;
     auto* grid=static_cast<ThreatGrid*>(grid_); I32 width=grid->Width;
     auto* list=grid->Cells[static_cast<I32>(static_cast<U32>(width)*static_cast<U32>(y)+static_cast<U32>(x))];
     auto* end=&list->Sentinel; float total=0; const bool hadEntries=end->Next!=end;
     auto add = [&](void* raw, Entry& entry) {
         auto* item = static_cast<ThreatItem*>(raw);
-        float value = Threat_Value(item,entry.type) / item->Divisor;
-        value *= grid->CellHeight * grid->CellWidth;
-        total += Weight(entry) * value;
+        total += traversal_.Term(item,[&] {
+            float value = Threat_Value(item,entry.type) / item->Divisor;
+            value *= grid->CellHeight * grid->CellWidth;
+            return Weight(entry) * value;
+        });
     };
     if (hadEntries && !Threat_Cells::Visit(list, [&](void* owner) { return Eligible(owner); }, add)) {
         for (auto* n=end->Next; n!=end; n=n->Next)

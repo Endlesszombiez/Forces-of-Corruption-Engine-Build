@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import time
 
-from test_combat import battle, index_coverage, starting_units, MODS
+from test_combat import battle, index_coverage, starting_units, MODS, threat_coverage
 from contextlib import nullcontext
 from test_hyper_jump import close_fixture
 from test_vulkan import checked_package, require, stage_install
@@ -55,7 +55,7 @@ def archive():
     return target / package.name, sha
 
 
-def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None):
+def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_terms=None):
     idle()
     role = 'read' if saved else 'write'
     profile = Path(tempfile.mkdtemp(dir=BUILD, prefix=f'check-campaign-{role}-'))
@@ -71,6 +71,8 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None):
                EAW_FORK_CLICK_PLANETS='1', EAW_FORK_STORY_UPDATES='1', EAW_FORK_CAMPAIGN_FRAMES='0',
                EAW_FORK_SELECT_PLANETS='1', EAW_FORK_MOUSE_INPUT='1', EAW_FORK_SAVE_DIALOG='1',
                EAW_FORK_LOAD_GAME='1')
+    if threat_terms:
+        env['EAW_FORK_THREAT_TERMS'] = threat_terms
     if type_index:
         env['EAW_FORK_TYPE_INDEX'] = type_index
     if fixed_step:
@@ -116,6 +118,8 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None):
             and 'background=1' in report and 'UNRESOLVED' not in report and 'probe failed' not in report
             and '[exit] result=0 steam=1' in verbose and 'missing=0' in verbose
             and not any(s in verbose for s in ('[guard]', '[crash]', 'sync_error=1', '[lua error]')), log)
+    if threat_terms and threat_terms != '1':
+        threat_coverage(report.partition('Fork load state restored:')[2] if saved else report, threat_terms)
     if type_index:
         index_coverage(report.partition('Fork load state restored:')[2] if saved else report, type_index)
     if fixed_step:
@@ -169,6 +173,7 @@ def main():
     parser.add_argument('--rigid-frames', action='store_true')
     parser.add_argument('--effect-frames', action='store_true')
     parser.add_argument('--d3d9', action='store_true')
+    parser.add_argument('--threat-terms', choices=('1', 'verify', 'reference', 'profile'))
     parser.add_argument('--type-index', choices=('verify', '1'))
     parser.add_argument('--draw-clock', action='store_true')
     parser.add_argument('--aim', choices=('verify', 'arc', '0', '1'))
@@ -194,11 +199,12 @@ def main():
                 with (starting_units(exe, args.game) if troops else nullcontext()) as overlay:
                     battle(exe, BUILD, sha, args.skirmish, kind, vulkan=not args.d3d9, fixed_step=args.fixed_step,
                            rigid_frames=args.rigid_frames and kind == 'space', particle_stream=args.particle_stream,
-                           aim=args.aim, type_index=args.type_index, draw_clock=args.draw_clock and kind == 'space',
+                           aim=args.aim, type_index=args.type_index, threat_terms=args.threat_terms,
+                           draw_clock=args.draw_clock and kind == 'space',
                            effect_frames=args.effect_frames and kind == 'space', overlay=overlay)
         if args.only in (None, 'campaign'):
-            saved = campaign(exe, sha, fixed_step=args.fixed_step, type_index=args.type_index)
-            campaign(exe, sha, saved, fixed_step=args.fixed_step, type_index=args.type_index)
+            saved = campaign(exe, sha, fixed_step=args.fixed_step, type_index=args.type_index, threat_terms=args.threat_terms)
+            campaign(exe, sha, saved, fixed_step=args.fixed_step, type_index=args.type_index, threat_terms=args.threat_terms)
 
 
 if __name__ == '__main__':

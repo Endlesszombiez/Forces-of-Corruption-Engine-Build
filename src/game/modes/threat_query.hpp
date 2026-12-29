@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include "threat_terms.hpp"
 
 namespace engine::modes {
 // A ship can cover many cells. Visibility, ownership and effective type are
@@ -23,6 +24,7 @@ private:
     float adjustment_;
     void* excluded_;
     void* faction_;
+    Threat_Traversal traversal_;
     Entry entries_[64];
     std::uint64_t occupied_ = 0;
 };
