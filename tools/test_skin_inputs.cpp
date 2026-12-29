@@ -34,6 +34,10 @@ int main() {
     assert(builder.Add(*pool,source,list,second));
     assert(builder.tasks==2 && builder.rows==4 && builder.indices==8 && builder.shared==1);
     assert(range.first==second.first && range.offset!=second.offset);
+    auto alternate=std::make_unique<Pool>();
+    rows[3][7]+=100;
+    Builder other;
+    assert(other.Add(*alternate,source,list,second));
     unsigned reads=0;
     state.Dirty_Transforms=1;
     {
@@ -55,21 +59,34 @@ int main() {
                state.Pointers[2]==upload && state.Pointers[3]==upload+3);
         assert(reads==2);
         try {
-            Binding nested(pool.get(),second,&source,&list,&reads);
+            Binding nested(alternate.get(),second,&source,&list,&reads);
             assert(!Copy(state,&count,result,true));
             nested.Activate(state,&list);
             assert(Copy(state,&count,result,true) && std::memcmp(reference,result,192));
+            state.Dirty_Transforms=1;
+            assert(Pointers(state,true) && !state.Dirty_Transforms);
+            assert(std::memcmp(upload,expected,sizeof upload));
             throw 7;
         } catch (int code) { assert(code==7); }
         assert(Copy(state,&count,result,true) && !std::memcmp(reference,result,192));
+        assert(state.Dirty_Transforms && Pointers(state,true));
+        assert(!std::memcmp(upload,expected,sizeof upload));
         Indices foreign=list;
+        {
+            Binding ordinary(nullptr,{},nullptr,nullptr,nullptr);
+            state.Other_Context=&foreign;
+            state.Context=nullptr;
+            state.Use_Indices=state.Dirty_Transforms=0;
+        }
+        assert(state.Use_Indices && state.Dirty_Transforms);
+        assert(state.Context==&source && state.Other_Context==&list);
         state.Other_Context=&foreign;
         assert(!Copy(state,&count,result,true));
         state.Other_Context=&list;
         state.Use_Indices=0;
         assert(!Copy(state,&count,result,true));
         state.Use_Indices=1;
-        assert(reads==4);
+        assert(reads==6);
     }
     assert(!Binding::active && !Copy(state,&count,result,true));
     assert(state.Pointers[0]==upload+3 && state.Context==&source && state.Other_Context==&list);

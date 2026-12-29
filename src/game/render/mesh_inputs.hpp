@@ -2,6 +2,7 @@
 #include "mesh_render.hpp"
 #include "mesh_lifetime.hpp"
 #include "skin_inputs.hpp"
+#include "geometry_inputs.hpp"
 #include "task_context.hpp"
 #include <cstdio>
 #include <memory>
@@ -25,12 +26,17 @@ struct Local {
     const void* skeleton=nullptr;
     const void* indices=nullptr;
     unsigned* reads=nullptr;
+    Geometry* geometry=nullptr;
+    unsigned* uses=nullptr;
+    unsigned* bypass=nullptr;
 };
 class Frame {
     static constexpr unsigned limit=8192;
     struct Storage {
         Values data[limit];
         Local local[limit];
+        Geometry geometry[limit];
+        Levels levels;
         std::unique_ptr<skin_inputs::Pool> pool;
     };
     inline static thread_local std::unique_ptr<Storage> spare;
@@ -41,6 +47,7 @@ class Frame {
     unsigned long long serial=0;
     skin_inputs::Builder builder;
     unsigned skin_reads=0,skin_misses=0;
+    unsigned pinned=0,uses=0,bypass=0,invalid=0,disabled=0;
 public:
     Frame()=default;
     Frame(const Frame&)=delete;
@@ -52,12 +59,18 @@ public:
         if (serial && (builder.tasks || skin_misses))
             std::fprintf(stderr,"Fork skin inputs serial=%llu tasks=%u shared=%u rows=%u indices=%u reads=%u misses=%u\n",
                          serial,builder.tasks,builder.shared,builder.rows,builder.indices,skin_reads,skin_misses);
+        if (serial) std::fprintf(stderr,"Fork geometry inputs serial=%llu pinned=%u levels=%u uses=%u bypass=%u invalid=%u disabled=%u\n",
+                                 serial,pinned,storage->levels.used,uses,bypass,invalid,disabled);
+        for (unsigned i=0;i<pinned;++i) storage->geometry[i].Release();
+        storage->levels.used=0;
         if (!spare) spare=std::move(storage);
     }
     // The caller owns the complete context through Clear_Render_Tasks,
     // including unwind and nested renders. No task survives this frame.
     using Check=bool(*)(const Mesh_Render_Task&) noexcept;
-    bool Seal(Render_Task_Context& context,const void* table,unsigned long long id,Check trusted=nullptr) noexcept {
+    using Layout=IDirect3DVertexDeclaration9*(*)(std::size_t) noexcept;
+    bool Seal(Render_Task_Context& context,const void* table,unsigned long long id,
+              Check trusted=nullptr,Layout layout=nullptr) noexcept {
         if (storage || !table) return false;
         unsigned total=0;
         for (auto& list:context.Lists) {
@@ -67,6 +80,7 @@ public:
         if (!total) return true;
         storage=std::move(spare);
         if (!storage) storage.reset(new(std::nothrow) Storage);
+        if (!storage) return false;
         outer=current;
         current=this;
         serial=id;
@@ -103,6 +117,16 @@ public:
                     local.skeleton=task.Material;
                     local.indices=data;
                     local.reads=&skin_reads;
+                }
+                const auto& mesh=*static_cast<const Mesh_Geometry*>(task.Mesh);
+                auto& geometry=storage->geometry[pinned];
+                if (!layout) ++disabled;
+                else if (!geometry.Capture(storage->levels,mesh,layout(std::size_t(mesh.Format)))) ++invalid;
+                else {
+                    ++pinned;
+                    local.geometry=&geometry;
+                    local.uses=&uses;
+                    local.bypass=&bypass;
                 }
                 std::memcpy(value.matrix,task.Matrix,sizeof value.matrix);
                 std::memcpy(value.bounds,base->Argument,sizeof value.bounds);

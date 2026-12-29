@@ -53,6 +53,10 @@ struct Builder {
 struct Binding {
     inline static thread_local Binding* active=nullptr;
     Binding* outer=active;
+    Transform_State* bound=nullptr;
+    void* saved_owner=nullptr;
+    void* saved_indices=nullptr;
+    std::uint8_t saved_use=0;
     // Compare the original ABI operands as opaque tokens only. The shared
     // Transform_State must never retain a pointer into temporary storage.
     const void* skeleton;
@@ -62,6 +66,12 @@ struct Binding {
     unsigned* reads;
     Binding(Pool* pool,Range range,const void* owner,const void* list,unsigned* counter) noexcept :
         skeleton(owner),mesh(list),reads(counter) {
+        if (outer) {
+            auto& state=*outer->bound;
+            saved_owner=state.Context;
+            saved_indices=state.Other_Context;
+            saved_use=state.Use_Indices;
+        }
         active=nullptr;
         if (!pool || !range.count || !owner || !list) return;
         source.Count=int(range.rows);
@@ -77,10 +87,22 @@ struct Binding {
         if (!Matches(state.Context,list)) return;
         state.Other_Context=list;
         state.Use_Indices=1;
+        bound=&state;
         active=this;
     }
     Binding(const Binding&)=delete;
-    ~Binding() { active=outer; }
+    ~Binding() {
+        if (outer) {
+            // Even a draw of the very same mesh can replace shared uploads
+            // with another pose. Rebuild on the next outer binding.
+            auto& state=*outer->bound;
+            state.Context=saved_owner;
+            state.Other_Context=saved_indices;
+            state.Use_Indices=saved_use;
+            state.Dirty_Transforms=1;
+        }
+        active=outer;
+    }
     static void Resolve(Source*& owner,Indices*& list) noexcept {
         auto* b=active;
         if (!b || b->skeleton!=owner || b->mesh!=list) return;
