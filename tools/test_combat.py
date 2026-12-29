@@ -213,7 +213,10 @@ def scene_reuse_coverage(log):
                 worlds=world_count, quads=quad_count, example=example)
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False):
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False):
+    if release_camera:
+        require(camera_frames and follow_combat and scene_reuse and rigid_frames,
+                'Camera release requires translated stock camera and scene reuse')
     if scene_reuse:
         require(frame_replay == 'worker' and fixed_step and draw_clock and not vulkan
                 and mod == 'base' and kind == 'space' and not overlay and not bounty,
@@ -291,6 +294,7 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
     info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     info.wShowWindow = subprocess.SW_HIDE
     ordered = deployed = moved = accelerated = passed = False
+    released_at = None
     report = ""
     hits = []
     start_move = 0
@@ -350,6 +354,17 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
                     start_move = 0
                 hits = [hit for hit in IMPACT.findall(play) if hit[1] != hit[2]]
                 kills = sum(float(before) > 0 >= float(after) for *_, before, after in hits)
+                if release_camera and moved and hits and released_at is None and frame >= int(hits[0][0]) + 120:
+                    # Use the same profile binding to untether while combat is visible.
+                    # Leave a full four seconds for motion at a fixed eye as well.
+                    win, window = fixture_window(proc, report)
+                    require(win.PostMessageW(window, 0x100, key, 1), 'Untether key down failed')
+                    time.sleep(.1)
+                    require(win.PostMessageW(window, 0x101, key, 0xc0000001), 'Untether key up failed')
+                    released_at = frame
+                    print('Released combat camera at', frame, flush=True)
+                if release_camera and (released_at is None or frame < released_at + 120):
+                    continue
                 # Wait past the floating label's lifetime, including on a fast simulation.
                 awards = re.search(r"\[bounty\] .*credits=[1-9]\d* .*label=1", loops)
                 settled = awards and len(re.findall(r"mode=space frame=\d+", loops[awards.end():])) >= 3
@@ -389,6 +404,13 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
                 f'Replay validation failed in {log}')
         if scene_reuse:
             print('Scene reuse', scene_reuse_coverage(gameplay), flush=True)
+            if release_camera:
+                from analyze_view_snapshot import analyze as view_audit
+                from analyze_scene_reuse import analyze as reuse_audit
+                views, reused = view_audit(gameplay), reuse_audit(gameplay)
+                print('Translated views', {k: v for k, v in views.items() if k != 'examples'}, flush=True)
+                require(views['visible_inside'], f'No visible translated mesh overlap in {log}')
+                require(reused['mesh_inside_visible_nearby'], f'No visible reused mesh overlap in {log}')
     if authored_mips:
         print('Authored mips', mip_coverage(report, authored_mips))
     if rays:

@@ -26,10 +26,13 @@ struct Mesh {
         return {(base.vertices/levels)*selected,(base.triangles/levels)*selected};
     }
     template<class Device> HRESULT Submit(Device* device,const float* rebuilt=nullptr) const noexcept {
-        const auto* upload=rebuilt ? rebuilt : constants;
+        return Submit_View(device,rebuilt ? rebuilt : constants,change_indices,change_stream);
+    }
+    template<class Device> HRESULT Submit_View(Device* device,const float* upload,
+                                                bool bind_indices,bool bind_stream) const noexcept {
         HRESULT hr;
-        if (change_indices && FAILED(hr=device->SetIndices(indices.Get()))) return hr;
-        if (change_stream && FAILED(hr=device->SetStreamSource(0,stream.Get(),0,stride))) return hr;
+        if (bind_indices && FAILED(hr=device->SetIndices(indices.Get()))) return hr;
+        if (bind_stream && FAILED(hr=device->SetStreamSource(0,stream.Get(),0,stride))) return hr;
         if (FAILED(hr=device->SetVertexDeclaration(declaration.Get()))) return hr;
         if (low && FAILED(hr=device->SetVertexShaderConstantF(0,upload,low))) return hr;
         if (high_count && FAILED(hr=device->SetVertexShaderConstantF(

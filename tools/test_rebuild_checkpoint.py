@@ -178,6 +178,8 @@ def main():
     parser.add_argument('--laser-frames', choices=('1', 'verify'))
     parser.add_argument('--follow-combat', action='store_true')
     parser.add_argument('--camera-frames', action='store_true')
+    parser.add_argument('--release-camera', action='store_true',
+                        help='Untether during combat and require visible mesh overlap in both views')
     parser.add_argument('--bindings', nargs='?', const='1', choices=('1', 'literal', 'verify', 'index', 'verify-index'))
     parser.add_argument('--effect-frames', action='store_true')
     parser.add_argument('--d3d9', action='store_true')
@@ -200,6 +202,8 @@ def main():
     parser.add_argument('--only', choices=('archive', 'space', 'campaign', 'land'))
     parser.add_argument('--cross-load', nargs=3, metavar=('PREVIOUS_BUILD', 'OLD_WRITER', 'NEW_WRITER'))
     args = parser.parse_args()
+    if args.release_camera and not (args.camera_frames and args.follow_combat and args.scene_reuse and args.rigid_frames):
+        parser.error('--release-camera needs --camera-frames --follow-combat --scene-reuse --rigid-frames')
     if args.frame_replay and not (args.d3d9 and args.fixed_step and args.draw_clock
                                   and args.only in (None, 'space') and not args.cross_load):
         parser.error('--frame-replay requires --d3d9 --fixed-step --draw-clock and a space battle')
@@ -225,6 +229,7 @@ def main():
                            aim=args.aim, type_index=args.type_index, threat_terms=args.threat_terms,
                            frame_replay=args.frame_replay if kind == 'space' else None,
                            scene_reuse=args.scene_reuse and kind == 'space',
+                           release_camera=args.release_camera and kind == 'space',
                            draw_carry=args.draw_carry and kind == 'space',
                            draw_clock=args.draw_clock and kind == 'space', catch_up=args.catch_up and kind == 'space',
                            pose_bank=args.pose_bank, authored_mips=args.authored_mips, rays=args.rays, projection=args.projection, bindings=args.bindings, camera_frames=args.camera_frames and kind == 'space',

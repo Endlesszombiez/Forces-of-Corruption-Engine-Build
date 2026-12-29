@@ -9,7 +9,14 @@ class Draw_Clock {
     std::uint32_t stamp=0, rate=0, remaining=0;
     std::uintptr_t scene=0;
     unsigned deferred=0;
-    std::uint64_t capture_ns=0;
+    std::uint64_t capture_ns=0, repeat_ns=0;
+    std::uint32_t last_sync=0;
+    bool paired=false, saw_repeat=false;
+
+    void Reset_Prediction() noexcept {
+        capture_ns=repeat_ns=0;
+        paired=saw_repeat=false;
+    }
 public:
     void Bind(std::uintptr_t owner, std::uint32_t fps) noexcept {
         if (!owner || !fps || fps>1000) {
@@ -18,7 +25,7 @@ public:
             scene=owner;
             rate=fps;
             remaining=0;
-            capture_ns=0;
+            Reset_Prediction();
             deferred=0;
         }
     }
@@ -60,16 +67,30 @@ public:
     // extraction on the simulation clock grid. Adjust only the next start,
     // never delay a sealed scene, advance a tick early or erase debt.
     void Align(std::uint32_t sample,std::uint32_t hz,std::uint64_t credit,
-               std::uint64_t elapsed_ns) noexcept {
+               std::uint64_t elapsed_ns,std::uint32_t sync=0,bool split=false) noexcept {
         if (!hz || !rate || rate%hz || rate/hz<2 || credit>=1000 ||
             !elapsed_ns || elapsed_ns>=500000000ull/rate) {
-            capture_ns=0;
+            Reset_Prediction();
             return;
         }
         // Units are thousandths of one presentation period. The prediction
         // excludes Present, idle, GPU readback, and time waiting at a barrier.
-        capture_ns=capture_ns ? (capture_ns*7+elapsed_ns)/8 : elapsed_ns;
-        const auto lead=(capture_ns*rate+500000)/1000000;
+        // At two draws per step, use the cost of a second capture after a
+        // fresh one, and vice versa. Observe sync instead of assuming parity.
+        // An extra third display cannot reuse a resample. Do not let it train
+        // the repeat estimate. A skipped step starts a new prediction history.
+        split=split && rate/hz==2;
+        if (split!=paired || (split && sync-last_sync>1u)) Reset_Prediction();
+        const bool repeat=paired && sync==last_sync;
+        if (!repeat || !saw_repeat) {
+            auto& estimate=repeat ? repeat_ns : capture_ns;
+            estimate=estimate ? (estimate*7+elapsed_ns)/8 : elapsed_ns;
+        }
+        last_sync=sync;
+        paired=split;
+        saw_repeat=repeat;
+        const auto next=split && !repeat && repeat_ns ? repeat_ns : capture_ns;
+        const auto lead=(next*rate+500000)/1000000;
         const auto phase=(1000-credit)*(rate/hz);
         const auto spent=std::uint64_t(stamp-sample)*rate;
         // Do not round a half-period recovery forward to the following

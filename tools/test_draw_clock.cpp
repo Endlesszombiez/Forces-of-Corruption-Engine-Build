@@ -129,6 +129,70 @@ int main() {
     assert(clock.Delay(42)==17);
     clock.Align(42,24,0,2000000);
     assert(clock.Delay(42)==17);
+    // The first display needs 6 ms to publish, its same-sync successor
+    // only 1 ms. Train through simultaneous wall-time and sync rollover.
+    // A single moving average would wake too early on every repeat.
+    for (auto origin:{0u,0xffffffd0u}) {
+        engine::timing::Draw_Clock draw;
+        draw.Bind(1,60);
+        unsigned now=10;
+        for (unsigned i=0;i<600;++i) {
+            const unsigned sync=0xffffffffu+now*30/1000;
+            const unsigned credit=now*30%1000;
+            const bool fresh=i%2==0;
+            assert(sync==0xffffffffu+i/2);
+            draw.Begin(origin+now,true);
+            draw.Align(origin+now,30,credit,fresh ? 6000000 : 1000000,sync,true);
+            const auto delay=draw.Delay(origin+now);
+            if (i==0) assert(delay==18); // No observed repeat yet.
+            if (i==1) assert(delay==16);
+            if (i==2) assert(delay==22);
+            if (i>=2) {
+                const auto finish=(now+(fresh ? 6u : 1u))*30%1000;
+                assert(fresh ? finish>=500 && finish<530 : finish<30);
+            }
+            assert(delay>=9 && delay<=25);
+            now+=delay;
+        }
+        assert(now==10011);
+    }
+    for (unsigned change=0;change<5;++change) {
+        engine::timing::Draw_Clock draw;
+        draw.Bind(1,60);
+        draw.Begin(10);draw.Align(10,30,300,6000000,10,true);
+        draw.Begin(28);draw.Align(28,30,840,1000000,10,true);
+        if (change==0) draw.Bind(2,60);
+        if (change==1) draw.Align(28,30,1000,1000000,10,true);
+        draw.Begin(44);
+        draw.Align(44,30,320,6000000,change==2 ? 12 : 11,change!=3);
+        assert(draw.Delay(44)==(change==4 ? 22u : 17u));
+    }
+    // A third draw in one sync neither alternates the labels nor trains
+    // the repeat cost.
+    {
+        engine::timing::Draw_Clock draw;
+        draw.Bind(1,60);
+        draw.Begin(0);draw.Align(0,30,0,6000000,1,true);
+        draw.Begin(11);draw.Align(11,30,330,1000000,1,true);
+        draw.Begin(28);draw.Align(28,30,840,7500000,1,true);
+        assert(draw.Delay(28)==16);
+        draw.Begin(44);draw.Align(44,30,320,6000000,2,true);
+        assert(draw.Delay(44)==22);
+    }
+    // Other presentation ratios keep the legacy predictor unchanged.
+    for (unsigned fps:{30u,75u,90u,120u}) {
+        engine::timing::Draw_Clock legacy,split;
+        legacy.Bind(1,fps);split.Bind(1,fps);
+        unsigned now=0;
+        for (unsigned i=0;i<120;++i) {
+            legacy.Begin(now,true);split.Begin(now,true);
+            auto cost=i%2 ? 1000000u : 3000000u;
+            legacy.Align(now,30,now*30%1000,cost);
+            split.Align(now,30,now*30%1000,cost,now*30/1000,true);
+            assert(legacy.Delay(now)==split.Delay(now));
+            now+=legacy.Delay(now);
+        }
+    }
     // Charge every tick after a 600 ms spawn with a 30 Hz presentation cap.
     for (auto fps:{30u,60u,75u,144u}) {
         engine::timing::Fixed_Step sim;

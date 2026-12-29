@@ -2,7 +2,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include "game/render/mesh_world.hpp"
+#include "game/render/view_mesh.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -272,6 +272,109 @@ void Retime_Cases() {
     run(.75f,packed);
 }
 
+void View_Cases() {
+    Tape source,target;
+    source.frame=target.frame=501;
+    source.serial=100;
+    target.serial=101;
+    source.offer=true;
+    target.view_open=true;
+    target.view_source=&source;
+    mw::Snapshot pose{};
+    pose.endpoints.id=(1ull<<62)|65;
+    pose.endpoints.previous={{1,0,0,2,0,1,0,4,0,0,1,6}};
+    pose.endpoints.current={{1,0,0,6,0,1,0,8,0,0,1,10}};
+    pose.alpha=.25f;
+    CHECK(pose.endpoints.Interpolate(.25f,pose.sampled));
+    engine::math::Matrix_Translation(pose.view,-8,3,6);
+    mw::Draw original{{},&pose};
+    auto& mesh=original.mesh;
+    float old[48]{},fresh[48]{};
+    mesh.constants=old;
+    mesh.low=8; mesh.high_first=247; mesh.high_count=4;
+    mw::Library::Publish(source,&original);
+    auto* lib=static_cast<mw::Library*>(source.mesh_index);
+    CHECK(lib);
+    gfx::frames::capturing=&target;
+    mw::View_Draw::Camera camera{};
+    camera.observe=true;
+    camera.alpha=.75f;
+    camera.semantics=mw::Clip;
+    CHECK(pose.endpoints.Interpolate(.75f,camera.expected));
+    engine::math::Matrix_Translation(camera.view,-12,5,6);
+    engine::math::Matrix_Perspective_Fov_RH(camera.projection,1.1f,1.65f,1,1000);
+    mw::Snapshot test{};
+    std::memcpy(test.view,camera.view,64);
+    std::memcpy(test.projection,camera.projection,64);
+    test.semantics=camera.semantics;
+    float matrices[3][16];
+    test.Matrices(camera.expected,matrices);
+    engine::math::Matrix_Transpose(fresh+32,matrices[2]);
+    fresh[11]=-0.f;
+    fresh[24]=8;
+    old[16]=99;
+    float delta[48];
+    mw::View_Draw command{&original,&target,delta,{},false,false,&camera};
+    CHECK(command.Pack(fresh,delta)==7);
+    auto run=[&](bool projected,HRESULT status=S_OK) {
+        target.points=0;
+        target.result={};
+        Sample_Device device{mesh,fresh,status,S_OK};
+        CHECK(command.Submit(&device)==status);
+        CHECK(device.draws==1);
+        CHECK(target.result.view_meshes==unsigned(SUCCEEDED(status)));
+        CHECK(target.result.view_poses==unsigned(projected && SUCCEEDED(status)));
+        CHECK(target.points==target.result.view_poses && target.result.view_moved==target.points);
+        if (target.points) CHECK(target.receipts[0].xyz[0]==5 && target.receipts[0].at);
+    };
+    run(true);
+    run(true,D3DERR_DEVICELOST);
+    camera.expected.row[3]+=1;
+    run(false);
+    camera.expected.row[3]-=1;
+    camera.view[12]+=1;
+    run(false);
+    camera.view[12]-=1;
+    auto pair=pose.endpoints;
+    mw::Capture capture(&pair,pair,&camera.expected,.75f);
+    capture.semantics=mw::Clip;
+    CHECK(lib->Find(mesh,&capture)==&original && !lib->Find(mesh,nullptr));
+    ++pair.id;
+    CHECK(!lib->Find(mesh,&capture));
+    pair=pose.endpoints;
+    ++pair.previous.row[3];
+    CHECK(!lib->Find(mesh,&capture));
+    pair=pose.endpoints;
+    Mesh other=mesh;
+    other.selected=1;
+    CHECK(!lib->Find(other,&capture));
+    other.selected=0;
+    // A failed compact push must restore the uncompressed data and cursors.
+    CHECK(target.Init(sizeof fresh));
+    float* bytes=static_cast<float*>(target.Space(sizeof fresh));
+    std::memcpy(bytes,fresh,sizeof fresh);
+    other.constants=bytes;
+    CHECK(!mw::Share(target,other,&capture,&camera.expected,camera.view,camera.projection,bytes,sizeof fresh));
+    CHECK(!std::memcmp(bytes,fresh,sizeof fresh) && !target.optional_used && target.used==sizeof fresh);
+    CHECK(!source.result.view_meshes && !source.points);
+    target.Clear();
+    source.Clear();
+    CHECK(!target.view_source && !target.view_open && !source.mesh_index);
+    gfx::frames::capturing=nullptr;
+    // All eight mask words, including both sides of each bit boundary.
+    float a[1020]{},b[1020]{},out[1020]{};
+    mesh.low=255;
+    mesh.high_count=0;
+    mesh.constants=a;
+    for (unsigned i=0;i<255;++i) if (i%3) b[4*i]=float(i);
+    float expected[1020];
+    std::memcpy(expected,b,sizeof b);
+    mw::View_Draw large{&original,&target,b};
+    CHECK(large.Pack(b,b)==170);
+    large.Expand(out);
+    CHECK(!std::memcmp(out,expected,sizeof out));
+}
+
 void Storage() {
     Tape tape;
     CHECK(tape.Init(4096));
@@ -310,6 +413,7 @@ void Storage() {
 int main() {
     Cases();
     Retime_Cases();
+    View_Cases();
     Storage();
     std::puts("Mesh pose reconstruction, resampling, register restoration and arena fallback passed");
 }

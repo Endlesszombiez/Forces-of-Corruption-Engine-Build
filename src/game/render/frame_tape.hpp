@@ -75,6 +75,8 @@ public:
         unsigned long long cycles=0;
         unsigned samples=0,quads=0,interpolated=0,billboards=0;
         unsigned retimed_worlds=0,retimed_quads=0;
+        unsigned shared_uploads=0,shared_bytes=0,shared_quads=0;
+        unsigned view_meshes=0,view_poses=0,view_moved=0;
         unsigned world_draws=0,world_rejected=0,tick_worlds=0,derived_worlds=0;
     } result;
     // A second submission owns its own results and timestamps. Source
@@ -87,6 +89,11 @@ public:
     bool offer=false,uploaded=false;
     const char* rejected=nullptr;
     Tape* source=nullptr;
+    // A fresh view can borrow immutable resources from one earlier tape.
+    // It has its own visibility, draw order, camera, state and completion.
+    Tape* view_source=nullptr;
+    bool view_open=false;
+    void *upload_index=nullptr,*mesh_index=nullptr;
     unsigned long long sampled_serial=0,revision=0;
     std::size_t world_bytes=0,world_optional=0,world_upload=0;
     void Reject_Reuse(const char* reason) noexcept {
@@ -167,7 +174,9 @@ public:
         count=draws=begins=ends=meshes=legacy_meshes=0;
         world={};
         offer=uploaded=false;
-        source=nullptr;
+        source=view_source=nullptr;
+        view_open=false;
+        upload_index=mesh_index=nullptr;
         sampled_serial=0;
         rejected=nullptr;
         malformed=false;
@@ -183,11 +192,11 @@ public:
         used=at+bytes;
         return storage.get()+at;
     }
-    template<class Fn> bool Push(const char* method,Fn&& fn) noexcept {
+    template<class Fn> auto* Store(const char* method,Fn&& fn) noexcept {
         using F=std::decay_t<Fn>;
         static_assert(alignof(Item<F>)<=16);
         auto* mem=Space(sizeof(Item<F>));
-        if (!mem) return false;
+        if (!mem) return static_cast<F*>(nullptr);
         const bool draw=!std::strncmp(method,"Draw",4);
         const bool begin=!std::strcmp(method,"BeginScene"),end=!std::strcmp(method,"EndScene");
         const bool cleanup=ends && (!std::strcmp(method,"SetRenderTarget") || !std::strcmp(method,"SetDepthStencilSurface"));
@@ -201,7 +210,13 @@ public:
         ++count;
         draws+=draw;
         meshes+=draw && !std::strcmp(method,"DrawMesh");
-        return true;
+        return &item->action;
+    }
+    template<class Fn> bool Push(const char* method,Fn&& fn) noexcept {
+        return Store(method,std::forward<Fn>(fn))!=nullptr;
+    }
+    void Observe(unsigned long long id,const float* rows,long long at) noexcept {
+        if (points<2048) receipts[points++]={id,at,{rows[3],rows[7],rows[11]}};
     }
     void Note_Draw(HRESULT hr) noexcept {
         result.final=Stamp();
@@ -234,8 +249,7 @@ public:
 };
 inline thread_local Tape* sampling=nullptr;
 inline void Observe_Retimed(unsigned long long id,const float* rows,long long at) noexcept {
-    if (!sampling || sampling->points>=2048) return;
-    sampling->receipts[sampling->points++]={id,at,{rows[3],rows[7],rows[11]}};
+    if (sampling) sampling->Observe(id,rows,at);
 }
 inline thread_local Tape::Result* sample_result=nullptr;
 inline Tape::Result& Results(Tape::Result& original) noexcept {

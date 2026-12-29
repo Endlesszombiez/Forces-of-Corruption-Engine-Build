@@ -1,7 +1,7 @@
 #include "dynamic_buffers.hpp"
 #include "frame_handoff.hpp"
 #include "frame_upload.hpp"
-#include "quad_snapshot.hpp"
+#include "view_upload.hpp"
 #include "upload_sequence.hpp"
 #include <cstring>
 #include <cstdio>
@@ -75,26 +75,16 @@ HRESULT Map_Upload(Buffer* buffer,UINT offset,UINT bytes,DWORD flags,void** outp
     return buffer->Lock(offset,bytes,output,flags);
 }
 
-template<class Buffer>
-HRESULT Replay_Upload(Buffer* buffer,UINT offset,UINT bytes,DWORD flags,const void* source,
-                      effects::Batch batch,frames::Tape::Result* result) noexcept {
-    void* target=nullptr;
-    const auto status=buffer->Lock(offset,bytes,&target,flags);
-    if(FAILED(status))return status;
-    effects::Expanded expanded;
-    if(target) {
-        if(batch.count)expanded=effects::Expand(target,source,bytes,batch,frames::sample_alpha);
-        else std::memcpy(target,source,bytes);
-    }
-    const auto unlocked=buffer->Unlock();
-    if(result && SUCCEEDED(unlocked)) {
-        auto& stats=frames::Results(*result);
-        stats.quads+=expanded.quads;
-        stats.interpolated+=expanded.moved;
-        stats.billboards+=expanded.billboards;
-        stats.retimed_quads+=expanded.retimed;
-    }
-    return target?unlocked:D3DERR_INVALIDCALL;
+template<class Command>
+HRESULT Record_Upload(const char* method,const void* frozen,unsigned bytes,effects::Batch batch,
+                      unsigned styles,Command&& command) noexcept {
+    auto* tape=frames::capturing;
+    const auto hr=frames::Record(method,std::forward<Command>(command));
+    // Record can flush and execute inline. In that case an adopted payload
+    // dies with the closure and must never enter the index.
+    if (SUCCEEDED(hr) && tape && frames::capturing==tape)
+        frames::view_upload::Index::Offer(*tape,frozen,bytes,batch,styles);
+    return frames::Check_Submission(hr);
 }
 
 template<class Buffer>
@@ -136,6 +126,17 @@ HRESULT End_Upload(Buffer* buffer,const char* method) noexcept {
     auto* data=slot->data;
     *slot={};
     std::unique_ptr<std::byte[]> scratch(data);
+    const auto styles=staged ? staged->used : 0u;
+    if (auto* tape=frames::capturing; tape && tape->view_open) {
+        auto share=[&](const void* frozen,effects::Batch batch) noexcept {
+            return tape->Push(method,[resource=Microsoft::WRL::ComPtr<Buffer>(buffer),frozen,
+                    offset,bytes,flags,batch,result=&tape->result](IDirect3DDevice9*) noexcept -> HRESULT {
+                return frames::view_upload::Replay(resource.Get(),offset,bytes,flags,frozen,batch,result,true);
+            });
+        };
+        if (frames::view_upload::Index::Share(*tape,data,bytes,staged,share))
+            return frames::Check_Submission(S_OK);
+    }
     // Only complete pooled quad fills can transfer a CPU allocation.
     // The pool invalidated Locked before entering this function, and the
     // thread-local mapping was detached above. Recorded commands retain
@@ -144,10 +145,10 @@ HRESULT End_Upload(Buffer* buffer,const char* method) noexcept {
         if(auto* storage=frames::Reserve(metadata)){
             const auto batch=staged->Freeze(storage);
             auto* result=&frames::capturing->result;
-            return frames::Check_Submission(frames::Record(method,[resource=Microsoft::WRL::ComPtr<Buffer>(buffer),
+            return Record_Upload(method,data,bytes,batch,styles,[resource=Microsoft::WRL::ComPtr<Buffer>(buffer),
                     owned=std::move(scratch),offset,bytes,flags,batch,result](IDirect3DDevice9*) noexcept -> HRESULT {
-                return Replay_Upload(resource.Get(),offset,bytes,flags,owned.get(),batch,result);
-            }));
+                return frames::view_upload::Replay(resource.Get(),offset,bytes,flags,owned.get(),batch,result);
+            });
         }
     }
     if(frames::Recording()){
@@ -158,15 +159,15 @@ HRESULT End_Upload(Buffer* buffer,const char* method) noexcept {
             auto* result=&frames::capturing->result;
             // Record either owns the range or executes inline before the
             // arena is recycled. Only the native buffer survives the fill.
-            return frames::Check_Submission(frames::Record(method,[resource=Microsoft::WRL::ComPtr<Buffer>(buffer),
+            return Record_Upload(method,frozen,bytes,batch,styles,[resource=Microsoft::WRL::ComPtr<Buffer>(buffer),
                     frozen,offset,bytes,flags,batch,result](IDirect3DDevice9*) noexcept -> HRESULT {
-                return Replay_Upload(resource.Get(),offset,bytes,flags,frozen,batch,result);
-            }));
+                return frames::view_upload::Replay(resource.Get(),offset,bytes,flags,frozen,batch,result);
+            });
         }
     }
     // A barrier or a full arena disarmed capture after the CPU lock.
     frames::Barrier("interrupted_dynamic_upload");
-    return frames::Check_Submission(Replay_Upload(buffer,offset,bytes,flags,data,staged ? staged->View() : effects::Batch{},nullptr));
+    return frames::Check_Submission(frames::view_upload::Replay(buffer,offset,bytes,flags,data,staged ? staged->View() : effects::Batch{},nullptr));
 }
 
 void Cancel_Mapping(const void* buffer) noexcept {

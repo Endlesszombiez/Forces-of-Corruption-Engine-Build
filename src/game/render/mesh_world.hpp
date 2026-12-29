@@ -211,6 +211,7 @@ struct Draw {
     const Snapshot* pose;
 
     template<class Device> HRESULT Submit(Device* device) const noexcept {
+        if (!pose) return mesh.Submit(device);
         alignas(16) float scratch[4*255];
         Snapshot::Changes changes;
         const bool rebuilt=pose->Rebuild(mesh,scratch,frames::sample_alpha,changes);
@@ -233,6 +234,51 @@ struct Draw {
 // The pointer fits the existing command alignment gap on the x64 target.
 static_assert(sizeof(Draw)==((sizeof(frames::Mesh)+15u)&~std::size_t(15)));
 
+// Index the actual commands after placement, never the transient task or
+// native renderer. A collision only increases the number of fresh draws.
+struct Library {
+    const Draw* entries[2048]{};
+    static unsigned Key(const frames::Mesh& mesh,rigid::Id id) noexcept {
+        const auto key=(reinterpret_cast<std::uintptr_t>(mesh.stream.Get())>>4)^id;
+        return static_cast<unsigned>((key*11400714819323198485ull)>>53);
+    }
+    static bool Same(const frames::Mesh& a,const frames::Mesh& b) noexcept {
+        return a.indices.Get()==b.indices.Get() && a.stream.Get()==b.stream.Get() &&
+            a.declaration.Get()==b.declaration.Get() && a.stride==b.stride &&
+            a.base.vertices==b.base.vertices && a.base.triangles==b.base.triangles &&
+            a.levels==b.levels && a.selected==b.selected && a.count==b.count &&
+            (!a.count || !std::memcmp(a.table,b.table,a.count*sizeof(*a.table))) &&
+            a.low==b.low && a.high_first==b.high_first && a.high_count==b.high_count;
+    }
+    const Draw* Find(const frames::Mesh& mesh,const Capture* capture) const noexcept {
+        const auto id=capture ? capture->endpoints.id : 0;
+        const auto key=Key(mesh,id);
+        for (unsigned i=0;i<8;++i) {
+            const auto* entry=entries[(key+i)&2047];
+            if (!entry) break;
+            if (bool(entry->pose)!=bool(capture) || !Same(entry->mesh,mesh)) continue;
+            if (capture) {
+                const auto& pair=entry->pose->endpoints;
+                if (pair.id!=id || std::memcmp(&pair.previous,&capture->endpoints.previous,sizeof pair.previous) ||
+                    std::memcmp(&pair.current,&capture->endpoints.current,sizeof pair.current)) continue;
+            }
+            return entry;
+        }
+        return nullptr;
+    }
+    static void Publish(frames::Tape& tape,const Draw* draw) noexcept {
+        if (!tape.offer || !draw) return;
+        if (!tape.mesh_index) tape.mesh_index=tape.Optional<Library>();
+        auto* index=static_cast<Library*>(tape.mesh_index);
+        if (!index) return;
+        const auto key=Key(draw->mesh,draw->pose ? draw->pose->endpoints.id : 0);
+        for (unsigned i=0;i<8;++i) {
+            auto& entry=index->entries[(key+i)&2047];
+            if (!entry) { entry=draw; return; }
+        }
+    }
+};
+
 inline bool Record(frames::Mesh& mesh,const Capture& capture,const void* rows,
                    const void* view,const void* projection) noexcept {
     auto* tape=frames::capturing;
@@ -250,7 +296,10 @@ inline bool Record(frames::Mesh& mesh,const Capture& capture,const void* rows,
             std::memcpy(pose->projection,projection,sizeof pose->projection);
             pose->result=&tape->result;
             Draw draw{std::move(mesh),pose};
-            if (tape->Push("DrawMesh",std::move(draw))) return true;
+            if (auto* stored=tape->Store("DrawMesh",std::move(draw))) {
+                Library::Publish(*tape,stored);
+                return true;
+            }
             // Push acquires command storage before moving the closure.
             // The ordinary command may fit at the very end of the arena.
             mesh=std::move(draw.mesh);

@@ -1680,7 +1680,8 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                                       share_wait ? &presentation : nullptr,draws.Active(),capture_scene);
                                 if (extraction_start && engine::graphics::frames::awaiting) {
                                     const auto elapsed_ns=engine::graphics::frames::Publication_Time()-extraction_start;
-                                    draws.Align(now,clock.Rate(),clock.Credit(),elapsed_ns);
+                                    draws.Align(now,clock.Rate(),clock.Credit(),elapsed_ns,current_frame,
+                                                engine::graphics::frames::scene_reuse);
                                 }
                                 const bool completed = engine::graphics::Completed_Render_Frames() == before + 1u;
                                 if (battle && completed) pacing.Completed(battle, current_frame, step, render_now, Loading_Time_ACT());

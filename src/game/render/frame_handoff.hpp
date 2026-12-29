@@ -1,6 +1,7 @@
 #pragma once
 #include "frame_tape.hpp"
 #include "frame_lifecycle.hpp"
+#include "camera_geometry.hpp"
 
 namespace engine::graphics::frames {
 // Device barriers only transfer submission ownership. Only explicit safe
@@ -18,6 +19,24 @@ bool Enabled() noexcept;
 inline thread_local bool scene_reuse=false;
 bool Open_World(float alpha) noexcept;
 bool Reuse_World(unsigned long long source,float alpha) noexcept;
+// A translated view still collects its own visible set, sorting, camera
+// state and draw commands. Its sole dependency is the pinned source data.
+bool Pin_View(unsigned long long source,float alpha) noexcept;
+inline bool Translated_View(const Camera_Geometry& a,const Camera_Geometry& b) noexcept {
+    // Projection, clip configuration, viewport and all lens fields must
+    // agree. The two frusta are derived anew from the translated eye.
+    constexpr auto lens=offsetof(Camera_Geometry,Inverse)-offsetof(Camera_Geometry,Near);
+    if (a.Orthographic || b.Orthographic || a.HasClip || b.HasClip || a.TailFlag!=b.TailFlag ||
+        std::memcmp(&a.Near,&b.Near,lens) || std::memcmp(a.Projection,b.Projection,sizeof a.Projection)) return false;
+    float distance=0;
+    for (unsigned i=0;i<12;i+=4) {
+        if (std::memcmp(a.Transform+i,b.Transform+i,3*sizeof(float)) ||
+            std::memcmp(a.Inverse+i,b.Inverse+i,3*sizeof(float))) return false;
+        const float delta=b.Transform[i+3]-a.Transform[i+3];
+        distance+=delta*delta;
+    }
+    return distance>0 && distance<=4096.f;
+}
 void Reject_World(const char* why) noexcept;
 HRESULT Consume_Failure() noexcept;
 HRESULT Check_Submission(HRESULT status) noexcept;

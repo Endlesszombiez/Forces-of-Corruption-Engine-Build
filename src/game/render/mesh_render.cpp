@@ -1,7 +1,7 @@
 #include "game/render/draw_scope.hpp"
 #include "mesh_submission.hpp"
 #include "frame_handoff.hpp"
-#include "mesh_world.hpp"
+#include "view_mesh.hpp"
 #include "device_cache.hpp"
 #include "game/leaf/leaf_bn/leaf_api_bn.hpp"
 #include "mesh_render.hpp"
@@ -193,12 +193,30 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
         geometry.Levels,level,static_cast<unsigned>(count),table,
         reinterpret_cast<const float*>(storage),low,first,high};
     mesh.declaration=declaration;
+    auto& tape=*frames::capturing;
+    if (tape.view_open) {
+        const auto& state=Transforms();
+        if (mesh_world::Share(tape,mesh,pose,state.World_Rows,state.View,state.Projection,
+                              reinterpret_cast<float*>(storage),bytes+count*sizeof(*table))) {
+            result=S_OK;
+            return true;
+        }
+    }
     if (pose) {
         const auto& state=Transforms();
         if (mesh_world::Record(mesh,*pose,state.World_Rows,state.View,state.Projection)) {
             result=S_OK;
             return true;
         }
+    }
+    if (tape.offer && !pose) {
+        mesh_world::Draw draw{std::move(mesh),nullptr};
+        if (auto* stored=tape.Store("DrawMesh",std::move(draw))) {
+            mesh_world::Library::Publish(tape,stored);
+            result=S_OK;
+            return true;
+        }
+        mesh=std::move(draw.mesh);
     }
     result=frames::Check_Submission(frames::Record("DrawMesh",std::move(mesh)));
     return true;

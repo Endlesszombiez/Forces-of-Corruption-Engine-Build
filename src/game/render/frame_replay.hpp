@@ -22,6 +22,7 @@ struct Slot {
     bool acquired=false;
     ComPtr<IDirect3DQuery9> done;
     bool busy=false,issued=false;
+    bool Dependent() const noexcept { return tape.source || tape.view_source; }
     HRESULT Poll(DWORD flags) noexcept {
         if (!busy) return S_OK;
         return issued ? done->GetData(nullptr,0,flags) : E_FAIL;
@@ -36,8 +37,16 @@ struct Channel {
     unsigned frame=0,tick=0,owner=0;
     unsigned submitted=0,reclaimed=0,peak=0,cancelled=0;
     Slot* available=nullptr;
+    void Pin_Available_View() noexcept {
+        // Keep source data through GPU retirement, even if a later barrier
+        // executes the captured prefix inline. No old commands are replayed.
+        current->tape.view_source=&available->tape;
+        current->tape.view_open=true;
+        available=nullptr;
+    }
     bool Pinned(const Slot& candidate) const noexcept {
-        for (auto& s:slots) if (s.tape.source==&candidate.tape) return true;
+        for (const auto& s:slots)
+            if (s.tape.source==&candidate.tape || s.tape.view_source==&candidate.tape) return true;
         return false;
     }
     void Release(Slot& slot,bool lost=false) noexcept {
@@ -83,9 +92,9 @@ struct Channel {
         Clear_Shadow();
         available=nullptr;
         // Drain dependents first, including on the retry after quarantine.
-        // A resampled packet can never itself become a source.
+        // Neither type of dependent may itself become a source.
         for (int pass=0;pass<2;++pass) for (auto& s:slots) {
-            if ((pass==0)!=bool(s.tape.source) || Pinned(s)) continue;
+            if ((pass==0)!=s.Dependent() || Pinned(s)) continue;
             if (s.busy && s.done) {
                 // An unissued query can still report an old S_OK. Reissue
                 // before polling, quarantine the slot on unproven completion.
@@ -224,7 +233,7 @@ void Begin() noexcept {
     // Prefer reclaiming finished dependents. Skipping a pinned slot
     // leaves the prior tape and all its COM references untouched.
     for (int pass=0;pass<2;++pass) for (auto& slot:q.slots) {
-        if ((pass==0)!=bool(slot.tape.source) || &slot==q.available || q.Pinned(slot)) continue;
+        if ((pass==0)!=slot.Dependent() || &slot==q.available || q.Pinned(slot)) continue;
         const auto poll=slot.Poll(0);
         if (poll==S_FALSE) continue;
         if (poll!=S_OK) {
@@ -262,7 +271,7 @@ void Reject_World(const char* why) noexcept {
 bool Open_World(float alpha) noexcept {
     auto* t=capturing;
     auto* slot=channel.current;
-    if (!scene_reuse || !channel.worker || !slot || !t || t->world.before || t->source ||
+    if (!scene_reuse || !channel.worker || !slot || !t || t->world.before || slot->Dependent() ||
         t->begins!=1 || t->ends || !(alpha>=0 && alpha<1)) return false;
     if (!display_updates.Closed()) { Reject_World("display_mapping"); return false; }
     if (t->uploaded || Has_Open_Uploads()) { Reject_World("earlier_upload"); return false; }
@@ -290,13 +299,14 @@ static bool Matches_Recorded_Output(const frame_state_detail::Starting_State& en
     if (shadow.has_scissor) predicted.scissor=shadow.scissor;
     return entry.Same_Output(predicted);
 }
-bool Reuse_World(unsigned long long serial,float alpha) noexcept {
+static Slot* World_Source(unsigned long long serial,float alpha) noexcept {
     auto& q=channel;
     auto* slot=q.available;
     auto* t=capturing;
-    if (!scene_reuse || !q.worker || !t || t->source || t->world.before || !slot) {
+    if (!scene_reuse || !q.worker || !t || !q.current || t!=&q.current->tape || q.current->Dependent() ||
+        t->world.before || !slot || slot->Dependent() || slot==q.current) {
         Reject_World("not_available");
-        return false;
+        return nullptr;
     }
     const auto& old=slot->tape;
     const auto& range=old.world;
@@ -305,13 +315,25 @@ bool Reuse_World(unsigned long long serial,float alpha) noexcept {
         !display_updates.Closed() || old.revision!=resource_revision || !(alpha>range.alpha && alpha<=1) ||
         t->uploaded || Has_Open_Uploads() || t->begins!=1 || t->ends) {
         Reject_World(old.revision!=resource_revision ? "resource_revision" : "invalid_source");
-        return false;
+        return nullptr;
     }
     if (!Matches_Recorded_Output(slot->entry,t->device)) {
         q.available=nullptr;
         Reject_World("output_change");
-        return false;
+        return nullptr;
     }
+    return slot;
+}
+bool Pin_View(unsigned long long serial,float alpha) noexcept {
+    if (!World_Source(serial,alpha)) return false;
+    channel.Pin_Available_View();
+    return true;
+}
+bool Reuse_World(unsigned long long serial,float alpha) noexcept {
+    auto* slot=World_Source(serial,alpha);
+    if (!slot) return false;
+    auto* t=capturing;
+    const auto& range=slot->tape.world;
     if (!t->Push("SampleScene",[t,slot,alpha](IDirect3DDevice9* d) noexcept -> HRESULT {
         frame_state_detail::Starting_State return_to;
         auto hr=return_to.Acquire(d);
@@ -336,7 +358,7 @@ bool Reuse_World(unsigned long long serial,float alpha) noexcept {
     t->meshes+=range.meshes;
     t->legacy_meshes+=range.other;
     t->count+=range.count;
-    q.available=nullptr;
+    channel.available=nullptr;
     return true;
 }
 long long Publication_Time() noexcept {
@@ -352,7 +374,11 @@ bool Seal() noexcept {
     q.armed=false;
     q.producing=false;
     if (!capturing) return false;
-    if (capturing->source && !display_updates.Closed()) {
+    if (capturing->view_open) {
+        Barrier("unfinished_view");
+        return false;
+    }
+    if (q.current->Dependent() && !display_updates.Closed()) {
         Barrier("unfinished_display_texture");
         return false;
     }
@@ -382,6 +408,7 @@ void Synchronize(const char* reason) noexcept {
     if (capturing) {
         q.available=nullptr;
         auto* tape=std::exchange(capturing,nullptr);
+        tape->view_open=false;
         std::fprintf(stderr,"Fork fallback sync=%u reason=%s\n",tape->frame,reason);
         // Flush the already-recorded prefix exactly once in original order.
         // Remaining callbacks execute directly. Never publish a partial pass.
@@ -442,18 +469,21 @@ void Complete(const char* reason) noexcept {
             }
         }
     }
-    if (source && t.source) {
-        unsigned during=0;
-        long long first=0;
+    const auto view_source=t.view_source ? t.view_source->serial : 0;
+    const auto points=t.points;
+    unsigned during=0;
+    long long first=0;
+    if ((source && t.source) || view_source) {
+        const auto& view=view_source ? t : *t.source;
         for (unsigned i=0;i<t.points;++i) {
             const auto& point=t.receipts[i];
             if (q.tick==sync+1u && q.tick_start && point.at>q.tick_start && point.at<q.tick_fence)
                 if (!during++) first=point.at;
             if (motion_check::active) motion_check::active->Draw(
-                {point.id,t.source->view_epoch,t.source->view_identity,
-                 {point.xyz[0],point.xyz[1],point.xyz[2]},0,0},t.source->scene_view);
+                {point.id,view.view_epoch,view.view_identity,
+                 {point.xyz[0],point.xyz[1],point.xyz[2]},0,0},view.scene_view);
         }
-        std::fprintf(stderr,"Fork sampled motion sync=%u serial=%llu points=%u inside=%u first=%lld\n",
+        if (source) std::fprintf(stderr,"Fork sampled motion sync=%u serial=%llu points=%u inside=%u first=%lld\n",
             sync,serial,t.points,during,first);
     }
     q.inside=true;
@@ -471,9 +501,12 @@ void Complete(const char* reason) noexcept {
         frame_metrics::Finish();
     }
     q.inside=false;
+    if (view_source) std::fprintf(stderr,"Fork view snapshot sync=%u source=%llu serial=%llu present_id=%u meshes=%u poses=%u moved=%u uploads=%u bytes=%u quads=%u points=%u inside=%u first=%lld status=%ld errors=%u\n",
+        sync,view_source,serial,present_id,r.view_meshes,r.view_poses,r.view_moved,r.shared_uploads,r.shared_bytes,
+        r.shared_quads,points,during,first,static_cast<long>(status),r.errors);
     if (source) std::fprintf(stderr,"Fork resample sync=%u source=%llu serial=%llu present_id=%u worlds=%u quads=%u status=%ld errors=%u\n",
         sync,source,serial,present_id,r.retimed_worlds,r.retimed_quads,static_cast<long>(status),r.errors);
-    if (status==S_OK && !q.failed && generation==q.generation && t.world.through && !source) {
+    if (status==S_OK && !q.failed && generation==q.generation && t.world.through && !slot.Dependent()) {
         const char* veto=t.rejected ? t.rejected : !slot.acquired ? "entry_state" :
             !t.world.meshes ? "no_mesh" : t.revision!=resource_revision ? "resource_write" : nullptr;
         if (!veto) q.available=&slot;

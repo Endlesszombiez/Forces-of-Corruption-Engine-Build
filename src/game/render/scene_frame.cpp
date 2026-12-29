@@ -86,22 +86,23 @@ void Build_Scene_Debug_Camera(Camera_Geometry& debug,const Camera_Geometry& came
 }
 namespace {
 // Keys never leave the actor. A draw range is eligible for a single
-// following presentation of this same view, never another simulation tick.
+// following presentation of this same view. Translations can share only
+// immutable inputs and still extract every pass for the new camera.
 struct World_Key {
  std::uintptr_t scene,mode;
  unsigned long long generation,serial,membership;
  unsigned sync,birth,count,flags;
  Camera_Geometry view;
+ unsigned long long translated_track=0;
  Scene_Defaults defaults;
  Render_Feature_State features;
  float light[60];
  unsigned char fog[33];
  float time;
- bool Matches(const World_Key& other) const noexcept {
+ bool Same_World(const World_Key& other) const noexcept {
   return scene==other.scene && mode==other.mode && generation==other.generation &&
    sync==other.sync && birth==other.birth && count==other.count && flags==other.flags &&
    serial+1==other.serial && membership==other.membership && time==other.time &&
-   !std::memcmp(&view,&other.view,sizeof view) &&
    !std::memcmp(&defaults,&other.defaults,sizeof defaults) &&
    !std::memcmp(&features,&other.features,sizeof features) &&
    !std::memcmp(light,other.light,sizeof light) && !std::memcmp(fog,other.fog,sizeof fog);
@@ -111,11 +112,14 @@ thread_local World_Key published{};
 struct World_Sample {
  frames::Tape* packet=nullptr;
  World_Key key{};
+ ~World_Sample() {
+  if (packet && packet==frames::capturing) packet->view_open=false;
+ }
  bool Begin(Scene& scene,Simple_Scene_Members& members,const Camera_Geometry& camera,
-            const Light_Context& light,unsigned flags) noexcept {
+            const Light_Context& light,unsigned flags,bool translated) noexcept {
   auto* tape=frames::capturing;
   if (!frames::scene_reuse || !tape || !rigid::active || !rigid::in_world ||
-      tape->source || tape->world.before || !(rigid::fraction>=0)) return false;
+      tape->source || tape->view_source || tape->world.before || !(rigid::fraction>=0)) return false;
   // Exclude sky layers and preview scenes. Only the populated tactical
   // layer has enough independent objects to justify a retained range.
   if (members.Renderables.Count<16) return false;
@@ -143,13 +147,23 @@ struct World_Sample {
   key.count=members.Renderables.Count;
   key.flags=flags | (unsigned(members.Fit_Camera)<<31);
   key.view=camera;
+  if (rigid::camera_frames && rigid::history) {
+   // At alpha one Visual_Camera uses the live endpoint. Check the same
+   // history for a continuous translation without modifying the camera.
+   rigid::Matrix start;
+   const auto& views=rigid::history->views;
+   if (translated || (rigid::fraction==1.f && views.Translate(0.f,start)))
+    key.translated_track=views.Identity();
+  }
   key.defaults=scene.Defaults;
   key.features=Render_Features();
   key.time=scene.Time;
   std::memcpy(key.light,&light.Ambient,sizeof key.light);
   std::memcpy(key.fog,scene.Background,sizeof key.fog);
   if (published.serial && published.sync==key.sync) {
-   if (published.Matches(key)) {
+   const bool same_world=published.Same_World(key);
+   const bool same_view=!std::memcmp(&key.view,&published.view,sizeof key.view);
+   if (same_world && same_view) {
     if (frames::Reuse_World(published.serial,rigid::fraction)) {
      // Preserve the camera history and diagnostics of this real layer.
      rigid::active->Reused(camera);
@@ -157,7 +171,17 @@ struct World_Sample {
      Reset_Primitive_Buffer_Ranges();
      return true;
     }
-   } else frames::Reject_World(std::memcmp(&key.view,&published.view,sizeof key.view) ? "view_change" :
+   } else if (same_world && key.translated_track && key.translated_track==published.translated_track &&
+              frames::Translated_View(published.view,key.view)) {
+    if (frames::Pin_View(published.serial,rigid::fraction)) {
+     packet=tape;
+     packet->scene_view=lasers::View::Copy(key.view);
+     packet->view_identity=key.translated_track;
+     packet->view_epoch=key.generation;
+     published={};
+     return false; // Fresh camera, visibility, shadow fitting and callbacks.
+    }
+   } else frames::Reject_World(!same_view ? "view_change" :
             key.time!=published.time ? "time_change" : (key.count!=published.count || key.membership!=published.membership) ? "membership_change" :
             std::memcmp(key.light,published.light,sizeof key.light) ? "light_change" : "scene_change");
   }
@@ -166,6 +190,10 @@ struct World_Sample {
  }
  void Close() noexcept {
   if (!packet || packet!=frames::capturing) return;
+  if (packet->view_source) {
+   packet->view_open=false;
+   return;
+  }
   if (frames::Has_Open_Uploads()) packet->Reject_Reuse("open_world_mapping");
   if (rigid::history) {
    packet->scene_view=lasers::View::Copy(key.view);
@@ -222,7 +250,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  // the visual view and restore that same view for all queued passes.
  const auto view=[&]() -> void* {return translated ? &visual : scene.Camera;};
  World_Sample sample;
- if (scene.Camera && sample.Begin(scene,members,*static_cast<Camera_Geometry*>(view()),light,flags)) {
+ if (scene.Camera && sample.Begin(scene,members,*static_cast<Camera_Geometry*>(view()),light,flags,translated)) {
   context.QueueB[--context.QueueB_Count]=nullptr;
   Drain_Scene_Pending(p);
   return;

@@ -127,6 +127,109 @@ static void Check_Resample() {
     channel.Release(source);
 }
 
+static void Check_Translated_Views(Marker (&markers)[3]) {
+    Camera_Geometry a{};
+    a.Transform[0]=a.Transform[5]=a.Transform[10]=1;
+    a.Inverse[0]=a.Inverse[5]=a.Inverse[10]=1;
+    a.Near=.1f;
+    a.Far=500.f;
+    auto b=a;
+    assert(!Translated_View(a,b));
+    b.Transform[3]=2;
+    b.Inverse[3]=-2;
+    b.Frustum[0]=1;
+    b.FullFrustum[0]=1;
+    assert(Translated_View(a,b));
+    auto changed=b;
+    changed.Transform[1]=.01f;
+    assert(!Translated_View(a,changed));
+    changed=b; changed.Inverse[5]=.5f;
+    assert(!Translated_View(a,changed));
+    changed=b; changed.Near=.25f;
+    assert(!Translated_View(a,changed));
+    changed=b; changed.Projection[0]=2;
+    assert(!Translated_View(a,changed));
+    changed=b; changed.Viewport[2]=1;
+    assert(!Translated_View(a,changed));
+    changed=b; changed.HasClip=1;
+    assert(!Translated_View(a,changed));
+    changed=b; changed.Orthographic=1;
+    assert(!Translated_View(a,changed));
+    changed=b; changed.Transform[7]=64;
+    assert(!Translated_View(a,changed));
+
+    auto& source=channel.slots[0];
+    auto& later=channel.slots[1];
+    auto& first=source.tape;
+    auto& next=later.tape;
+    scene_reuse=true;
+    first.serial=33;
+    next.serial=34;
+    first.frame=next.frame=20;
+    first.generation=next.generation=channel.generation;
+    first.device=next.device=channel.real;
+    first.world.alpha=.25f;
+    first.revision=resource_revision;
+    next.begins=1;
+    capturing=&next;
+    channel.current=&later;
+    assert(!Pin_View(33,.5f));
+    channel.available=&source;
+    assert(!Pin_View(33,.5f)); // no entry saved
+    source.acquired=true;
+    assert(!Pin_View(33,.25f) && !Pin_View(33,1.1f));
+    assert(!Pin_View(32,.5f));
+    ++next.frame;
+    assert(!Pin_View(33,.5f));
+    --next.frame;
+    ++next.generation;
+    assert(!Pin_View(33,.5f));
+    --next.generation;
+    ++next.serial;
+    assert(!Pin_View(33,.5f));
+    --next.serial;
+    ++first.revision;
+    assert(!Pin_View(33,.5f));
+    --first.revision;
+    next.uploaded=true;
+    assert(!Pin_View(33,.5f));
+    next.uploaded=false;
+    display_updates.Begin(&markers[0]);
+    assert(!Pin_View(33,.5f));
+    display_updates.End(&markers[0],S_OK);
+    assert(channel.available==&source && !later.Dependent() && !next.view_open);
+    // A zero target count rejects output before touching the sentinel device.
+    assert(!Pin_View(33,.5f) && !channel.available);
+
+    // Exercise the pin independently of native output queries. Even with
+    // a completed source marker a quarantined dependent must retain both.
+    channel.available=&source;
+    channel.Pin_Available_View();
+    assert(!channel.available && channel.Pinned(source) && !channel.Pinned(later));
+    assert(next.view_open && next.view_source==&first && !next.source && !next.offer);
+    assert(!Open_World(.5f));
+    next.view_open=false;
+    channel.available=&source;
+    assert(!Pin_View(33,.5f) && !Reuse_World(33,.5f));
+    capturing=nullptr;
+    channel.current=channel.available=nullptr;
+    channel.Retire(source);
+    markers[0].ready=true;
+    markers[1].broken=true;
+    channel.Retire(later);
+    assert(!Drain("view_quarantine"));
+    assert(source.busy && later.busy && channel.Pinned(source) && first.device==channel.real);
+    markers[1].broken=false;
+    markers[1].immediate=true;
+    assert(Drain("view_retire"));
+    assert(!source.busy && !later.busy && !channel.Pinned(source) && !later.Dependent());
+    assert(!next.view_open && !first.device && !next.device);
+    markers[1].immediate=false;
+    channel.failed=false;
+    scene_reuse=false;
+    for (unsigned i=0;i<3;++i) channel.slots[i].done=&markers[i];
+}
+
 int main() {
     Marker markers[3];
     auto* identity=reinterpret_cast<IDirect3DDevice9*>(&markers[0]);
@@ -167,6 +270,7 @@ int main() {
     changes.End(&markers[0],E_FAIL);
     assert(!changes.Closed() && changes.version==2);
     Check_Resample();
+    Check_Translated_Views(markers);
     Test_Optional_Arena(channel.slots[0].tape,channel.slots[1].tape);
     unsigned retired=0;
     DWORD worker=0;
