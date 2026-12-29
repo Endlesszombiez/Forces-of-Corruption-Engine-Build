@@ -53,7 +53,7 @@ struct Table {
         const unsigned i=index[s]-1;
         return keys[i]==key ? &values[i] : nullptr;
     }
-    void Write(Key key,const float* rows,const Table* previous,Id& next) noexcept {
+    void Write(Key key,const float* rows,const Table* previous,Id& next,bool observed=false) noexcept {
         const auto s=Slot(key);
         if (s==buckets || (!index[s] && count==limit)) { ++dropped; return; }
         const bool replace=index[s]!=0;
@@ -68,6 +68,9 @@ struct Table {
             paired[i]=before!=nullptr;
             if (before) std::memcpy(value.previous,before->current,sizeof value.previous);
         }
+        // A display-side change without a matching paid write is a cut.
+        // Preserve identity, but never rewind to an older tick endpoint.
+        if (observed) paired[i]=false;
         if (!paired[i]) std::memcpy(value.previous,rows,sizeof value.previous);
         std::memcpy(value.current,rows,sizeof value.current);
     }
@@ -98,7 +101,7 @@ class Tick {
     std::uintptr_t mode;
     Id generation;
     unsigned sync,step;
-    unsigned attachments=0;
+    unsigned attachments=0,observed=0,inserted=0;
 public:
     Tick(const void* owner,Id epoch,unsigned frame,unsigned before) noexcept :
         mode(reinterpret_cast<std::uintptr_t>(owner)),generation(epoch),sync(frame),step(before) {
@@ -124,6 +127,25 @@ public:
         output->Write(Key::Read(child_rows,parent),computed_rows,previous,next_id);
         ++attachments;
     }
+    // Observe the actual final transform of every scene root during the
+    // paid tick, regardless of visibility queue availability. Static or unchanged objects need not
+    // have invoked Set_Transform this tick. Never refresh a lazy pose.
+    Id Root(const float* rows,const void* parent) noexcept {
+        if (writer!=this || !rows || !parent) return 0;
+        const auto key=Key::Read(rows,parent);
+        const auto* value=output->Find(key);
+        ++observed;
+        if (value && !std::memcmp(value->current,rows,sizeof value->current)) return value->id;
+        const auto before=output->count;
+        output->Write(key,rows,previous,next_id,true);
+        inserted+=output->count-before;
+        value=output->Find(key);
+        return value ? value->id : 0;
+    }
+    bool Accepts(const void* owner,Id epoch,unsigned frame,unsigned after) const noexcept {
+        return writer==this && mode==reinterpret_cast<std::uintptr_t>(owner) &&
+               generation==epoch && frame==sync && after-step==1;
+    }
     bool Publish(const void* owner,Id epoch,unsigned frame,unsigned after) noexcept {
         if (writer!=this) return false;
         writer=nullptr;
@@ -138,6 +160,7 @@ public:
         j.evaluated=&j.late[output==j.buffers+1];
         j.evaluated->Clear();
         j.published=output;
+        if (observed) std::fprintf(stderr,"Fork scene roots sync=%u observed=%u inserted=%u\n",sync,observed,inserted);
         std::fprintf(stderr,"Fork tick poses sync=%u step=%u count=%u rewrites=%u dropped=%u consecutive=%u attachments=%u\n",
             sync,after,output->count,output->rewrites,output->dropped,unsigned(previous!=nullptr),attachments);
         return true;

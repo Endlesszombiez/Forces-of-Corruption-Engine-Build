@@ -66,7 +66,12 @@ void Release_Simple_Scene_Objects(void* p){
 }
 std::uintptr_t Queue_Simple_Scene(void* p,void* context){
  auto& scene=*static_cast<Simple_Scene_Members*>(p);auto* camera=*static_cast<Camera_Geometry**>(context);
- if(scene.Static_Tree){Queue_Cull_Frustum_Objects(p,context,camera->Frustum,scene.Static_Tree);return Queue_Cull_Frustum_Objects(p,context,camera->FullFrustum,scene.Dynamic_Tree);}
+ if(scene.Static_Tree){
+  const auto result=Queue_Cull_Frustum_Objects(p,context,camera->Frustum,scene.Static_Tree);
+  camera=*static_cast<Camera_Geometry**>(context);
+  if(!scene.Dynamic_Tree || !camera)return result;
+  return Queue_Cull_Frustum_Objects(p,context,camera->FullFrustum,scene.Dynamic_Tree);
+ }
  const auto mask=*reinterpret_cast<const std::uint32_t*>(static_cast<const std::byte*>(context)+0x1c);std::uintptr_t result=0;
  for(auto* n=scene.Renderables.Sentinel.RingNext;n!=&scene.Renderables.Sentinel;n=n->RingNext){auto* object=Object(n);result=object->State&mask;if(result!=mask)continue;std::uint32_t planes=0;result=Classify_Frustum_Box(camera->Frustum,object->Cull_Bounds(),&planes);if(result!=1){object->Queue(context);result=0;}}return result;
 }

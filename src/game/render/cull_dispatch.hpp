@@ -1,0 +1,56 @@
+#pragma once
+#include "cull_queries.hpp"
+#include <memory>
+
+namespace engine::graphics {
+// ACT-only directory. A nested frustum/ray query is free to change Results
+// and Query_Next. No live entry or callback crosses the worker boundary.
+class Cull_Dispatch {
+    inline static thread_local Cull_Dispatch* active=nullptr;
+    inline static thread_local std::unique_ptr<Cull_Query_Entry*[]> spare;
+    Cull_Dispatch* outer=nullptr;
+    std::unique_ptr<Cull_Query_Entry*[]> entries;
+    unsigned pending=0;
+    bool removed=false;
+public:
+    static constexpr unsigned limit=8192;
+    Cull_Dispatch()=default;
+    Cull_Dispatch(const Cull_Dispatch&)=delete;
+    ~Cull_Dispatch() {
+        if (this==active) active=outer;
+        if (!spare) spare=std::move(entries);
+    }
+    Cull_Query_Entry** Reserve(unsigned count) noexcept {
+        if (count>limit || entries) return nullptr;
+        entries=std::move(spare);
+        if (!entries) entries.reset(new(std::nothrow) Cull_Query_Entry*[limit]);
+        return entries.get();
+    }
+    void Seal(unsigned count) noexcept {
+        pending=count;
+        outer=active;
+        active=this;
+    }
+    // Called before the exact entry is unlinked, including tree teardown.
+    // Reallocating the same address cannot make a cancelled slot live.
+    static void Unlink(const Cull_Query_Entry* entry) noexcept {
+        for (auto* d=active;d;d=d->outer) {
+            for (unsigned i=0;i<d->pending;++i) {
+                if (d->entries[i]==entry) d->entries[i]=nullptr;
+            }
+            d->removed=true;
+        }
+    }
+    bool Removed() const noexcept { return removed; }
+    template<class Emit>
+    std::uintptr_t Run(const Emit& emit) {
+        std::uintptr_t result=0;
+        while (pending) {
+            // Pop before entering user code. Never follow a returned link.
+            auto* entry=entries[--pending];
+            if (entry) result=emit(entry->Object);
+        }
+        return result;
+    }
+};
+}

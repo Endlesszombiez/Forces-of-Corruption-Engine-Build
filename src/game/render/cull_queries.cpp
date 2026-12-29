@@ -98,11 +98,32 @@ void Append_Cull_Ray_Objects(void* p,const void* ray,void* output){
 void Classify_Cull_Frustum(void* p,const void* planes,void* full,void* partial){auto& node=*static_cast<Cull_Query_Node*>(p);if(node.Entries.First==node.Entries.Last&&!node.Left&&!node.Right)return;std::uint32_t mask=0;auto classification=Classify_Frustum_Box(planes,&node,&mask);if(classification==2){Append(full,p);return;}if(classification==1)return;if(!node.Left&&!node.Right)Append(partial,p);if(node.Left)Classify_Cull_Frustum(node.Left,planes,full,partial);if(node.Right)Classify_Cull_Frustum(node.Right,planes,full,partial);}
 void Classify_Cull_Owner_Frustum(void* p,const void* planes,void* full,void* partial){Classify_Cull_Frustum(static_cast<Cull_Query_Owner*>(p)->Root,planes,full,partial);}
 std::uintptr_t Queue_Cull_Frustum_Objects(void* scene,void* context,const void* planes,void* p){
- if (visibility::current && visibility::current->Bind(scene,context,planes,*static_cast<Cull_Query_Owner*>(p)))
+ auto queue=[&](void* cull,std::uint32_t mask) {
+  auto* object=Object(cull);
+  std::uintptr_t result=object->State&mask;
+  if(result==mask){
+   using Queue=std::uintptr_t(*)(void*,void*);
+   result=reinterpret_cast<Queue>((*reinterpret_cast<void***>(object))[8])(object,context);
+  }
+  return result;
+ };
+ const auto& mask=*reinterpret_cast<const std::uint32_t*>(static_cast<std::byte*>(context)+0x1c);
+ auto& owner=*static_cast<Cull_Query_Owner*>(p);
+ Cull_Dispatch callbacks;
+ if (visibility::current && visibility::current->Bind(scene,context,planes,owner,callbacks)) {
   ++Cull_Statistics().Frustum_Queries;
- else Build_Cull_Frustum_Chain(p,planes);
- std::uintptr_t result=0;const auto mask=*reinterpret_cast<const std::uint32_t*>(static_cast<std::byte*>(context)+0x1c);
- for(auto* entry=static_cast<Cull_Query_Owner*>(p)->Results;entry;entry=entry->Query_Next){auto* object=Object(entry->Object);result=object->State&mask;if(result==mask){using Queue=std::uintptr_t(*)(void*,void*);result=reinterpret_cast<Queue>((*reinterpret_cast<void***>(object))[8])(object,context);}}return result;
+  visibility::Suspend nested;
+  auto* tape=frames::capturing;
+  const auto result=callbacks.Run([&](void* cull){return queue(cull,mask);});
+  if (callbacks.Removed() && tape && frames::capturing==tape) tape->Reject_Reuse("cull_unlink");
+  return result;
+ }
+ visibility::Suspend nested;
+ Build_Cull_Frustum_Chain(p,planes);
+ std::uintptr_t result=0;
+ const auto original=mask;
+ for(auto* entry=owner.Results;entry;entry=entry->Query_Next) result=queue(entry->Object,original);
+ return result;
 }
 std::uint32_t Intersect_Cull_Ray_Objects(void*,void* p,void* query){
  Temporary_Entries objects;Append_Cull_Ray_Objects(p,static_cast<std::byte*>(query)+0x18,&objects.Values);std::uint8_t result=0;

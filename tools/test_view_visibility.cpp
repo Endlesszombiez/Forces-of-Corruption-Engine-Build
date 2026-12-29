@@ -116,7 +116,51 @@ void Compare() {
         t.used=0;
     }
 }
+void Reentrancy() {
+    Cull_Query_Entry entries[4]{};
+    for (auto& entry:entries) entry.Object=&entry;
+    Cull_Dispatch outer;
+    assert(!outer.Reserve(Cull_Dispatch::limit+1));
+    auto** selected=outer.Reserve(4);
+    for (unsigned i=0;i<4;++i) selected[i]=entries+i;
+    outer.Seal(4);
+    unsigned seen=0;
+    auto result=outer.Run([&](void* item)->std::uintptr_t {
+        const auto i=static_cast<Cull_Query_Entry*>(item)-entries;
+        seen=10*seen+unsigned(i+1);
+        if (i==3) {
+            for (auto& e:entries) e.Query_Next=&e;
+            Cull_Dispatch nested;
+            auto** list=nested.Reserve(2);
+            assert(list && list!=selected);
+            list[0]=entries+2;
+            list[1]=entries+3;
+            nested.Seal(2);
+            assert(nested.Run([&](void* p){
+                assert(p==entries+3);
+                Cull_Dispatch::Unlink(entries+2);
+                entries[2]={};
+                entries[2].Object=entries+2;
+                return 11;
+            })==11);
+            assert(nested.Removed());
+        }
+        if (i==1) {
+            try {
+                Cull_Dispatch nested;
+                nested.Reserve(1)[0]=entries;
+                nested.Seal(1);
+                nested.Run([](void*)->int{throw 42;});
+                assert(false);
+            } catch(int code) {assert(code==42);}
+            Cull_Dispatch::Unlink(entries);
+        }
+        return i;
+    });
+    assert(result==1 && seen==42 && outer.Removed());
+}
 int main() {
+    Reentrancy();
     Compare();
     auto f=std::make_unique<Fixture>();
     Cull_Query_Node empty{};
@@ -155,12 +199,23 @@ int main() {
     target.view_source=&source;
     target.view_open=true;
     frames::capturing=&target;
+    for (auto& entry:f->entries) entry.Object=&entry;
+    Cull_Query_Entry* list[n]{};
     auto bind=[&]{
+        Cull_Dispatch first,second;
         Collection scope(f.get(),&target,&f->owner,&dynamic,&target);
-        assert(!scope.Bind(f.get(),&source,&a,f->owner));
-        if (!scope.Bind(f.get(),&target,&a,f->owner)) return false;
-        assert(scope.Bind(f.get(),&target,&b,dynamic));
-        assert(!scope.Bind(f.get(),&target,&b,dynamic));
+        assert(!scope.Bind(f.get(),&source,&a,f->owner,first));
+        if (!scope.Bind(f.get(),&target,&a,f->owner,first)) return false;
+        assert(result.trees[0].Resolve(f->owner,&a,list));
+        unsigned remaining=n;
+        {
+            Suspend suspended;
+            assert(!current);
+            first.Run([&](void* p){assert(remaining && p==list[--remaining]);return 1;});
+        }
+        assert(!remaining && current==&scope);
+        assert(scope.Bind(f.get(),&target,&b,dynamic,second));
+        assert(!scope.Bind(f.get(),&target,&b,dynamic,second));
         return true;
     };
     ++target.generation;
@@ -171,11 +226,8 @@ int main() {
     for (const auto& item:f->entries) assert(!item.Query_Next);
     --f->entries[n-1].Bounds[0];
     assert(bind());
-    auto* head=f->owner.Results;
-    Cull_Query_Entry* list[n]{};
-    assert(result.trees[0].Resolve(f->owner,&a,list));
-    for (unsigned i=n;i;--i) { assert(head==list[i-1]); head=head->Query_Next; }
-    assert(!head);
+    for (const auto& item:f->entries) assert(!item.Query_Next);
+    assert(!f->owner.Results);
     target.view_open=false;
     target.view_source=nullptr;
     target.offer=true;
@@ -204,10 +256,24 @@ int main() {
     }
     {
         Collection scope(f.get(),&target,&f->owner,&dynamic,&target,4,9,2);
-        assert(current && scope.Bind(f.get(),&target,&a,f->owner));
+        Cull_Dispatch first,second;
+        assert(current && scope.Bind(f.get(),&target,&a,f->owner,first));
+        unsigned left=n;
+        first.Run([&](void* p){assert(left && p==list[--left]);return 1;});
+        assert(!left);
+        ++Cull_Mutation;
+        // A changed tree must ignore even a poisoned former ACT directory.
+        ticks.local[0].entries[0]=nullptr;
+        {
+            Collection changed(f.get(),&target,&f->owner,&dynamic,&target,4,9,2);
+            Cull_Dispatch dispatch;
+            assert(changed.Bind(f.get(),&target,&a,f->owner,dispatch));
+            dispatch.Run([&](void* p){assert(p);++left;return 1;});
+            assert(left==n);
+        }
         assert(!target.offer && !target.world.before && !target.count && !target.view_source);
         ticks.Reset();
-        assert(!scope.Bind(f.get(),&target,&b,dynamic));
+        assert(!scope.Bind(f.get(),&target,&b,dynamic,second));
     }
     assert(!publish_tick(n-1) && !ticks.lease);
     assert(publish_tick(n));

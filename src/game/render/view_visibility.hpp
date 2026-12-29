@@ -1,5 +1,6 @@
 #pragma once
-#include "cull_queries.hpp"
+#include "cull_dispatch.hpp"
+#include "box_batch.hpp"
 #include "frustum_range.hpp"
 #include "frame_tape.hpp"
 #include <cstdio>
@@ -11,7 +12,7 @@ namespace engine::graphics::visibility {
 // Dense preorder indices, in the original traversal order including hidden
 // subtrees. Only arena-owned arrays and values cross the publication fence.
 struct Tree {
-    static constexpr unsigned limit=8192;
+    static constexpr unsigned limit=Cull_Dispatch::limit;
     struct Node {
         float bounds[6];
         unsigned first,count,after,children;
@@ -24,10 +25,12 @@ struct Tree {
     Node* nodes;
     Box* boxes;
     unsigned* visible;
+    unsigned* order;
     unsigned size,count,accepted;
 
     template<class Arena>
-    bool Copy(Arena& tape,const Cull_Query_Node* root,unsigned entries,const void* planes) noexcept {
+    bool Copy(Arena& tape,const Cull_Query_Node* root,unsigned entries,const void* planes,
+              Cull_Query_Entry** directory=nullptr) noexcept {
         if (!root || !planes || entries>limit) return false;
         std::memcpy(&view,planes,sizeof view);
         // A tree can retain empty leaves after removals. Count the actual
@@ -42,7 +45,8 @@ struct Tree {
         nodes=tape.template Optional<Node>(n);
         boxes=entries ? tape.template Optional<Box>(entries) : nullptr;
         visible=entries ? tape.template Optional<unsigned>(entries) : nullptr;
-        if (!nodes || (entries && (!boxes || !visible))) return false;
+        order=directory && entries ? tape.template Optional<unsigned>(entries) : nullptr;
+        if (!nodes || (entries && (!boxes || !visible || (directory && !order)))) return false;
         if (entries) std::memset(visible,0,sizeof(*visible)*entries);
         size=count=accepted=0;
         auto capture=[&](auto&& visit,const Cull_Query_Node* p)->bool {
@@ -54,8 +58,10 @@ struct Tree {
             node.count=static_cast<unsigned>(length);
             node.children=unsigned(!!p->Left)+2*unsigned(!!p->Right);
             std::memcpy(node.bounds,p->Bounds,sizeof node.bounds);
-            for (auto** e=p->Entries.First;e!=p->Entries.Last;++e)
+            for (auto** e=p->Entries.First;e!=p->Entries.Last;++e) {
+                if (directory) directory[count]=*e;
                 std::memcpy(boxes[count++].values,(*e)->Bounds,sizeof(Box));
+            }
             if (p->Left && !visit(visit,p->Left)) return false;
             if (p->Right && !visit(visit,p->Right)) return false;
             node.after=size;
@@ -81,6 +87,7 @@ struct Tree {
             for (unsigned i=node.first;i<node.first+node.count;++i) {
                 auto local=mask;
                 visible[i]=state==2 || Test_Frustum_Box(&view,boxes[i].values,&local)!=1;
+                if (order && visible[i]) order[accepted]=i;
                 accepted+=visible[i];
                 if (moving && state!=2 && range.Stable(boxes[i].values,mask,local,visible[i] ? 8u : 1u,false))
                     visible[i]|=2;
@@ -93,7 +100,7 @@ struct Tree {
     }
 
     // Rebind numeric ordinals on ACT only. Check exact topology and bounds
-    // before touching a link. A callback can move an entry between the
+    // before accepting a selection. A callback can move an entry between the
     // static and dynamic passes. Each call validates its own tree afresh.
     bool Resolve(const Cull_Query_Owner& owner,const void* planes,Cull_Query_Entry** selected) const noexcept {
         if (!owner.Root || !planes || !nodes || !size || accepted>count ||
@@ -206,6 +213,27 @@ struct Snapshot {
     }
 };
 
+// ACT side only. Never store this directory in a visibility job.
+struct Directory {
+    const Cull_Query_Owner* owner;
+    const Cull_Query_Node* root;
+    Cull_Query_Entry* entries[Tree::limit];
+    Cull_Query_Entry** Begin(const Cull_Query_Owner& source) noexcept {
+        owner=&source;
+        root=source.Root;
+        return entries;
+    }
+    bool Resolve(const Tree& tree,const Cull_Query_Owner& source,Cull_Query_Entry** out) const noexcept {
+        if (&source!=owner || root!=source.Root || tree.accepted>tree.count ||
+            (tree.accepted && !tree.order)) return false;
+        for (unsigned i=0;i<tree.accepted;++i) {
+            const auto index=tree.order[i];
+            if (index>=tree.count) return false;
+            out[i]=entries[index];
+        }
+        return true;
+    }
+};
 // Simulation publishes a separate CPU packet at the paid tick boundary.
 // No device, producer keys, scene addresses or borrowed storage in the job.
 struct Tick_Packet : Snapshot {
@@ -221,12 +249,12 @@ struct Tick_Packet : Snapshot {
         return result;
     }
     bool Open(const Cull_Query_Owner& a,unsigned n,const Cull_Query_Owner& b,unsigned m,
-              const Camera_Geometry& camera) noexcept {
+              const Camera_Geometry& camera,Directory* local) noexcept {
         if (!data) data.reset(new(std::nothrow) std::byte[capacity]);
         used=0;
         controls=_mm_getcsr();
-        return data && trees[0].Copy(*this,a.Root,n,camera.Frustum) &&
-                       trees[1].Copy(*this,b.Root,m,camera.FullFrustum);
+        return data && trees[0].Copy(*this,a.Root,n,camera.Frustum,local ? local[0].Begin(a) : nullptr) &&
+                       trees[1].Copy(*this,b.Root,m,camera.FullFrustum,local ? local[1].Begin(b) : nullptr);
     }
 };
 struct Publication {
@@ -238,6 +266,10 @@ struct Publication {
     unsigned sync=0,birth=0;
     unsigned long long membership=0;
     bool verify=false;
+    // The worker receives only indices. This separate ACT lookup expires
+    // on any topology, bounds, relocation or membership mutation.
+    std::unique_ptr<Directory[]> local;
+    std::uint64_t mutation=0;
 
     void Invalidate() noexcept {
         ++sequence;
@@ -246,13 +278,16 @@ struct Publication {
     void Reset() noexcept {
         Invalidate();
         queue.Reset();
+        local.reset();
     }
     bool Publish(const void* scene,unsigned long long generation,unsigned frame,
                  const Cull_Query_Owner& a,unsigned n,const Cull_Query_Owner& b,unsigned m,
                  const Camera_Geometry& camera,unsigned long long revision=0,unsigned created=0) noexcept {
         ++sequence;
+        if (!local) local.reset(new(std::nothrow) Directory[2]);
+        mutation=Cull_Mutation;
         auto* packet=lease.emplace().Acquire(queue);
-        const char* error=!packet ? "busy" : !packet->Open(a,n,b,m,camera) ? "capacity" :
+        const char* error=!packet ? "busy" : !packet->Open(a,n,b,m,camera,local.get()) ? "capacity" :
                           !lease->Submit() ? "submit" : nullptr;
         if (error) {
             lease.reset();
@@ -274,6 +309,11 @@ inline thread_local Publication ticks;
 
 struct Collection;
 inline thread_local Collection* current=nullptr;
+struct Suspend {
+    Collection* outer=current;
+    Suspend() noexcept { current=nullptr; }
+    ~Suspend() { current=outer; }
+};
 struct Collection {
     Collection* outer=current;
     const void* scene;
@@ -300,7 +340,7 @@ struct Collection {
     Collection(const Collection&)=delete;
     ~Collection() { current=outer; }
 
-    bool Bind(const void* layer,const void* ctx,const void* planes,Cull_Query_Owner& owner) noexcept {
+    bool Bind(const void* layer,const void* ctx,const void* planes,Cull_Query_Owner& owner,Cull_Dispatch& callbacks) noexcept {
         if (visited>=2 || &owner!=owners[visited] || layer!=scene || context!=ctx ||
             destination!=frames::capturing || (!tick && !destination->view_open)) return false;
         const auto index=visited++;
@@ -326,12 +366,18 @@ struct Collection {
         }
         if (packet->thread==GetCurrentThreadId() || !packet->end) return miss("worker");
         const auto& tree=packet->trees[index];
-        // Scratch is only live until linking, before any callbacks.
-        static thread_local Cull_Query_Entry* selected[Tree::limit];
+        auto** selected=callbacks.Reserve(tree.count);
+        if (!selected) return miss("dispatch_capacity");
         if (!planes || std::memcmp(tree.view.Planes,static_cast<const std::byte*>(planes)+offsetof(Camera_Frustum,Planes),
                                    sizeof tree.view.Planes) && (!tick || !tree.range.Contains(planes))) return miss("planes");
         Tree::Selection selected_stats{};
-        if (tick) {
+        const bool direct=tick && ticks.local && ticks.mutation==Cull_Mutation &&
+            !std::memcmp(tree.view.Planes,static_cast<const std::byte*>(planes)+offsetof(Camera_Frustum,Planes),
+                         sizeof tree.view.Planes) && ticks.local[index].Resolve(tree,owner,selected);
+        if (direct) {
+            selected_stats.count=tree.accepted;
+            selected_stats.reused=tree.accepted;
+        } else if (tick) {
             if (!tree.Select(owner,planes,selected,selected_stats)) return miss("topology");
             if (!selected_stats.reused && !selected_stats.branches) return miss("all_changed");
         } else {
@@ -352,10 +398,9 @@ struct Collection {
             }
         }
         owner.Results=nullptr;
-        for (unsigned i=0;i<count;++i) {
-            selected[i]->Query_Next=owner.Results;
-            owner.Results=selected[i];
-        }
+        callbacks.Seal(count);
+        if (direct) std::fprintf(stderr,"Fork visibility order serial=%llu tree=%u visible=%u\n",
+                                 destination->serial,index,count);
         std::fprintf(stderr,"Fork visibility sync=%u source=%llu serial=%llu tree=%u entries=%u visible=%u worker=%u start=%lld end=%lld checked=%u reused=%u branches=%u updated=%u moved=%u endpoint=%u\n",
                      destination->frame,tick ? 0ull : from->serial,destination->serial,index,tree.count,count,
                      packet->thread,packet->start,packet->end,unsigned(ticks.verify),

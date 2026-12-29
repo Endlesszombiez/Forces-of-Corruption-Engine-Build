@@ -1096,7 +1096,7 @@ Game_Mode_ACT* Local_Space_Battle_ACT() { return Local_Mode_ACT(2); }
 // Same native boundaries as Load_Space_Mode_ACN and Enable_Model_Cull_Trees_UR.
 // No virtual calls during publication. Only the numeric cull hierarchy and
 // endpoint frusta go to the worker. Camera motion after this tick is legal.
-void Publish_Space_Visibility_ACT(Game_Mode_ACT* mode,unsigned frame) {
+void Publish_Space_Visibility_ACT(Game_Mode_ACT* mode,unsigned frame,engine::graphics::tick_transforms::Tick& transforms) {
     using namespace engine::graphics;
     if (!mode || mode->Vtable!=engine::modes::Native_Mode_Table(engine::modes::Mode_Kind::Space).data()) return;
     void* wrapper=nullptr;
@@ -1108,6 +1108,14 @@ void Publish_Space_Visibility_ACT(Game_Mode_ACT* mode,unsigned frame) {
     const auto* a=members.Static_Tree;
     const auto* b=members.Dynamic_Tree;
     if (!scene.Camera || !a || !b || scene.Terrain || members.Debug_Camera || !members.Submit) return;
+    // Root history is a simulation product. Build it even if both CPU
+    // packets are busy or either spatial tree exceeds the packet budget.
+    const auto& sentinel=members.Renderables.Sentinel;
+    for (auto* node=sentinel.RingNext;node!=&sentinel;node=node->RingNext) {
+        const auto* member=static_cast<const MultiLinkedListMember*>(node->Reserved18);
+        const auto* object=static_cast<const Renderable*>(member);
+        if (object && object->Parent==layer) transforms.Root(object->Transform,layer);
+    }
     visibility::ticks.Publish(layer,rigid::epoch,frame,*a,a->Count,*b,b->Count,
                               *static_cast<const Camera_Geometry*>(scene.Camera),Membership_Revision(layer),
                               motion::generations[motion::Index(scene.Transform)].load(std::memory_order_relaxed));
@@ -1602,11 +1610,14 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 if(::players::Deferred_Players().ActiveCount>0)Process_Leaving_Players_ABX(1);last_advance=now;
                                 if (initial_owner) {
                                     auto* final_owner=pose_owner();
-                                    const bool published=transforms.Publish(final_owner,engine::graphics::rigid::epoch,
-                                        *engine::simulation::Synchronizer_Field<U32,0x0>(),
-                                        final_owner ? U32(final_owner->Frame) : 0);
-                                    if (published && engine::graphics::frames::scene_reuse && engine::graphics::frames::Enabled())
-                                        Publish_Space_Visibility_ACT(final_owner,new_frame);
+                                    const auto epoch=engine::graphics::rigid::epoch;
+                                    const auto sync=*engine::simulation::Synchronizer_Field<U32,0x0>();
+                                    const auto after=final_owner ? U32(final_owner->Frame) : 0;
+                                    if (engine::graphics::frames::scene_reuse && engine::graphics::frames::Enabled() &&
+                                        transforms.Accepts(final_owner,epoch,sync,after))
+                                        Publish_Space_Visibility_ACT(final_owner,new_frame,transforms);
+                                    if (!transforms.Publish(final_owner,epoch,sync,after))
+                                        engine::graphics::visibility::ticks.Invalidate();
                                 }
                             }
                         }

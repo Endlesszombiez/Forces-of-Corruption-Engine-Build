@@ -93,6 +93,26 @@ int main() {
     Reset();
     assert(saved.current[3]==8);
 
+    Id root_id=0;
+    for (unsigned frame=1;frame<=5;++frame) {
+        Tick tick(&mode,9,frame,frame);
+        assert(tick.Accepts(&mode,9,frame,frame+1));
+        assert(!tick.Accepts(&mode,9,frame,frame+2) && !tick.Accepts(&mode,8,frame,frame+1));
+        if (frame==2) tick.Write(rows,parent); // diverges before final observation
+        if (frame==4) motion::Created(rows);
+        rows[3]=float(frame);
+        if (frame==5) tick.Write(rows,parent); // exact paid transition
+        const auto id=tick.Root(rows,parent);
+        assert(id && (id&tag));
+        assert((id!=root_id)==(frame==1 || frame==4));
+        root_id=id;
+        assert(tick.Root(rows,parent)==id && !tick.Root(nullptr,parent) && !tick.Root(rows,nullptr));
+        assert(tick.Publish(&mode,9,frame,frame+1) && !tick.Root(rows,parent));
+        const auto* v=lookup(frame);
+        assert(v && v->id==id && v->current[3]==frame);
+        assert(v->previous[3]==(frame==5 ? frame-1 : frame));
+    }
+    Reset();
     struct Object { std::byte pad[0x38]; float transform[12]; } model{},child{},fixed{};
     for (unsigned frame=1;frame<=4;++frame) {
         model.transform[3]=float(frame);
