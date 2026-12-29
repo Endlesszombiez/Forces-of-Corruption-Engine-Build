@@ -1,3 +1,6 @@
+#include "game/io/script_probe_scope.hpp"
+#include "game/lua/script/chunk_cache.hpp"
+#include "game/render/texture_scratch.hpp"
 #include "game/ui/staging_menu.hpp"
 #include "game/application/tactical_controls.hpp"
 #include "game/signals/invasion_result.hpp"
@@ -412,6 +415,11 @@ std::int32_t Player_Count_ABC() { return static_cast<std::int32_t>((*::players::
 }
 namespace leaf {
 void Update_Story_System_ABC(void* self,float elapsed) {
+ // A single story event can spawn whole fleets. Reuse compiled bytes for
+ // identical file reads only within this pass, never share Lua objects.
+ engine::io::ScriptProbeScope story_probes;
+ engine::lua::ScriptChunkScope story_chunks;
+ engine::graphics::Texture_Scratch texture_buffers;
  auto* system=static_cast<Story_System_ABC*>(self);
  std::uint8_t flags[16]; flags[0]=0;
  if(Game_Mode_ABC()==0 && *engine::modes::Manager_Field<std::int32_t,0x2c>()>0) flags[0]=1;
@@ -427,11 +435,14 @@ void Update_Story_System_ABC(void* self,float elapsed) {
   auto* story=node->Story; Service_Story_Script_ZF(story);
   if(story->Active) { Update_Inactive_Stories_AAZ(story,delta); Evaluate_Active_Story_Events_MC(story); tiny::Do_Nothing(); }
  }
- auto player=Current_Pointer_Field_4C(::players::Primary_Field<void>());
- auto* registry=static_cast<Registry_List_ABC*>(Current_Game_ABC()->Registry);
- for(auto* node=registry->Head.Prev;node!=&registry->Head;node=node->Prev) {
-  auto* object=node->Object_Base ? reinterpret_cast<Player_Object_ABC*>(static_cast<std::uint8_t*>(node->Object_Base)-0x18) : nullptr;
-  if(object->Player==player && object->State==-1) Dispatch_Or_Queue_Story_Event_TY(self,0x2a,Current_Pointer(::players::Primary_Field<void>()),object,nullptr);
+ if(engine::story::Needs_Unit_Proximity_Scan(self)) {
+  const auto player=Current_Pointer_Field_4C(::players::Primary_Field<void>());
+  auto* registry=static_cast<Registry_List_ABC*>(Current_Game_ABC()->Registry);
+  for(auto* node=registry->Head.Prev;node!=&registry->Head;node=node->Prev) {
+   auto* object=node->Object_Base ? reinterpret_cast<Player_Object_ABC*>(static_cast<std::uint8_t*>(node->Object_Base)-0x18) : nullptr;
+   if(object->Player==player && object->State==-1)
+    Dispatch_Or_Queue_Story_Event_TY(self,engine::story::Unit_Proximity,Current_Pointer(::players::Primary_Field<void>()),object,nullptr);
+  }
  }
  Dispatch_Or_Queue_Story_Event_TY(self,0x2e,nullptr,nullptr,nullptr);
  Dispatch_Or_Queue_Story_Event_TY(self,0x1f,nullptr,nullptr,nullptr);

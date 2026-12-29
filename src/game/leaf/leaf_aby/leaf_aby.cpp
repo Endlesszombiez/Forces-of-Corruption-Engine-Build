@@ -1,4 +1,8 @@
 #include "game/application/content_title.hpp"
+#include "game/io/script_probe_scope.hpp"
+#include "game/render/texture_conversion.hpp"
+#include "game/foundation/name_references.hpp"
+#include "game/foundation/reference_batch.hpp"
 #include "game/audio/miles_drivers.hpp"
 #include "game/application/development_session.hpp"
 #include "game/players/default_registry.hpp"
@@ -385,8 +389,11 @@ bool Initialize_Game_Resources_ABY() {
             return Load_Animation_Sounds_XO(audio::Animation_Field<void,0x0>(), f, 0);
         }), "TheAnimSFXMapper.System_Initialize", "Error: Unable to initialize TheAnimSFXMapper.")) return false;
     if (!Check_Stage_ABY(Load_Database_ABY(".\\Data\\XML\\CommandBarComponentFiles.xml", [](auto* f) {
+            // Models repeatedly probe the same absent fallback shaders and animations.
+            engine::io::ScriptProbeScope probes(engine::io::ScriptProbeScope::Pass::CommandBar);
             const auto& callbacks=engine::ui::Command_Callbacks();
-            return Initialize_Command_Bar_AAB(engine::ui::Command_Bar(), f,
+            engine::graphics::CommandTextureScope textures(engine::development::Current().Root);
+            const auto initialized = Initialize_Command_Bar_AAB(engine::ui::Command_Bar(), f,
                 engine::ui::Primary_UI_Scene<std::uintptr_t>(),
                 callbacks[0],callbacks[1],callbacks[2],callbacks[3],callbacks[4],callbacks[5],
                 callbacks[6],callbacks[7],callbacks[8],callbacks[9],callbacks[10],callbacks[11],
@@ -394,6 +401,8 @@ bool Initialize_Game_Resources_ABY() {
                 callbacks[18],callbacks[19],callbacks[20],callbacks[21],callbacks[22],callbacks[23],
                 callbacks[24],callbacks[25],callbacks[26],callbacks[27],callbacks[28],callbacks[29],
                 callbacks[30], 0);
+            engine::verbose::Log("command bar", "texture conversions reused=%u written=%u", textures.Hits(), textures.Writes());
+            return initialized;
         }), "TheCommandBar.System_Initialize", "Error: Unable to initialize TheCommandBar.")) return false;
     if (!Check_Stage_ABY(engine::tutorial::Initialize(engine::tutorial::Field<void>(0),leaf::Show_Tutorial_VC,
             leaf::Process_Leaving_Players_ABX,engine::text::Startup_Font(engine::text::Startup_Font_Kind::Object_Name)),
@@ -424,7 +433,10 @@ bool Initialize_Game_Resources_ABY() {
             return Load_Trade_Routes_WW(engine::resources::Trade_Routes(), f, 0);
         }), "TradeRouteManager.System_Initialize", "Error: Unable to initialize TradeRouteManager.")) return false;
     if (!Check_Stage_ABY(Load_Database_ABY(engine::resources::Campaign_Manifest, [](auto* f) {
-            return Load_Campaign_Database_WU(engine::resources::Campaigns(), f, 0);
+            auto* campaigns=engine::resources::Campaigns();
+            foundation::ReferenceBatch names(foundation::Name_Entry_Registry());
+            foundation::ReferenceBatch vectors(foundation::Name_Vector_Registry());
+            return Load_Campaign_Database_WU(campaigns, f, 0);
         }), "CampaignDataManager.System_Initialize", "Error: Unable to initialize CampaignDataManager.")) return false;
     if (!Check_Stage_ABY(engine::abilities::Initialize_Production_Callbacks(), "SpecialAbilityClass::System_Initialize", 0)) return false;
     if (!Check_Stage_ABY(Load_Database_ABY(engine::resources::Movie_Filename, [](auto* f) {

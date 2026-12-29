@@ -1,4 +1,5 @@
 #include "perception_grid_storage.hpp"
+#include "threat_players.hpp"
 #include "game/modes/manager.hpp"
 #include "game/config/perception.hpp"
 #include "game/gameobject/attachment_transform.hpp"
@@ -126,15 +127,16 @@ void Add_Threat_To_Grid_WP(void* self,void* input) {
  const bool subtract=record->Object->IsStructure==0xff && record->Object->IsUnit==0xff;
  std::int64_t cell=static_cast<std::int32_t>(static_cast<std::uint32_t>(width)*static_cast<std::uint32_t>(y0)+static_cast<std::uint32_t>(x0));
  const auto rowSkip=static_cast<std::int32_t>(static_cast<std::uint32_t>(x0)-1u+static_cast<std::uint32_t>(width)-static_cast<std::uint32_t>(x1));
+ engine::modes::Threat_Players recipients;
  for(std::int64_t y=y0;y<=y1;++y){
   for(std::int64_t x=x0;x<=x1;++x){
-   for(std::int32_t player=0;player<Owner_Count_WP();++player){
+   recipients.Visit(Owner_Count_WP(), true, [&](int player) {
     void* owner=collision::Find_Owner_By_Index(::players::Primary_Field<void>(),player);
-    if(owner && Child_Id_Lookup_Then_Check(record->Object,owner,0)){
-     grid->Positive[player].Values[cell]=threat+grid->Positive[player].Values[cell];
-     if(subtract)grid->Negative[player].Values[cell]=grid->Negative[player].Values[cell]-threat;
-    }
-   }
+    return owner && Child_Id_Lookup_Then_Check(record->Object,owner,0);
+   }, [&](int player) {
+    grid->Positive[player].Values[cell]=threat+grid->Positive[player].Values[cell];
+    if(subtract)grid->Negative[player].Values[cell]=grid->Negative[player].Values[cell]-threat;
+   });
    auto index=cell++;Attach_Intrusive_Membership_BP(grid->Cells[index],input,1);
   }
   cell+=rowSkip;

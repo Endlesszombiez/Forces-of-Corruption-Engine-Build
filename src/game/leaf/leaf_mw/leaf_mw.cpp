@@ -1,3 +1,7 @@
+#include "game/render/vulkan_display.hpp"
+#include "game/render/render_target.hpp"
+#include <memory>
+#include <cstdio>
 #include "game/gameobject/hardpoint_runtime.hpp"
 #include "game/modes/mode_vectors.hpp"
 #include "game/foundation/dynamic_vector_destructors.hpp"
@@ -359,9 +363,20 @@ std::uintptr_t Initialize_Render_Targets_MW() {
     auto size=*engine::config::Game_Constants_Field<std::int32_t,0x11d8>(); if(size<256) size=256; else if(size>1024) size=1024;
     std::uintptr_t result=0;
     auto replace=[&result](engine::graphics::Startup_Target slot,void* value) {result=engine::graphics::Replace_Startup_Target(slot,value);};
-    replace(engine::graphics::Startup_Target::Reflection,engine::graphics::Create_Render_Target(size,size));
-    replace(engine::graphics::Startup_Target::Refraction,engine::graphics::Create_Render_Target(size,size));
-    replace(engine::graphics::Startup_Target::Depth,engine::graphics::Create_Depth_Buffer(size,size));
+    // Allocate the set together. A failed upgrade must leave room for the original set.
+    using namespace engine::graphics;
+    const auto water=[&](int edge,bool optional) {
+        std::unique_ptr<alD3dRenderTarget> reflection(static_cast<alD3dRenderTarget*>(Create_Render_Target(edge,edge)));
+        std::unique_ptr<alD3dRenderTarget> refraction(static_cast<alD3dRenderTarget*>(Create_Render_Target(edge,edge)));
+        std::unique_ptr<alD3dDepthBuffer> depth(static_cast<alD3dDepthBuffer*>(Create_Depth_Buffer(edge,edge)));
+        if (optional && (!reflection || !refraction || !depth)) return false;
+        std::fprintf(stderr,"Water targets: stock=%d selected=%d ready=%d\n",size,edge,int(reflection && refraction && depth));
+        replace(Startup_Target::Reflection,reflection.release());
+        replace(Startup_Target::Refraction,refraction.release());
+        replace(Startup_Target::Depth,depth.release());
+        return true;
+    };
+    if (!Enhanced_Water() || size>=1024 || !water(1024,true)) water(size,false);
     replace(engine::graphics::Startup_Target::Cube,engine::graphics::Create_Cube_Render_Target(128));
     replace(engine::graphics::Startup_Target::Cube_Depth,engine::graphics::Create_Depth_Buffer(128,128)); return result;
 }

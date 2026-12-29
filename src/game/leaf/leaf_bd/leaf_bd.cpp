@@ -384,23 +384,8 @@ void Set_Sub_C0_Value_90(void* /*unused*/, void* self, std::uint32_t value) {
 }
 
 // ---- 0x1404362c0 (constructor) ----------------------------------------------
-// Constructor of PlaceBeaconEventClass: runs the ScheduledEventClass
-// constructor, sets event type 48, the vtable, Object_ID -1, the four floats
-// to 0 and Field_64 to -1.
 void* Construct_Place_Beacon_Event(void* self) {
-    auto* event = static_cast<PlaceBeaconEventClass*>(self);
-    new (self) ScheduledEventClass();  // recovered 0x140512c50 constructor
-    reimpl::use_original_vtable(self, PlaceBeaconEventClass::kVTable);
-    event->Type = PlaceBeaconEventClass::kEventType;
-    event->Object_ID = -1;
-    event->Field_4C = 0.0f;
-    event->Field_50 = 0.0f;
-    event->Field_54 = 0.0f;
-    event->Field_58 = 0.0f;
-    event->Field_5C = 0.0f;
-    event->Field_60 = 0.0f;
-    event->Field_64 = -1;
-    return self;
+    return ::new (self) PlaceBeaconEventClass();
 }
 
 // ---- 0x140437f40 (constructor) ----------------------------------------------

@@ -1,3 +1,4 @@
+#include "game/io/verbose_log.hpp"
 #include "game/threading/battle_load_thread.hpp"
 #include "game/events/ev_a/select_event.hpp"
 #include "game/foundation/last_formation_order.hpp"
@@ -506,6 +507,8 @@ void Handle_Invasion_Selection_TA(void* self) {
 REIMPL_REPLACE(0x1403d62a0,leaf::Handle_Invasion_Selection_TA);
 void Send_Debugger_Output_TA(void* self,U32 kind) {
     auto* text=static_cast<game_stl::String*>(self);auto* debugger=static_cast<Debugger*>(engine::lua::Network_Debugger());
+    if (text && engine::verbose::Enabled())
+        engine::verbose::Debug_Event("LuaOutput", __LINE__, text->c_str());
     if(!debugger || !debugger->Enabled || debugger->Current>=static_cast<I32>(debugger->Connections.size()) || debugger->Current<0)return;
     Debug_Printf("LuaNetworkDebuggerClass::Send_Output_To_Debugger -- Message: %s\n",text->c_str());
     debugger=static_cast<Debugger*>(engine::lua::Network_Debugger());auto* connection=debugger->Connections.First+debugger->Current;

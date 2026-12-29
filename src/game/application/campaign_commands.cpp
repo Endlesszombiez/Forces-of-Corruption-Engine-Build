@@ -1,3 +1,5 @@
+#include "game/ui/enhancement_panel.hpp"
+#include "game/events/hyper_jump_returns.hpp"
 #include "game/leaf/leaf_ul/leaf_api_ul.hpp"
 #include "game/leaf/leaf_acx/leaf_api_acx.hpp"
 #include "game/leaf/leaf_up/leaf_api_up.hpp"
@@ -1310,6 +1312,31 @@ static void Probe_Requirement_Text(void* bar,int kind,int id,const char* key){
  std::fprintf(stderr,"Fork requirement text: kind=%d widget=%d key=%s lines=%d chars=%zu\n",kind,id,key,lines,body.size());
  leaf::Clear_UI_Entries_BW(bar);
 }
+// Check the real planet badge before opening the dialog. Repeated updates on
+// the same control must reuse the rows, and hovering must not issue an order.
+static std::wstring Probe_Corruption_Badge(void* bar,void* icon) {
+ if(!engine::development::Background()||!Current().Windowed||Current().Active||Read<unsigned char>(bar,0x2b58))
+  throw std::runtime_error("Expected a hidden campaign with the corruption dialog closed");
+ auto* rows=reinterpret_cast<const DynamicVectorClass<void*>*>(static_cast<const char*>(bar)+0x560);
+ leaf::Update_Detail_Tooltip_ACX(bar,icon);
+ const auto count=rows->ActiveCount;
+ leaf::Update_Detail_Tooltip_ACX(bar,icon);
+ if(!count||rows->ActiveCount!=count||Read<void*>(bar,0x590)!=icon||!Read<unsigned char>(bar,0x5a1)||
+    Read<unsigned char>(bar,0x2b58)||Read<int>(bar,0x2b38))
+  throw std::runtime_error("Corruption badge tooltip did not remain open independently");
+ std::wstring body;
+ for(int i=0;i<count;++i){
+  auto* row=rows->Vector[i];
+  if(!row||Read<int>(row,0xa8)!=0x1e7)continue;
+  const auto& text=*reinterpret_cast<const game_stl::WString*>(static_cast<const char*>(row)+0x608);
+  body.append(text.c_str(),text.Size);
+  body+=L' ';
+ }
+ leaf::Clear_UI_Entries_BW(bar);
+ if(body.empty()||body.find(L"TEXT_")!=std::wstring::npos)
+  throw std::runtime_error("Missing localized corruption badge text");
+ return body;
+}
 // Exercise the same row and cancel callbacks used by the galactic command bar.
 static bool Probe_Corruption_Info(unsigned updates) {
  static unsigned opened=0,closed=0,id=0;
@@ -1337,7 +1364,26 @@ static bool Probe_Corruption_Info(unsigned updates) {
    id=Read<unsigned>(planet,0x50);
    credits=Read<float>(player,0x70);
    std::fprintf(stderr,"Fork corruption icon: row=%d planet=%u credits=%.2f update=%u\n",i,id,credits,updates);std::fflush(stderr);
+   const bool check_text=engine::development::Environment("EAW_FORK_REQUIREMENT_TEXT")=="1";
+   const auto body=check_text?Probe_Corruption_Badge(bar,icon):std::wstring{};
+   if(queue->Count!=before||Read<float>(player,0x70)!=credits)
+    throw std::runtime_error("Corruption hover changed credits or queued an order");
    engine::ui::Named_Callback_1403479c0(icon);
+   if(check_text){
+    const auto* choices=Read<const char*>(bar,0x2b30);
+    const int count=Read<int>(bar,0x2b38);
+    if(!choices||count!=2)throw std::runtime_error("Expected two Utapau choices");
+    for(int j=0;j<count;++j){
+     const auto* option=choices+0x68*j;
+     auto* key=static_cast<game_stl::String*>(statics::Element_Or_Null<0x11fa8,0x11fa0,32>(
+       engine::config::Game_Constants_Field<void,0>(),Read<int>(option,0)));
+     auto* label=key?static_cast<game_stl::WString*>(leaf::Find_Localized_Text_UP(localization::Master_As<void>(),key->c_str())):nullptr;
+     if(!label||!label->Size||body.find(label->c_str())==std::wstring::npos||
+        body.find(L"$ "+std::to_wstring(int(Read<float>(option,4))))==std::wstring::npos)
+      throw std::runtime_error("Corruption badge disagrees with dialog choice or price");
+    }
+    std::fprintf(stderr,"Fork corruption badge verified: choices=%d chars=%zu events_added=0\n",count,body.size());
+   }
    if(Read<void*>(bar,0x2b48)!=planet)throw std::runtime_error("Wrong corruption dialog planet");
    opened=updates;
    break;
@@ -2060,6 +2106,8 @@ bool Fleet_Slot_Contains(void* candidate,void* planet,int slot,unsigned requeste
 
 void Run_Fleet_Drag(unsigned updates,Fleet_Drag_Probe& state,const std::vector<unsigned>* expected=nullptr,unsigned requested_destination=0x3fffff,unsigned requested_fleet=0x3fffff,bool owned_only=false,int empty_slot=-1){
  auto& [attempted,queued,departed,arrived,start,origin_id,target_id,stage,target_ready_at,commanded_owner,drag_source,drag_target,units]=state;
+ static const auto jump=engine::development::Background()?engine::development::Environment("EAW_FORK_HYPER_JUMP"):std::string{};
+ namespace panel=engine::ui::enhancements;
  auto* mode=*engine::modes::Manager_Field<void*,0x38>();auto* registry=Read<void*>(mode,0x18);
  auto planet_of=[](void* p)->void*{for(unsigned depth=0;p&&depth<8;++depth){if(Read<unsigned char>(p,0x335)!=0xff)return p;p=Read<void*>(p,0x2b0);}return nullptr;};
  if(queued&&!arrived&&(engine::development::Environment("EAW_FORK_LAND_VICTORY_SAVE_LOAD")=="1"||engine::development::Environment("EAW_FORK_LAND_VICTORY_RESTORE")=="1")&&(updates==start+150||updates==start+250)){
@@ -2067,12 +2115,84 @@ void Run_Fleet_Drag(unsigned updates,Fleet_Drag_Probe& state,const std::vector<u
   for(auto id:units){auto* unit=collision::Find_Object_By_Id(registry,id);auto* parent=unit?Read<void*>(unit,0x2b0):nullptr;auto* planet=unit?planet_of(unit):nullptr;auto* target=parent&&Read<unsigned char>(parent,0x336)!=0xff?::gameobject::Fleet_Target(nullptr,parent):nullptr;std::fprintf(stderr,"Fork victory journey member: id=%u alive=%u owner=%d parent=%u planet=%u fleet_target=%u\n",id,unsigned(unit&&!(Read<unsigned>(unit,0x3a0)&2)),unit?Read<int>(unit,0x58):-1,parent?Read<unsigned>(parent,0x50):0x3fffff,planet?Read<unsigned>(planet,0x50):0x3fffff,target?Read<unsigned>(target,0x50):0x3fffff);}
   std::fflush(stderr);
  }
+ static void* lost_hero=nullptr;
+ if(!jump.empty() && stage==2) {
+  if(updates<target_ready_at+6)return;
+  if(jump=="hero") {
+   for(auto id:units) {
+    auto* ship=static_cast<GameObjectClass*>(collision::Find_Object_By_Id(registry,id));
+    if(ship && ::gameobject::Has_Type_Flags_13_14(ship))lost_hero=ship->Type;
+   }
+   if(!lost_hero)throw std::runtime_error("Missing jump test hero");
+  }
+  if(!panel::panel.Open || panel::panel.Screen!=panel::Page::Jump || !panel::panel.JumpShown)
+   throw std::runtime_error("Hyper jump confirmation did not render");
+  auto& offer=panel::panel.Jump;
+  if(offer.Origin!=origin_id || offer.Destination!=target_id || offer.Owner!=commanded_owner)
+   throw std::runtime_error("Hyper jump confirmation changed target");
+  std::fprintf(stderr,"Fork jump prompt loss=%d arrival=%d hero=%d\n",offer.Chances.Loss,offer.Chances.Arrival(),offer.Chances.Hero);
+  auto* outgoing=events::Outgoing_Field<events::Event_Queue>();
+  const auto before=outgoing->Count;
+  if(jump=="cancel")SendMessageA(Current().Window,WM_KEYDOWN,VK_ESCAPE,0);
+  else {
+   RECT client{};GetClientRect(Current().Window,&client);
+   const panel::Layout layout(float(client.right),float(client.bottom));
+   auto box=panel::JumpBox;
+   auto point=MAKELPARAM(short(layout.X+(box.X+box.W/2)*layout.Scale),short(layout.Y+(box.Y+box.H/2)*layout.Scale));
+   SendMessageA(Current().Window,WM_LBUTTONDOWN,MK_LBUTTON,point);
+   SendMessageA(Current().Window,WM_LBUTTONUP,0,point);
+  }
+  if(panel::panel.Open || outgoing->Count!=before+(jump=="cancel"?0:1))
+   throw std::runtime_error("Unexpected jump command count");
+  queued=true;stage=0;return;
+ }
+ if(queued&&!arrived && jump=="hero" && stage==3){
+  if(updates%10)return;
+  for(int i=0,n=Read<int>(registry,0x68);i<n;++i){
+   auto* ship=static_cast<GameObjectClass*>(leaf::Cached_List_Element_At_Entry(registry,i));
+   if(!ship || ship->Type!=lost_hero || (ship->Flags3A0&2))continue;
+   auto* planet=static_cast<GameObjectClass*>(planet_of(ship));
+   if(!planet || ship->OwnerIndex!=commanded_owner || planet->OwnerIndex!=commanded_owner)
+    throw std::runtime_error("Hero returned to wrong owner");
+   stage=0;arrived=true;
+   std::fprintf(stderr,"Fork jump hero returned planet=%s owner=%d update=%u\n",
+      reinterpret_cast<game_stl::String*>(static_cast<char*>(planet->Type)+0xf8)->c_str(),commanded_owner,updates);
+   std::fflush(stderr);return;
+  }
+  if(updates>1500)throw std::runtime_error("No hero returned");
+  return;
+ }
+ if(queued&&!arrived&&(jump=="cancel"||jump=="disabled"||jump=="loss"||jump=="hero")){
+  if(updates<start+30)return;
+  for(auto id:units){
+   auto* unit=collision::Find_Object_By_Id(registry,id);
+   if(jump=="cancel" || jump=="disabled"){
+    auto* planet=planet_of(unit);
+    if(!planet||Read<unsigned>(planet,0x50)!=origin_id)throw std::runtime_error("Cancelled fleet moved");
+   }else if(unit)throw std::runtime_error("Lost ship still registered");
+  }
+  if(jump=="hero"){stage=3;return;}
+  arrived=true;std::fprintf(stderr,"Fork jump %s verified units=%zu\n",jump.c_str(),units.size());std::fflush(stderr);return;
+ }
  if(queued&&!arrived){bool all=!units.empty(),away=false;for(auto id:units){auto* unit=collision::Find_Object_By_Id(registry,id);const bool alive=unit&&(Read<unsigned char>(unit,0x3a0)&2)==0;auto* planet=alive?planet_of(unit):nullptr;unsigned current=planet?Read<unsigned>(planet,0x50):0x3fffff;away|=alive&&current!=origin_id;all&=alive&&current==target_id&&Read<int>(unit,0x58)==commanded_owner;}
   if(away&&!departed){departed=true;std::fprintf(stderr,"Fork fleet drag departure verified: origin=%u destination=%u update=%u\n",origin_id,target_id,updates);std::fflush(stderr);}
   if(departed&&all){arrived=true;std::fprintf(stderr,"Fork fleet drag arrival verified: origin=%u destination=%u units=%llu queued_update=%u update=%u\n",origin_id,target_id,static_cast<unsigned long long>(units.size()),start,updates);std::fflush(stderr);}return;}
  auto move=[&](const float* point){auto packed=MAKELPARAM(static_cast<short>(point[0]),static_cast<short>(point[1]));SendMessageA(Current().Window,WM_MOUSEMOVE,MK_LBUTTON,packed);leaf::Dispatch_Mouse_Position_AAI(WM_MOUSEMOVE,static_cast<unsigned>(packed));return packed;};
  if(stage){auto* bar=engine::ui::Peek_Command_Bar();if(updates==start+1){float halfway[2]{(drag_source[0]+drag_target[0])/2,(drag_source[1]+drag_target[1])/2};move(halfway);}
   if(updates==start+2)move(drag_target);
+  if(!jump.empty() && updates>=start+3){
+   auto* outgoing=events::Outgoing_Field<events::Event_Queue>();
+   auto target=move(drag_target);
+   SendMessageA(Current().Window,WM_LBUTTONUP,0,target);
+   for(auto* e=outgoing->First;e;e=e->Next)
+    if(e->Type==8 || e->Type==10)throw std::runtime_error("Fleet order issued before confirmation");
+   if(jump=="disabled"){
+    if(engine::hyper_jump::Enabled() || panel::panel.Open)throw std::runtime_error("Disabled drop offered a jump");
+    queued=true;stage=0;return;
+   }
+   if(!panel::panel.Open)throw std::runtime_error("Planet drop did not stop for confirmation");
+   target_ready_at=updates;stage=2;return;
+  }
   if(updates>=start+3&&!target_ready_at){
    auto* rows=Read<Planet_Record*>(bar,0xde0);RECT client{};GetClientRect(Current().Window,&client);bool found=false;
    for(int i=0;i<Read<int>(bar,0xde8)&&!found;++i){
@@ -2141,10 +2261,12 @@ void Run_Fleet_Drag(unsigned updates,Fleet_Drag_Probe& state,const std::vector<u
   fleet=candidate;origin=rows[i].Object;source_widget=widget;source_slot=slot;source_point[0]=point[0];source_point[1]=point[1];
  }
  if(!fleet){std::fprintf(stderr,"Fork fleet drag unavailable: no actual visible stationary local fleet widget\n");std::fflush(stderr);return;}
- // Choose only a naturally pickable destination with a genuine validated route.
+ // Jump probes need a pickable blocked world. All other probes require a validated route.
  void* destination=nullptr;float destination_point[2]{};auto* graph=engine::modes::Peek_Galactic_Pathfinder();auto* player=leaf::Current_Pointer(players::Primary_Field<void>());
  for(int i=0;i<count;++i){auto* planet=rows[i].Object;if(!planet||planet==origin||(owned_only&&Read<int>(planet,0x58)!=local)||(requested_destination!=0x3fffff&&Read<unsigned>(planet,0x50)!=requested_destination))continue;float x=0,y=0;if(!leaf::Project_World_Point_BW(Read<void*>(mode,0x90),static_cast<char*>(planet)+0x78,&x,&y,nullptr))continue;float point[2]{x*client.right,y*client.bottom};if(!std::isfinite(point[0])||!std::isfinite(point[1])||point[0]<2||point[1]<2||point[0]>=client.right-2||point[1]>=client.bottom*7/10)continue;void* token=nullptr;if(leaf::Pick_Object_At_Point_SO(engine::ui::HUD_Field<void,0>(),point,&token)!=planet)continue;
-  const auto gate=static_cast<unsigned char>(leaf::Get_Object_Gate(fleet));Search_Request request{player,origin,planet,{1,1,1,1,1,1},{}};request.Flags[0]=Read<unsigned char>(Read<void*>(player,0x68),0x108)!=0||gate!=0;request.Flags[1]=gate;request.Flags[2]=gate;game_stl::Vector<void*> path{};bool valid=leaf::Find_Object_Path_WS(graph,&request,&path)&&path.size()>1&&path.First[0]==origin&&path.Last[-1]==planet&&engine::modes::Validate_Galactic_Path(graph,&path);game_stl::Free_Storage(&path);if(!valid)continue;destination=planet;destination_point[0]=point[0];destination_point[1]=point[1];break;
+  const auto gate=static_cast<unsigned char>(leaf::Get_Object_Gate(fleet));Search_Request request{player,origin,planet,{1,1,1,1,1,1},{}};request.Flags[0]=Read<unsigned char>(Read<void*>(player,0x68),0x108)!=0||gate!=0;request.Flags[1]=gate;request.Flags[2]=gate;game_stl::Vector<void*> path{};bool valid=leaf::Find_Object_Path_WS(graph,&request,&path)&&path.size()>1&&path.First[0]==origin&&path.Last[-1]==planet&&engine::modes::Validate_Galactic_Path(graph,&path);game_stl::Free_Storage(&path);
+  if(jump.empty() ? !valid : (valid || (jump!="disabled" && !engine::hyper_jump::Eligible(fleet,origin,planet))))continue;
+  destination=planet;destination_point[0]=point[0];destination_point[1]=point[1];break;
  }
  if(!destination){std::fprintf(stderr,"Fork fleet drag unavailable: no pickable validated destination\n");std::fflush(stderr);return;}
  // Fleet drops target the actual orbital slot beside the planet.
@@ -6174,6 +6296,7 @@ void Trace_Myrkr_Queues(void* registry,unsigned frame,const char* label){
 
 void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_write){
  static const bool enabled=engine::development::Background()&&engine::development::Environment("EAW_FORK_SAVE_DIALOG")=="1";
+ static const bool jump_restore=enabled&&engine::development::Environment("EAW_FORK_HYPER_JUMP")=="restore";
  static const bool flagship=enabled&&engine::development::Environment("EAW_FORK_FLAGSHIP_CHECKPOINT")=="1";
  const bool turbo_reader=enabled&&Turbo_Load_Enabled();
  const bool turbo_writer=enabled&&Turbo_Save_Enabled();
@@ -8494,9 +8617,51 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
   if(onward_to==0x3fffff)throw std::runtime_error("No adjacent owned planet for postbattle fleet");
   stage=26;post_started=updates;at_render=renders;return;
  }
+ if(jump_restore && stage==17 && observed_save_load>=0){
+  if(!observed_save_load || !mode_now())throw std::runtime_error("Jump save did not load");
+  const auto frame=Read<unsigned>(mode_now(),0x10);
+  auto* registry=Read<void*>(mode_now(),0x18);
+  const int owner=leaf::Current_Pointer_Field_4C(players::Primary_Field<void>());
+  constexpr unsigned piett=0x9e58a04b;
+  char key_name[32]{};
+  engine::hyper_jump::Hero_Flag(key_name,owner,piett);
+  auto& flags=::story::Get();
+  int pending=-1;
+  for(auto* node=flags.Head->Next;node!=flags.Head;node=node->Next)
+   if(!std::memcmp(node->Value,key_name,32))std::memcpy(&pending,node->Value+32,4);
+  GameObjectClass* hero=nullptr;
+  GameObjectClass* target=nullptr;
+  for(int i=0,n=Read<int>(registry,0x68);i<n;++i){
+   auto* unit=static_cast<GameObjectClass*>(leaf::Cached_List_Element_At_Entry(registry,i));
+   if(!unit || !unit->Type || (unit->Flags3A0&2))continue;
+   if(Read<unsigned>(unit->Type,0x11c)==piett){
+    if(hero)throw std::runtime_error("Duplicate hero after load");
+    hero=unit;
+   }
+   if(unit->PlanetaryData && !std::strcmp(reinterpret_cast<game_stl::String*>(static_cast<char*>(unit->Type)+0xf8)->c_str(),"BOTHAWUI"))
+    target=unit;
+  }
+  if(!target)throw std::runtime_error("Missing conquest target in jump save");
+  if(!restored_frame){
+   if(pending!=1 || hero || target->OwnerIndex==owner)throw std::runtime_error("Missing pending hero before conquest");
+   restored_frame=frame;
+   std::fprintf(stderr,"Fork jump restored pending hero owner=%d frame=%u\n",owner,frame);
+  }
+  if(hero){
+   if(hero->OwnerIndex!=owner || target->OwnerIndex!=owner || pending!=0 ||
+      planet_of(hero)!=unsigned(target->Unknown50) || frame<=restored_frame)
+    throw std::runtime_error("Hero returned before conquest or to wrong owner");
+   std::fprintf(stderr,"Fork jump restored hero returned planet=BOTHAWUI owner=%d frame=%u\n",owner,frame);
+   std::fflush(stderr);stage=20;
+  }else if(frame>restored_frame+1600)throw std::runtime_error("Pending hero did not return after load");
+  return;
+ }
  if(stage!=7&&stage!=25&&stage!=26&&stage!=27&&stage!=28&&stage&&renders>at_render+300){std::fprintf(stderr,"Fork load timeout state: active=%u id=%d confirmation=%u deferred=%u deferred_id=%d deferred_ready=%u\n",unsigned(engine::saves::Load_Dialog().Active),engine::saves::Load_Dialog().Dialog,unsigned(engine::saves::Load_Dialog().Confirmation),unsigned(engine::ui::Deferred_Dialog().Active),engine::ui::Deferred_Dialog().Id,unsigned(engine::ui::Deferred_Dialog_Ready()));auto* options=static_cast<engine::ui::Dialog*>(engine::ui::Find_Visible_Dialog_By_Id(gui,engine::ui::Ingame_Options().Dialog));std::fprintf(stderr,"Fork save dialog timeout: stage=%u save_active=%u save_id=%d options_id=%d options_active=%u options_present=%u fade=%.3f enabled=%u dialogs=%llu\n",stage,unsigned(engine::saves::Save_Dialog().Active),engine::saves::Save_Dialog().Dialog,engine::ui::Ingame_Options().Dialog,unsigned(engine::ui::Dialog_Input_Activity().Game_Options),unsigned(options!=nullptr),options?options->Fade:-1.f,options?unsigned(options->Enabled):0,Read<unsigned long long>(gui,0x98));std::fflush(stderr);throw std::runtime_error("Save dialog UI did not complete its next transition");}
  if(stage==0&&(!tactical_cycle||tactical_restore)&&restore_existing&&(!construction_cycle||construction_reader)&&(!orbit_cycle||orbit_restore)&&!frontier_cycle&&!battle_cycle&&(!land_cycle||land_restore)&&(!victory_cycle||victory_restore)){
   if((!base_reader&&!map_reader&&updates<1250)||engine::ui::Has_Dialogs(gui))return;
+  // The jump fixture lost every ship, so it has no surviving movement snapshot.
+  // Use the ordinary Load dialog and verify the pending hero in the restored world.
+  if(jump_restore && load_game && !write_game){key(VK_ESCAPE);stage=11;return;}
   // This slot contains an ability in progress, with no movement expectation.
   if(land_clock||defend_reader){key(VK_ESCAPE);stage=11;at_render=renders;return;}
   if(battle_restore)Read_Battle_Outcome();

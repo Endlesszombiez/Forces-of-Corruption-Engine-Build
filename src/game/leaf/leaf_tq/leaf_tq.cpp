@@ -712,17 +712,11 @@ REIMPL_REPLACE(0x1402172e0, leaf::Contains_Locked_Name_TQ);
 void Force_Hero_Respawn_TQ(void* self) {
     auto* reward = static_cast<Reward_Name_TQ*>(self);
     if (!reward->Name.Size) {
-        Story_Log_Printf_NL(reimpl::at<const char>(0x14045f1e5 + 0x4115cb));
+        Story_Log_Printf_NL("STORY REWARD - FORCE_RESPAWN requires a unit name\015\012");
         return;
     }
-    char buffer[128];
-    std::strcpy(buffer, reward->Name.c_str());
-    const auto* upper = foundation::Uppercase(buffer);
-    game_stl::String temporary{};
-    game_stl::Construct_Empty(&temporary);
-    Assign_String_TA(&temporary, upper, std::strlen(upper));
     void* type = Find_Name_Record_BX(foundation::Type_Directory_Field<void,0x0>(), reward->Name.c_str());
-    if (!type) Story_Log_Printf_NL(reimpl::at<const char>(0x14045f2b0 + 0x411550), reward->Name.c_str());
+    if (!type) Story_Log_Printf_NL("STORY REWARD - FORCE_RESPAWN: unknown unit %s\015\012", reward->Name.c_str());
     else {
         const float point[3]{};
         auto* manager = *engine::modes::Manager_Field<Mode_Manager_TQ*,0x38>();
@@ -737,7 +731,6 @@ void Force_Hero_Respawn_TQ(void* self) {
             }
         }
     }
-    game_stl::Tidy(&temporary);
 }
 REIMPL_REPLACE(0x14045f1d0, leaf::Force_Hero_Respawn_TQ);
 

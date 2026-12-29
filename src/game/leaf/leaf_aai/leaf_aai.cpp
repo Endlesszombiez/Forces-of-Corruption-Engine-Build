@@ -1,3 +1,6 @@
+#include "game/io/verbose_log.hpp"
+#include "game/io/script_probe_scope.hpp"
+#include "game/lua/script/chunk_cache.hpp"
 #include "game/modes/land_pathfinder.hpp"
 #include "game/modes/mode_vectors.hpp"
 #include "game/datapack/dp_f/locomotor_data_pack.hpp"
@@ -460,21 +463,35 @@ std::uintptr_t Dispatch_Tech_Dialog_Event_AAI(void* self){
 }
 REIMPL_REPLACE(0x14011e820, leaf::Dispatch_Tech_Dialog_Event_AAI);
 std::uint32_t Initialize_Perception_System_AAI(){
+ engine::verbose::Log("AI startup", "perception");
  engine::ai::Bind_Perception_Runtime();
  bool ok=true;
  ok=(Load_Perception_Enums_WW()!=0)&&ok;
  ok=(Initialize_Perception_Tokens_XY()!=0)&&ok;
  ok=folded::Return_True()&&ok;
+ engine::verbose::Log("AI startup", "evaluators and hints");
  ok=(Load_Evaluator_Directory_AAD(*&engine::ai::Evaluator_Registry_Slot(),0)!=0)&&ok;
  ok=(Load_AI_Hint_Sets_WW()!=0)&&ok;
  using InitializeManager=bool(*)(void*,void*,std::uint8_t);
+ engine::verbose::Log("AI startup", "perception manager");
  ok=engine::ai::Initialize_Perception_Manager(engine::ai::Perception_Manager_Slot(),The_Archive_Manager(),0)&&ok;
+ engine::verbose::Log("AI startup", "goals");
  ok=(Load_Goal_Directory_WQ(static_cast<void*>(engine::ai::Goal_Registry_Slot()),0)!=0)&&ok;
  ok=(Load_Goal_Functions_WS(engine::ai::Proposal_Registry_Slot(),0)!=0)&&ok;
- ok=Load_Plan_Directories_AAD(static_cast<void*>(engine::ai::Plan_Registry_Slot()),0)&&ok;
+ engine::verbose::Log("AI startup", "Lua plans");
+ {
+  // Initial directory pass only. Never keep closures or misses across reloads.
+  engine::io::ScriptProbeScope probes(engine::io::ScriptProbeScope::Pass::PlanDirectory);
+  engine::lua::ScriptChunkScope chunks;
+  ok=Load_Plan_Directories_AAD(static_cast<void*>(engine::ai::Plan_Registry_Slot()),0)&&ok;
+  engine::verbose::Log("AI startup","reused chunks=%u loose misses=%u",chunks.Hits(),probes.Hits());
+ }
+ engine::verbose::Log("AI startup", "templates");
  ok=(Load_AI_Template_Directory_XB(static_cast<void*>(engine::ai::Template_Registry_Slot()),0)!=0)&&ok;
  void* manager=engine::ai::Get_Personality_Manager();
+ engine::verbose::Log("AI startup", "personalities");
  ok=(Load_AI_Player_Files_XW(manager,0)!=0)&&ok;
+ engine::verbose::Log("AI startup", "functions and terrain");
  ok=(Initialize_Perception_Functions_WV()!=0)&&ok;
  Load_Contrast_Definitions_ZW(engine::ai::Contrast_Field<std::uint64_t,0x140b396a0>(),engine::ai::Contrast_Field<std::uint64_t,0x140b396a8>(),engine::ai::Contrast_Field<void,0x140b396b0>());
  Load_Terrain_Effectiveness_WS();return ok?1u:0u;
@@ -1194,18 +1211,20 @@ void* Place_Transport_Reinforcement_AAI(void* self,std::int32_t id,const float* 
  Unit_AAI* old=nullptr;ReinforcementType_AAI* sourceType=nullptr;ReinforcementType_AAI* transportType=nullptr;void* created=nullptr;
  if(fresh){
   sourceType=static_cast<ReinforcementType_AAI*>(Find_Record_By_Id_BX(foundation::Type_Directory_Field<void,0x0>(),id));
+  if(!player || !sourceType)return nullptr;
   bool found=false;if(player->Types)for(std::int32_t i=0;i<player->TypeCount;++i)if(player->Types[i]==sourceType){found=true;break;}
   if(!found){cleanup();return nullptr;}
-  if(sourceType&&sourceType->TransportCount>0)transportType=static_cast<ReinforcementType_AAI*>(sourceType->Transports[0].Type);
-  else goto fresh_finish;
+  if(sourceType->Transports&&sourceType->TransportCount>0)transportType=static_cast<ReinforcementType_AAI*>(sourceType->Transports[0].Type);
+  else return nullptr;
  }else{
   old=static_cast<Unit_AAI*>(Stored_Reinforcement_AAI(registry,id));if(old)transportType=static_cast<ReinforcementType_AAI*>(old->Type);
  }
- if(transportType){
+ if(!transportType){cleanup();return nullptr;}
+ {
   if(transportType->TransportOverride)transportType=static_cast<ReinforcementType_AAI*>(transportType->TransportOverride);
   auto* effective=fresh?sourceType:static_cast<ReinforcementType_AAI*>(GameObject_Get_Effective_Type_OV(old));float lift=0;
   if(transportType){lift=transportType->Lift;
-   if(transportType->LiftModel&&effective){auto* model=static_cast<ReinforcementModel_AAI*>(effective->Models[0].Type);
+   if(transportType->LiftModel&&effective&&effective->Models&&effective->CompositeCount>0){auto* model=static_cast<ReinforcementModel_AAI*>(effective->Models[0].Type);
     if(model&&!model->NoBounds){void* render=Get_Type_Model_YP(model,1,nullptr);if(render){
      float bounds[8];
      // signature from call site 0x1402b64bb: RCX render object, RDX bounds; no return used.
@@ -1213,7 +1232,9 @@ void* Place_Transport_Reinforcement_AAI(void* self,std::int32_t id,const float* 
     }}
    }
   }
-  point[2]=point[2]+lift;created=Create_Object_ZI(self,transportType,playerId,point,orientation,1,0);if(!fresh)static_cast<Unit_AAI*>(created)->PreviousId=old->Id;
+  point[2]=point[2]+lift;created=Create_Object_ZI(self,transportType,playerId,point,orientation,1,0);
+  if(!created){cleanup();return nullptr;}
+  if(!fresh)static_cast<Unit_AAI*>(created)->PreviousId=old->Id;
   game_stl::String behaviorName;behaviorName.Pointer=static_cast<char*>(game_stl::Game_New(0x20));behaviorName.Size=0x11;behaviorName.Capacity=0x1f;std::memcpy(behaviorName.Pointer,"TRANSPORT_LANDING",0x12);
   void* behavior=Create_Named_Behavior_NL(&behaviorName);game_stl::Tidy(&behaviorName);if(behavior)Attach_Behavior_PU(created,behavior,0);
   void* transport=static_cast<ReinforcementUnit_AAI*>(created)->Transport;
@@ -1223,7 +1244,7 @@ void* Place_Transport_Reinforcement_AAI(void* self,std::int32_t id,const float* 
  if(!fresh){
   for(std::int32_t i=0;i<ids->ActiveCount;++i)if(ids->Vector[i]==id)ids->Vector[i]=0x3fffff;
   if(old&&old->Related&&static_cast<ReinforcementUnit_AAI*>(static_cast<void*>(old->Related))->TeamTag!=-1){
-   Unit_AAI* fleet=old->Related;Unit_AAI* parent=fleet->Related;if(static_cast<ReinforcementUnit_AAI*>(static_cast<void*>(parent))->TeamTag!=-1)parent=parent->Related;
+   Unit_AAI* fleet=old->Related;Unit_AAI* parent=fleet->Related;if(parent&&static_cast<ReinforcementUnit_AAI*>(static_cast<void*>(parent))->TeamTag!=-1)parent=parent->Related;
    void* fleetBehavior=Query_Reinforcement_Interface_AAI(fleet,4);if(fleetBehavior)Remove_Fleet_Contained_Object_AAF(fleetBehavior,static_cast<ObjectBehavior_AAI*>(fleetBehavior)->Object,old);
    void* owned=Query_Reinforcement_Interface_AAI(old,5);if(owned&&Attach_Unowned_Object_WI(owned,old,parent)){Dispatch_Optional_Signal_UB(statics::Signal_Generator(),static_cast<SignalObject_AAI*>(static_cast<void*>(old))->SignalGenerator,8,0);
     FleetMergeResult_AAI result;events::Install_Fleet_Result(&result);result.Id=id;Dispatch_Optional_Signal_UB(statics::Signal_Generator(),static_cast<SignalObject_AAI*>(static_cast<void*>(fleet))->SignalGenerator,8,reinterpret_cast<std::uintptr_t>(&result));
@@ -1231,7 +1252,6 @@ void* Place_Transport_Reinforcement_AAI(void* self,std::int32_t id,const float* 
   }
   cleanup();return created;
  }
- fresh_finish:
  if(player){
   if(consume)reimpl::original<void(*)(void*,void*)>(0x1402862b0)(player,sourceType);
   void* transport=static_cast<ReinforcementUnit_AAI*>(created)->Transport;

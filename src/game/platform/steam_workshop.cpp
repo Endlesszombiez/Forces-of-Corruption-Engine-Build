@@ -65,11 +65,15 @@ void Destroy_Workshop_Items(Workshop_Items& items) noexcept{
 }
 std::uintptr_t Request_Workshop(void* self){
     auto& lobby=*static_cast<Workshop_Lobby*>(self);Clear_Workshop_Items(lobby.Items);
+    // An empty subscription list or rejected query will never deliver a callback.
+    lobby.Complete=1;
     std::uint64_t items[2048];auto* ugc=Ugc();
     auto count=Method<std::uint32_t(*)(void*,std::uint64_t*,std::uint32_t)>(ugc,57)(ugc,items,2048);count=(std::min)(count,2048u);
+    if(!count)return 0;
     ugc=Ugc();const auto query=Method<std::uint64_t(*)(void*,const std::uint64_t*,std::uint32_t)>(ugc,2)(ugc,items,count);
     if(query==~std::uint64_t{0})return query;
     ugc=Ugc();const auto handle=Method<std::uint64_t(*)(void*,std::uint64_t)>(ugc,3)(ugc,query);if(!handle)return 0;
+    lobby.Complete=0;
     return Set_Result(lobby.Query_Result,Workshop_Services().Registration(),self,handle,Complete_Result);
 }
 void Request_Workshop_Details(void* self,const std::uint32_t* event){

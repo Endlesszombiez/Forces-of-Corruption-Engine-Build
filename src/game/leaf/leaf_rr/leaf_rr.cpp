@@ -1,3 +1,6 @@
+#include "game/modes/threat_cells.hpp"
+#include "game/modes/threat_query.hpp"
+#include <cstdio>
 #include "game/modes/perception_grid_lists.hpp"
 #include "game/leaf/leaf_sg/leaf_api_sg.hpp"
 #include "game/gameobject/team_types.hpp"
@@ -276,17 +279,9 @@ FIELD(ThreatGrid,Cells,0x10); FIELD(ThreatGrid,Factions,0x40); FIELD(ThreatGrid,
 struct IndexedThreat { Byte Unknown00[0x88]; float Value; };
 FIELD(IndexedThreat,Value,0x88);
 Player* Find_Player(I32 id) { return static_cast<Player*>(collision::Find_Owner_By_Index(::players::Primary_Field<void>(),id)); }
-bool Eligible(Object* object,void* excluded,void* faction,U64 mask,void* player,Byte relation) {
-    if(object==excluded)return false;
-    if(faction) { auto* p=Find_Player(object->Player); if(!p || p->FactionValue!=faction)return false; }
-    auto* type=static_cast<ObjectType*>(leaf::Query_Slot2_Then_Forward(object)); if(!(type->CategoryMask&mask))return false;
-    auto* p=Find_Player(object->Player); if(!p)return false;
-    if(p->FactionValue && p->FactionValue->Disabled)return false;
-    return static_cast<Byte>(leaf::Flag_Table_Is_Clear_For_Entry(p,player))==relation;
-}
-float Threat_Value(ThreatItem* item) {
+float Threat_Value(ThreatItem* item,void* type) {
     if(item->Index>=0)return static_cast<IndexedThreat*>(leaf::Vector_Element_Or_Null(item->Owner,item->Index))->Value;
-    if(item->Owner->SubobjectFlag==0xff)return leaf::Get_Type_Scaled_Value_MC(leaf::Query_Slot2_Then_Forward(item->Owner));
+    if(item->Owner->SubobjectFlag==0xff)return leaf::Get_Type_Scaled_Value_MC(type);
     return leaf::Get_Type_Scaled_Value_MC(item->Owner->Type);
 }
 }
@@ -350,6 +345,8 @@ std::uintptr_t Render_Terrain_Targets_RR(void* self) {
             Slot<void(*)(void*,U32)>(s->Renderer,10)(s->Renderer,1);
             reimpl::original<void(*)()>(0x14013ce40)();
             engine::graphics::Set_Reflection_Texture(Texture(*engine::graphics::Startup_Target_Storage(engine::graphics::Startup_Target::Reflection)));
+            static bool reported=false;
+            if (!reported) {std::fprintf(stderr,"Water reflection pass rendered\n");reported=true;}
         }
         Set_Flag_Pairs(self,1); reimpl::original<void(*)(void*)>(0x140140500)(&camera);
     }
@@ -374,44 +371,85 @@ std::uintptr_t Render_Terrain_Targets_RR(void* self) {
 REIMPL_REPLACE(0x1403ba400,leaf::Render_Terrain_Targets_RR);
 
 float Score_Grid_Threats_RR(void* self,I32 x,I32 y,U64 mask,void* player,Byte relation,float adjustment,void* excluded,void* faction) {
-    auto* grid=static_cast<ThreatGrid*>(self); I32 width=grid->Width;
+    engine::modes::ThreatQuery query(self,mask,player,relation,adjustment,excluded,faction);
+    return query.Score(x,y);
+}
+REIMPL_REPLACE(0x1406545d0,leaf::Score_Grid_Threats_RR);
+}
+
+namespace engine::modes {
+inline ThreatQuery::Entry* ThreatQuery::Eligible(void* raw) {
+    // Check the full pointer on collisions. A null type caches rejection.
+    const auto key = reinterpret_cast<std::uintptr_t>(raw) >> 4;
+    const auto slot = (key ^ (key >> 6)) & 63;
+    const auto bit = U64{1} << slot;
+    auto& entry = entries_[slot];
+    if ((occupied_ & bit) && entry.object == raw) return entry.type ? &entry : nullptr;
+
+    auto* object = static_cast<Object*>(raw);
+    occupied_ |= bit;
+    entry = {raw, nullptr, 0.f, false};
+    if (object->ThreatFlag != -1) {
+        void* behavior = Slot<void*(*)(void*, U32)>(object, 2)(object, 18);
+        if (static_cast<Byte>(engine::behaviors::Byte_Table_Lookup_Or_One(behavior, player_))) return nullptr;
+    }
+    if (object == excluded_) return nullptr;
+    auto* owner = Find_Player(object->Player);
+    if (!owner || (faction_ && owner->FactionValue != faction_)) return nullptr;
+    if (owner->FactionValue && owner->FactionValue->Disabled) return nullptr;
+    if (static_cast<Byte>(leaf::Flag_Table_Is_Clear_For_Entry(owner, player_)) != relation_) return nullptr;
+    auto* type = static_cast<ObjectType*>(leaf::Query_Slot2_Then_Forward(object));
+    if (type->CategoryMask & mask_) entry.type = type;
+    return entry.type ? &entry : nullptr;
+}
+
+inline float ThreatQuery::Weight(Entry& entry) {
+    // Each leaf read first clamps Speed to its fixed maximum. Team
+    // means recursively read those same leaves in fixed order. Within
+    // this single query another clamp cannot change any leaf or mean.
+    if (entry.weighted) {
+        if (Threat_Cells::Verify() && static_cast<Object*>(entry.object)->TeamFlag != -1) {
+            const float fraction = leaf::Get_Speed_Fraction_RN(entry.object);
+            const float reference = 1.0f - (1.0f - fraction) * adjustment_;
+            if (std::memcmp(&entry.weight, &reference, sizeof reference)) std::abort();
+        }
+        return entry.weight;
+    }
+    const float fraction = leaf::Get_Speed_Fraction_RN(entry.object);
+    entry.weight = 1.0f - (1.0f - fraction) * adjustment_;
+    entry.weighted = static_cast<Object*>(entry.object)->TeamFlag == -1 || Threat_Cells::Active();
+    return entry.weight;
+}
+
+float ThreatQuery::Score(I32 x,I32 y) {
+    auto* grid=static_cast<ThreatGrid*>(grid_); I32 width=grid->Width;
     auto* list=grid->Cells[static_cast<I32>(static_cast<U32>(width)*static_cast<U32>(y)+static_cast<U32>(x))];
     auto* end=&list->Sentinel; float total=0; const bool hadEntries=end->Next!=end;
-    for(auto* n=end->Next;n!=end;n=n->Next) {
-        Object* object=n->Item->Owner;
-        if(object->ThreatFlag!=-1) {
-            // signature from call site 14065467d: RCX=object, EDX=18, slot 2. Other argument registers are volatile from preceding iteration.
-            // GameObjectClass slot 2, 140395ac0, consumes only RCX/EDX.
-            void* behavior=Slot<void*(*)(void*,U32)>(object,2)(object,18);
-            if(static_cast<Byte>(engine::behaviors::Byte_Table_Lookup_Or_One(behavior,player)))continue;
-        }
-        if(!Eligible(object,excluded,faction,mask,player,relation))continue;
-        auto* item=n->Item; float value=Threat_Value(item)/item->Divisor;
-        float area=grid->CellHeight*grid->CellWidth; value=value*area;
-        float fraction=Get_Speed_Fraction_RN(object);
-        total=total+(1.0f-(1.0f-fraction)*adjustment)*value;
+    auto add = [&](void* raw, Entry& entry) {
+        auto* item = static_cast<ThreatItem*>(raw);
+        float value = Threat_Value(item,entry.type) / item->Divisor;
+        value *= grid->CellHeight * grid->CellWidth;
+        total += Weight(entry) * value;
+    };
+    if (hadEntries && !Threat_Cells::Visit(list, [&](void* owner) { return Eligible(owner); }, add)) {
+        for (auto* n=end->Next; n!=end; n=n->Next)
+            if (auto* entry=Eligible(n->Item->Owner)) add(n->Item, *entry);
     }
     // Original re-reads the width only when the first list was nonempty.
     if(hadEntries)width=grid->Width;
-    auto* owner=static_cast<Player*>(player);
+    auto* owner=static_cast<Player*>(player_);
     list=grid->Factions[owner->Index].Cells[static_cast<I32>(static_cast<U32>(width)*static_cast<U32>(y)+static_cast<U32>(x))];
     end=&list->Sentinel;
     for(auto* n=end->Next;n!=end;n=n->Next) {
         Object* object=n->Item->Owner;
-        if(object->ThreatFlag!=-1) {
-            // signature from call site 14065481c: RCX=object, EDX=18, slot 2 (GameObjectClass Query_Interface).
-            void* behavior=Slot<void*(*)(void*,U32)>(object,2)(object,18);
-            if(static_cast<Byte>(engine::behaviors::Byte_Table_Lookup_Or_One(behavior,player)))continue;
-        }
-        if(!Eligible(object,excluded,faction,mask,player,relation))continue;
+        auto* entry=Eligible(object);
+        if(!entry)continue;
         auto* item=n->Item;
-        float fraction=Get_Speed_Fraction_RN(object);
-        float weight=1.0f-(1.0f-fraction)*adjustment;
-        // Private recovered callee: exact native pointer ABI, unused EDX/R8D retain x/y.
-        float value=engine::modes::Scale_Grid_Threat_Item(self,item);
+        float weight=Weight(*entry);
+        float value=Threat_Value(item,entry->type)/item->Divisor;
+        value=value*(grid->CellHeight*grid->CellWidth);
         total=total+value*weight;
     }
     return total;
 }
-REIMPL_REPLACE(0x1406545d0,leaf::Score_Grid_Threats_RR);
 }

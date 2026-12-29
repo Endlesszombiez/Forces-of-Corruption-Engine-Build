@@ -672,7 +672,7 @@ bool Unpack_Command_Event_TO(void* self, void* input) {
         const float key = Read_Quantized_Field(stream,8);
         alignas(8) std::uint8_t record[0x20];
         auto* value = Init_Key_Record_Mask_3fffff_Entry(record);
-        Append_Timed_Record_TB(event->TimedRecords, reinterpret_cast<const std::uint32_t*>(&key), value, reimpl::at<const char>(0x1407ff8a8), -1.0f);
+        Append_Timed_Record_TB(event->TimedRecords, reinterpret_cast<const std::uint32_t*>(&key), value, "", -1.0f);
         Clear_Object_Key_Record(record);
         event->FirstValue = Read_Quantized_Field(stream,5);
         event->SecondValue = Read_Quantized_Field(stream,5);

@@ -278,20 +278,6 @@ bool Event_Name_ABE(const UI_Event_ABE* e,const char* name,std::size_t length) {
 }
 }
 namespace leaf {
-void Mods_Dialog_Event_ABE(void* event) {
- auto* e=static_cast<UI_Event_ABE*>(event);
- if(!Back_Entry_Has_Id(engine::ui::Primary_GUI_Field<void,0>(),*reimpl::at<std::int32_t>(0x1409cf094)))return;
- if(e->Kind==10) {
-  if(Event_Name_ABE(e,"IDC_MODS_LIST",13) && Launch_Selected_Mod_UL()==1)reimpl::original<void(*)()>(0x140024260)();
- } else if(e->Kind==1) {
-  if(Event_Name_ABE(e,"IDC_LOAD_MOD_BUTTON",19)) {
-   const auto result=Launch_Selected_Mod_UL();
-   if(result==1)engine::application::Current().Quit=1;
-  }
-  if(Event_Name_ABE(e,"IDC_LOAD_CANCEL_BUTTON",22)) {reimpl::original<void(*)()>(0x140024260)();Show_Main_Menu_AAY();}
- } else if(e->Kind==0) {reimpl::original<void(*)()>(0x140024260)();Show_Main_Menu_AAY();}
-}
-REIMPL_REPLACE(0x1400242a0,leaf::Mods_Dialog_Event_ABE);
 // Deliberate original null write at 140061e3f is retained.
 void Exit_Game_Mode_ABE(std::int32_t requested) {
  Set_File_Cache_Enabled_OE(0);

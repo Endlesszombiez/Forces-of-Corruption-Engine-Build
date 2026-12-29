@@ -1,3 +1,4 @@
+#include "game/events/imperial_unrest.hpp"
 #include "game/ui/keyboard_options.hpp"
 #include "game/ui/gameplay_options.hpp"
 #include "game/application/space_restore_trace.hpp"
@@ -832,9 +833,14 @@ void Handle_Main_Options_ABI(void* event_pointer) {
         engine::ui::enhancements::Open();
         return;
     }
-    // Keep Options open if a queued event targets an unavailable dialog.
-    if(Event_Name_ABI(event,"IDC_MAIN_OPTIONS_MODS",21) ||
-       Event_Name_ABI(event,"IDC_MAIN_OPTIONS_NETWORK",24) ||
+    if(Event_Name_ABI(event,"IDC_MAIN_OPTIONS_MODS",21)) {
+        if (!*engine::modes::Manager_Field<void*,0x38>() || *engine::modes::Manager_Field<std::uint8_t,0x1e4>()) {
+            engine::ui::Close_Main_Options();
+            Open_Mod_Selection_YC();
+        }
+        return;
+    }
+    if(Event_Name_ABI(event,"IDC_MAIN_OPTIONS_NETWORK",24) ||
        Event_Name_ABI(event,"IDC_IN_GAME_OPTIONS_NETWORK",27)) return;
     if(Event_Name_ABI(event,"IDC_MAIN_OPTIONS_KEYBOARD",25)||Event_Name_ABI(event,"IDC_IN_GAME_OPTIONS_KEYBOARD",28)) {
         engine::ui::Close_Main_Options();
@@ -997,6 +1003,7 @@ std::uint8_t Apply_Planet_Effect_ABI(void* self,void* actor_pointer,void* planet
             }
         }
     }
+    engine::unrest::Destroyed(planet);
     Reset_Planet_State_ABC(behavior,planet,1);GameObjectClass_Refresh_Model_YW(planet);
     Apply_Effect_To_Two_Objects_CG(self,actor,planet);return 1;
 }
@@ -1323,7 +1330,10 @@ std::uint32_t Update_Tactical_Superweapon_ABI(void* self,void* input,std::uint32
             }
         }
         // signature from call site 0x14042b252: rcx=planet, edx=3; rax used as a pointer.
-        if(void* planet_behavior=Planet_Behavior_ABI(planet))Reset_Planet_State_ABC(planet_behavior,planet,1);
+        if(void* planet_behavior=Planet_Behavior_ABI(planet)) {
+            engine::unrest::Destroyed(planet);
+            Reset_Planet_State_ABC(planet_behavior,planet,1);
+        }
         break;
     }
     case 10: {

@@ -1,3 +1,4 @@
+#include "game/foundation/modifier_functors.hpp"
 #include "game/modes/mode_vectors.hpp"
 #include "game/ai/plan_behavior.hpp"
 #include "game/ai/task_force.hpp"
@@ -466,8 +467,9 @@ void Update_Object_Recharge_YY(void* self,void* target) {
  void* manager=*engine::modes::Manager_Field<void*,0x38>();
  // Signature from call site 140316192: rcx manager, edx owner id; rax player.
  auto* player=static_cast<Recharge_Player_YY*>(Slot_YY<void*>(manager,68,object->Owner));
+ if(!player)return;
  std::int32_t sum=0;
- void* plus=reimpl::at<void>(0x14085cd50);
+ void* plus=engine::modifiers::Int_Plus_Table();
  for(auto* n=player->Head->Next;n!=player->Head;n=n->Next) {
   if(n==player->Head->Next) sum=n->Value;
   // Plus<int> slot0, signature from call site 1403161c8: rcx functor address,

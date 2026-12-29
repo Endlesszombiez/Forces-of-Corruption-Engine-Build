@@ -1,5 +1,7 @@
 #include "enhancements.hpp"
 #include "model_viewer.hpp"
+#include "mod_menu.hpp"
+#include "game/render/vulkan_display.hpp"
 #include "game/render/unit_models.hpp"
 #include "game/application/runtime.hpp"
 
@@ -10,6 +12,22 @@ void Open() {
     panel = {};
     panel.Open = true;
     panel.Draft = settings::Applied();
+}
+
+void Ask_Restart(const restart::Mod* mod) {
+    panel = {};
+    panel.Open = true;
+    panel.Screen = Page::Restart;
+    panel.Focus = Cancel;
+    if (mod) panel.Mod = *mod;
+}
+
+void Ask_Jump(hyper_jump::Offer offer) {
+    panel = {};
+    panel.Open = true;
+    panel.Screen = Page::Jump;
+    panel.Focus = Cancel;
+    panel.Jump = std::move(offer);
 }
 
 bool Is_Open() { return panel.Open; }
@@ -26,19 +44,31 @@ void Activate(int action) {
     if (!panel.Selectable(action)) return;
     panel.Dirty = true;
     panel.Failed = false;
+    if (action>Fit) {
+        const int row=Panel::AdjustRow(action);
+        int& value=row==FilterRow?panel.Draft.Filtering:panel.Draft.Samples;
+        const bool more=action==Panel::Adjust(row,Larger);
+        value=more ? (value?value*2:2) : (value==2?0:value/2);
+        panel.Focus=row;
+        return;
+    }
     switch (action) {
     case View: viewer.Open(); panel.Screen = Page::Viewer; panel.Focus = None; break;
     case Guide: panel.Screen = Page::Readme; panel.Focus = None; break;
     case Master: panel.Draft.Master = !panel.Draft.Master; break;
     case Defaults: panel.Draft = {}; break;
     case Cancel: Close(); break;
-    case Apply:
-        if (panel.Draft == settings::Applied() || settings::Apply(panel.Draft)) {
-            graphics::units::Prepare_Folders();
-            Close();
+    case Apply: {
+        const bool restart = graphics::Restart_Required(panel.Draft);
+        if (panel.Draft != settings::Applied() && !settings::Apply(panel.Draft)) {
+            panel.Failed = true;
+            break;
         }
-        else panel.Failed = true;
+        graphics::units::Prepare_Folders();
+        if (restart) Ask_Restart();
+        else Close();
         break;
+    }
     case Smaller: case Larger:
         panel.Draft.ScalePercent += (action == Larger ? 1 : -1) * settings::Preferences::ScaleStep;
         panel.Focus = ScalingRow;
@@ -53,6 +83,7 @@ void Activate(int action) {
 
 void Move_Focus(int step) {
     auto& focus = panel.Focus;
+    if (focus > Fit) focus=Panel::AdjustRow(focus);
     if (focus == Guide) focus = HDRow;
     if (focus == View) focus = ViewerRow;
     if (focus == Smaller || focus == Larger) focus = ScalingRow;
@@ -69,6 +100,44 @@ bool Handle_Input(HWND window, UINT message, WPARAM key, LPARAM point) {
     const bool mouse = message >= WM_MOUSEFIRST && message <= WM_MOUSELAST;
     if (!mouse && message != WM_KEYDOWN && message != WM_KEYUP && message != WM_CHAR) return false;
     if (!application::Current().Input_Enabled) return true;
+    if (panel.Screen == Page::Jump || panel.Screen == Page::Restart) {
+        // Never accept input queued before the confirmation was drawn.
+        const bool shown = panel.Screen == Page::Jump ? panel.JumpShown : panel.RestartShown;
+        if (!shown && !(message == WM_KEYDOWN && key == VK_ESCAPE)) return true;
+        auto finish = [](int action) {
+            if (panel.Screen == Page::Jump) {
+                if (action == Apply) hyper_jump::Confirm(panel.Jump);
+            } else if (panel.Mod) {
+                if (!restart::Choose(*panel.Mod,action==Apply)) {
+                    panel.Failed = panel.Dirty = true;
+                    panel.Pressed = None;
+                    return;
+                }
+                if (action==Cancel) mods::Back();
+            } else if (action==Apply) restart::Request();
+            Close();
+        };
+        if (message == WM_KEYDOWN && !(point & 0x40000000)) {
+            if (key == VK_ESCAPE) Close();
+            else if (key == VK_TAB || key == VK_LEFT || key == VK_RIGHT) {
+                panel.Focus = panel.Focus == Cancel ? Apply : Cancel;
+                panel.Dirty = true;
+            } else if (key == VK_RETURN && panel.Focus != None) finish(panel.Focus);
+        } else if (mouse) {
+            RECT bounds{};
+            if (!GetClientRect(window,&bounds) || bounds.right<=0 || bounds.bottom<=0) return true;
+            const Layout layout(float(bounds.right),float(bounds.bottom));
+            float x = (short(LOWORD(point))-layout.X)/layout.Scale;
+            float y = (short(HIWORD(point))-layout.Y)/layout.Scale;
+            int action = JumpBox.Contains(x,y) ? Apply : StayBox.Contains(x,y) ? Cancel : None;
+            if (message == WM_LBUTTONDOWN) panel.Pressed = action;
+            if (message == WM_LBUTTONUP) {
+                if (action != None && panel.Pressed == action) finish(action);
+                else panel.Pressed = None;
+            }
+        }
+        return true;
+    }
     if (panel.Screen != Page::Options) {
         RECT bounds{};
         if (!GetClientRect(window,&bounds) || bounds.right<=0 || bounds.bottom<=0) return true;
@@ -93,6 +162,8 @@ bool Handle_Input(HWND window, UINT message, WPARAM key, LPARAM point) {
         case VK_LEFT: case VK_RIGHT:
             if (key == VK_RIGHT && panel.Focus == ViewerRow && panel.Selectable(View)) Activate(View);
             else if (key == VK_RIGHT && panel.Focus == HDRow) Activate(Guide);
+            else if (panel.Focus==FilterRow || panel.Focus==AARow)
+                Activate(Panel::Adjust(panel.Focus,key==VK_LEFT?Smaller:Larger));
             else if (panel.Focus == ScalingRow && panel.Draft.Enabled(settings::Feature::UI_Scaling))
                 Activate(key == VK_LEFT ? Smaller : Larger);
             else Move_Focus(key == VK_LEFT ? -1 : 1);

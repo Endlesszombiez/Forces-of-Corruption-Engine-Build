@@ -609,23 +609,24 @@ struct Selection_List_XF {
     std::int32_t CursorIndex;
     std::uint8_t Pad3c[0x4];
     Selection_Node_XF* Cursor;
-    std::uint8_t Pad48[0x358];
-    void* ProductionTracker;
 };
 static_assert(offsetof(Selection_List_XF, Sentinel) == 0x8);
 static_assert(offsetof(Selection_List_XF, Count) == 0x30);
 static_assert(offsetof(Selection_List_XF, CursorIndex) == 0x38);
 static_assert(offsetof(Selection_List_XF, Cursor) == 0x40);
-static_assert(offsetof(Selection_List_XF, ProductionTracker) == 0x3a0);
-// Current world from 140294a40.
-struct Tactical_World_XF {
+static_assert(sizeof(Selection_List_XF) == 0x48);
+// Current player from 140294a40. This owns the faction and tactical production queue.
+struct Tactical_Player_XF {
     std::uint8_t Pad0[0x68];
-    void* Player;
-    std::uint8_t Pad70[0x3dc];
+    void* Faction;
+    std::uint8_t Pad70[0x330];
+    void* ProductionTracker;
+    std::uint8_t Pad3a8[0xa4];
     std::int32_t Ability41Count;
 };
-static_assert(offsetof(Tactical_World_XF, Player) == 0x68);
-static_assert(offsetof(Tactical_World_XF, Ability41Count) == 0x44c);
+static_assert(offsetof(Tactical_Player_XF, Faction) == 0x68);
+static_assert(offsetof(Tactical_Player_XF, ProductionTracker) == 0x3a0);
+static_assert(offsetof(Tactical_Player_XF, Ability41Count) == 0x44c);
 // Global singleton 140b15418; slot 28 returns game mode.
 struct Tactical_Singleton_XF {
     void** VTable;
@@ -730,7 +731,7 @@ static_assert(offsetof(Tree_Position_XF,Side)==8);
 Tactical_Object_XF* Selection_Object_XF(Selection_Node_XF* node) {
     return node->Membership?reinterpret_cast<Tactical_Object_XF*>(static_cast<std::uint8_t*>(node->Membership)-0x18):nullptr;
 }
-Tactical_World_XF* World_XF() { return static_cast<Tactical_World_XF*>(leaf::Current_Pointer(::players::Primary_Field<void>())); }
+Tactical_Player_XF* Current_Player_XF() { return static_cast<Tactical_Player_XF*>(leaf::Current_Pointer(::players::Primary_Field<void>())); }
 Tactical_Type_XF* Effective_Type_XF(Tactical_Object_XF* object) {
     return static_cast<Tactical_Type_XF*>(leaf::GameObject_Get_Effective_Type_OV(object));
 }
@@ -780,7 +781,7 @@ std::int32_t Filter_Ability_XF(Tactical_Object_XF* object,void* type,std::int32_
         (Ability_State_Test_XF(state,0x140380b10) && Registry_Ability_Test_XF(0x14043fa30,ability)))) ability=0;
     else if(ability==1 && state && (leaf::Ratio_108_Below_Limit(state)||leaf::Ratio_100_Below_Limit(state))) ability=0;
     if(!leaf::Object_Owner_Permitted_NF(object,ability)) return 0;
-    if(ability==65 && World_XF()->Ability41Count<1) return 0;
+    if(ability==65 && Current_Player_XF()->Ability41Count<1) return 0;
     return ability;
 }
 void Increment_Type_Count_XF(Type_Count_Tree_XF& tree,void* type) {
@@ -873,24 +874,25 @@ std::uint32_t Gather_Ability_Groups_XF(Tactical_Panel_XF* panel,Selection_List_X
 } // namespace
 
 namespace {
-void Production_Build_Mode_XF(Tactical_Panel_XF* panel,Selection_List_XF* list,Tactical_Object_XF* object,void* type) {
+void Production_Build_Mode_XF(Tactical_Panel_XF* panel,Tactical_Object_XF* object) {
     panel->BuildMode=1; panel->BuildObject=object;
     if(!object) { leaf::Update_Production_Icons_TF(); return; }
-    void* player=World_XF()->Player;
-    type=Effective_Type_XF(object);
+    auto* owner=Current_Player_XF();
+    void* faction=owner->Faction;
+    auto* type=Effective_Type_XF(object);
     std::int32_t available=Button_Count_XF(0x109);
-    const auto count=static_cast<std::int32_t>(leaf::Production_Option_Count_BW(type,player));
+    const auto count=static_cast<std::int32_t>(leaf::Production_Option_Count_BW(type,faction));
     std::int32_t next=panel->AlternateMode||panel->SpecialMode?0x10b:0x109;
     std::int32_t lookup=next;
     std::int32_t displayed=0;
     for(std::int32_t i=0;i<count && displayed<available;++i) {
-        auto* option=static_cast<Tactical_Type_XF*>(leaf::Production_Option_At_BW(type,player,i));
+        auto* option=static_cast<Tactical_Type_XF*>(leaf::Production_Option_At_BW(type,faction,i));
         if(!option) continue;
         const auto flags=*engine::modes::Manager_Field<std::uint32_t,0xdc>();
         if(option->CampaignOnly==1 && !(flags&1)) continue;
         if(option->SpecialOnly==1 && !(flags&4)) continue;
-        if(!leaf::Can_Build_Type_VY(list,option)) continue;
-        bool enabled=leaf::Can_Build_Type_WS(list,option,0,nullptr,nullptr);
+        if(!leaf::Can_Build_Type_VY(owner,option)) continue;
+        bool enabled=leaf::Can_Build_Type_WS(owner,option,0,nullptr,nullptr);
         std::int32_t mode=*engine::modes::Manager_Field<std::int32_t,0x1c>();
         auto* singleton=*engine::modes::Manager_Field<Tactical_Singleton_XF*,0x38>();
         if(singleton) {
@@ -901,8 +903,9 @@ void Production_Build_Mode_XF(Tactical_Panel_XF* panel,Selection_List_XF* list,T
             void* behavior=Tactical_Behavior_XF(object,69);
             if(behavior && tiny::Dword_Field_Equals<0x3c,0>(behavior)) enabled=false;
         }
-        bool allowed=true;
-        if(!list->ProductionTracker || reimpl::original<std::int32_t(*)(void*,std::int32_t)>(0x140497510)(list->ProductionTracker,option->ProductionCategory)>=engine::config::Current_Production_Configuration().Queue_Limit) allowed=false;
+        auto* queue=owner->ProductionTracker;
+        const bool allowed=queue && reimpl::original<std::int32_t(*)(void*,std::int32_t)>(0x140497510)(
+            queue,option->ProductionCategory)<engine::config::Current_Production_Configuration().Queue_Limit;
         void* button=Button_XF(lookup);
         if(!button) break;
         Widget_Pointer_XF(button,72,nullptr);
@@ -1105,10 +1108,10 @@ void Update_Tactical_Selection_XF(void* self) {
     void* widget=Button_XF(0xe1);
     void* matched=leaf::Find_Named_Element_Entry((&engine::factions::Primary()),&panel->SecondaryPlayerKey);
     bool translated=false;
-    if(matched==World_XF()->Player) Widget_Flag_XF(widget,96,0u);
+    if(matched==Current_Player_XF()->Faction) Widget_Flag_XF(widget,96,0u);
     else {
         matched=leaf::Find_Named_Element_Entry((&engine::factions::Primary()),&panel->PrimaryPlayerKey);
-        if(matched==World_XF()->Player) Widget_Flag_XF(widget,96,1u);
+        if(matched==Current_Player_XF()->Faction) Widget_Flag_XF(widget,96,1u);
         else {
             Widget_Flag_XF(widget,96,2u);
             void* target=*engine::tutorial::Field<void*>(0xd8);
@@ -1122,7 +1125,7 @@ void Update_Tactical_Selection_XF(void* self) {
         }
     }
     if(!translated&&!engine::application::Base_Title()) leaf::Set_Flag_Pair(panel->PreviewModel,1);
-    void* player=World_XF()->Player;
+    void* player=Current_Player_XF()->Faction;
     auto* end=&list->Sentinel;
     for(auto* node=end->Next;node!=end;node=node->Next) {
         auto* object=Selection_Object_XF(node);
@@ -1133,7 +1136,7 @@ void Update_Tactical_Selection_XF(void* self) {
             if(_stricmp(type->ScriptNames[i].c_str(),"TACTICAL_BUILD_OBJECTS")==0) { blocked=true; break; }
         }
         if(type&&leaf::Production_Option_Count_BW(type,player)>0&&!blocked) {
-            if(!temporary_members) { Production_Build_Mode_XF(panel,list,object,type); return; }
+            if(!temporary_members) { Production_Build_Mode_XF(panel,object); return; }
             break;
         }
     }

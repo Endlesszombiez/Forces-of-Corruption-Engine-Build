@@ -14,6 +14,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <map>
 #include <stdexcept>
 namespace engine::story {
 bool Background_Story_Updates() {
@@ -51,10 +52,61 @@ void Free_Array(Queue& q) noexcept {
         if(q.Capacity&Heap_Bit)HeapFree(GetProcessHeap(),0,q.Data);else foundation::Deallocate(q.Data);}
     q.Data=nullptr;q.Count=0;q.Capacity&=Heap_Bit;
 }
+// Delayed proximity checks can arrive by the thousands. Keep the queue's
+// Event* ABI and give each entry a stable address through growth, partial
+// delivery and nested posts. The owner thread serializes queue operations.
+// A range lookup also accepts standalone records from other producers.
+struct Proximity_Block {
+    Event Entries[256];
+    unsigned Used, Live;
+};
+using Blocks = std::map<std::uintptr_t, Proximity_Block*>;
+// The index exists only while there are live blocks. Avoid static destruction
+// ordering with mode cleanup, which can itself run during CRT shutdown.
+constinit Blocks* blocks = nullptr;
+constinit Proximity_Block* current = nullptr;
+
+Event* Allocate_Proximity() {
+    if (!current) {
+        auto* block = static_cast<Proximity_Block*>(foundation::Allocate(sizeof(Proximity_Block)));
+        block->Used = block->Live = 0;
+        try {
+            if (!blocks) blocks = new Blocks;
+            blocks->emplace(reinterpret_cast<std::uintptr_t>(block->Entries), block);
+        } catch (...) {
+            if (blocks && blocks->empty()) { delete blocks; blocks = nullptr; }
+            foundation::Deallocate(block);
+            throw;
+        }
+        current = block;
+    }
+    auto* block = current;
+    ++block->Live;
+    auto* entry = &block->Entries[block->Used++];
+    if (block->Used == std::size(block->Entries)) current = nullptr;
+    return entry;
+}
+bool Release_Proximity(Event* entry) noexcept {
+    if (!blocks) return false;
+    const auto address = reinterpret_cast<std::uintptr_t>(entry);
+    auto it = blocks->upper_bound(address);
+    if (it == blocks->begin()) return false;
+    --it;
+    auto* block = it->second;
+    if (address - it->first >= sizeof(block->Entries)) return false;
+    if (--block->Live == 0) {
+        if (block == current) current = nullptr;
+        blocks->erase(it);
+        foundation::Deallocate(block);
+        if (blocks->empty()) { delete blocks; blocks = nullptr; }
+    }
+    return true;
+}
 void Delete_Event(Event* e) noexcept {
     if(!e)return;
     if(e->Text.Capacity>=16)Retire(e->Text.Pointer,e->Text.Capacity+1);
-    game_stl::Tidy(&e->Text);Retire(e,sizeof(Event));foundation::Deallocate_Sized(e,sizeof(Event));
+    game_stl::Tidy(&e->Text);Retire(e,sizeof(Event));
+    if (!Release_Proximity(e)) foundation::Deallocate_Sized(e,sizeof(Event));
 }
 void Clear_Contents(Queue& q) {
     Validate(q);
@@ -76,7 +128,9 @@ void Grow(Queue& q) {
 }
 void Append(Queue& q,std::int32_t kind,void* player,void* first,void* second,const Services& cb) {
     Validate(q);
-    std::unique_ptr<Event,decltype(&Delete_Event)> e(static_cast<Event*>(foundation::Allocate(sizeof(Event))),Delete_Event);
+    auto* storage = kind == Unit_Proximity && &cb == &Native_Services()
+        ? Allocate_Proximity() : static_cast<Event*>(foundation::Allocate(sizeof(Event)));
+    std::unique_ptr<Event,decltype(&Delete_Event)> e(storage,Delete_Event);
     game_stl::Construct_Empty(&e->Text);
     e->Kind=kind;e->Owned_Level=0;e->Player=player;e->First=first;e->Second=second;
     // Era, technology and credit adapters pass a caller-owned dword.
@@ -104,7 +158,16 @@ void Append(Queue& q,std::int32_t kind,void* player,void* first,void* second,con
     // Publication is complete: a trailing log failure leaves the queue owner.
     cb.Log(false);
 }
-struct Handler {std::byte Pad[0x660];std::uint8_t Enabled;};
+// Same category array as Subplot in subplot_runtime.cpp and Dispatch_Story_Event_MT.
+struct Category { void* Table; void** Items; std::int32_t Count; std::uint32_t Capacity; };
+struct Handler {
+    std::byte Pad[0x58];
+    Category Categories[61];
+    std::byte Gap[0x50];
+    std::uint8_t Enabled;
+};
+static_assert(sizeof(Category)==0x18 && offsetof(Category,Count)==0x10);
+static_assert(offsetof(Handler,Categories)==0x58 && offsetof(Handler,Enabled)==0x660);
 struct Node {Node* Next;std::byte Pad[0x10];Handler* Value;};
 struct Owner {std::byte Pad[0x40];void* Mode;std::byte Gap[0x20];Node* Head;std::byte Gap2[0x30];Queue Delayed;};
 static_assert(offsetof(Owner,Head)==0x68 && offsetof(Owner,Delayed)==0xa0);
@@ -120,6 +183,21 @@ void Deliver(void* raw,std::int32_t kind,void* player,void* first,void* second) 
     for(auto* n=o.Head->Next;n!=o.Head;n=n->Next)if(n->Value->Enabled)leaf::Dispatch_Story_Event_MT(n->Value,kind,player,first,second);
 }
 void Log(bool executing){leaf::Story_Log_Printf_NL(executing?"STORY DELAYED EVENT - Executing event.\r\n":"STORY DELAYED EVENT - This event is being sent to an inactive mode.\r\n");}
+}
+bool Needs_Unit_Proximity_Scan(void* raw) {
+    // A nested post may be deferred by Pump, or rejected by a cleanup guard.
+    // Preserve both paths, and never discard delayed events based on today's listeners.
+    if (Operation::Active) return true;
+    auto* active = engine::application::Current().Story_Activity;
+    if (!active || (!*active && !Background_Story_Updates())) return true;
+    if (Routing(raw, Unit_Proximity) != Route::Deliver) return true;
+
+    // With no callbacks the enabled plots cannot change during this scan.
+    // Even a single entry retains the original walk and all per-object checks.
+    auto* head = static_cast<Owner*>(raw)->Head;
+    for (auto* n = head->Next; n != head; n = n->Next)
+        if (n->Value->Enabled && n->Value->Categories[Unit_Proximity].Count) return true;
+    return false;
 }
 const Services& Native_Services() noexcept {static const Services cb{Routing,Deliver,Log};return cb;}
 Queue& Events(void* raw) noexcept {return static_cast<Owner*>(raw)->Delayed;}

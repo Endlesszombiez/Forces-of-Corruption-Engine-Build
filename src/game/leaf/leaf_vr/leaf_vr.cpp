@@ -1,3 +1,5 @@
+#include "game/render/particle_slots.hpp"
+#include "game/io/verbose_log.hpp"
 #include "game/modes/mode_vectors.hpp"
 #include "game/core/frame_profiling.hpp"
 #include "game/gameobject/go_a/go_a.hpp"
@@ -254,6 +256,7 @@ void Kick_Lobby_Player_VR(void* self,void* player) {
 REIMPL_REPLACE(0x140073870,leaf::Kick_Lobby_Player_VR);
 void Script_Error_VR(void* self,const char* format,...) {
  if(!format)return;auto* s=static_cast<ScriptErrorOwner*>(self);
+ if(engine::verbose::Enabled())engine::verbose::Log("lua error", "%s | %s", s->Name.c_str(), format);
  if(!engine::lua::Callbacks().Error){s->Error=1;return;}
  char buffer[1032];va_list args;va_start(args,format);
  auto* options=(&foundation::formatting::Printf_Options());
@@ -509,6 +512,7 @@ float Particle_Radius(ParticleSystem* s,std::int32_t index){return engine::graph
 namespace leaf {
 void Retire_Particle_VR(void* self,std::int32_t index){
  auto* s=static_cast<ParticleSystem*>(self);auto* p=&s->Particles[index];Push_Word(s->Free,static_cast<std::uint16_t>(index));--s->ActiveCount;p->Delta=0;p->Age=-1;
+ engine::graphics::particle_slots::Index::Mark(s->Particles,index,false);
  auto* child=s->Config->DeathChild;
  if(child&&(s->Owner->ChildFlags&1)&&child->Burst){auto* next=static_cast<ParticleSystem*>(Find_Holder_Index_By_Id(s->Owner,child->Id,nullptr));if(Visible_Owner(next->Owner)){Refresh_Transform(next,1);next->Disabled=0;next->ChildPosition=p->Position;next->LastEmission=-1;next->Age=0;Update_Particle_System_VR(next,next->Step);next->ChildPosition={0,0,0};next->Disabled=1;}}
 }
@@ -516,10 +520,23 @@ REIMPL_REPLACE(0x14016a7d0,leaf::Retire_Particle_VR);
 void Age_And_Integrate_Particles_VR(void* self,float delta){
  auto* s=static_cast<ParticleSystem*>(self);const float bound=std::bit_cast<float>(std::uint32_t{0x5d5e0b6b});s->BoundsMin={bound,bound,bound};s->BoundsMax={-bound,-bound,-bound};
  game_stl::Vector<std::uint16_t> indices{};Reserve_Words(indices,s->Count);
- for(std::int16_t i=0;i<static_cast<std::int16_t>(s->Count);i=static_cast<std::int16_t>(i+1)){
-  if(!Alive(s->Particles[i]))continue;if(static_cast<std::int32_t>(i)+2<s->Count)Prefetch(&s->Particles[static_cast<std::int32_t>(i)+2].Age);
+ // Keep the original live loop for child bursts. They can re-enter
+ // emitter processing, change storage or switch integration modes.
+ const engine::graphics::particle_slots::Index slots(s->Particles,s->Config->DeathChild ? 0 : s->Count);
+ auto advance = [&](std::int16_t i) {
+  if(!Alive(s->Particles[i]))return;if(static_cast<std::int32_t>(i)+2<s->Count)Prefetch(&s->Particles[static_cast<std::int32_t>(i)+2].Age);
   s->Particles[i].Age=delta+s->Particles[i].Age;s->Particles[i].Delta=delta;
   if(s->Particles[i].Lifetime>s->Particles[i].Age)Push_Word(indices,static_cast<std::uint16_t>(i));else Retire_Particle_VR(s,i);
+ };
+ if(slots) {
+  const unsigned n=s->Count;
+  for(unsigned i=0;i<n;++i) {
+   i=slots.Next<false>(i,n,[&](unsigned j){return s->Particles[j].Age;});
+   if(i==n)break;
+   advance(static_cast<std::int16_t>(i));
+  }
+ } else {
+  for(std::int16_t i=0;i<static_cast<std::int16_t>(s->Count);i=static_cast<std::int16_t>(i+1))advance(i);
  }
  const auto count=static_cast<std::uint32_t>(indices.Last-indices.First);
  if(s->Config->IntegrationMode!=0){for(std::uint32_t i=0;i<count;++i){const auto index=static_cast<std::int16_t>(indices.First[i]);if(!s->Particles[index].Handled)reimpl::original<void(*)(void*,std::int32_t,float)>(0x140167350)(s,index,delta);}}

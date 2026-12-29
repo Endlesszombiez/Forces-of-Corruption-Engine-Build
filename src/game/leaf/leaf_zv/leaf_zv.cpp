@@ -1,3 +1,4 @@
+#include <vector>
 #include "game/ai/task_force.hpp"
 #include "game/application/tactical_controls.hpp"
 #include "game/leaf/leaf_acs/leaf_api_acs.hpp"
@@ -195,27 +196,16 @@ bool Issue_Move_Command_ZV(void* self,const float* position) {
 REIMPL_REPLACE(0x1405ea910,leaf::Issue_Move_Command_ZV);
 std::uint32_t Stop_Wrapped_Object_ZV(void* self,void* script) {
  auto* wrapper=static_cast<Wrapper_ZV*>(self); if(!wrapper->Object) return 0;
- auto* blocks=reinterpret_cast<std::uint8_t* const*>(__readgsqword(0x58));
- const auto index=*reimpl::at<std::uint32_t>(0x140b3b9a0);
- struct Epoch_ZV { std::uint8_t Pad[0xd4]; std::int32_t Value; };
- FIELD(Epoch_ZV,Value,0xd4);
- auto* guard=reimpl::at<std::int32_t>(0x140b393c8);
- if(*guard>reinterpret_cast<Epoch_ZV*>(blocks[index])->Value) {
-  reimpl::call<void>(0x14076a054,guard);
-  if(*guard==-1) { reimpl::call<std::int32_t>(0x140769ee4,reimpl::at<void>(0x1407f5360)); reimpl::call<void>(0x140769ff4,guard); }
- }
- auto* objects=reimpl::at<game_stl::Vector<void*>>(0x140b393b0);
- if(objects->Last!=objects->First) objects->Last=objects->First;
- auto value=reinterpret_cast<std::uint64_t>(wrapper->Object);
- if(objects->Last==objects->End) Insert_Qword_Vector_TB(objects,objects->Last,&value);
- else { *objects->Last=wrapper->Object; ++objects->Last; }
+ // The stop command consumes a read-only range containing exactly one unit.
+ void* unit=wrapper->Object;
+ game_stl::Vector<void*> objects{&unit,&unit+1,&unit+1};
  void* mode=*engine::modes::Manager_Field<void*,0x38>();
  // signature from call site 1405813ab/1405813bc: RCX receiver; RAX pointer result, slot 69.
  if(mode && Slot_ZV<void*(*)(void*)>(mode,69)(mode)) {
   void* system=Slot_ZV<void*(*)(void*)>(mode,69)(mode);
-  Cancel_Movement_For_Objects_ZL(system,objects); return 0;
+  Cancel_Movement_For_Objects_ZL(system,&objects); return 0;
  }
- Script_Error_VR(script,reimpl::at<char>(0x1408a0c60)); return 0;
+ Script_Error_VR(script,"GameObjectWrapper::Stop requires an active movement system."); return 0;
 }
 REIMPL_REPLACE(0x140581300,leaf::Stop_Wrapped_Object_ZV);
 void* Blocking_Is_Finished_ZV(void* self) {
@@ -557,7 +547,9 @@ bool Fire_Super_Laser_ZV(void* self,void* object,void* target) {
   const float seconds=static_cast<float>(static_cast<std::uint32_t>(*engine::simulation::Synchronizer_Field<std::int32_t,0x0>()))/static_cast<float>(*engine::simulation::Synchronizer_Field<std::int32_t,0x20>());
   Set_Model_Animation_State_RO(unit->Model,5,ability->Animation,0,0.0f,1.0f,seconds,0); state->Animated=1;
  }
- auto* mode=*engine::modes::Manager_Field<Mode_Story_ZV*,0x38>(); Post_Generic_Story_Trigger_UR(&mode->Story,reimpl::at<char>(0x1408cc3f0)); return true;
+ auto* mode=*engine::modes::Manager_Field<Mode_Story_ZV*,0x38>();
+ if(mode) Post_Generic_Story_Trigger_UR(&mode->Story,"super_laser_fired");
+ return true;
 }
 REIMPL_REPLACE(0x140714fa0,leaf::Fire_Super_Laser_ZV);
 void Refresh_Attack_Ability_ZV(void* self,void* object) {
@@ -865,9 +857,9 @@ void Create_Player_Space_Weapons_ZV(void* self) {
   auto* faction=player->Faction;
   auto spawn=[&](Weapon_Type_ZV* type) {
    if(!type || type->Index<0) return;
-   Debug_Printf("Setting space special weapon %d '%s' at object '%s' for player %S(%s)\012",type->Index,type->Name.c_str(),source ? source->Type->Name.c_str() : reimpl::at<char>(0x14085b6e0),player->Name.c_str(),faction->Name.c_str());
+   Debug_Printf("Setting space special weapon %d '%s' at object '%s' for player %S(%s)\012",type->Index,type->Name.c_str(),source && source->Type ? source->Type->Name.c_str() : "<none>",player->Name.c_str(),faction->Name.c_str());
    void* value=Create_Object_ZI((*engine::modes::Manager_Field<Mode_Registry_ZV*,0x38>())->Registry,type,player->Id,&position,&facing,1,0);
-   Register_Stacked_Object_ZJ(capturedMode,value);
+   if(value) Register_Stacked_Object_ZJ(capturedMode,value);
   };
   spawn(faction->First); spawn(faction->Second);
  }
@@ -972,25 +964,25 @@ void* Spawn_Special_Weapon_ZV(void*,void* script,void* args) {
  void* mode=*engine::modes::Manager_Field<void*,0x38>();
  // signature from call site 1406aa7b8: slot 28, RCX mode, EAX id. RDX script/R8 args remain entry parameters.
  const auto modeId=mode ? Slot_ZV<std::int32_t(*)(void*,void*,void*)>(mode,28)(mode,script,args) : *engine::modes::Manager_Field<std::int32_t,0x1c>();
- if(modeId!=2) { Script_Error_VR(script,reimpl::at<char>(0x1408bd4f0)); return nullptr; }
+ if(modeId!=2) { Script_Error_VR(script,"Spawn_Special_Weapon: requires a space battle."); return nullptr; }
  auto* parameters=static_cast<luascript::LuaTable*>(args);
- if(parameters->Value.size()!=2) { Script_Error_VR(script,reimpl::at<char>(0x1408bd540),parameters->Value.size()); return nullptr; }
+ if(!parameters || parameters->Value.size()!=2) { Script_Error_VR(script,"Spawn_Special_Weapon requires a type name and a player."); return nullptr; }
  auto* string=parameters->Value.First[0];
- if(!Lua_Type_ZV(string,0x140a157d0)) { Script_Error_VR(script,reimpl::at<char>(0x1408bd590)); return nullptr; }
+ if(!Lua_Type_ZV(string,0x140a157d0)) { Script_Error_VR(script,"Spawn_Special_Weapon: expected a type name as argument 1."); return nullptr; }
  string->AddRef(); auto* name=&static_cast<luascript::LuaString*>(string)->Value;
  auto* type=static_cast<Special_Type_ZV*>(Find_Name_Record_String_BX(foundation::Type_Directory_Field<void,0x0>(),reinterpret_cast<const std::string*>(name)));
- if(!type) { Script_Error_VR(script,reimpl::at<char>(0x1408bd5e0),name->c_str()); string->Release(); return nullptr; }
- if(!type->Space) { Script_Error_VR(script,reimpl::at<char>(0x1408bd630),name->c_str()); string->Release(); return nullptr; }
- if(type->Index<0) { Script_Error_VR(script,reimpl::at<char>(0x1408bd6a0),name->c_str(),type->Index); string->Release(); return nullptr; }
+ if(!type) { Script_Error_VR(script,"Spawn_Special_Weapon: unknown type %s.",name->c_str()); string->Release(); return nullptr; }
+ if(!type->Space) { Script_Error_VR(script,"Spawn_Special_Weapon: %s is not a space weapon.",name->c_str()); string->Release(); return nullptr; }
+ if(type->Index<0) { Script_Error_VR(script,"Spawn_Special_Weapon: %s has invalid weapon index %d.",name->c_str(),type->Index); string->Release(); return nullptr; }
  auto* wrapper=parameters->Value.First[1];
- if(!Lua_Type_ZV(wrapper,0x140a44260)) { Script_Error_VR(script,reimpl::at<char>(0x1408bd710)); string->Release(); return nullptr; }
+ if(!Lua_Type_ZV(wrapper,0x140a44260)) { Script_Error_VR(script,"Spawn_Special_Weapon: expected a player as argument 2."); string->Release(); return nullptr; }
  wrapper->AddRef(); auto* player=reinterpret_cast<Weapon_Player_ZV*>(tiny::Get_Qword_Field<0x28>(wrapper));
  luascript::LuaTable* result=nullptr;
- if(!player) Script_Error_VR(script,reimpl::at<char>(0x1408bd760));
+ if(!player) Script_Error_VR(script,"Spawn_Special_Weapon: invalid player.");
  else {
   Position_ZV zero{};
   auto* found=static_cast<Pointer_Array_ZV*>(Filter_Objects_KX((*engine::modes::Manager_Field<Mode_Registry_ZV*,0x38>())->Registry,99,-1,-1,&zero.X,0.0f,0x7fffffff,-1));
-  if(!found->Count) Script_Error_VR(script,reimpl::at<char>(0x1408bd7d0));
+  if(!found || !found->Count) Script_Error_VR(script,"Spawn_Special_Weapon: no weapon spawn location on this map.");
   else if(auto* source=static_cast<Weapon_Source_ZV*>(found->Data[0])) {
    Position_ZV position=source->Position,facing=source->Facing;
    void* object=Create_Object_ZI((*engine::modes::Manager_Field<Mode_Registry_ZV*,0x38>())->Registry,type,player->Id,&position,&facing,1,0);
@@ -1032,18 +1024,12 @@ void Receive_Object_Array_ZV(void* self,void* generator,std::uintptr_t,void* eve
  auto* task=static_cast<luascript::LuaVar*>(reinterpret_cast<void*>(tiny::Get_Qword_Field<0x28>(base)));
  auto* values=static_cast<Event_Array_ZV*>(event);
  if(Lua_Type_ZV(task,0x140a441e0)) {
-  struct Epoch_ZV { std::uint8_t Pad[0xd4]; std::int32_t Value; }; FIELD(Epoch_ZV,Value,0xd4);
-  auto** blocks=reinterpret_cast<Epoch_ZV**>(__readgsqword(0x58)); auto* guard=reimpl::at<std::int32_t>(0x140b3a300);
-  if(*guard>blocks[*reimpl::at<std::uint32_t>(0x140b3b9a0)]->Value) {
-   reimpl::call<void>(0x14076a054,guard);
-   if(*guard==-1) { reimpl::call<std::int32_t>(0x140769ee4,reimpl::at<void>(0x1407f84a0)); reimpl::call<void>(0x140769ff4,guard); }
-  }
-  auto* seen=reimpl::at<game_stl::Vector<void*>>(0x140b3a2e8); if(seen->size()) seen->Last=seen->First;
+  std::vector<void*> seen;
   for(std::int32_t i=0;i<values->Count;++i) {
    auto* object=static_cast<Ability_Object_ZV*>(values->Data[i]); if(!object) continue;
    if(object->Container) {
     object=object->Container; bool duplicate=false;
-    for(std::uint32_t j=0;j<seen->size();++j) if(seen->First[j]==object) { duplicate=true; break; }
+    for(auto* prior:seen) if(prior==object) { duplicate=true; break; }
     if(duplicate) continue;
    }
    auto* taskView=reinterpret_cast<Task_Event_ZV*>(task);
@@ -1053,8 +1039,7 @@ void Receive_Object_Array_ZV(void* self,void* generator,std::uintptr_t,void* eve
    void* context=reinterpret_cast<void*>(tiny::Get_Qword_Field<0x48>(taskView->Plan));
    // signature from call site 1406a1742: TaskForce slot 20, RCX task/RDX context/R8 argument table.
    Slot_ZV<void(*)(void*,void*,void*)>(task,20)(task,context,arguments);
-   void* value=object;
-   if(seen->Last==seen->End) Insert_Qword_Vector_TB(seen,seen->Last,reinterpret_cast<const std::uint64_t*>(&value)); else { *seen->Last=value; ++seen->Last; }
+   seen.push_back(object);
    auto* plan=static_cast<Task_Plan_ZV*>(taskView->Plan);
    Attach_Object_To_Task_Force_ZP(static_cast<Task_Manager_ZV*>(plan->Manager)->Force,object);
    Queue_Sole_Reference_UQ(&arguments,0,0,0); if(arguments) arguments->Release();
@@ -1452,7 +1437,7 @@ void Populate_Fleet_Icons_ZV(void* self,std::int32_t index,std::int32_t category
    // signature from call sites 1402efce9 and repeated branches: GameObject slot 2, RCX/EDX=4, pointer result.
    auto* selection=static_cast<Fleet_Component_ZV*>(Slot_ZV<void*(*)(void*,std::int32_t)>(object,2)(object,4));
    if(selection && !Selection_Matches_Masks_OW(selection,selection->Selection)) allSelection=false;
-   if(include) { Append_Contained_Objects_CF(object,&contained,0); Collect_GUI_Families_VV(self,object,&contained,0,0x80,&tree,0x3c6,nullptr); Clear_Dynamic_Storage_ZV(&contained); }
+   if(include) { Append_Contained_Objects_CF(object,&contained,0); Collect_GUI_Families_VV(self,object,&contained,0,0x80,&tree,0x3c6,nullptr); contained.Count=0; }
   }
   engine::modes::Install_Vector_Table(&objects,engine::modes::Vector_Kind::Object_Pointers); Clear_Dynamic_Storage_ZV(&objects);
   engine::modes::Install_Vector_Table(&contained,engine::modes::Vector_Kind::Object_Pointers); Clear_Dynamic_Storage_ZV(&contained);
@@ -1481,6 +1466,10 @@ void Populate_Fleet_Icons_ZV(void* self,std::int32_t index,std::int32_t category
    }
   } else if(allGate) Find_Or_Add_Narrow_Localization_UR(localization::Master_As<void>(),"TEXT_STEALTH_FLEET",&label);
   if(allSelection||allGate) Create_Wrapped_Text_YY(self,reinterpret_cast<void*>(leaf_c::Global_Table72_Value(0x1e7)),&label,&owner->Icons,nullptr,1,0,0,0,0);
+  // Each group emits one button. Keep the per-button check for reentrant callbacks.
+  const auto needed=tree.Size+owner->Icons.Count;
+  if(tree.Size>10 && needed<=(INT_MAX>>1) && needed>(owner->Icons.Capacity&0x7fffffffu))
+   Resize_Pointer_Vector_BV(&owner->Icons,static_cast<std::uint32_t>(needed),0,1);
   std::int32_t x=0,column=0;
   for(auto* node=tree.Head->Left;node!=tree.Head;node=Fleet_Next_ZV(node)) {
    void* button=Clone_Component_YP(prototype,0,nullptr,reinterpret_cast<void*>(static_cast<std::intptr_t>(x)));

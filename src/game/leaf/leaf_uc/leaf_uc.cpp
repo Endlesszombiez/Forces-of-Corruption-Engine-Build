@@ -1,3 +1,4 @@
+#include "game/gameobject/aim_query.hpp"
 #include "game/production/saved_queue.hpp"
 #include "game/modes/perception_grid_lists.hpp"
 #include "game/foundation/angle_wrap.hpp"
@@ -634,21 +635,32 @@ std::uint32_t Load_Membership_List_UC(void* input,void** output) {
 }
 REIMPL_REPLACE(0x1404f9590,leaf::Load_Membership_List_UC);
 bool Within_Attachment_Angles_UC(void* self,const float* point) {
+    Aim_Angles once;
+    return Test_Attachment_Angles(self, point, once);
+}
+bool Test_Attachment_Angles(void* self, const float* point, Aim_Angles& angles_cache) {
     auto* p=static_cast<AngleOwnerUC*>(self);auto* config=p->Config;if(config->Kind-5>5||!p->Object) return false;
-    float matrix[12];std::memcpy(matrix,engine::math::Identity_Affine_Data<0>(),sizeof(matrix));
-    if(!config->Bone) {
-        float position[3]{};if(!Get_Attachment_Matrices_TM(self,position,matrix,nullptr)) return false;
-        matrix[3]=position[0];matrix[7]=position[1];matrix[11]=position[2];
-    } else {
-        auto* holder=static_cast<RenderHolderUC*>(p->Object->Render);void* render=holder->Model;
-        if(render) {
-            // Signature from call site 140383e17: RCX receiver only; prior helper clobbered all other volatile arguments.
-            auto* type=reinterpret_cast<TypeLink*(*)(void*)>((*static_cast<void***>(render))[4])(render);
-            while(type&&type!=engine::graphics::Hierarchy_Type<TypeLink>()) type=type->Next;if(!type) render=nullptr;
+    auto* inverse = angles_cache.Inverse;
+    if (!angles_cache.Ready || config->Bone) {
+        float matrix[12];std::memcpy(matrix,engine::math::Identity_Affine_Data<0>(),sizeof(matrix));
+        if(!config->Bone) {
+            float position[3]{};if(!Get_Attachment_Matrices_TM(self,position,matrix,nullptr)) return false;
+            matrix[3]=position[0];matrix[7]=position[1];matrix[11]=position[2];
+        } else {
+            auto* holder=static_cast<RenderHolderUC*>(p->Object->Render);void* render=holder->Model;
+            if(render) {
+                // Signature from call site 140383e17: RCX receiver only; prior helper clobbered all other volatile arguments.
+                auto* type=reinterpret_cast<TypeLink*(*)(void*)>((*static_cast<void***>(render))[4])(render);
+                while(type&&type!=engine::graphics::Hierarchy_Type<TypeLink>()) type=type->Next;if(!type) render=nullptr;
+            }
+            alHModel_Copy_Matrix_NF(render,p->Bone,matrix);
         }
-        alHModel_Copy_Matrix_NF(render,p->Bone,matrix);
+        Invert_Uniform_Scale_Transform_BW(matrix,inverse);
+        // A separate bone can belong to a different hierarchy. Always
+        // refresh it, including the parent and lazy pose callbacks.
+        angles_cache.Ready = !config->Bone;
     }
-    float inverse[12];Invert_Uniform_Scale_Transform_BW(matrix,inverse);float transformed[3];
+    float transformed[3];
     for(int i=0;i<3;++i) transformed[i]=((inverse[i*4]*point[0]+inverse[i*4+1]*point[1])+inverse[i*4+2]*point[2])+inverse[i*4+3];
     float zero[3]{},angles[4];Direction_To_Euler_BV(angles,zero,transformed);
     if(config->Bone) {float angle=::Wrap_Degrees_180(angles[2]+90.0f);U32 bits;std::memcpy(&bits,&angle,4);bits&=0x7fffffff;std::memcpy(&angle,&bits,4);return !(angle>p->Config->BoneYaw);}

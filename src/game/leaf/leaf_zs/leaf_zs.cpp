@@ -1,3 +1,4 @@
+#include "game/leaf/leaf_aba/leaf_api_aba.hpp"
 #include "game/ability/planet_notice.hpp"
 #include "game/gameobject/registry_resources.hpp"
 #include "game/application/development_session.hpp"
@@ -1347,21 +1348,21 @@ void* Political_Player_ZS(std::int32_t owner) {
 // Signature from call sites 0x14070de3a/0x14070deaa and 0x14070e5ce/0x14070e63e:
 // RCX text, RDX name, R8 icon, R9 click callback, fifth qword target.
 using Political_Notification_ZS = void (*)(void*, void*, const char*, void*, void*);
-void Notify_Vigilance_ZS(GameObjectClass* source, GameObjectClass* target, std::uintptr_t failure, std::uintptr_t prevented) {
+void Notify_Vigilance_ZS(GameObjectClass* source, GameObjectClass* target, const char* failure, const char* prevented) {
     if (!engine::abilities::Callbacks().Notification) return;
     void* player = Political_Player_ZS(source->OwnerIndex);
     if (player == leaf::Current_Pointer(::players::Primary_Field<void>())) {
         player = Political_Player_ZS(source->OwnerIndex);
         void* name = leaf::Select_Field_By_Current(player ? static_cast<Player_Name_ZS*>(player)->Name : nullptr, 0);
-        void* text = leaf::Find_Localized_Text_UP(localization::Master_As<void>(), reimpl::at<const char>(failure));
-        (engine::abilities::Callbacks().Notification)(text, name, reimpl::at<const char>(0x140800888), reimpl::at<void>(0x1402b04b0), target);
+        void* text = leaf::Find_Localized_Text_UP(localization::Master_As<void>(), failure);
+        (engine::abilities::Callbacks().Notification)(text, name, "i_button_temporary.tga", reinterpret_cast<void*>(&leaf::Focus_And_Select_Campaign_Object_ABA), target);
     }
     auto* owner = static_cast<Cached_Owner_ZS*>(leaf::Get_Cached_Owner_Value_KR(target));
     player = Political_Player_ZS(owner->Owner);
     if (player && player == leaf::Current_Pointer(::players::Primary_Field<void>())) {
         void* name = leaf::Select_Field_By_Current(static_cast<Player_Name_ZS*>(player)->Name, 0);
-        void* text = leaf::Find_Localized_Text_UP(localization::Master_As<void>(), reimpl::at<const char>(prevented));
-        (engine::abilities::Callbacks().Notification)(text, name, reimpl::at<const char>(0x140800888), reimpl::at<void>(0x1402b04b0), target);
+        void* text = leaf::Find_Localized_Text_UP(localization::Master_As<void>(), prevented);
+        (engine::abilities::Callbacks().Notification)(text, name, "i_button_temporary.tga", reinterpret_cast<void*>(&leaf::Focus_And_Select_Campaign_Object_ABA), target);
     }
 }
 void Reject_Political_Ability_ZS(GameObjectClass* source) {
@@ -1399,7 +1400,7 @@ bool Apply_Political_Control_ZS(void* self, void* source_arg, void* target_arg) 
     }
     if (ability->Kind == 6) {
         if (static_cast<Political_Type_ZS*>(target->Type)->Vigilance && source_type->Hero) {
-            Notify_Vigilance_ZS(source, target, 0x1408caca0, 0x1408cacd0);
+            Notify_Vigilance_ZS(source, target, "TEXT_POLITICAL_CONTROL_FAILURE_VIGILANCE", "TEXT_POLITICAL_CONTROL_PREVENTED_VIGILANCE");
             Schedule_Hero_Respawn_ZI(source, target, 0.0f, 0);
             Destroy_Object_ZI(source, 1);
             return false;
@@ -1459,7 +1460,7 @@ std::uint32_t Begin_Credit_Siphon_ZS(void* self, void* source_arg, void* target_
     if (reimpl::original<bool (*)(void*)>(0x1403fa0d0)(interface_object)) { Reject_Political_Ability_ZS(source); return 0; }
     if (ability->Kind == 6) {
         if (static_cast<Political_Type_ZS*>(target->Type)->Vigilance && source_type->Hero) {
-            Notify_Vigilance_ZS(source, target, 0x1408caf98, 0x1408cafb8);
+            Notify_Vigilance_ZS(source, target, "TEXT_SIPHON_FAILURE_VIGILANCE", "TEXT_SIPHON_PREVENTED_VIGILANCE");
             Schedule_Hero_Respawn_ZI(source, target, 0.0f, 0);
             Destroy_Object_ZI(source, 1);
             return 0;

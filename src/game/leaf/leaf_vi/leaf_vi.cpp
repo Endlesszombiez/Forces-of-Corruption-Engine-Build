@@ -49,9 +49,7 @@
 #include "game/leaf/leaf_cn/leaf_api_cn.hpp"
 #include "game/leaf/leaf_uu/leaf_api_uu.hpp"
 #include "game/leaf/leaf_vd/leaf_api_vd.hpp"
-#include "game/leaf/leaf_ts/leaf_api_ts.hpp"
-#include "game/leaf/leaf_py/leaf_api_py.hpp"
-#include "game/ui/command_bar_runtime.hpp"
+#include "game/ui/corruption_choices.hpp"
 #include "game/leaf/leaf_c/leaf_c.hpp"
 #include "game/statics/msvc_stl.hpp"
 #include <windows.h>
@@ -106,12 +104,6 @@ static_assert(sizeof(Planet_Record_VI)==0x188); FIELD_VI(Planet_Record_VI,Object
 struct Command_Bar_VI { std::uint8_t Padding00[0xde0]; Planet_Record_VI* Planets; std::int32_t Count; };
 FIELD_VI(Command_Bar_VI,Count,0xde8);
 FIELD_VI(Command_Bar_VI,Planets,0xde0);
-// RTTI 14085ca10: DynamicVectorClass<CorruptionChoiceProperties>.
-struct Choice_VI { std::uint8_t Storage[0x68]; };
-struct Choice_Vector_VI { void* Vtable; Choice_VI* Data; std::uint32_t Count,CapacityFlags; };
-FIELD_VI(Choice_Vector_VI,Vtable,0); FIELD_VI(Choice_Vector_VI,Data,8);
-FIELD_VI(Choice_Vector_VI,Count,0x10); FIELD_VI(Choice_Vector_VI,CapacityFlags,0x14);
-static_assert(sizeof(Choice_Vector_VI)==0x18);
 #undef FIELD_VI
 
 void* GUI_VI() { return engine::ui::Primary_GUI_Field<void,0>(); }
@@ -195,13 +187,7 @@ void Show_Planet_Corruption_Choices_VI(void* self,void* event) {
     if(index<0 || index>=bar->Count)return;
     void* planet=bar->Planets[index].Object;
     if(!planet)return;
-    struct Choices : Choice_Vector_VI {
-        Choices() : Choice_Vector_VI{} {
-            engine::ui::Install_Command_Vector(this,engine::ui::CommandVector::Corruption);
-        }
-        ~Choices() { Clear_Type_Selection_Vector_PY(this); }
-    } choices;
-    Append_Type_Selections_TS(&choices,0,planet);
+    engine::ui::Planet_Corruption_Choices choices(planet);
     Show_Corruption_Dialog_VF(self,&choices,0x3fffff,planet,1);
 }
 REIMPL_REPLACE(0x1403cd000,leaf::Show_Planet_Corruption_Choices_VI);

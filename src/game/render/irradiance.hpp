@@ -15,6 +15,7 @@ float Shadow_Distance() noexcept;
 void SH_Irradiance_Matrices(const float*,float*,float*,float*);
 void Accumulate_SH_Irradiance(float*,const float*,const float*,float);
 void Stage_Light_Context(const void*);
+void Store_Matrices(const float* coefficients,float* stored);
 void Stage_SH_Irradiance(const float*);
 void Accumulate_Staged_SH_Irradiance();
 void Update_Combined_Irradiance();

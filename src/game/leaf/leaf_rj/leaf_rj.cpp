@@ -1,16 +1,16 @@
 #include "game/ui/gameplay_options.hpp"
+#include "game/render/scene2d.hpp"
 #include "game/leaf/leaf_mh/leaf_api_mh.hpp"
 #include "game/lua/script/user_factories.hpp"
 #include "game/ai/perception_manager.hpp"
 #include "game/foundation/trivial_hash_cleanup.hpp"
 #include "game/leaf/leaf_aa/leaf_api_aa.hpp"
-#include "game/foundation/modifier_functors.hpp"
+#include "game/foundation/object_modifiers.hpp"
 #include "game/ai/perception_tokens.hpp"
 #include "game/ai/difficulty_manager.hpp"
 #include "game/ui/gui_manager_runtime.hpp"
 #include "game/ui/modal_state.hpp"
 #include "game/collision/collision_common.hpp"
-#include "game/foundation/modifier_reduction.hpp"
 #include "game/config/perception.hpp"
 #include "game/lua/script/game_object_wrapper.hpp"
 #include "game/modes/manager.hpp"
@@ -41,11 +41,8 @@
 #include "game/leaf/leaf_kf/leaf_api_kf.hpp"
 #include "game/leaf/leaf_ko/leaf_api_ko.hpp"
 #include "game/leaf/leaf_kz/leaf_api_kz.hpp"
-#include "game/leaf/leaf_la/leaf_api_la.hpp"
 #include "game/leaf/leaf_lf/leaf_api_lf.hpp"
-#include "game/leaf/leaf_mc/leaf_api_mc.hpp"
 #include "game/leaf/leaf_ng/leaf_api_ng.hpp"
-#include "game/leaf/leaf_ov/leaf_api_ov.hpp"
 #include "game/leaf/leaf_pf/leaf_api_pf.hpp"
 #include "game/leaf/leaf_pu/leaf_api_pu.hpp"
 #include "game/leaf/leaf_qj/leaf_api_qj.hpp"
@@ -120,12 +117,13 @@ void Register_Result(CallResult* result, void* owner, std::uint64_t handle, U ca
 struct AnimationOwner { std::uint8_t Pad[0x48]; void* Model; std::uint8_t Pad50[0x68]; std::uint8_t States[3][0x30]; };
 static_assert(offsetof(AnimationOwner, Model) == 0x48);
 static_assert(offsetof(AnimationOwner, States) == 0xb8);
-struct PairOwner { std::uint8_t Pad[0x60]; void* First; void* Second; void* Third; void* Raster; void* Extra; std::uint8_t Pad88[0x10]; void* Pending; std::uint8_t Detached; std::uint8_t PadA1[3]; std::uint32_t State; };
+struct PairOwner { std::uint8_t Pad[0x60]; void* First; void* Second; void* Third; void* Raster; void* Extra; void* Header; std::uint8_t Pad90[8]; void* Pending; std::uint8_t Detached; std::uint8_t PadA1[3]; std::uint32_t State; };
 static_assert(offsetof(PairOwner, First) == 0x60);
 static_assert(offsetof(PairOwner, Second) == 0x68);
 static_assert(offsetof(PairOwner, Third) == 0x70);
 static_assert(offsetof(PairOwner, Raster) == 0x78);
 static_assert(offsetof(PairOwner, Extra) == 0x80);
+static_assert(offsetof(PairOwner, Header) == 0x88);
 static_assert(offsetof(PairOwner, Pending) == 0x98);
 static_assert(offsetof(PairOwner, Detached) == 0xa0);
 static_assert(offsetof(PairOwner, State) == 0xa4);
@@ -171,9 +169,6 @@ struct SignalSource { std::uint8_t Pad[0x30]; std::uint8_t Listener; };
 static_assert(offsetof(SignalSource, Listener) == 0x30);
 struct SignalTarget { std::uint8_t Pad[0x38]; std::uint8_t Generator; };
 static_assert(offsetof(SignalTarget, Generator) == 0x38);
-struct TreeSettings { std::uint8_t Tree[11][0x20]; };
-static_assert(sizeof(TreeSettings) == 0x160);
-static_assert(offsetof(TreeSettings, Tree) == 0);
 struct TypeStats { std::uint8_t Pad[0xdcc]; float Speed; float OtherSpeed; };
 static_assert(offsetof(TypeStats, Speed) == 0xdcc);
 static_assert(offsetof(TypeStats, OtherSpeed) == 0xdd0);
@@ -381,9 +376,10 @@ void Detach_Hero_Pair_RJ(void* self) {
     if (owner->Raster) { Release_Cached_Raster_QJ(engine::text::Font_Manager(), owner->Raster); owner->Raster = nullptr; }
     // signature from call sites 0x1405db322/33f/359/36c: RCX=smart pointer; slot 1 release.
     if (owner->Extra) { Slot<void (*)(void*)>(owner->Extra, 1)(owner->Extra); owner->Extra = nullptr; }
+    if (owner->Header) { Slot<void (*)(void*)>(owner->Header, 1)(owner->Header); owner->Header = nullptr; }
     owner->Detached = 1;
     if (owner->First) { Slot<void (*)(void*)>(owner->First, 1)(owner->First); owner->First = nullptr; }
-    owner->Pending = nullptr;
+    if (owner->Pending) { engine::graphics::Delete_Scene2D(owner->Pending, 1); owner->Pending = nullptr; }
     if (owner->Third) { Slot<void (*)(void*)>(owner->Third, 1)(owner->Third); owner->Third = nullptr; }
     if (owner->Second) { Slot<void (*)(void*)>(owner->Second, 1)(owner->Second); owner->Second = nullptr; }
     owner->State = 0;
@@ -403,17 +399,7 @@ REIMPL_REPLACE(0x140511950, Attach_Three_Signals_RJ);
 float Get_Modified_Other_Speed_RJ(void* self, void* object) {
     auto* type = static_cast<TypeStats*>(self);
     if (!object) return type->OtherSpeed;
-    TreeSettings settings; // 0x160 bytes written by 0x140535cb0, not the apparent 0x80 local gap.
-    Construct_Eleven_Tree_Settings_LA(&settings);
-    float result;
-    if (!(Merge_Object_Parameters_MC(object, &settings) & 0xff)) result = type->OtherSpeed;
-    else {
-        void* greater = engine::modifiers::Float_Greater_Table();
-        void* plus = engine::modifiers::Float_Plus_Table();
-        result = (Reduce_Float_Modifiers_OV(settings.Tree[4], &plus, &greater) + 1.0f) * type->OtherSpeed;
-    }
-    Destroy_Eleven_Trees_QQ(&settings);
-    return result;
+    return Apply_Tactical_Stat(object, Tactical_Stat::Energy_Capacity, type->OtherSpeed);
 }
 REIMPL_REPLACE(0x140372320, Get_Modified_Other_Speed_RJ);
 
@@ -432,20 +418,13 @@ float Get_Modified_Speed_RJ(void* self, void* object) {
         }
     }
     if (!object) return result;
-    auto find_player = [object]() {
-        return static_cast<Player*>(collision::Find_Owner_By_Index(::players::Primary_Field<void>(),static_cast<PlayerObject*>(object)->PlayerId));
-    };
-    if (find_player() && find_player()->Adjustment) {
-        auto* adjustment = static_cast<Adjustment*>(Get_Adjustment_KZ(find_player()->Adjustment));
+    auto* player = static_cast<Player*>(collision::Find_Owner_By_Index(
+        ::players::Primary_Field<void>(), static_cast<PlayerObject*>(object)->PlayerId));
+    if (player && player->Adjustment) {
+        auto* adjustment = static_cast<Adjustment*>(Get_Adjustment_KZ(player->Adjustment));
         result *= adjustment->SpeedScale;
     }
-    TreeSettings settings;
-    Construct_Eleven_Tree_Settings_LA(&settings);
-    if (Merge_Object_Parameters_MC(object, &settings) & 0xff) {
-        result = (engine::modifiers::Sum_Maxima(settings.Tree[2]) + 1.0f) * result;
-    }
-    Destroy_Eleven_Trees_QQ(&settings);
-    return result;
+    return Apply_Tactical_Stat(object, Tactical_Stat::Health, result);
 }
 REIMPL_REPLACE(0x1403727a0, Get_Modified_Speed_RJ);
 

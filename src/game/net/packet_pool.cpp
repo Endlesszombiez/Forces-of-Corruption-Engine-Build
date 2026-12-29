@@ -1,3 +1,4 @@
+#include "game/modes/threat_cells.hpp"
 #include "game/net/packet_pool.hpp"
 #include "game/net/packet_backing.hpp"
 #include "game/foundation/memory.hpp"
@@ -42,6 +43,7 @@ bool net::Attach_Membership(void* list, void* object, bool unique) {
     if (owner.Count == (std::numeric_limits<std::uint32_t>::max)()) throw std::length_error("Membership count overflow");
     auto* node = static_cast<Node*>(foundation::Allocate(sizeof(Node)));
     node->Reserved18 = object; node->ChainNext = member.Chain; node->Owner = list;
+    engine::modes::Threat_Cells::Invalidate(list);
     node->RingPrev = &owner.Sentinel; node->RingNext = owner.Sentinel.RingNext;
     node->RingNext->RingPrev = node; owner.Sentinel.RingNext = node;
     member.Chain = node; ++owner.Count; owner.Cache = -999;
@@ -55,6 +57,7 @@ void* net::Detach_Membership(void* list, void* object) noexcept {
     if (!*slot) return nullptr;
     auto* node = *slot;
     if(membership::Before_Unlink)membership::Before_Unlink(node->Owner);
+    engine::modes::Threat_Cells::Invalidate(list);
     *slot = node->ChainNext;
     node->RingPrev->RingNext = node->RingNext;
     node->RingNext->RingPrev = node->RingPrev;

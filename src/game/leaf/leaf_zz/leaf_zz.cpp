@@ -4,6 +4,7 @@
 #include "game/events/ev_a/set_unit_ability_mode_event.hpp"
 #include "game/behaviors/locomotor_runtime.hpp"
 #include "game/gameobject/hardpoint_count.hpp"
+#include "game/gameobject/registry_resources.hpp"
 #include "game/ui/command_bar_runtime.hpp"
 #include "game/leaf/leaf_aa/leaf_api_aa.hpp"
 #include "game/modes/mode_vectors.hpp"
@@ -294,7 +295,7 @@ void Check_Proximity_Death_ZZ(void*,void* object,std::uint32_t frame) {
   float distance=foundation::Square_Root((x*x+y*y)+z*z);
   if(Manager_Gated_Value(candidate)>distance)state->Frame=frame;
   if(!(state->Radius>=distance))continue;
-  game_stl::String name;name.Pointer=nullptr;std::memcpy(name.Buffer,reimpl::at<void>(0x14085ae80),5);name.Buffer[5]=0;name.Size=5;name.Capacity=15;
+  game_stl::String name;name.Pointer=nullptr;std::memcpy(name.Buffer,"DEATH",5);name.Buffer[5]=0;name.Size=5;name.Capacity=15;
   void* behavior=Create_Named_Behavior_NL(&name);game_stl::Tidy(&name);
   if(behavior)Attach_Behavior_PU(s,behavior,0);else Destroy_Object_ZI(s,1);return;
  }
@@ -496,14 +497,14 @@ void Copy_Hardpoint_State_ZZ(void*,void* source,void* target){
  for(std::int32_t i=0;i<gameobject::Hardpoint_Count(source);++i){auto* from=static_cast<Hardpoint_ZZ*>(Vector_Element_Or_Null(source,i));if(!from)continue;auto* to=static_cast<Hardpoint_ZZ*>(Vector_Element_Or_Null(target,i));if(!to)continue;
   if(Byte_6f_Or_Id_Contained_LH(from,-1)==1){Set_Hardpoint_Disabled_ZW(to,1);Set_Clamped_Scalar_0_To_Limit(to,from->Health);for(std::int32_t j=0;j<from->Count;++j)Set_Id_Membership_CB(to,1,from->Ids[j]);}
   else if((from->Type && static_cast<Hardpoint_Type_ZZ*>(from->Type)->Destroyed==1 && from->Health<=0.0f) || from->Disabled==1){Set_Hardpoint_Disabled_ZW(to,1);Set_Clamped_Scalar_0_To_Limit(to,0.1f);}
-  if(static_cast<Hardpoint_Type_ZZ*>(to->Type)->SpecialWeapon!=1)continue;
+  if(!to->Type || static_cast<Hardpoint_Type_ZZ*>(to->Type)->SpecialWeapon!=1)continue;
   void* owner=::players::Native_Index_Lookup<void*(*)(void*,std::int32_t)>()(::players::Primary_Field<void>(),static_cast<Owner_Index_ZZ*>(target)->Owner);if(!owner)continue;
   for(std::int32_t j=0;j<Player_Count_ZZ();++j){auto* player=::players::Native_Index_Lookup<Player_Name_ZZ*(*)(void*,std::int32_t)>()(::players::Primary_Field<void>(),j);if(!player || !Flag_Table_Is_Clear_For_Entry(owner,player))continue;
    void* game=*engine::modes::Manager_Field<void*,0x38>();
    // Signature from call site 14070ee12: RCX game, EDX player id, slot 68, RAX pointer; R8 only vtable scratch.
    auto* state=static_cast<Weapon_Player_ZZ*>((*reinterpret_cast<void*(***)(void*,std::uint32_t)>(game))[68](game,player->Id));if(!state)continue;
    state->RequiredHardpoint=to->Disabled==0;
-   Debug_Printf("SpecialWeaponRequiredHardpointEnabled flag set to %s for player %S\012",reimpl::at<const char>(to->Disabled?0x1408043c8:0x1408043c0),player->Name.c_str());
+   Debug_Printf("SpecialWeaponRequiredHardpointEnabled flag set to %s for player %S\012",state->RequiredHardpoint?"true":"false",player->Name.c_str());
   }
  }
 }
@@ -627,26 +628,25 @@ std::uint8_t Assassinate_Conflict_Target_ZZ(void* self,void* source,void* contex
  auto* data=static_cast<Conflict_Data_ZZ*>(s->Data);
  if(data && reinterpret_cast<std::uintptr_t>(data)!=std::uintptr_t{0}-0xc0){
   for(std::int32_t i=0;i<data->Fleets.Count;++i){void* fleet=data->Fleets.Data[i];if(!fleet)continue;
-   Dynamic_Pointers_ZZ objects;reimpl::use_original_vtable(&objects,0x140800488);objects.Data=nullptr;objects.Count=0;objects.CapacityFlags=0;
-   Append_Contained_Objects_CF(fleet,&objects,1);
-   for(std::int32_t j=0;j<objects.Count;++j){void* item=objects.Data[j];if(!item)continue;auto id=static_cast<std::uint32_t>(static_cast<Owner_Index_ZZ*>(item)->Owner);game_stl::Vector<std::uint64_t>* destination=nullptr;
+   foundation::OwnedTrivialVector<void*> objects;
+   Append_Contained_Objects_CF(fleet,objects.Storage(),1);
+   for(std::int32_t j=0;j<objects.Count();++j){void* item=objects[j];if(!item)continue;auto id=static_cast<std::uint32_t>(static_cast<Owner_Index_ZZ*>(item)->Owner);game_stl::Vector<std::uint64_t>* destination=nullptr;
     if(id==conflict->FirstOwner)destination=&first;else if(id==conflict->SecondOwner)destination=&other;
     if(destination){auto value=reinterpret_cast<std::uint64_t>(item);if(destination->Last==destination->End)Insert_Qword_Vector_TB(destination,destination->Last,&value);else *destination->Last++=value;}
    }
-   reimpl::use_original_vtable(&objects,0x140800488);
-   if(objects.Data){if(objects.CapacityFlags&0x80000000){auto heap=(*reimpl::at<void*(*)()>(reimpl::Import::KERNEL32_GetProcessHeap))();(*reimpl::at<int(*)(void*,std::uint32_t,void*)>(reimpl::Import::KERNEL32_HeapFree))(heap,0,objects.Data);}else game_stl::Game_Delete(objects.Data,0);}
   }
   if(first.First!=first.Last && other.First!=other.Last){auto* candidates=second==static_cast<std::uint32_t>(owner)?&first:&other;void* target=Choose_Random_Eligible_Target_CX(self,candidates);if(target)result=Assassinate_Target_ZU(self,source,target,context);}
  }
  if(other.First)game_stl::Free_Storage(&other);if(first.First)game_stl::Free_Storage(&first);return result;
 }
 REIMPL_REPLACE(0x1407022c0,leaf::Assassinate_Conflict_Target_ZZ);
+static constexpr float Radians_Per_Degree_ZZ = (3.1415927410125732f * 2.0f) / 360.0f;
 void Mark_Terrain_Footprint_ZZ(void*,void* object){
  auto* s=static_cast<Terrain_Object_ZZ*>(object);const float baseX=s->Position.X,baseY=s->Position.Y;void* tactical=nullptr;if(*engine::modes::Manager_Field<std::uint8_t,0xb0>())tactical=s->Mode->Tactical;
  float width=Get_Model_Width_YW(s->Type),height=Get_Scaled_Model_Radius_YV(s->Type),left=Get_Type_Height_YX(s->Type),bottom=Get_Type_Minimum_Extent_YZ(s->Type);
- const float step=*reimpl::at<const float>(0x1408007e8)/ *reimpl::at<const float>(0x1408007d4);
+ constexpr float step=20.0f/2.0f;
  if(width>0.0f){float x=0;do{if(height>0.0f){float y=0;const float localX=x+left;do{
-  float angle=((*reimpl::at<const float>(0x1408007dc)* *reimpl::at<const float>(0x1408007d4))/ *reimpl::at<const float>(0x1408007f4))*s->Rotation.Z;
+  float angle=Radians_Per_Degree_ZZ*s->Rotation.Z;
   auto bits=std::bit_cast<std::uint32_t>(angle)&0x7f800000;float c=bits>0x1d000000?foundation::Cosine(angle):1.0f;float sine=bits>0x1d000000?foundation::Sine(angle):angle;
   float localY=y+bottom;float pointY=baseY+(localX*sine+localY*c),pointX=baseX+(localX*c-localY*sine);bool passed=true;
   if(s->Type->UseModel){void* model=game::Get_Hierarchy_Model(s->Render);
@@ -692,7 +692,7 @@ std::uint8_t Start_Battle_Camera_ZZ(void* self,void* game){
  }
  auto* registry=static_cast<Camera_Registry_ZZ*>(static_cast<Registry_Holder_ZZ*>(s->Game)->Registry);auto* object=static_cast<Storm_Object_ZZ*>(collision::Find_Object_By_Id(registry,registry->ObjectId));if(!object)return 0;
  s->Origin=registry->Position;float yaw=object->Rotation.Y,pitch=object->Rotation.Z;s->Direction={-1,0,0};
- float radians=(3.1415927410125732f* 2.0f)/ 360.0f;
+ constexpr float radians=Radians_Per_Degree_ZZ;
  Rotate_Float_Pair_By_Angle_Approx_MD_Entry(&s->Direction.X,radians*yaw);reimpl::original<void(*)(float*,float)>(0x1402bab90)(&s->Direction.X,radians*pitch);
  s->Position=s->Direction;float length=s->Offset+s->Distance;float y=length*s->Position.Y;s->Position.X=length*s->Position.X;s->Position.Z=length*s->Position.Z;s->Position.Y=y;s->Position.Z+=s->Origin.Z;s->Position.X=s->Origin.X+s->Position.X;s->Position.Y=y+s->Origin.Y;
  if(leaf_c::Kind_Is_1_2_Or_4(engine::modes::Manager_Field<leaf_c::Kind18Object,0x0>())==1)return 0;
@@ -730,20 +730,23 @@ std::uint32_t Apply_Beam_Damage_ZZ(void* self,void* source,void* target){
  auto* s=static_cast<Beam_Behavior_ZZ*>(self);auto* from=static_cast<Beam_Object_ZZ*>(source);Vec3_ZZ origin=from->Position,point=static_cast<Beam_Object_ZZ*>(target)->Position;
  float time=s->EndTime-static_cast<float>(from->Ability->Frame)* *engine::simulation::Synchronizer_Field<float,0x24>();bool includeTarget=time>s->StartTime;
  float damage=s->Damage/((s->EndTime-s->StartTime)*static_cast<float>(*engine::simulation::Synchronizer_Field<std::int32_t,0x20>()));
- if(from->Model){void* model=game::Get_Hierarchy_Model(from->Model);auto index=static_cast<std::int32_t>(Find_Resource_Name_Index_BS(model,s->Bone.c_str()));if(index>0){void* part=Pair16_Value_At(model,index);
+ if(from->Model){void* model=game::Get_Hierarchy_Model(from->Model);auto index=model?static_cast<std::int32_t>(Find_Resource_Name_Index_BS(model,s->Bone.c_str())):-1;if(index>0){void* part=Pair16_Value_At(model,index);
   if(part){
    // Signature from call site 140705711: RCX part, slot 4, RAX descriptor.
    auto* descriptor=(*reinterpret_cast<Descriptor_ZZ*(***)(void*)>(part))[4](part);while(descriptor && descriptor!=engine::graphics::Emitter_Type<Descriptor_ZZ>())descriptor=descriptor->Parent;if(!descriptor)part=nullptr;
   }
-  float dx=origin.X-point.X,dy=origin.Y-point.Y,dz=origin.Z-point.Z;float length=foundation::Square_Root((dy*dy+dx*dx)+dz*dz);
-  // Signature from call site 140705774: RCX part, slot 12, RAX transform; null still dereferenced as in original.
-  const auto* matrix=(*reinterpret_cast<const Matrix_ZZ*(***)(void*)>(part))[12](part);float x=matrix->Values[3]-origin.X,y=matrix->Values[7]-origin.Y,z=matrix->Values[11]-origin.Z;float squared=(y*y+x*x)+z*z;
-  if(squared>0){float half=squared*0.5f;float inverse=std::bit_cast<float>(std::uint32_t{0x5f375a86}-(std::bit_cast<std::int32_t>(squared)>>1));inverse=inverse*(1.5f-(half*inverse)*inverse);inverse=(1.5f-(half*inverse)*inverse)*inverse;x*=inverse;y*=inverse;z*=inverse;}
-  point={origin.X+x*length,origin.Y+y*length,origin.Z+z*length};
+  // A missing bone or a non-emitter leaves the beam aimed at the target.
+  const auto* matrix=part?(*reinterpret_cast<const Matrix_ZZ*(***)(void*)>(part))[12](part):nullptr;
+  if(matrix){
+   float dx=origin.X-point.X,dy=origin.Y-point.Y,dz=origin.Z-point.Z;float length=foundation::Square_Root((dy*dy+dx*dx)+dz*dz);
+   float x=matrix->Values[3]-origin.X,y=matrix->Values[7]-origin.Y,z=matrix->Values[11]-origin.Z;float squared=(y*y+x*x)+z*z;
+   if(squared>0){float half=squared*0.5f;float inverse=std::bit_cast<float>(std::uint32_t{0x5f375a86}-(std::bit_cast<std::int32_t>(squared)>>1));inverse=inverse*(1.5f-(half*inverse)*inverse);inverse=(1.5f-(half*inverse)*inverse)*inverse;x*=inverse;y*=inverse;z*=inverse;}
+   point={origin.X+x*length,origin.Y+y*length,origin.Z+z*length};
+  }
  }}
  Vec3_ZZ center{(point.X+origin.X)*0.5f,(point.Y+origin.Y)*0.5f,(point.Z+origin.Z)*0.5f};float dx=origin.X-point.X,dy=origin.Y-point.Y,dz=origin.Z-point.Z;float radius=foundation::Square_Root((dy*dy+dx*dx)+dz*dz)*2.0f;
  auto* list=static_cast<Dynamic_Pointers_ZZ*>(Filter_Objects_KX((*engine::modes::Manager_Field<Registry_Holder_ZZ*,0x38>())->Registry,-1,-1,static_cast<std::int32_t>(from->Owner),&center.X,radius,0x7fffffff,-1));if(!list)return 0;
- float angle=((*reimpl::at<const float>(0x1408007dc)*2.0f)/ *reimpl::at<const float>(0x1408007f4))*s->Angle;
+ float angle=Radians_Per_Degree_ZZ*s->Angle;
  float cosine=(std::bit_cast<std::uint32_t>(angle)&0x7f800000)>0x1d000000?foundation::Cosine(angle):1.0f;
  Matrix_ZZ matrix,inverse;Look_At_Matrix_CH(matrix.Values,&origin.X,&point.X,0);Invert_Affine_Matrix_RC(&matrix,&inverse);matrix=inverse;std::uint32_t result=0;
  for(std::int32_t i=0;i<list->Count;++i){auto* object=static_cast<Beam_Object_ZZ*>(list->Data[i]);if(!object)continue;
@@ -800,32 +803,35 @@ void Request_Bombing_Run_ZZ(void* self,std::int32_t player,const float* target){
  auto* s=static_cast<Bomb_Manager_ZZ*>(self);if(!s->Enabled || !Position_Is_Outside_Protection_OR(self,player,target))return;
  if(!Entry_Slot_Active_Entry(self,player)){
   auto* record=::players::Native_Index_Lookup<Player_Name_ZZ*(*)(void*,std::int32_t)>()(::players::Primary_Field<void>(),player);
-  Debug_Printf_RZ("Warning: Player %S(%d) cannot intiate a bombing run yet\012",record?record->Name.c_str():reimpl::at<const wchar_t>(0x140875888),player);
+  Debug_Printf_RZ("Warning: Player %S(%d) cannot intiate a bombing run yet\012",record?record->Name.c_str():L"<none>",player);
   if(player==Current_Pointer_Field_4C(::players::Primary_Field<void>()))Play_SFX_XT(audio::Primary_Sound_Manager_Field<void,0x0>(),*audio::Audio_Constants_Field<void*,0x68>(),0,0,0);return;
  }
+ void* markerType=Find_Name_Record_BX(foundation::Type_Directory_Field<void,0x0>(),"IN_GAME_BOMBING_RUN_MARKER");
+ if(!markerType || !s->Entries[player].Type)return;
  auto* entry=s->Entries+player;void* game=*engine::modes::Manager_Field<void*,0x38>();
  // Signature from call site 140492eac: slot 76, RCX game, EDX/R8D zero, return unused.
  Slot_ZZ<void(*)(void*,std::uint32_t,std::uint32_t)>(game,76)(game,0,0);
  entry->Available=0;entry->Requested=1;entry->Frame=s->Mode->Frame;
  Vec3_Output_ZZ startOutput,finishOutput,angles;auto& start=startOutput.Value;auto& finish=finishOutput.Value;Bombing_Run_End_Points_NC(self,target,&start.X,&finish.X);Direction_To_Euler_BV(&angles,&start,&finish);Vec3_ZZ orientation{0,0,angles.Value.Z};
- float angle=((*reimpl::at<const float>(0x1408007dc)* *reimpl::at<const float>(0x1408007d4))/ *reimpl::at<const float>(0x1408007f4))*angles.Value.Z;
+ float angle=Radians_Per_Degree_ZZ*angles.Value.Z;
  auto exponent=std::bit_cast<std::uint32_t>(angle)&0x7f800000;float sine=exponent>0x1d000000?foundation::Sine(angle):angle;float cosine=exponent>0x1d000000?foundation::Cosine(angle):1.0f;
- Ref_List_ZZ list;reimpl::use_original_vtable(&list,0x14085b948);list.Head.Previous=&list.Head;list.Head.Next=&list.Head;list.Head.Chain=nullptr;list.Head.ObjectMember=nullptr;list.Unknown28=nullptr;list.Count=0;list.One=1;list.Tag=-999;list.Tail=nullptr;
+ Ref_List_ZZ list;gameobject::Install_Registry_Reference_List_Table(&list);list.Head.Previous=&list.Head;list.Head.Next=&list.Head;list.Head.Chain=nullptr;list.Head.ObjectMember=nullptr;list.Unknown28=nullptr;list.Count=0;list.One=1;list.Tag=-999;list.Tail=nullptr;
  const Vec3_ZZ formation[3]={{0,0,0},{-70,70,0},{-70,-70,0}};
- void* markerType=Find_Name_Record_BX(foundation::Type_Directory_Field<void,0x0>(),reimpl::at<const char>(0x1408758d8));
  auto* record=::players::Native_Index_Lookup<Bomb_Player_ZZ*(*)(void*,std::int32_t)>()(::players::Primary_Field<void>(),player);
  for(std::int32_t i=0;i<3;++i){const auto& off=formation[i];Drain_Bomb_References_ZZ(list,&off);
   float x=(((cosine*0.0f-sine)*off.Y+(sine*0.0f+cosine)*off.X)+off.Z*0.0f)+0.0f;
   float y=(((cosine-sine*0.0f)*off.Y+(cosine*0.0f+sine)*off.X)+off.Z*0.0f)+0.0f;
   float z=(((cosine*0.0f-sine*0.0f)*off.Y+(cosine*0.0f+sine*0.0f)*off.X)+off.Z)+0.0f;
-  Vec3_ZZ position{x+start.X,start.Y+y,start.Z+z};void* bomber=Create_Object_ZI(s->Mode->Registry,entry->Type,player,&position,&orientation,1,0);Append_Pointer_ZZ(entry->Bombers,bomber);
+  Vec3_ZZ position{x+start.X,start.Y+y,start.Z+z};void* bomber=Create_Object_ZI(s->Mode->Registry,entry->Type,player,&position,&orientation,1,0);
+  if(!bomber)continue;
+  Append_Pointer_ZZ(entry->Bombers,bomber);
   if(record &&  ::players::Control_Source_Present<bool, void*>(record) && record->Controller){auto* child=static_cast<Bomb_Child_ZZ*>(Find_Current_Global_Child_ST(record->Controller,1));if(child && child->State){void* receiver=static_cast<Bomb_State_ZZ*>(child->State)->Receiver;if(receiver){
    // Signature from call site 14049323a: slot 20, RCX receiver,RDX bomber, return ignored.
    Slot_ZZ<void(*)(void*,void*)>(receiver,20)(receiver,bomber);
   }}}
   position={x+target[0],y+target[1],z+target[2]};void* marker=Create_Object_ZI(s->Mode->Registry,markerType,s->MarkerOwner,&position,&orientation,1,0);Append_Pointer_ZZ(entry->Markers,marker);
   auto& values=entry->Values;auto capacity=static_cast<std::int32_t>(values.CapacityFlags<<1)>>1;if(values.Count>=capacity)foundation::set_dword_vector_capacity(&values,static_cast<std::uint32_t>(capacity+((capacity/10<10)?10:capacity/10)),0,1);reinterpret_cast<std::uint32_t*>(values.Data)[values.Count]=0;++values.Count;
-  if(Attach_Intrusive_Membership_BP(&list,bomber?static_cast<Object_Member_ZZ*>(bomber)->Member:nullptr,1)==1){
+  if(Attach_Intrusive_Membership_BP(&list,static_cast<Object_Member_ZZ*>(bomber)->Member,1)==1){
    // Signature from call site 140493364: slot 0, RCX bomber only, return ignored.
    Slot_ZZ<void(*)(void*)>(bomber,0)(bomber);
   }
@@ -834,8 +840,12 @@ void Request_Bombing_Run_ZZ(void* self,std::int32_t player,const float* target){
   // Signature from call sites 140493430,14049344c: slot 2 RCX bomber,EDX 9 -> RAX interface; interface slot 26 RCX interface,RDX marker,R8D/R9D zero,stack byte zero.
   void* ability=Slot_ZZ<void*(*)(void*,std::uint32_t)>(bomber,2)(bomber,9);if(ability)Slot_ZZ<void(*)(void*,void*,std::uint32_t,std::uint32_t,std::uint8_t)>(ability,26)(ability,marker,0,0,0);
  }
- void* first=entry->Bombers.Data[0];if(first){auto owner=static_cast<Owner_Index_ZZ*>(first)->Owner;void* playerRecord=::players::Native_Index_Lookup<void*(*)(void*,std::int32_t)>()(::players::Primary_Field<void>(),owner);void* current=Current_Pointer(::players::Primary_Field<void>());if(Flag_Table_Is_Clear_For_Entry(playerRecord,current)==1){auto* ownerRecord=::players::Native_Index_Lookup<Bomb_Player_ZZ*(*)(void*,std::int32_t)>()(::players::Primary_Field<void>(),static_cast<Owner_Index_ZZ*>(first)->Owner);void* sound=static_cast<Bomb_Type_ZZ*>(ownerRecord->Type)->Sound;if(sound)Play_Object_SFX_XJ(audio::Primary_Sound_Manager_Field<void,0x0>(),sound,first,0,0);}}
- reimpl::use_original_vtable(&list,0x14085b948);Drain_Bomb_References_ZZ(list,nullptr);Set_Generic_Multi_Linked_List_Vtable_RW(&list);
+ if(!entry->Bombers.Count){
+  entry->Available=1;
+  entry->Requested=0;
+ }
+ void* first=entry->Bombers.Count?entry->Bombers.Data[0]:nullptr;if(first){auto owner=static_cast<Owner_Index_ZZ*>(first)->Owner;void* playerRecord=::players::Native_Index_Lookup<void*(*)(void*,std::int32_t)>()(::players::Primary_Field<void>(),owner);void* current=Current_Pointer(::players::Primary_Field<void>());if(Flag_Table_Is_Clear_For_Entry(playerRecord,current)==1){auto* ownerRecord=::players::Native_Index_Lookup<Bomb_Player_ZZ*(*)(void*,std::int32_t)>()(::players::Primary_Field<void>(),static_cast<Owner_Index_ZZ*>(first)->Owner);void* sound=static_cast<Bomb_Type_ZZ*>(ownerRecord->Type)->Sound;if(sound)Play_Object_SFX_XJ(audio::Primary_Sound_Manager_Field<void,0x0>(),sound,first,0,0);}}
+ gameobject::Install_Registry_Reference_List_Table(&list);Drain_Bomb_References_ZZ(list,nullptr);Set_Generic_Multi_Linked_List_Vtable_RW(&list);
 }
 REIMPL_REPLACE(0x140492d60,leaf::Request_Bombing_Run_ZZ);
 }

@@ -1,3 +1,4 @@
+#include "game/events/imperial_unrest.hpp"
 #include "game/application/battle_scoring_trace.hpp"
 #include "game/production/cancellation.hpp"
 #include "game/application/development_session.hpp"
@@ -1200,6 +1201,7 @@ std::uint32_t Update_Production_Queues_AAK(void* self,void* object,std::uint32_t
  // Signature from call site 0x14040288e: rcx object, edx=3; RAX production interface, slot 2.
  using Query=void*(*)(void*,std::uint32_t);void* interface=(*static_cast<Query**>(object))[2](object,3);if(!interface)return 0x650000;
  for(std::int32_t i=0;i<2;++i)Update_Production_Queue_ZN(Pointer_Pair_At_38(data,i),object);
+ const bool strike=engine::unrest::Striking(object);
  for(std::int32_t i=0;i<2;++i){auto* queue=&data->Queues[i];const auto initialCount=queue->Count;if(initialCount<1)continue;auto* item=queue->Data[0];auto* orbital=planet->Planet;
   if(Production_Bit_AAK(item->Type,0x5e)||Production_Bit_AAK(item->Type,0x60)||Production_Bit_AAK(item->Type,4)||Production_Bit_AAK(item->Type,0x61)){
    if(orbital->StarbaseOwner!=item->Player){Production_Cancel_AAK(self,planet,item,i,"station ownership lost");return 0x650000;}
@@ -1216,6 +1218,8 @@ std::uint32_t Update_Production_Queues_AAK(void* self,void* object,std::uint32_t
    }
   }
   item=queue->Data[0];
+  // Preserve remaining work with the same timer refresh used for an unfunded queue.
+  if(strike && item->Player==planet->Player){Update_Registry_From_Scale_SA(item);continue;}
   if(reimpl::original<std::uint8_t(*)(void*)>(0x140498f70)(item)==1){
    if(i==0 && Count_Entries_Without_Flag2_Entry(interface,object)>=*engine::config::Game_Constants_Field<std::int32_t,0x10c8>()){void* first=Planetary_Find_Owner_NF(interface);void* second=reimpl::original<void*(*)(void*)>(0x1403f9220)(interface);if(first && second && first!=second)continue;}
    if(queue->Count>0){const auto remaining=queue->Count-1;if(remaining){if(queue->Capacity&0x80000000)std::memmove(queue->Data,queue->Data+1,static_cast<std::size_t>(remaining)*sizeof(*queue->Data));else for(std::int32_t j=0;j<remaining;++j)queue->Data[j]=queue->Data[j+1];}--queue->Count;}

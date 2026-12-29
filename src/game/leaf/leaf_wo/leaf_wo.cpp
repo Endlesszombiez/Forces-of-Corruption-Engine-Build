@@ -1,3 +1,4 @@
+#include "game/foundation/modifier_functors.hpp"
 #include "game/ui/campaign_score.hpp"
 #include "game/leaf/leaf_wq/leaf_api_wq.hpp"
 #include "game/application/content_title.hpp"
@@ -896,11 +897,13 @@ bool Validate_Placement_WO(void* self,void* input) {
     auto* type=static_cast<Placement_Type_WO*>(input);auto* behavior=static_cast<Placement_Behavior_WO*>(self);
     if(Is_Unblocked_Tactical_Owner_NA(engine::modes::Manager_Field<void,0x0>()) && !type->Bypass) {
         auto* manager=*engine::modes::Manager_Field<Placement_Manager_WO*,0x38>();
-        const auto remaining=static_cast<std::int32_t>((manager?manager->Capacity:0)-type->Cost);
+        if(!manager)return false;
+        const auto remaining=static_cast<std::int32_t>(manager->Capacity-type->Cost);
         // signature from call site 0x140642f70: rcx manager, edx owner; slot 68 returns player, r8 is vtable scratch.
         auto* player=Slot_WO<Placement_Player_WO* (*)(void*,std::uint32_t)>(manager,68)(manager,behavior->Object->Owner);
+        if(!player)return false;
         auto* accumulator=&player->Limit;std::int32_t total=0;
-        void* functor=reimpl::at<void>(0x14085cd50); // RTTI Plus<int>.
+        void* functor=engine::modifiers::Int_Plus_Table(); // RTTI Plus<int>.
         for(auto* node=accumulator->Head->Next;node!=accumulator->Head;node=node->Next) {
             if(node==accumulator->Head->Next)total=node->Value;
             else {

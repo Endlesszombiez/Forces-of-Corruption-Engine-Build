@@ -3,6 +3,8 @@
 namespace leaf {
 void Destroy_Object_ZI(void* self, std::uint8_t effects); // 0x140391310
 bool Schedule_Hero_Respawn_ZI(void* self, void* respawn, float delay, std::uint8_t ignoreContainer); // 0x14048eb10
+void* Hero_Return_Type_ZI(void* object);
+void Hero_Lost_In_Jump_ZI(void* object);
 void Hero_Defeated_ZI(void* self, void* killer); // 0x1403a01f0
 std::int32_t Adjust_Owner_Death_Counter_ZI(void* self, std::int32_t delta); // 0x1402820b0
 void Transfer_Or_Destroy_Flagship_Members_ZI(void* self, void* source, void* killer); // 0x140379df0

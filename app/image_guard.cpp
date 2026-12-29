@@ -1,3 +1,4 @@
+#include "game/io/verbose_log.hpp"
 #include "game/application/development_session.hpp"
 #include "startup_log.hpp"
 #include "core/hook.hpp"
@@ -10,13 +11,19 @@
 namespace engine::standalone {
 void Capture_Crash(EXCEPTION_POINTERS* exception) noexcept {
     if(!engine::development::Current().Enabled)return;
+    if (exception && exception->ExceptionRecord)
+        verbose::Log("crash", "exception=0x%08lx address=%p", exception->ExceptionRecord->ExceptionCode,
+                     exception->ExceptionRecord->ExceptionAddress);
+    else verbose::Log("crash", "snapshot requested");
     const auto& root=engine::development::Current().Root;
     const auto path=root/"crashes"/("engine-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64())+".dmp");
     const auto file=CreateFileW(path.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
     if(file==INVALID_HANDLE_VALUE)return;
     MINIDUMP_EXCEPTION_INFORMATION information{GetCurrentThreadId(),exception,FALSE};
     const auto result=MiniDumpWriteDump(GetCurrentProcess(),GetCurrentProcessId(),file,MiniDumpNormal,exception?&information:nullptr,nullptr,nullptr);
-    CloseHandle(file);Startup_Log(result?"Development crash snapshot retained.\r\n":"Development crash snapshot failed.\r\n");
+    CloseHandle(file);
+    verbose::Log("crash", "minidump saved=%d", int(result));
+    Startup_Log(result?"Development crash snapshot retained.\r\n":"Development crash snapshot failed.\r\n");
 }
 void Startup_Log(const char* text) noexcept {
     OutputDebugStringA(text);
@@ -37,6 +44,7 @@ void Startup_Log(const char* text) noexcept {
 namespace reimpl {
 std::uintptr_t image_base() noexcept {
     using engine::standalone::Startup_Log;
+    engine::verbose::Log("guard", "UNRESOLVED ORIGINAL IMAGE ACCESS");
     Startup_Log("UNRESOLVED ORIGINAL IMAGE ACCESS: independent entry stopped; no original image is resolved or loaded.\r\n");
     void* frames[20];const auto count=CaptureStackBackTrace(1,20,frames,nullptr);const auto process=GetCurrentProcess();
     const auto base=reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));

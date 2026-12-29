@@ -1,8 +1,17 @@
+#include "game/foundation/memory.hpp"
 #include "game/net/float_quantizer.hpp"
 #include "game/events/ev_d/place_beacon_event.hpp"
 #include "game/net/bit_stream.hpp"
 #include "game/leaf/leaf_api.hpp"
 #include "game/leaf/leaf_zt/leaf_api_zt.hpp"
+
+void* PlaceBeaconEventClass::operator new(std::size_t bytes) {
+    return foundation::Allocate(bytes);
+}
+
+void PlaceBeaconEventClass::operator delete(void* object) noexcept {
+    foundation::Deallocate_Sized(object, sizeof(PlaceBeaconEventClass));
+}
 
 PlaceBeaconEventClass::PlaceBeaconEventClass() {
     Object_ID = -1;
@@ -14,7 +23,6 @@ PlaceBeaconEventClass::PlaceBeaconEventClass() {
     Field_60 = 0;
     Field_64 = -1;
     Type = kEventType;
-    reimpl::use_original_vtable(this, kVTable);
 }
 
 void PlaceBeaconEventClass::Execute() {

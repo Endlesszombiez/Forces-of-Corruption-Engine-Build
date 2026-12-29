@@ -20,6 +20,9 @@ struct Services {
 const Services& Native_Services() noexcept;
 // A hidden campaign can service story events while its window stays inactive.
 bool Background_Story_Updates();
+inline constexpr std::int32_t Unit_Proximity = 42;
+// Re-evaluate after servicing scripts, immediately before walking the live registry.
+bool Needs_Unit_Proximity_Scan(void* owner);
 Queue& Events(void*) noexcept;
 // Queue operations are serialized on the engine thread. Immediate listener posts
 // recurse synchronously; posts into a pumping queue append for a later pass.

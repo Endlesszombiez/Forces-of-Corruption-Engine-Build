@@ -357,18 +357,18 @@ void Complete_Capture_YN(void* self,void* object,void* target) {
 REIMPL_REPLACE(0x14042ecd0,leaf::Complete_Capture_YN);
 std::uintptr_t Set_Story_Tech_Level_YN(void* self) {
  auto* reward=static_cast<Story_Reward_YN*>(self);
- if(!reward->Faction.Size || !reward->Level.Size)return Story_Log_Printf_NL(reimpl::at<char>(0x14086f3a0));
+ if(!reward->Faction.Size || !reward->Level.Size)return Story_Log_Printf_NL("STORY REWARD - SET_TECH_LEVEL: missing faction or level\015\012");
  game_stl::String name; game_stl::Construct_Empty(&name);
  Assign_String_TA(&name,reward->Faction.c_str(),std::strlen(reward->Faction.c_str()));
  void* faction=Find_Named_Element_Entry((&engine::factions::Primary()),&name);
  game_stl::Tidy(&name);
- if(!faction)return Story_Log_Printf_NL(reimpl::at<char>(0x14086f3f0),reward->Faction.c_str());
+ if(!faction)return Story_Log_Printf_NL("STORY REWARD - SET_TECH_LEVEL: unknown faction %s\015\012",reward->Faction.c_str());
  auto* player=leaf_c::Find_By_Key68(::players::Primary_Field<leaf_c::KeyedArrayOwner>(),faction);
- if(!player)return Story_Log_Printf_NL(reimpl::at<char>(0x14086f428),reward->Faction.c_str());
+ if(!player)return Story_Log_Printf_NL("STORY REWARD - SET_TECH_LEVEL: no player for faction %s\015\012",reward->Faction.c_str());
  auto level=foundation::Parse_Integer(reward->Level.c_str());
  auto* tech=reinterpret_cast<Player_Tech_YN*>(player); if(tech->Maximum<level)tech->Maximum=level;
  Set_Technology_Level_YD(player,level,1,1);
- return Story_Log_Printf_NL(reimpl::at<char>(0x14086f468),reward->Faction.c_str(),level);
+ return Story_Log_Printf_NL("STORY REWARD - SET_TECH_LEVEL: set faction %s to level %d\015\012",reward->Faction.c_str(),level);
 }
 REIMPL_REPLACE(0x140461fc0,leaf::Set_Story_Tech_Level_YN);
 bool Update_Turning_Animation_YN(void* self) {

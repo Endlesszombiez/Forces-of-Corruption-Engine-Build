@@ -380,7 +380,10 @@ float Get_Fleet_Size_VO(void* self, std::uint8_t include) {
     // its own definition once, never the individual ratings of its members.
     foundation::OwnedTrivialVector<GameObjectClass*> members;
     const auto& source = object->FleetData->Objects;
-    for (int i = 0; i < source.Count(); ++i) members.Append(source[i]);
+    if (source.Count() > 0) {
+        foundation::resize_trivial_vector(members.Storage(),source.Count(),true,false);
+        std::memcpy(members.Vector,source.Vector,sizeof(GameObjectClass*)*source.Count());
+    }
     float sum = 0;
     for (int i = 0; i < members.Count(); ++i) {
         auto* child = members[i];

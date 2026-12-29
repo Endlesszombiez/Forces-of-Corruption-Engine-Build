@@ -1,4 +1,5 @@
 #include "scheduled_queue.hpp"
+#include "game/ai/decision_trace.hpp"
 #include "queue.hpp"
 #include "event.hpp"
 #include "ev_c/fleet_management_event.hpp"
@@ -37,6 +38,18 @@ void Drain(Event_List& list){while(list.First){auto* e=list.First;Unlink(list,e)
 void Reserve_One(UInt_Vector& v){if(v.Count()>=v.VectorMax){const auto cap=static_cast<unsigned>(v.VectorMax);foundation::resize_trivial_vector(v.Storage(),cap+(std::max)(cap/10,10u),false,true);}}
 void Execute_And_Release(Layout& q,EventClass* event,EventClass* next,std::int32_t original_frame,bool replay=false){
  try{
+  if(engine::ai::Trace_Decisions()){
+   std::fprintf(stderr,"AI trace event=%d player=%d scheduled=%d",event->Type,event->PlayerID,original_frame);
+   if(original_frame!=-1){
+    const auto& targets=static_cast<ScheduledEventClass*>(event)->Targets;
+    for(int i=0;i<targets.Count();++i)std::fprintf(stderr," %d",targets.Vector[i]);
+   }
+   if(event->Type==FleetManagementEventClass::kEventType){
+    const auto* fleet=static_cast<FleetManagementEventClass*>(event);
+    std::fprintf(stderr," op=%d ids=%d,%d,%d,%d",fleet->Operation,fleet->Unknown_0x48,fleet->Unknown_0x4c,fleet->Unknown_0x50,fleet->Unknown_0x54);
+   }
+   std::fputc('\n',stderr);
+  }
   if(q.Recording)Record_Event(&q,event);
   if(replay){
    if(std::bit_cast<std::int32_t>(q.Key_Index)<q.Samples[2].Count())++q.Key_Index;

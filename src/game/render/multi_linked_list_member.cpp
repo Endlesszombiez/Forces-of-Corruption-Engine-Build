@@ -1,3 +1,4 @@
+#include "game/modes/threat_cells.hpp"
 #include "game/foundation/memory.hpp"
 #include "game/render/multi_linked_list_member.hpp"
 
@@ -10,6 +11,7 @@ void MultiLinkedListMember::Unlink_All() {
     while (Chain != nullptr) {
         MultiLinkedListNode* node = Chain;
         if(membership::Before_Unlink)membership::Before_Unlink(node->Owner);
+        engine::modes::Threat_Cells::Invalidate(node->Owner);
         node->RingPrev->RingNext = node->RingNext;
         node->RingNext->RingPrev = node->RingPrev;
         Chain = node->ChainNext;

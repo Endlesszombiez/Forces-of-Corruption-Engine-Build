@@ -1,4 +1,8 @@
+#include "game/ui/command_bar_runtime.hpp"
+#include "game/foundation/trivial_vector_storage.hpp"
 #include "game/ai/travel_weight_cache.hpp"
+#include "game/ai/travel_usage.hpp"
+#include "game/io/verbose_log.hpp"
 #include "game/leaf/leaf_l/flag_value_positive.hpp"
 #include "game/modes/collision_scratch.hpp"
 #include "game/ui/land_auto_resolve.hpp"
@@ -1198,38 +1202,29 @@ void Select_Production_Group_TT(void*,void* message) {
         auto* mode=*engine::modes::Manager_Field<Mode_Manager_TT*,0x38>();
         auto* source=static_cast<DynamicVectorClass<void*>*>(Collect_Objects_Of_Type_BQ(mode->Mode,objectType,nullptr));
         if(!source || source->ActiveCount<1 || !source->VectorMax) return;
-        const auto capacity=source->VectorMax;const bool heap=source->IsAllocated!=0;
-        void** objects;
-        if(heap) objects=static_cast<void**>((*reimpl::at<decltype(&HeapAlloc)>(reimpl::Import::KERNEL32_HeapAlloc))((*reimpl::at<decltype(&GetProcessHeap)>(reimpl::Import::KERNEL32_GetProcessHeap))(),0,static_cast<std::int64_t>(capacity)*8));
-        else objects=reimpl::call<void**>(0x140769c9c,static_cast<std::uint64_t>(static_cast<std::int64_t>(capacity))*8);
-        auto active=source->ActiveCount;
-        for(std::int32_t j=0;j<active;++j) {objects[j]=source->Vector[j];active=source->ActiveCount;}
-        while(active && !Child_Id_Lookup_Then_Flag_Clear(objects[0],owner,0)) {
-            if(active>0) {
-                const auto tail=active-1;
-                if(tail) {if(heap) reimpl::call<void>(0x14076bd80,objects,objects+1,static_cast<std::int64_t>(tail)*8);else for(std::int32_t j=0;j<tail;++j) objects[j]=objects[j+1];}
-                --active;
+        // The ownership test only reads the candidate. Find the first
+        // eligible producer without copying and shifting the registry list.
+        Selection_Position_TT* object=nullptr;
+        for(std::int32_t j=0;j<source->ActiveCount;++j) {
+            auto* candidate=source->Vector[j];
+            if(candidate && Child_Id_Lookup_Then_Flag_Clear(candidate,owner,0)) {
+                object=static_cast<Selection_Position_TT*>(candidate);
+                break;
             }
         }
-        if(active>0 && (mode=*engine::modes::Manager_Field<Mode_Manager_TT*,0x38>())!=nullptr) {
-            auto* object=static_cast<Selection_Position_TT*>(objects[0]);
+        if(object && (mode=*engine::modes::Manager_Field<Mode_Manager_TT*,0x38>())!=nullptr) {
             // Signature from call site 140320117, mode slot 61: rcx only, rax read.
             using View=void*(*)(void*);void* view=reinterpret_cast<View*>(mode->Vtable)[61](mode);
             if(view) {Pair_Float_TT point{object->X,object->Y};reimpl::original<void(*)(void*,const Pair_Float_TT*)>(0x1402d03d0)(view,&point);}
-            DynamicVectorClass<void*> selected;
-            selected.VTable=reimpl::at<void>(0x140800488);selected.Vector=nullptr;
-            selected.VectorMax=0;selected.IsAllocated=0;
-            selected.Vector=reimpl::call<void**>(0x140769c9c,std::uint64_t{0x50});selected.VectorMax=10;selected.ActiveCount=0;
-            selected.Vector[0]=object;++selected.ActiveCount;
+            DynamicVectorClass<void*> selected{};
+            engine::ui::Install_Command_Vector(&selected,engine::ui::CommandVector::Objects);
+            foundation::append_trivial_vector(&selected,static_cast<void*>(object));
             void* event=game_stl::Game_New(0x248);if(event) event=Construct_Select_Event_TA(event);
             Collect_Unique_Object_Ids(event,&selected);Add_Outgoing_Event_SL(events::Outgoing_Field<void>(),event);
             // Signature from call site 1403201d0: rcx=&selected, edx=0.
             using Notify=void(*)(void*,std::uint32_t);if(auto notify=*engine::simulation::Auto_Resolve_Field<Notify,0x20>()) notify(&selected,0);
-            selected.VTable=reimpl::at<void>(0x140800488);
-            if(selected.Vector) {if(selected.IsAllocated) (*reimpl::at<decltype(&HeapFree)>(reimpl::Import::KERNEL32_HeapFree))((*reimpl::at<decltype(&GetProcessHeap)>(reimpl::Import::KERNEL32_GetProcessHeap))(),0,selected.Vector);else game_stl::Game_Delete(selected.Vector,0);}
-        } else if(active<1 && !objects) return;
-        if(heap) (*reimpl::at<decltype(&HeapFree)>(reimpl::Import::KERNEL32_HeapFree))((*reimpl::at<decltype(&GetProcessHeap)>(reimpl::Import::KERNEL32_GetProcessHeap))(),0,objects);
-        else game_stl::Game_Delete(objects,0);
+            engine::ui::Destroy_Command_Vector(&selected,engine::ui::CommandVector::Objects);
+        }
         return;
     }
 }
@@ -1419,6 +1414,7 @@ void Rebuild_Planet_Travel_Weights_TT(void* self) {
         } catch(const std::bad_alloc&) {entry=nullptr;}
     }
     const bool match=entry && entry->Matches(cache.scratch);
+    engine::verbose::Log("AI travel","player=%d symmetric=%u planets=%d hit=%u",weights->Owner,unsigned(weights->Symmetric),list->ActiveCount,unsigned(match));
     if(match && !cache.audit) {
         ++cache.reused;
         Clear_Identity_Map_Node18(self);
@@ -1434,7 +1430,20 @@ void Rebuild_Planet_Travel_Weights_TT(void* self) {
         return;
     }
     ++cache.calculated;
-    game_stl::Vector<Travel_Planet_TT*> planets{nullptr,nullptr,nullptr};Collect_Planets_With_Travel_Pairs_TO(self,input,&planets);
+    game_stl::Vector<Travel_Planet_TT*> planets{};
+    engine::ai::Travel_Pairs pairs;
+    // On an audit hit compare with the original two passes and serial hop walk.
+    const bool captured=!match && pairs.Capture(list->Vector,list->ActiveCount,[&](void* a,void* b) {
+        return Planet_Travel_Distance_PG(self,a,b,owner);
+    });
+    if (captured) {
+        if (pairs.size) {
+            planets.First=static_cast<Travel_Planet_TT**>(game_stl::Allocate_Bytes(pairs.size*sizeof(void*)));
+            planets.Last=planets.End=planets.First+pairs.size;
+            for(unsigned i=0;i<pairs.size;++i)
+                planets.First[i]=static_cast<Travel_Planet_TT*>(list->Vector[pairs.Index(i)]);
+        }
+    } else Collect_Planets_With_Travel_Pairs_TO(self,input,&planets);
     auto* first=planets.First;const auto count=static_cast<std::uint32_t>(planets.Last-first);
     auto* costs=&native_travel_matrices.Costs;auto* distances=&native_travel_matrices.Distances;auto* hops=&native_travel_matrices.Hops;
     const std::uint32_t cells=count*count;
@@ -1443,7 +1452,8 @@ void Rebuild_Planet_Travel_Weights_TT(void* self) {
     for(std::uint32_t i=0;i<count;++i) {
         auto* from=first[i];
         for(std::uint32_t j=0;j<count;++j) {
-            const double cost=j<i && weights->Symmetric?costs->Data[costs->Width*i+j]:Planet_Travel_Distance_PG(self,from,first[j],owner);
+            const double cost=j<i && weights->Symmetric?costs->Data[costs->Width*i+j]:
+                captured ? pairs.Cost(i,j) : Planet_Travel_Distance_PG(self,from,first[j],owner);
             const auto index=costs->Width*j+i;
             if(cost==0.0) {costs->Data[index]=0.0;hops->Data[hops->Width*j+i]=UINT32_MAX;}
             else if(cost<0.0) {costs->Data[index]=-1.0;hops->Data[hops->Width*j+i]=UINT32_MAX;}
@@ -1454,28 +1464,17 @@ void Rebuild_Planet_Travel_Weights_TT(void* self) {
     }
     if(Compute_All_Pairs_Paths_OL(costs,distances,hops)) {
         foundation::clear_identity_map(&weights->Weights);
-        game_stl::Vector<std::uint32_t> usage{nullptr,nullptr,nullptr};
-        if(count) {
-            usage.First=static_cast<std::uint32_t*>(game_stl::Allocate_Bytes(static_cast<std::uint64_t>(count)*4));usage.End=usage.First+count;
-            std::memset(usage.First,0,static_cast<std::uint64_t>(count)*4);usage.Last=usage.End;
-            const std::uint32_t zero=0;
-            for(std::uint32_t i=0;i<count;++i) {if(usage.Last==usage.End) Insert_Dword_Reallocate_TA(&usage,usage.Last,&zero);else *usage.Last++=0;}
-        }
-        for(std::uint32_t i=0;i<count;++i) for(std::uint32_t j=0;j<count;++j) {
-            if(i==j || (weights->Symmetric && i>j)) continue;
-            auto next=hops->Data[hops->Width*j+i];
-            if(next==UINT32_MAX) continue;
-            while(next!=i) {++usage.First[next];next=hops->Data[hops->Width*next+i];}
-        }
-        std::uint32_t maximum=0;for(std::uint32_t i=0;i<count;++i) if(usage.First[i]>maximum) maximum=usage.First[i];
+        std::vector<std::uint32_t> usage(count);
+        engine::ai::Count_Travel_Usage(hops->Data,count,weights->Symmetric!=0,usage.data(),match ? 0 : 2);
+        std::uint32_t maximum=0;for(std::uint32_t i=0;i<count;++i) if(usage[i]>maximum) maximum=usage[i];
         for(auto* node=weights->Head->Next;node!=weights->Head;node=node->Next) {
-            Travel_Weight_TT value;value.Id=node->Id;value.Weight=maximum?static_cast<double>(usage.First[node->Index])/static_cast<double>(maximum):0.0;
+            Travel_Weight_TT value;value.Id=node->Id;value.Weight=maximum?static_cast<double>(usage[node->Index])/static_cast<double>(maximum):0.0;
             std::uint8_t out[16];Insert_Integer_Pointer_QJ(&weights->Weights,out,&value);
         }
         if(match) {
             if(entry->ids.size()!=count) throw std::runtime_error("Travel cache count mismatch");
             for(std::uint32_t i=0;i<count;++i) {
-                const auto score=maximum?static_cast<double>(usage.First[i])/maximum:0.0;
+                const auto score=maximum?static_cast<double>(usage[i])/maximum:0.0;
                 if(entry->ids[i]!=first[i]->Type->Id || entry->weights[i]!=score)
                     throw std::runtime_error("Travel cache result mismatch");
             }
@@ -1489,12 +1488,11 @@ void Rebuild_Planet_Travel_Weights_TT(void* self) {
                 entry->weights.resize(count);
                 for(std::uint32_t i=0;i<count;++i) {
                     entry->ids[i]=first[i]->Type->Id;
-                    entry->weights[i]=maximum?static_cast<double>(usage.First[i])/maximum:0.0;
+                    entry->weights[i]=maximum?static_cast<double>(usage[i])/maximum:0.0;
                 }
                 entry->inputs.words.swap(cache.scratch.words);
             } catch(const std::bad_alloc&) {}
         }
-        if(usage.First) game_stl::Deallocate_Bytes(usage.First,static_cast<std::uint64_t>(usage.End-usage.First)*4);
     }
     if(planets.First) game_stl::Deallocate_Bytes(planets.First,static_cast<std::uint64_t>(planets.End-planets.First)*8);
 }

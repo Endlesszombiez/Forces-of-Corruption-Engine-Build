@@ -13,6 +13,7 @@
 #include "game/ai/goal_manager.hpp"
 #include "game/ai/proposal_manager.hpp"
 #include <stdexcept>
+#include <string>
 #include "game/render/particle_sampling.hpp"
 #include "game/foundation/singleton_registry.hpp"
 #include "game/signals/runtime.hpp"
@@ -479,19 +480,21 @@ REIMPL_REPLACE(0x1403a54c0,leaf::Remove_Object_Attachment_TC);
 void* Resolve_Model_Hierarchy_TC(void* self) {
     auto* s=static_cast<Hierarchy_State_TC*>(self); if(!s->Type || !s->Model || !s->Model->Hierarchy) return nullptr;
     auto* hierarchy=game::Get_Hierarchy_Model(s->Model->Hierarchy); if(!hierarchy) return nullptr;
-    game_stl::String name; leaf::Copy_String_Construct(&name,&s->Type->Name);
+    const auto& name=s->Type->Name;
     if(name.Size && s->Type->Variants) {
         auto index=s->Index;
         if(index<0) {
-            char buffer[272]; std::strcpy(buffer,name.c_str());
-            foundation::Uppercase(buffer);
-            auto* dot=foundation::Find_Substring(buffer,".ALO"); if(dot) *dot=0;
-            index=static_cast<I32>(Find_Resource_Name_Index_BS(hierarchy,buffer)); s->Index=index;
+            // Only a missing index needs mutable text. Mod paths can exceed
+            // the old fixed buffer. Preserve the first .ALO terminator.
+            std::string buffer(name.c_str(),name.Size);
+            foundation::Uppercase(buffer.data());
+            auto* dot=foundation::Find_Substring(buffer.c_str(),".ALO"); if(dot) *dot=0;
+            index=static_cast<I32>(Find_Resource_Name_Index_BS(hierarchy,buffer.data())); s->Index=index;
             if(index<0) hierarchy=nullptr;
         }
         if(index>=0) { auto* child=Pair16_Value_At(hierarchy,index); if(child && Find_Owner_String_Index_RW(child,s->Type->Variant.c_str())>=0) hierarchy=child; }
     }
-    game_stl::Tidy(&name); return hierarchy;
+    return hierarchy;
 }
 REIMPL_REPLACE(0x1403858b0,leaf::Resolve_Model_Hierarchy_TC);
 

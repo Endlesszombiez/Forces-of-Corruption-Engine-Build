@@ -9,6 +9,7 @@
 // Recovery group om. Layout evidence and virtual signatures are from the
 // assigned routines and the implementations cited at each dispatch.
 #include "core/hook.hpp"
+#include "game/behaviors/planet_query.hpp"
 #include "game/leaf/leaf_om/leaf_api_om.hpp"
 #include "game/leaf/leaf_lk/leaf_api_lk.hpp"
 #include "game/leaf/leaf_nt/leaf_api_nt.hpp"
@@ -133,11 +134,11 @@ std::uintptr_t alSimpleScene_Render_OM(void* self,void* context) {return engine:
 
 bool Is_Unowned_Planet_OM(void* self) {
     if(!self || static_cast<Object*>(self)->Planet==-1) return false;
-    if(static_cast<OwnerValue*>(Get_Cached_Owner_Value_KR(self))->First!=*reimpl::at<std::int32_t>(0x140a288fc)) return false;
-    if(static_cast<OwnerValue*>(Get_Cached_Owner_Value_KR(self))->Second!=*reimpl::at<std::int32_t>(0x140a288fc)) return false;
+    if(static_cast<OwnerValue*>(Get_Cached_Owner_Value_KR(self))->First!=engine::planets::Current_Filter.Owner) return false;
+    if(static_cast<OwnerValue*>(Get_Cached_Owner_Value_KR(self))->Second!=engine::planets::Current_Filter.Owner) return false;
     void* planet=Query(self,3); if(!planet) return false;
     auto* player=static_cast<Player*>(Planetary_Find_Owner_NF(planet));
-    return !player || player->Value==*reimpl::at<std::int32_t>(0x140a288fc);
+    return !player || player->Value==engine::planets::Current_Filter.Owner;
 }
 REIMPL_REPLACE(0x1403ffe50,leaf::Is_Unowned_Planet_OM);
 void* AIDiagnosticsManagerClass_Delete_OM(void* self, std::uint32_t flags) {return engine::ai::Delete_Diagnostics_Manager(self,flags);}

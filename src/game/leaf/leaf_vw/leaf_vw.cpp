@@ -27,7 +27,7 @@
 #include "game/application/build_version.hpp"
 #include "game/io/content_root.hpp"
 #include "game/profile/player_profile.hpp"
-#include "game/render/cull_queries.hpp"
+#include "game/render/box_query.hpp"
 #include "game/render/terrain_shadow_resources.hpp"
 #include "game/net/primary_network.hpp"
 #include "game/net/packet_handler.hpp"
@@ -244,18 +244,6 @@ REIMPL_REPLACE(0x1403c5b20,leaf::Sort_By_Distance_VW);
 }
 
 namespace {
-// Spatial tree node and linked result item, from 0x14020e780.
-struct Bounds_Item_VW { std::uint8_t Pad0[0x18]; Bounds_Item_VW* Next; std::uint8_t Pad20[0xc]; std::uint8_t Bounds[0x18]; };
-static_assert(offsetof(Bounds_Item_VW,Next)==0x18);
-static_assert(offsetof(Bounds_Item_VW,Bounds)==0x2c);
-struct Bounds_Node_VW { std::uint8_t Bounds[0x18]; Bounds_Item_VW** First; Bounds_Item_VW** Last; void* End; Bounds_Node_VW* Left; Bounds_Node_VW* Right; };
-static_assert(offsetof(Bounds_Node_VW,First)==0x18);
-static_assert(offsetof(Bounds_Node_VW,Last)==0x20);
-static_assert(offsetof(Bounds_Node_VW,Left)==0x30);
-static_assert(offsetof(Bounds_Node_VW,Right)==0x38);
-struct Bounds_Query_VW { void* Unknown; Bounds_Item_VW* Results; Bounds_Node_VW* Root; };
-static_assert(offsetof(Bounds_Query_VW,Results)==8);
-static_assert(offsetof(Bounds_Query_VW,Root)==0x10);
 struct Tree_Node_VW { Tree_Node_VW* Left;Tree_Node_VW* Parent;Tree_Node_VW* Right;std::uint8_t Color,Nil;std::uint8_t Pad1a[6];std::uint64_t Key;void* Value; };
 static_assert(offsetof(Tree_Node_VW,Left)==0);
 static_assert(offsetof(Tree_Node_VW,Parent)==8);
@@ -288,31 +276,8 @@ static_assert(offsetof(Path_Source_VW,DebugEnabled)==0x180);
 }
 namespace leaf {
 void Query_Spatial_Bounds_VW(void* self,const void* box) {
-    auto* query=static_cast<Bounds_Query_VW*>(self);auto* root=query->Root;
-    game_stl::Vector<Bounds_Item_VW*> found{};query->Results=nullptr;
-    auto add=[&](Bounds_Item_VW** item) {
-        if(found.Last==found.End) leaf::Insert_Qword_Vector_TB(&found,found.Last,reinterpret_cast<const std::uint64_t*>(item));
-        else *found.Last++=*item;
-    };
-    if(root->First!=root->Last || root->Left || root->Right) {
-        auto kind=leaf::Classify_Box_Against_Box_BV(box,root);
-        if(kind!=1) {
-            if(kind==2) for(auto** item=root->First;item!=root->Last;++item)add(item);
-            else {
-                const auto count=static_cast<std::uint32_t>(root->Last-root->First);
-                for(std::uint32_t i=0;i<count;++i) {
-                    auto* item=root->First[i];
-                    if(i+1<count) leaf::Prefetch_If_Enabled_RW(root->First[i+1]->Bounds);
-                    if(leaf::Classify_Box_Against_Box_BV(box,item->Bounds)!=1)add(&item);
-                }
-            }
-            if(root->Left) Collect_Box_Objects_VM(root->Left,box,&found,kind==2);
-            if(root->Right) Collect_Box_Objects_VM(root->Right,box,&found,kind==2);
-        }
-    }
-    for(std::uint32_t i=0;i<found.size();++i) {auto* item=found.First[i];item->Next=query->Results;query->Results=item;}
-    ++engine::graphics::Cull_Statistics().Box_Queries;
-    if(found.First) game_stl::Deallocate_Bytes(found.First,found.capacity()*8);
+    auto& owner = *static_cast<engine::graphics::Cull_Query_Owner*>(self);
+    engine::graphics::Build_Cull_Box_Chain(owner, static_cast<const float*>(box));
 }
 REIMPL_REPLACE(0x14020e780,leaf::Query_Spatial_Bounds_VW);
 void Clear_Shadow_Registry_VW(void* self) {

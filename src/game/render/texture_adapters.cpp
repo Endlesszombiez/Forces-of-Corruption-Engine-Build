@@ -1,3 +1,4 @@
+#include "texture_budget.hpp"
 #include "game/render/texture.hpp"
 #include "game/render/device.hpp"
 #include "game/render/memory_usage.hpp"
@@ -86,6 +87,7 @@ void* Construct_D3d_Texture_2D_OW(void* self,std::int32_t width,std::int32_t hei
         to+=locked.Pitch;
     }
     if(FAILED(created->UnlockRect(0)))return object;
+    g::texture_payload+=g::Texture_Bytes(created.Get());
     object->Resource=created.Detach();*g::Memory_Usage_Field()+=static_cast<float>(double(desc.Width)*desc.Height*4);return object;
 }
 REIMPL_REPLACE(0x14018d520,leaf::Construct_D3d_Texture_2D_OW);
@@ -96,6 +98,7 @@ void* Copy_D3d_Texture_PO(void* self,void* source,std::uint32_t format,std::int3
     if(FAILED(g::Create_Empty_Texture(width==-1?desc.Width:static_cast<UINT>(width),height==-1?desc.Height:static_cast<UINT>(height),input->GetLevelCount(),static_cast<D3DFORMAT>(format),&created)))return out;
     ComPtr<IDirect3DSurface9> from,to;
     if(FAILED(input->GetSurfaceLevel(0,&from)) || FAILED(created->GetSurfaceLevel(0,&to)) || FAILED(g::Copy_Texture_Surface(to.Get(),from.Get())) || FAILED(g::Filter_Texture(created.Get())) || FAILED(created->GetLevelDesc(0,&desc)))return out;
+    g::texture_payload+=g::Texture_Bytes(created.Get());
     out->Resource=created.Detach();*g::Memory_Usage_Field()+=static_cast<float>(double(desc.Width)*desc.Height*4);return out;
 }
 REIMPL_REPLACE(0x14018d6f0,leaf::Copy_D3d_Texture_PO);

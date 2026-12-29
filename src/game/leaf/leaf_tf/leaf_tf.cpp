@@ -1,3 +1,4 @@
+#include "game/render/particle_slots.hpp"
 #include "game/render/window_state.hpp"
 #include "game/ui/video_options_text.hpp"
 #include "game/ui/video_options.hpp"
@@ -449,6 +450,8 @@ void Initialize_Particle_TF(void* self,std::int32_t index,std::int32_t mesh_inde
     particle->Random[2]=static_cast<std::uint8_t>(last);
     const auto d=Signed_Random_Byte_TF(s->Type->RandomD);
     particle->Random[3]=static_cast<std::uint8_t>(foundation::random_integer(state,-d,d));
+    // The original field named Angle here aliases the particle age.
+    engine::graphics::particle_slots::Index::Mark(s->Particles, index, true);
     particle->Angle=s->Type->Independent ? foundation::random_range(state,0.0f,s->Type->MaxAngle) : 0.0f;
     particle->Frame=0;particle->State=0;particle->Flag=0;
     particle->Flip=s->Type->RandomFlip && !(static_cast<float>(Particle_Random_TF())* engine::graphics::Particle_Random_Unit_Scale>=0.5f);

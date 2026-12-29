@@ -115,6 +115,7 @@ bool engine::lua::Type_Matches(const void* record,std::uintptr_t original_type) 
     if(record==engine::production::Signal_Data_Type())return original_type==0x140a7e2d8;
     if(record==engine::graphics::Game_Scene_Descriptor())return original_type==0x140b0a170;
     if(record==engine::graphics::Rts_Scene_Descriptor())return original_type==0x140a16d20;
+    if(record==Land_Reinforcement_Status_Type())return original_type==0x140a44650;
     if(record==Space_Reinforcement_Status_Type())return original_type==0x140a44aa8;
     if(record==Story_Event_Wrapper_Type())return original_type==0x140a44b28;
     if(record==Story_Plot_Wrapper_Type())return original_type==0x140a44ab8;
@@ -129,6 +130,7 @@ bool engine::lua::Type_Matches(const void* record,std::uintptr_t original_type) 
     if(record==Find_Command_Type(Find_Command::Planet))return original_type==0x140a444b0;
     if(record==Find_Command_Type(Find_Command::Target))return original_type==0x140a444c0;
     if(record==Find_Command_Type(Find_Command::StageArea))return original_type==0x140a444e0;
+    if(record==Bink_Movie_Status_Type())return original_type==0x140a43938;
     if(record==Lightning_Status_Type())return original_type==0x140a44770;
     if(record==Space_Ambush_Status_Type())return original_type==0x140a44ae8;
     if(record==Explore_Status_Type())return original_type==0x140a44960;

@@ -1,4 +1,6 @@
 #include "graphics_detail_application.hpp"
+#include "vulkan_display.hpp"
+#include <cstdio>
 #include "render_features.hpp"
 #include "hierarchy_model.hpp"
 #include "particle_geometry.hpp"
@@ -13,8 +15,11 @@ float Detail_Fraction(float value) noexcept {
 }
 }
 std::int32_t Apply_Graphics_Render_Options(const Graphics_Detail& detail) {
-    Set_Stencil_Rendering(detail.Soft_Shadows);Set_Distortion_Rendering(detail.Heat);
-    Set_Bloom_Rendering(detail.Bloom);Set_Hierarchy_Local_Lights(static_cast<std::uint8_t>(detail.Dynamic_Lighting));
+    const bool lighting=Enhanced_Lighting() && !Reduced_Graphics();
+    Set_Stencil_Rendering(lighting || detail.Soft_Shadows);Set_Distortion_Rendering(detail.Heat);
+    Set_Bloom_Rendering(detail.Bloom);Set_Hierarchy_Local_Lights(static_cast<std::uint8_t>(lighting ? 1 : detail.Dynamic_Lighting));
+    if (lighting) std::fprintf(stderr,"Lighting: local=%u stencil=%u key=1.08\n",
+        unsigned(Hierarchy_Options().Local_Lights),unsigned(Render_Features().Stencil));
     *Particle_Detail_Field()=Detail_Fraction(detail.Particles);
     Hierarchy_Options().Mesh_Detail=Detail_Fraction(detail.Mesh);
     const auto texture=Low_Memory_Mode()?2:detail.Texture;

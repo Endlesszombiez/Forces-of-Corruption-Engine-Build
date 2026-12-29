@@ -1,3 +1,4 @@
+#include "game/foundation/object_modifiers.hpp"
 #include "game/leaf/leaf_wn/leaf_api_wn.hpp"
 #include "game/ai/task_force.hpp"
 #include "game/foundation/trivial_hash_cleanup.hpp"
@@ -316,27 +317,6 @@ struct Property_Map_WK {std::uint64_t Unknown;std::uint8_t Map[0x40];};
 static_assert(offsetof(Property_Map_WK,Map)==8);
 struct String_Value_WK {game_stl::String Name;void* Value;};
 static_assert(offsetof(String_Value_WK,Value)==0x20);
-struct Tree_Header_WK;
-struct Parameter_Record_WK {float Value;std::uint8_t Remaining[0x2c];};
-static_assert(sizeof(Parameter_Record_WK)==0x30);
-struct Tree_Node_WK {Tree_Node_WK* Left;Tree_Node_WK* Parent;Tree_Node_WK* Right;std::uint8_t Color;std::uint8_t Nil;std::uint8_t Gap1a[6];std::uint64_t Key;game_stl::Vector<Parameter_Record_WK> Values;};
-static_assert(offsetof(Tree_Node_WK,Parent)==8);
-static_assert(offsetof(Tree_Node_WK,Right)==0x10);
-static_assert(offsetof(Tree_Node_WK,Nil)==0x19);
-static_assert(offsetof(Tree_Node_WK,Values)==0x28);
-Tree_Node_WK* Next_Node_WK(Tree_Node_WK* node) {
-    auto* p=node->Right;
-    if(!p->Nil){node=p;while(!node->Left->Nil)node=node->Left;return node;}
-    p=node->Parent;while(!p->Nil && node==p->Right){node=p;p=p->Parent;}return p;
-}
-// Parameter set is 0x160 bytes: eleven 0x18-byte tree records, then bounds.
-struct Parameter_Set_WK {std::uint8_t Trees[0x100];Tree_Node_WK* Head;std::uint64_t Count;float Minimum,Maximum;std::uint8_t HasMinimum,HasMaximum;std::uint8_t Tail[0x46];};
-static_assert(sizeof(Parameter_Set_WK)==0x160);
-static_assert(offsetof(Parameter_Set_WK,Head)==0x100);
-static_assert(offsetof(Parameter_Set_WK,Minimum)==0x110);
-static_assert(offsetof(Parameter_Set_WK,Maximum)==0x114);
-static_assert(offsetof(Parameter_Set_WK,HasMinimum)==0x118);
-static_assert(offsetof(Parameter_Set_WK,HasMaximum)==0x119);
 struct Typed_Object_WK {std::uint8_t Pad[0x298];void* Type;};
 static_assert(offsetof(Typed_Object_WK,Type)==0x298);
 }
@@ -368,26 +348,7 @@ REIMPL_REPLACE(0x1405e5f70,leaf::Load_Proposal_Properties_WK);
 float Get_Parameter_Adjusted_Scale_WK(void* self) {
     void* object=static_cast<Object_Owner_WK*>(self)->Object;if(!object)return 0;
     float scale=Get_Object_Scale_WI(static_cast<Typed_Object_WK*>(object)->Type,object);
-    Parameter_Set_WK parameters;Construct_Eleven_Tree_Settings_LA(&parameters);
-    if(Merge_Object_Parameters_MC(static_cast<Object_Owner_WK*>(self)->Object,&parameters)&0xff){
-        void* greater=engine::modifiers::Float_Greater_Table();void* plus=engine::modifiers::Float_Plus_Table();float sum=0;bool first=true;
-        for(auto* node=parameters.Head->Left;node!=parameters.Head;node=Next_Node_WK(node)){
-            if(node->Values.First==node->Values.Last)continue;
-            float best=node->Values.First->Value;
-            for(auto* record=node->Values.First;record!=node->Values.Last;++record){
-                // GreaterThan<float> slot 0, signature from 0x140566d88: rcx functor, rdx record, r8 best; AL.
-                if(Virtual_WK<std::uint8_t>(&greater,0,record,&best)==1)best=record->Value;
-            }
-            if(first){sum=best;first=false;}
-            else { // Plus<float> slot 0, signature from 0x140566dd3: pointer operands, xmm0 result.
-                sum=Virtual_WK<float>(&plus,0,&sum,&best);
-            }
-        }
-        if(parameters.HasMinimum==1 && parameters.Minimum>sum)sum=parameters.Minimum;
-        if(parameters.HasMaximum==1 && !(parameters.Maximum>sum) && sum!=parameters.Maximum)sum=parameters.Maximum;
-        scale*=sum+1.0f;
-    }
-    Destroy_Eleven_Trees_QQ(&parameters);return scale;
+    return Apply_Tactical_Stat(static_cast<Object_Owner_WK*>(self)->Object,Tactical_Stat::Range,scale);
 }
 REIMPL_REPLACE(0x140566ca0,leaf::Get_Parameter_Adjusted_Scale_WK);
 void Update_Minimap_Bounds_WK(void* self) {

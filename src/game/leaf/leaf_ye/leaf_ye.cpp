@@ -562,11 +562,11 @@ static_assert(offsetof(Retreat_Successor_YE,Objects)==0x18);
 namespace leaf {
 bool Produce_Tactical_Object_YE(void* self,void* type,void* producer,U32 argument) {
  auto* s=static_cast<Production_Manager_YE*>(self);auto* t=static_cast<Production_Type_YE*>(type);auto* o=static_cast<Producer_YE*>(producer);
- if(!Can_Build_Type_VX(self,type,producer,0)){Debug_Printf("Tactical build attempt failed - Unable to produce type %s at location %s.",t?t->Name.c_str():reimpl::at<const char>(0x14085af28),o?o->Type->Name.c_str():reimpl::at<const char>(0x14085af28));return false;}
+ if(!Can_Build_Type_VX(self,type,producer,0)){Debug_Printf("Tactical build attempt failed - Unable to produce type %s at location %s.",t?t->Name.c_str():"<none>",o&&o->Type?o->Type->Name.c_str():"<none>");return false;}
  const auto category=t->Category;auto* player=static_cast<Player_YE*>(Player_By_Id_YE(s->Owner));if(!player)return false;
- if(player->AI&&static_cast<I32>(s->Queues[category-2].Last-s->Queues[category-2].First)>=engine::config::Current_Production_Configuration().Queue_Limit){Debug_Printf("Tactical build attempt failed - No space in queue to produce type %s at location %s.",t->Name.c_str(),o?o->Type->Name.c_str():reimpl::at<const char>(0x14085af28));return false;}
+ if(player->AI&&static_cast<I32>(s->Queues[category-2].Last-s->Queues[category-2].First)>=engine::config::Current_Production_Configuration().Queue_Limit){Debug_Printf("Tactical build attempt failed - No space in queue to produce type %s at location %s.",t->Name.c_str(),o&&o->Type?o->Type->Name.c_str():"<none>");return false;}
  float time=Modified_Build_Cost_PL(self,type);float cost=Modified_Object_Cost_QL(self,type);U32 id=o?o->Id:0x3fffff;
- if(o->Component&&o->Component->Modifiers){void* compare=engine::modifiers::Float_Greater_Table();void* combine=engine::modifiers::Float_Plus_Table();time*=Reduce_Float_Modifiers_OV(o->Component->Modifiers->Modifiers,&combine,&compare)+1.0f;}
+ if(o&&o->Component&&o->Component->Modifiers){void* compare=engine::modifiers::Float_Greater_Table();void* combine=engine::modifiers::Float_Plus_Table();time*=Reduce_Float_Modifiers_OV(o->Component->Modifiers->Modifiers,&combine,&compare)+1.0f;}
  if(!static_cast<std::uint8_t>(Flag62_Zero_Or_Global_Byte(player))){if(cost>player->Credits)return false;Debug_Printf("Producing type %s, code = %f, time = %f\012",t->Name.c_str(),static_cast<double>(cost),static_cast<double>(time));Player_Add_Credits_NF(player,-cost,0);}
  auto* r=static_cast<Construction_YE*>(game_stl::Game_New(0x38));if(r){engine::production::Install_Construction_Table(r);r->Clock[0]=r->Clock[1]=0;r->Time=time;r->Cost=cost;r->Type=type;r->Owner=s->Owner;r->Argument=argument;r->Producer_Id=id;r->Next=nullptr;Set_Registry_Value_And_Scaled(r->Clock,time);r->Remaining=time;}
  auto& q=s->Queues[category-2];U64 value=reinterpret_cast<U64>(r);if(q.Last==q.End)Insert_Qword_Vector_TB(&q,q.Last,&value);else *q.Last++=value;

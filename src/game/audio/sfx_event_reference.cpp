@@ -2,7 +2,7 @@
 #include "core/hook.hpp"
 #include "game/foundation/owned_trivial_vector.hpp"
 #include "game/foundation/memory.hpp"
-#include "game/leaf/leaf_bv/leaf_api_bv.hpp"
+#include "game/foundation/reference_batch.hpp"
 #include <cstring>
 #include <new>
 
@@ -22,13 +22,13 @@ void Register(SFXEventReferenceClass* reference) {
     state.References.Append(reference);
 }
 void Unregister(SFXEventReferenceClass* reference) {
-    leaf::Remove_First_Vector_Pointer_BV(audio::Sound_References(), &reference);
+    foundation::ReferenceBatch<SFXEventReferenceClass>::Remove(Registry().References.Storage(), reference);
 }
 }
 
 namespace audio {
 DynamicVectorClass<SFXEventReferenceClass*>* Sound_References() {
-    return Registry().References.Storage();
+    return foundation::ReferenceBatch<SFXEventReferenceClass>::Expose(Registry().References.Storage());
 }
 void Initialize_Sound_References() {
     auto& state = Registry();

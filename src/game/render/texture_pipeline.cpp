@@ -1,3 +1,8 @@
+#include "texture_budget.hpp"
+#include "texture_scratch.hpp"
+#include "game/application/development_session.hpp"
+#include <chrono>
+#include <cstdio>
 #include "game/render/texture_pipeline.hpp"
 #include "game/render/device_state.hpp"
 #include "game/render/memory_usage.hpp"
@@ -15,32 +20,27 @@
 
 namespace engine::graphics {
 namespace {
-constexpr DWORD Default=0xffffffffu;
+using Texture_Clock=std::chrono::steady_clock;
+Texture_Clock::time_point Texture_Start() noexcept {
+    static const bool enabled=[] {
+        try {return development::Background() && development::Environment("EAW_FORK_TEXTURE_METRICS")=="1";}
+        catch(...) {return false;}
+    }();
+    return enabled ? Texture_Clock::now() : Texture_Clock::time_point{};
+}
+void Texture_End(Texture_Clock::time_point start, const char* phase, const Encoded_Texture_Source& source) noexcept {
+    if(start==Texture_Clock::time_point{})return;
+    const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(Texture_Clock::now()-start).count();
+    unsigned header[32]{};
+    if(source.Bytes>=sizeof header && !std::memcmp(source.Data,"DDS ",4))
+        std::memcpy(header,source.Data,sizeof header);
+    std::fprintf(stderr,"Fork texture %s bytes=%u width=%u height=%u format=%u levels=%u reduction=%u ns=%lld\n",
+        phase,source.Bytes,header[4],header[3],header[21],header[7],source.Mip_Reduction,ns);
+}
 constexpr HRESULT Invalid_Data=static_cast<HRESULT>(0x88760b59u); // D3DXERR_INVALIDDATA
-struct Image_Info { UINT Width,Height,Depth,MipLevels;D3DFORMAT Format;D3DRESOURCETYPE ResourceType;UINT FileFormat; };
-static_assert(sizeof(Image_Info)==28);
-using Create2D=HRESULT(WINAPI*)(IDirect3DDevice9*,const void*,UINT,UINT,UINT,UINT,DWORD,D3DFORMAT,D3DPOOL,DWORD,DWORD,D3DCOLOR,Image_Info*,PALETTEENTRY*,IDirect3DTexture9**);
-using CreateCube=HRESULT(WINAPI*)(IDirect3DDevice9*,const void*,UINT,IDirect3DCubeTexture9**);
-struct Decoder {
-    HMODULE Module=nullptr;
-    Create2D Texture2D=nullptr;
-    CreateCube Cube=nullptr;
-    HRESULT Status=E_FAIL;
-    Decoder() noexcept {
-        // Load the Windows DirectX runtime explicitly. Never search game paths
-        // or use the original executable's IAT/thunks.
-        Module=LoadLibraryExW(L"d3dx9_43.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if(!Module){Status=HRESULT_FROM_WIN32(GetLastError());return;}
-        Texture2D=reinterpret_cast<Create2D>(GetProcAddress(Module,"D3DXCreateTextureFromFileInMemoryEx"));
-        Cube=reinterpret_cast<CreateCube>(GetProcAddress(Module,"D3DXCreateCubeTextureFromFileInMemory"));
-        Status=Texture2D && Cube ? S_OK : HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND);
-    }
-    ~Decoder(){if(Module)FreeLibrary(Module);}
-};
-Decoder& Image_Decoder() noexcept { static Decoder decoder;return decoder; }
 void Free_Source(Encoded_Texture_Source* source) noexcept {
     if(!source)return;
-    foundation::Deallocate(source->Data);
+    Texture_Scratch::Release(source->Data,source->Bytes);
     source->~Encoded_Texture_Source();foundation::Deallocate(source);
 }
 struct Source_Deleter {void operator()(Encoded_Texture_Source* value) const noexcept {Free_Source(value);}};
@@ -53,19 +53,15 @@ float Base_Level_Estimate(IDirect3DTexture9* texture) noexcept {
     return static_cast<float>(static_cast<double>(desc.Width)*desc.Height*4);
 }
 }
-HRESULT Decode_Texture_2D(IDirect3DDevice9* device,const void* data,UINT bytes,UINT width,UINT height,UINT levels,DWORD usage,D3DFORMAT format,D3DPOOL pool,DWORD filter,DWORD mip_filter,D3DCOLOR color_key,void* image_info,PALETTEENTRY* palette,IDirect3DTexture9** output) noexcept {
-    if(!device || !data || !bytes || !output)return D3DERR_INVALIDCALL;
-    auto& decoder=Image_Decoder();if(FAILED(decoder.Status))return decoder.Status;
-    return decoder.Texture2D(device,data,bytes,width,height,levels,usage,format,pool,filter,mip_filter,color_key,static_cast<Image_Info*>(image_info),palette,output);
-}
 bool Stage_Texture_Source(Texture_Resource_Fields& texture,FileClass& stream,std::uint32_t reduction,bool mipmaps) {
+    const auto start=Texture_Start();
     if(!stream.Open(FILE_ACCESS_READ,false))return false;
     Close_Stream close{stream};
     const auto bytes=stream.Size();
     if(!bytes)return false;
     Source_Owner staged(new(foundation::Allocate(sizeof(Encoded_Texture_Source))) Encoded_Texture_Source);
     staged->Mip_Reduction=mipmaps ? reduction : 0;
-    staged->Bytes=bytes;staged->Data=foundation::Allocate(bytes);
+    staged->Bytes=bytes;staged->Data=Texture_Scratch::Acquire(bytes);
     std::uint32_t remaining=bytes;auto* cursor=static_cast<std::uint8_t*>(staged->Data);
     while(remaining) {
         const auto request=(std::min)(remaining,static_cast<std::uint32_t>((std::numeric_limits<int>::max)()));
@@ -77,6 +73,7 @@ bool Stage_Texture_Source(Texture_Resource_Fields& texture,FileClass& stream,std
     // Close before publication. A failed close cannot replace pending input.
     if(!stream.Close())return false;
     close.Active=false;
+    Texture_End(start,"read",*staged);
     Free_Source(texture.Source);texture.Source=staged.release();texture.Mipmaps=static_cast<std::uint8_t>(mipmaps);texture.Date=date;
     return true;
 }
@@ -88,11 +85,13 @@ HRESULT Create_Texture_2D_Resource(Texture_Resource_Fields& texture) noexcept {
     Source_Owner source(texture.Source);texture.Source=nullptr;
     if(!source || !source->Data || !source->Bytes)return Invalid_Data;
     IDirect3DTexture9* created=nullptr;
-    const DWORD filter=((source->Mip_Reduction&31u)<<26)|5u; // TRIANGLE + DDS mip skip
-    auto status=Decode_Texture_2D(Device(),source->Data,source->Bytes,Default,Default,texture.Mipmaps ? Default : 1u,0,D3DFMT_UNKNOWN,D3DPOOL_MANAGED,Default,filter,0,nullptr,nullptr,&created);
+    const auto start=Texture_Start();
+    auto status=Decode_Asset_Texture_2D(Device(),source->Data,source->Bytes,source->Mip_Reduction,texture.Mipmaps!=0,&created);
+    Texture_End(start,"decode",*source);
     if(FAILED(status)){if(created)created->Release();return status;}
     if(!created)return E_FAIL;
     auto* previous=static_cast<IDirect3DTexture9*>(texture.Resource);
+    texture_payload+=Texture_Bytes(created)-Texture_Bytes(previous);
     *Memory_Usage_Field()+=Base_Level_Estimate(created)-Base_Level_Estimate(previous);
     texture.Resource=created;if(previous)previous->Release();
     return status;
@@ -101,23 +100,26 @@ HRESULT Create_Texture_Cube_Resource(Texture_Resource_Fields& texture) noexcept 
     if(!Device())return D3DERR_INVALIDCALL;
     Source_Owner source(texture.Source);texture.Source=nullptr;
     if(!source || !source->Data || !source->Bytes)return Invalid_Data;
-    auto& decoder=Image_Decoder();if(FAILED(decoder.Status))return decoder.Status;
     IDirect3DCubeTexture9* created=nullptr;
-    const auto status=decoder.Cube(Device(),source->Data,source->Bytes,&created);
+    const auto status=Decode_Texture_Cube(Device(),source->Data,source->Bytes,&created);
     if(FAILED(status)){if(created)created->Release();return status;}
     if(!created)return E_FAIL;
-    auto* previous=texture.Resource;texture.Resource=created;if(previous)previous->Release();
+    auto* previous=static_cast<IDirect3DCubeTexture9*>(texture.Resource);
+    texture_payload+=6*(Texture_Bytes(created)-Texture_Bytes(previous));
+    texture.Resource=created;if(previous)previous->Release();
     return status;
 }
 void Release_Texture_2D_Storage(Texture_Resource_Fields& texture) noexcept {
     Release_Texture_Source(texture);
     auto* previous=static_cast<IDirect3DTexture9*>(texture.Resource);texture.Resource=nullptr;
+    texture_payload-=Texture_Bytes(previous);
     *Memory_Usage_Field()-=Base_Level_Estimate(previous);
     if(previous)previous->Release();
 }
 void Release_Texture_Cube_Storage(Texture_Resource_Fields& texture) noexcept {
     Release_Texture_Source(texture);
-    auto* previous=texture.Resource;texture.Resource=nullptr;
+    auto* previous=static_cast<IDirect3DCubeTexture9*>(texture.Resource);texture.Resource=nullptr;
+    texture_payload-=6*Texture_Bytes(previous);
     if(previous)previous->Release();
 }
 

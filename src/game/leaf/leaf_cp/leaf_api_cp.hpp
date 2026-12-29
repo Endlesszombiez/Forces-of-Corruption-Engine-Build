@@ -5,6 +5,7 @@ namespace leaf {
 void* Find_Goal_By_Name_CP(void* self, const void* name); // 0x14066f010
 bool Current_Path_Cell_Is_Passable_CP(const std::int32_t* cell); // 0x14067cd80
 void* Pick_Cumulative_Weighted_Entry_CP(void* self); // 0x140698de0
+void Reserve_Position_CP(const float* position);
 void Remove_Reserved_Position_CP(void* self); // 0x1406a1930
 bool Apply_Player_Type_Effect_CP(void* self, void* object, void* player); // 0x1406ff5d0
 bool Remove_Player_Type_Effect_CP(void* self, void* object, void* player); // 0x1406ff980

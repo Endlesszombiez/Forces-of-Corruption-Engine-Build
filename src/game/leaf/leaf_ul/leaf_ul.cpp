@@ -483,17 +483,6 @@ struct Battle_Unit_Type_UL {std::uint8_t Pad0[0x140];game_stl::WString Name;std:
 struct Battle_Unit_Node_UL {Battle_Unit_Node_UL* Left;Battle_Unit_Node_UL* Parent;Battle_Unit_Node_UL* Right;std::uint8_t Color,Nil;std::uint8_t Pad1A[6];Battle_Unit_Type_UL* Type;std::int32_t Count;};
 static_assert(offsetof(Battle_Unit_Type_UL,Name)==0x140);static_assert(offsetof(Battle_Unit_Type_UL,Image)==0x1820);static_assert(offsetof(Battle_Unit_Node_UL,Left)==0);static_assert(offsetof(Battle_Unit_Node_UL,Parent)==8);static_assert(offsetof(Battle_Unit_Node_UL,Right)==0x10);static_assert(offsetof(Battle_Unit_Node_UL,Nil)==0x19);static_assert(offsetof(Battle_Unit_Node_UL,Type)==0x20);static_assert(offsetof(Battle_Unit_Node_UL,Count)==0x28);
 Battle_Unit_Node_UL* Next_Battle_Unit_UL(Battle_Unit_Node_UL* node) {if(!node->Right->Nil) {node=node->Right;while(!node->Left->Nil)node=node->Left;}else{auto* p=node->Parent;while(!p->Nil && node==p->Right){node=p;p=p->Parent;}node=p;}return node;}
-struct Mod_Record_UL {std::uint8_t Pad0[0x20];game_stl::String Name;std::uint64_t Id;std::uint8_t Pad48[0x18];};
-struct Mod_Manager_UL {std::uint8_t Pad0[0x328];game_stl::Vector<Mod_Record_UL> Mods;};
-struct IPC_Mapping_UL {void* View;void* Handle;std::uint64_t Size;};
-static_assert(sizeof(Mod_Record_UL)==0x60);static_assert(offsetof(Mod_Record_UL,Name)==0x20);static_assert(offsetof(Mod_Record_UL,Id)==0x40);static_assert(offsetof(Mod_Manager_UL,Mods)==0x328);static_assert(offsetof(IPC_Mapping_UL,View)==0);static_assert(offsetof(IPC_Mapping_UL,Handle)==8);static_assert(offsetof(IPC_Mapping_UL,Size)==16);
-void Disable_Mod_Buttons_UL() {for(auto va:{std::uintptr_t{0x1407ffb70},std::uintptr_t{0x1407ffb88}}){game_stl::String name;name.Pointer=static_cast<char*>(game_stl::Game_New(32));name.Capacity=31;name.Size=va==0x1407ffb70?19:22;std::memcpy(name.Pointer,reimpl::at<const char>(va),name.Size+1);leaf::Invoke_Named_Control_Slot12_RD(engine::ui::Primary_GUI_Field<void,0>(),*reimpl::at<std::int32_t>(0x1409cf094),reinterpret_cast<const std::string*>(&name));game_stl::Tidy(&name);}}
-bool Send_Mod_Relaunch_UL(const game_stl::String* mod,std::uint64_t id,bool steam) {
- game_stl::String message{};message.Capacity=15;auto pid=(*reimpl::at<std::uint32_t(*)()>(reimpl::Import::KERNEL32_GetCurrentProcessId))();leaf::Format_String_UA(&message,"PGCC_%d",pid);
- IPC_Mapping_UL ipc{nullptr,reinterpret_cast<void*>(~std::uintptr_t{0}),0};bool sent=false;
- if(leaf::Create_IPC_Mapping_PO(message.c_str(),&ipc,0x1000)) {if(steam)leaf::Format_String_UA(&message,"RELAUNCH STEAMMOD=%lld",id);else leaf::Format_String_UA(&message,"RELAUNCH MODPATH=Mods/%s",mod->c_str());auto written=leaf::Write_Shared_Ring_CN(&ipc,message.c_str(),static_cast<std::uint32_t>(message.Size)+1,0xffffffffu);leaf::Close_Shared_Memory_CN(&ipc);sent=static_cast<std::uint64_t>(static_cast<std::uint32_t>(written))==message.Size+1;}
- if(ipc.Handle!=reinterpret_cast<void*>(~std::uintptr_t{0}))(*reimpl::at<int(*)(void*)>(reimpl::Import::KERNEL32_CloseHandle))(ipc.Handle);ipc.Handle=reinterpret_cast<void*>(~std::uintptr_t{0});game_stl::Tidy(&message);return sent;
-}
 }
 namespace leaf {
 void Refresh_Battle_Units_UL() {
@@ -514,12 +503,6 @@ void Refresh_Battle_Units_UL() {
  }
 }
 REIMPL_REPLACE(0x14008b840,leaf::Refresh_Battle_Units_UL);
-bool Launch_Selected_Mod_UL() {
- game_stl::String key{};key.Capacity=15;key.Size=13;std::memcpy(key.Buffer,"IDC_MODS_LIST\000",14);auto index=engine::ui::Selected_Named_Listbox_Row_Id(engine::ui::Primary_GUI_Field<void,0>(),*reimpl::at<std::int32_t>(0x1409cf094),&key);game_stl::Tidy(&key);if(index<0)return false;
- if(index<0x800){game_stl::Vector<game_stl::String> mods{};Enumerate_Mod_Directories_CW(reinterpret_cast<std::vector<std::string>*>(&mods));bool sent=false;if(index<static_cast<std::int32_t>(mods.size())) {Disable_Mod_Buttons_UL();auto* mod=mods.First+index;Debug_Printf("%s -- Launching Mod: %s\012",reimpl::at<const char>(0x1407ffba0),mod->c_str());sent=Send_Mod_Relaunch_UL(mod,0,false);}if(mods.First){for(auto* p=mods.First;p!=mods.Last;++p)game_stl::Tidy(p);game_stl::Free_Storage(&mods);}return sent;}
- index-=0x800;auto* manager=static_cast<Mod_Manager_UL*>(static_cast<void*>(engine::steam::Get_Lobby()));if(index>=static_cast<std::int32_t>(manager->Mods.size()))return false;manager=static_cast<Mod_Manager_UL*>(static_cast<void*>(engine::steam::Get_Lobby()));auto* mod=static_cast<Mod_Record_UL*>(Vector96_At_TD(&manager->Mods,static_cast<std::uint64_t>(index)));Disable_Mod_Buttons_UL();Debug_Printf("%s -- Launching Steam Mod: %s\012",reimpl::at<const char>(0x1407ffc08),mod->Name.c_str());return Send_Mod_Relaunch_UL(nullptr,mod->Id,true);
-}
-REIMPL_REPLACE(0x1400248b0,leaf::Launch_Selected_Mod_UL);
 }
 
 #include "game/foundation/dynamic_vector_storage.hpp"

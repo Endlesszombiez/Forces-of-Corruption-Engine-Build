@@ -3,6 +3,7 @@
 #include "game/gameobject/go_a/go_a.hpp"
 #include "game/leaf/leaf_ov/leaf_api_ov.hpp"
 #include <cstdio>
+#include <string>
 #include "game/gameobject/registry_resources.hpp"
 #include "game/render/mesh_additive.hpp"
 #include "game/foundation/bitfield_enums.hpp"
@@ -666,6 +667,28 @@ void Tidy_Pointers_ZI(PtrVector_ZI* v) {foundation::free_dynamic_vector_storage(
 } // namespace
 namespace leaf {
 
+// Both ordinary respawns and lost heroes need the buildable company or squadron.
+void* Hero_Return_Type_ZI(void* self) {
+    auto* object = static_cast<Object_ZI*>(self);
+    auto* type = object->Type;
+    Type_ZI* containerType = nullptr;
+    if (type->Land || type->Space) {
+        const I count = foundation::Type_Directory_Count(foundation::Type_Directory_Field<void,0x0>());
+        for (I i = 0; i < count && !containerType; ++i) {
+            auto* candidate = foundation::Type_Directory_Element_As<Type_ZI>(foundation::Type_Directory_Field<void,0x0>(), i);
+            if (!candidate) continue;
+            auto* entries = type->Land ? candidate->LandTypes : candidate->SpaceTypes;
+            const I length = type->Land ? candidate->LandCount : candidate->SpaceCount;
+            for (I k = 0; k < length; ++k) if (entries[k].Type == type) { containerType = candidate; break; }
+        }
+        if (!containerType) return nullptr;
+    } else {
+        containerType = static_cast<Type_ZI*>(Query_Slot2_Then_Forward(object));
+        if (!containerType) return nullptr;
+    }
+    return containerType;
+}
+
 // 0x14048eb10: schedule a hero's respawn once its container is inactive.
 static bool Schedule_Return_ZI(void* self, void* respawn, float delay, B ignoreContainer, Type_ZI** scheduled) {
     auto* object = static_cast<Object_ZI*>(self);
@@ -684,23 +707,9 @@ static bool Schedule_Return_ZI(void* self, void* respawn, float delay, B ignoreC
         const I secondCount = list->Count;
         for (I i = 0; i < secondCount; ++i) if (list->Items[i] && list->Items[i]->Owner == object->Owner && list->Items[i] != object) ++active;
         if (active >= required) return false;
-        type = object->Type;
     } else if (!type->Hero) return false;
-    Type_ZI* containerType = nullptr;
-    if (type->Land || type->Space) {
-        const I count = foundation::Type_Directory_Count(foundation::Type_Directory_Field<void,0x0>());
-        for (I i = 0; i < count && !containerType; ++i) {
-            auto* candidate = foundation::Type_Directory_Element_As<Type_ZI>(foundation::Type_Directory_Field<void,0x0>(), i);
-            if (!candidate) continue;
-            auto* entries = type->Land ? candidate->LandTypes : candidate->SpaceTypes;
-            const I length = type->Land ? candidate->LandCount : candidate->SpaceCount;
-            for (I k = 0; k < length; ++k) if (entries[k].Type == type) { containerType = candidate; break; }
-        }
-        if (!containerType) return false;
-    } else {
-        containerType = static_cast<Type_ZI*>(Query_Slot2_Then_Forward(object));
-        if (!containerType) return false;
-    }
+    auto* containerType = static_cast<Type_ZI*>(Hero_Return_Type_ZI(object));
+    if (!containerType) return false;
     if (!destination) {
         destination = reinterpret_cast<Object_ZI*>(gameobject::Find_Chain_Object_With_Marker(reinterpret_cast<GameObjectClass*>(object)));
         if (!destination) {
@@ -796,7 +805,7 @@ void Finish_Slice_Mission_ZI(void* actor, void* planet, float delay) {
     leaf_h::Release_Self_And_Child(reinterpret_cast<leaf_h::ReleasableObject*>(actor));
 }
 
-void Hero_Defeated_ZI(void* self, void* killer) {
+static void Report_Defeat_ZI(void* self, void* killer, bool respawnNormally) {
     auto* object = static_cast<Object_ZI*>(self);
     auto* other = static_cast<Object_ZI*>(killer);
     if (!object->Type || (!object->Type->NamedHero && !object->Type->Hero)) return;
@@ -813,7 +822,7 @@ void Hero_Defeated_ZI(void* self, void* killer) {
         I* id = static_cast<I*>(Mode_Kind_ZI(mode) == 2 ? Get_Item_470_If_Count_Positive_Entry(campaign->Tactical) : Get_Head_If_Count_Entry(campaign->Tactical));
         if (id) respawn = reimpl::original<void* (*)(void*, void*, I)>(0x14028aa50)(engine::modes::Manager_Field<void,0x0>(), mode, *id);
     }
-    Schedule_Hero_Respawn_ZI(object, respawn, *engine::config::Game_Constants_Field<float,0x11f0>(), 0);
+    if (respawnNormally) Schedule_Hero_Respawn_ZI(object, respawn, *engine::config::Game_Constants_Field<float,0x11f0>(), 0);
     auto* owner = Owner_At_ZI(object->Owner);
     struct Faction_ZI { B Pad[0x2ac8]; Type_ZI* Hero; };
     static_assert(offsetof(Faction_ZI, Hero) == 0x2ac8);
@@ -830,6 +839,8 @@ void Hero_Defeated_ZI(void* self, void* killer) {
         }
     }
 }
+void Hero_Lost_In_Jump_ZI(void* object) { Report_Defeat_ZI(object, nullptr, false); }
+void Hero_Defeated_ZI(void* self, void* killer) { Report_Defeat_ZI(self, killer, true); }
 REIMPL_REPLACE(0x1403a01f0, leaf::Hero_Defeated_ZI);
 
 I Adjust_Owner_Death_Counter_ZI(void* self, I delta) {
@@ -1145,10 +1156,8 @@ bool Damage_Object_ZI(void* self, I cause, float damage, void* killer, void* sou
     const float upper=Get_Modified_Speed_RJ(object->Type,self)* (0x1.8p-1f);
     const float lower=Get_Modified_Speed_RJ(object->Type,self)* 0x1p-1f;
     if(((previous>upper && upper>=object->Health) || (previous>lower && lower>=object->Health)) && object->Type->DamageAnimation.Size) {
-        char name[0x130];
-        std::strcpy(name,".\\Data\\Art\\Models\\");
-        std::strcat(name,Text_ZI(object->Type->DamageAnimation));
-        void* animation=Find_Load_Model_YI(*engine::graphics::Asset_Manager_Field<void*>(),name);
+        const std::string name=std::string(".\\Data\\Art\\Models\\")+Text_ZI(object->Type->DamageAnimation);
+        void* animation=Find_Load_Model_YI(*engine::graphics::Asset_Manager_Field<void*>(),name.c_str());
         if(animation && object->Render) if(void* model=game::Get_Hierarchy_Model(object->Render)) Attach_Indexed_Object_UA(model,animation,0);
     }
     Update_Damage_Animation_YE(self);

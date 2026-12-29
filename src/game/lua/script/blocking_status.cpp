@@ -1,3 +1,9 @@
+#include "game/leaf/leaf_tl/leaf_api_tl.hpp"
+#include "game/leaf/leaf_tq/leaf_api_tq.hpp"
+#include "game/leaf/leaf_mk/leaf_api_mk.hpp"
+#include "game/leaf/leaf_zv/leaf_api_zv.hpp"
+#include "game/leaf/leaf_vt/leaf_api_vt.hpp"
+#include "game/leaf/leaf_yz/leaf_api_yz.hpp"
 #include "game/lua/script/invasion_status.hpp"
 #include "game/application/development_session.hpp"
 #include <cstdio>
@@ -34,6 +40,7 @@
 #include "game/leaf/leaf_sa/leaf_api_sa.hpp"
 #include "game/chunk/chunk_writer.hpp"
 #include "game/leaf/leaf_tf/leaf_api_tf.hpp"
+#include "game/leaf/leaf_tj/leaf_api_tj.hpp"
 #include "game/leaf/leaf_me/leaf_api_me.hpp"
 #include <cstring>
 #include "game/leaf/leaf_lc/leaf_api_lc.hpp"
@@ -78,6 +85,29 @@ void* engine::lua::Delete_Blocking_Status(void* self,std::uint32_t flags){if(aut
 void engine::lua::Publish_Block_Forever(void* script){Publish_Startup_Builtin(script,New_Blocking_Status(0x80d,true),"BlockForever");}
 
 const engine::lua::User_Method_Table& engine::lua::Blocking_Status_Table() noexcept{return Methods(false).Base;}
+
+const void* engine::lua::Bink_Movie_Status_Type() noexcept {
+    static const Type type{0, Blocking_Status_Type()};
+    return &type;
+}
+namespace {
+const void* Bink_Movie_Descriptor(void*) { return engine::lua::Bink_Movie_Status_Type(); }
+std::uintptr_t Bink_Movie_Finished(void*, std::uintptr_t, std::uintptr_t, std::uintptr_t) {
+    return reinterpret_cast<std::uintptr_t>(leaf::Query_No_Active_Object_TJ());
+}
+}
+
+void* engine::lua::New_Bink_Movie_Status(std::int32_t type) {
+    // No extra fields. Keep the base callback, serialization and pool policy.
+    static const Table methods = [] {
+        Table table{Blocking_Status_Table(), Bink_Movie_Finished, Null};
+        table.Base.Descriptor = Bink_Movie_Descriptor;
+        return table;
+    }();
+    void* status = New_Blocking_Status(type);
+    *static_cast<const Table**>(status) = &methods;
+    return status;
+}
 
 namespace {
 const void* Lightning_Descriptor(void*){return engine::lua::Lightning_Status_Type();}
@@ -339,3 +369,41 @@ void* engine::lua::Delete_Explore_Status(void* p,std::uint32_t flags){
  if(s->Force)s->Force->Release();Destroy_User_Base(p);return p;
 }
 REIMPL_REPLACE(0x1406b02c0,engine::lua::Explore_Status_Descriptor);
+
+namespace {
+std::uintptr_t Land_Finished(void* p,std::uintptr_t,std::uintptr_t,std::uintptr_t) {
+    return reinterpret_cast<std::uintptr_t>(leaf::Release_Reservation_TQ(p));
+}
+std::uintptr_t Land_Result(void* p,std::uintptr_t,std::uintptr_t,std::uintptr_t) {
+    return reinterpret_cast<std::uintptr_t>(leaf::Consume_Cached_Result_TL(p));
+}
+std::uint32_t Land_Save(void* p,void* script,void* writer) {
+    return leaf::Save_Small_Script_State_YZ(p,script,writer);
+}
+void* Delete_Land_Listener(void* p,std::uint32_t flags) {
+    return leaf::ReinforceBlockStatus_Delete_MK(static_cast<char*>(p)-0x30,flags);
+}
+struct Land_Listener {
+    void* (*Delete)(void*,std::uint32_t);
+    void (*Receive)(void*,void*,std::uintptr_t,void*);
+    bool (*Persist)(void*);
+};
+const Land_Listener land_listener{Delete_Land_Listener,leaf::Receive_Object_Array_ZV,Tactical_Build_True};
+}
+const void* engine::lua::Land_Reinforcement_Status_Type() noexcept {
+    static const Type type{0,Blocking_Status_Type()};
+    return &type;
+}
+const void* engine::lua::Land_Reinforcement_Descriptor(void*) { return Land_Reinforcement_Status_Type(); }
+void engine::lua::Install_Land_Reinforcement_Status(void* p) {
+    static const Table methods=[] {
+        Table t{Blocking_Status_Table(),Land_Finished,Land_Result};
+        t.Base.Delete=leaf::ReinforceBlockStatus_Delete_MK;
+        t.Base.Descriptor=Land_Reinforcement_Descriptor;
+        t.Base.B=Land_Save;
+        t.Base.C=leaf::Load_Path_State_VT;
+        return t;
+    }();
+    *static_cast<const Table**>(p)=&methods;
+    *reinterpret_cast<const Land_Listener**>(static_cast<char*>(p)+0x30)=&land_listener;
+}

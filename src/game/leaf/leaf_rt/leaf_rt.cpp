@@ -1,3 +1,4 @@
+#include "game/modes/threat_query.hpp"
 #include "game/leaf/leaf_acj/leaf_api_acj.hpp"
 #include "game/ai/selection_cache.hpp"
 #include "game/ai/perception_tokens.hpp"
@@ -78,11 +79,12 @@ float* Best_List_Threat_Cell_RT(void* self,float* result,void* cells,std::uint64
     auto* grid=static_cast<Threat_Grid*>(self);
     if(!(grid->Mask&mask)) return Invalid_Position(result);
     auto* list=static_cast<Cell_List*>(cells);
+    engine::modes::ThreatQuery query(self,mask,player,1,0.0f,nullptr,nullptr);
     std::int32_t bestX=-1,bestY=-1; float best=-1.0f;
     for(auto* node=list->Head->Next;node!=list->Head;node=node->Next) {
         const auto x=static_cast<std::int32_t>(node->Coordinates&0xffff);
         const auto y=static_cast<std::int32_t>(node->Coordinates>>16);
-        const float score=Score_Grid_Threats_RR(self,x,y,mask,player,1,0.0f,nullptr,nullptr);
+        const float score=query.Score(x,y);
         if(score>best) { best=score; bestX=x; bestY=y; }
         else if(score==best && leaf_h::Random_Unit()>0.5f) { bestX=x; bestY=y; }
     }
@@ -101,9 +103,10 @@ float* Best_Rectangle_Threat_Cell_RT(void* self,float* result,const float* recta
     const auto top=Truncate((grid->OriginY-rectangle[1])/grid->CellY);
     const auto lastY=top<grid->Height-1 ? top : grid->Height-1;
     const auto firstY=bottom>0 ? bottom : 0;
+    engine::modes::ThreatQuery query(self,mask,player,1,0.0f,nullptr,nullptr);
     std::int32_t bestX=-1,bestY=-1; float best=-1.0f;
     for(auto y=firstY;y<=lastY;++y) for(auto x=firstX;x<=lastX;++x) {
-        const float score=Score_Grid_Threats_RR(self,x,y,mask,player,1,0.0f,nullptr,nullptr);
+        const float score=query.Score(x,y);
         if(score>best) { best=score; bestX=x; bestY=y; }
         else if(score==best && leaf_h::Random_Unit()>0.5f) { bestX=x; bestY=y; }
     }

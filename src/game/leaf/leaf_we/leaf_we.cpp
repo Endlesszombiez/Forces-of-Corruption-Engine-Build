@@ -199,6 +199,7 @@ REIMPL_REPLACE(0x1404d5150,leaf::Remove_Tasks_For_Key_WE);
 #include "game/leaf/leaf_wc/leaf_api_wc.hpp"
 #include <vector>
 #include "game/application/development_session.hpp"
+#include "game/render/frame_diagnostic_capture.hpp"
 namespace {
 using U32=std::uint32_t;using I32=std::int32_t;using U8=std::uint8_t;using Word=std::uintptr_t;
 template<class Fn> Fn Slot_WE(void* object,std::size_t slot){return reinterpret_cast<Fn>((*static_cast<void***>(object))[slot]);}
@@ -242,6 +243,16 @@ void Update_Global_Movie_WE(){
  I32 frame=(*engine::video::Field<Frame_WE*,0x140b30690>())->Number;
  if(Is_Enabled_SF(movie()->Crawl)){
   Forward_Flags_Tail_Entry(0,1,1,nullptr,nullptr);Update_Hero_Frame_UU(movie(),frame);
+  if(engine::development::Background()) {
+   static const bool capture = engine::development::Environment("EAW_FORK_CAPTURE_CRAWL") == "1";
+   static int previous = -1;
+   const int elapsed = frame - movie()->StartFrame;
+   if(capture && elapsed != previous && (elapsed == 120 || elapsed == 420)) {
+    std::fprintf(stderr,"Movie crawl: name=%s frame=%d\n",movie()->CrawlName.c_str(),frame);
+    engine::graphics::Request_Development_Stage_Capture();
+   }
+   previous = elapsed;
+  }
   if(movie()->EndFrame>=0 && movie()->EndFrame<=frame && movie()->Crawl && Is_Enabled_SF(movie()->Crawl))
    reimpl::original<void(*)(void*)>(0x1405dc490)(movie());
  }else if(movie()->StartFrame<=frame && movie()->Crawl && !Is_Enabled_SF(movie()->Crawl) && movie()->Crawl){

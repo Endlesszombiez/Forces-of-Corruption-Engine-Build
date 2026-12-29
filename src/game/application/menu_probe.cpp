@@ -1,6 +1,10 @@
 #include "game/ui/command_bar_runtime.hpp"
+#include "game/leaf/leaf_nl/leaf_api_nl.hpp"
 #include "game/leaf/leaf_bw/leaf_api_bw.hpp"
+#include "game/leaf/leaf_aao/leaf_api_aao.hpp"
+#include "game/leaf/leaf_kr/leaf_api_kr.hpp"
 #include "game/leaf/leaf_xp/leaf_api_xp.hpp"
+#include "game/leaf/leaf_xn/leaf_api_xn.hpp"
 #include "game/ui/ingame_options_state.hpp"
 #include "game/ui/dialog_query.hpp"
 #include "game/ui/dialog_input_activity.hpp"
@@ -10,6 +14,7 @@
 #include "game/ui/advanced_video_options.hpp"
 #include "game/ui/keyboard_options.hpp"
 #include "game/render/frame_diagnostic_capture.hpp"
+#include "game/render/vulkan_display.hpp"
 #include "game/ui/gameplay_options.hpp"
 #include "game/profile/player_profile.hpp"
 #include "game/profile/registry_profile.hpp"
@@ -29,6 +34,8 @@
 #include "game/ui/control_images.hpp"
 #include "game/leaf/leaf_yn/leaf_api_yn.hpp"
 #include "game/ui/main_options.hpp"
+#include "game/ui/mod_menu.hpp"
+#include "game/io/file_class.hpp"
 #include "game/ui/enhancements.hpp"
 #include "game/ui/model_viewer.hpp"
 #include "game/saves/dialog_state.hpp"
@@ -122,7 +129,7 @@ void Click_Menu_Control(int id, const char* name, int row_id = -1) {
     Require_Menu(GetClientRect(window, &area) && !IsWindowVisible(window) &&
                  (GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_NOACTIVATE),
                  "Menu input requires a hidden non-activating window");
-    const bool faction = std::strcmp(name, "IDC_FACTION_COMBO") == 0;
+    const bool faction = std::strcmp(name, "IDC_FACTION_COMBO") == 0 || std::strcmp(name, "IDC_PLAYER_FACTION_0") == 0;
     float horizontal = button->Geometry[2] * .5f;
     if (faction) {
         Require_Menu(button->Vtable == engine::ui::Combobox_Table(), "Missing faction dropdown");
@@ -143,6 +150,11 @@ void Click_Menu_Control(int id, const char* name, int row_id = -1) {
         const auto& list = *reinterpret_cast<const engine::ui::Listbox*>(button);
         int row = 0;
         while (row < list.Rows.size() && list.Rows.First[row]->Id != row_id) ++row;
+        if (!std::strcmp(name,"IDC_STAGING_MAP_LIST") && row<list.Rows.size() &&
+            (row<list.FirstVisible || row>=list.FirstVisible+list.VisibleCount)) {
+            const int range=int(list.Rows.size())-list.VisibleCount+1;
+            if (range>0) leaf::Set_Listbox_Scroll_Fraction_NL(button,(row+.5f)/float(range));
+        }
         Require_Menu(row < list.Rows.size() && row >= list.FirstVisible && row < list.FirstVisible + list.VisibleCount,
                      "Requested menu row is not visible");
         offset = list.MarginY + (row-list.FirstVisible+.5f) * list.RowHeight;
@@ -157,6 +169,15 @@ void Click_Menu_Control(int id, const char* name, int row_id = -1) {
     leaf::Dispatch_Mouse_Position_AAI(WM_MOUSEMOVE, static_cast<unsigned>(point));
     SendMessageA(window, WM_LBUTTONDOWN, MK_LBUTTON, point);
     SendMessageA(window, WM_LBUTTONUP, 0, point);
+}
+
+void Report_Display_State() {
+    using namespace engine::graphics;
+    const auto state=Display_State(engine::ui::enhancements::panel.Draft);
+    std::fprintf(stderr,"Enhancements display: %s\n",
+        state==Display_Status::Restart ? "restart" :
+        state==Display_Status::Vulkan_Unavailable ? "vulkan-unavailable" :
+        state==Display_Status::UHD_Unavailable ? "4k-unavailable" : "active");
 }
 
 void Render_Menu_Input() {
@@ -255,31 +276,33 @@ void Probe_Menu_Input() {
     if (!engine::development::Background()) return;
     static const auto request = engine::development::Environment("EAW_FORK_MENU_INPUT");
     if (request.empty()) return;
-    enum class Step { Start, Options, Enhancements, Settings, Keyboard, ResizeBack, GameplayOpen, GameplayChanged, GameplayDefaults,
-                      GameplayCancel, GameplayReopen, GameplayAccept, GameplaySaved, Load, LoadCancel, Multiplayer, Tutorial, Single, Staging, Factions, CustomHard, SelectMode, Advanced, AdvancedReturn, Battle, Fighting, Campaign, Easy, Hard, Cancel, Back, Galaxy, PauseTest, Credits, Escape, Return, Done };
+    enum class Step { Start, Options, Mods, ModSelect, ModReturn, Enhancements, Settings, Keyboard, ResizeBack, GameplayOpen, GameplayChanged, GameplayDefaults,
+                      GameplayCancel, GameplayReopen, GameplayAccept, GameplaySaved, Load, LoadCancel, Multiplayer, Tutorial, TutorialGame, Single, Staging, Factions, CustomHard, SelectMode, Advanced, AdvancedReturn, Battle, Fighting, Combat, Campaign, Easy, Hard, Cancel, Back, Galaxy, PauseTest, Credits, Escape, Return, Done };
     static Step step = Step::Start;
     static Menu_Settings before_gameplay{};
     static ULONGLONG due = 0, started = 0;
     static std::string scenario, battle_map;
-    const bool enhancements_test = request == "models" || request == "renderer" || request == "enhancements" || request == "enhancements_reload";
+    const bool mods_test = request=="mods" || request=="mods_later" || request=="mods_workshop" || request=="mods_base";
+    const bool enhancements_test = mods_test || request=="restart" || request == "unrest" || request == "hyper_jump" || request == "verbose" || request == "models" || request == "fidelity" || request == "renderer" || request == "enhancements" || request == "enhancements_reload";
     const bool settings = request == "settings";
     const bool keyboard = request == "keyboard";
     const bool resize = request == "custom" && engine::development::Environment("EAW_FORK_MENU_RESIZE")=="1";
     const bool deleting = request=="delete_save";
     const bool reload_survivor = request=="delete_reload";
     const bool load_delete = reload_survivor || request=="delete_load";
-    const bool pause_enhancements = request == "enhancements_pause";
-    const bool resume = pause_enhancements || deleting || request=="conquest_keys" || request=="conquest_resume";
+    const bool pause_enhancements = request == "enhancements_pause" || request == "restart_pause";
+    const bool resume = request=="planet_keys" || pause_enhancements || deleting || request=="conquest_keys" || request=="conquest_resume";
     const bool custom = resume || request == "custom" || request == "conquest";
-    const bool skirmish = request == "skirmish" || request == "battle" || request == "space" || request == "control";
-    const int requested_mode = request == "space" ? 3 : request == "control" ? 4 : 2;
+    const bool play_skirmish = request == "battle" || request == "space" || request == "control_battle";
+    const bool skirmish = request == "skirmish" || play_skirmish || request == "control";
+    const int requested_mode = request == "space" ? 3 : (request == "control" || request == "control_battle") ? 4 : 2;
     auto& staging = engine::ui::Custom_Campaign();
     auto& lobby = engine::ui::Skirmish();
     static int story_dialog = -1;
     if (step == Step::Done || GetTickCount64() < due) return;
     Require_Menu(Current().Windowed && !Current().Active, "Menu input requires windowed Background");
     Require_Menu(load_delete || enhancements_test || settings || keyboard || custom || skirmish || request == "single" || request == "credits" || request == "story" ||
-                 request == "campaign" || request == "tutorial" || request == "suggest" ||
+                 request == "campaign" || request == "tutorial" || request == "tutorial_play" || request == "suggest" ||
                  request == "options" || request == "gameplay" || request == "multiplayer", "Invalid menu input selection");
     if (resume || load_delete) {
         Require_Menu(engine::development::Current().ID.starts_with("check-") &&
@@ -418,7 +441,7 @@ void Probe_Menu_Input() {
             step = Step::LoadCancel;
             return;
         }
-        if (request == "tutorial") {
+        if (request == "tutorial" || request == "tutorial_play") {
             started = GetTickCount64();
             Click_Menu_Control(engine::ui::Main_Menu_Dialog_Id(), "IDC_MAIN_MENU_TUTORIAL");
             step = Step::Tutorial;
@@ -444,6 +467,11 @@ void Probe_Menu_Input() {
         Require_Menu(!main() && options.Active && visible(options.Id), "Options did not open");
         Render_Menu_Input();
         std::fprintf(stderr, "Menu input verified: Options rendered\n");
+        if (mods_test) {
+            Click_Menu_Control(options.Id,"IDC_MAIN_OPTIONS_MODS");
+            step=Step::Mods;
+            return;
+        }
         if (enhancements_test) {
             engine::graphics::Request_Development_Stage_Capture();
             Render_Menu_Input();
@@ -473,6 +501,44 @@ void Probe_Menu_Input() {
         step = Step::Load;
         return;
     }
+    case Step::Mods: {
+        const int id=engine::ui::mods::Dialog_Id();
+        if (!ready(id)) return;
+        engine::graphics::Request_Development_Stage_Capture();
+        Render_Menu_Input();
+        Click_Menu_Control(id,"IDC_MODS_LIST",request=="mods_base" ? 0 : request=="mods_workshop" ? 2 : 1);
+        step=Step::ModSelect;
+        return;
+    }
+    case Step::ModSelect: {
+        namespace ui = engine::ui::enhancements;
+        const int id=engine::ui::mods::Dialog_Id();
+        Click_Menu_Control(id,"IDC_LOAD_MOD_BUTTON");
+        engine::graphics::Request_Development_Stage_Capture();
+        Render_Menu_Input();
+        Require_Menu(ui::panel.RestartShown && ui::panel.Mod &&
+                     (request=="mods_workshop" ? ui::panel.Mod->Workshop!=0 :
+                      request=="mods_base" ? !ui::panel.Mod->Workshop && ui::panel.Mod->Folder.empty() :
+                      ui::panel.Mod->Folder=="Local Test"),
+                     "Incorrect mod restart choice");
+        SendMessageA(Current().Window,WM_KEYDOWN,VK_ESCAPE,1);
+        Require_Menu(!ui::Is_Open() && ready(id) && !Current().Quit,"Escape did not cancel the mod switch");
+        Click_Menu_Control(id,"IDC_LOAD_MOD_BUTTON");
+        Render_Menu_Input();
+        if (request=="mods") {
+            Require_Menu(SetEnvironmentVariableA("EAW_FORK_MENU_INPUT","restart")!=0,"Could not prepare child probe");
+            SendMessageA(Current().Window,WM_KEYDOWN,VK_RIGHT,1);
+        }
+        SendMessageA(Current().Window,WM_KEYDOWN,VK_RETURN,1);
+        Require_Menu(!ui::Is_Open() && Current().Quit==(request=="mods"),"Incorrect mod confirmation");
+        step=Current().Quit ? Step::Done : Step::ModReturn;
+        return;
+    }
+    case Step::ModReturn:
+        if (!ready(engine::ui::Main_Options().Id)) return;
+        Click_Menu_Control(engine::ui::Main_Options().Id,"IDC_OK_MAIN");
+        step=Step::Return;
+        return;
     case Step::Enhancements: {
         namespace ui = engine::ui::enhancements;
         namespace prefs = engine::enhancements;
@@ -489,19 +555,68 @@ void Probe_Menu_Input() {
             SendMessageA(window,WM_LBUTTONDOWN,MK_LBUTTON,point);
             SendMessageA(window,WM_LBUTTONUP,0,point);
         };
+        auto later = [&] {
+            Require_Menu(ui::panel.Screen==ui::Page::Restart && ui::Is_Open(),"Missing restart confirmation");
+            Render_Menu_Input();
+            click(ui::StayBox);
+            Require_Menu(!ui::Is_Open() && !Current().Quit,"Later did not keep the game open");
+        };
         auto reopen = [&] {
             Require_Menu(!ui::Is_Open() && ready(id), "Enhancements did not return to Options");
             Click_Menu_Control(id,ui::ButtonName);
             Require_Menu(ui::Is_Open(), "Enhancements did not reopen");
         };
         auto fps = [] { return prefs::Enabled(prefs::Feature::Frame_Rate); };
-        if (request == "models") {
+        if (request=="restart") {
+            const auto roots=FileClass::Data_Roots_Snapshot(true);
+            Require_Menu(std::any_of(roots.begin(),roots.end(),[](const auto& root) {
+                return std::string_view(root).find("Local Test")!=std::string_view::npos;
+            }),"Restart lost the local mod");
+            if (!prefs::Applied().Master) {
+                click(ui::MasterBox);
+                click(ui::Row(int(prefs::Feature::Vulkan)));
+                click(ui::ApplyBox);
+                Render_Menu_Input();
+                Require_Menu(ui::panel.RestartShown,"Missing Vulkan restart prompt");
+                click(ui::JumpBox);
+                Require_Menu(Current().Quit,"Restart now did not close the game");
+            } else {
+                Require_Menu(engine::graphics::Vulkan_Active(),"Restart did not switch renderers");
+                click(ui::Row(int(prefs::Feature::Frame_Rate)));
+                click(ui::ApplyBox);
+                Require_Menu(!ui::Is_Open() && fps(),"Live feature triggered a restart");
+                PostMessageA(window,WM_CLOSE,0,0);
+            }
+            step=Step::Done;
+            return;
+        }
+        if (request == "hyper_jump" || request == "unrest") {
+            const auto feature = request == "unrest" ? prefs::Feature::Imperial_Unrest : prefs::Feature::Hyper_Jumping;
+            const bool before = prefs::Enabled(feature);
+            if (!prefs::Applied().Master) click(ui::MasterBox);
+            while (ui::panel.Scroll + ui::Rows <= int(feature)) click(ui::DownBox);
+            click(ui::Row(int(feature) - ui::panel.Scroll));
+            click(ui::ApplyBox);
+            Require_Menu(prefs::Enabled(feature) != before, "Gameplay enhancement did not follow Apply");
+            reopen();
+        } else if (request == "verbose") {
+            constexpr auto feature = prefs::Feature::Verbose_Logging;
+            const bool before = prefs::Enabled(feature);
+            if (!prefs::Applied().Master) click(ui::MasterBox);
+            click(ui::DownBox);
+            click(ui::Row(int(feature) - ui::panel.Scroll));
+            click(ui::ApplyBox);
+            Require_Menu(prefs::Enabled(feature) != before && engine::verbose::Enabled() == !before,
+                         "Verbose logging did not follow Apply");
+            reopen();
+        } else if (request == "models" || request == "fidelity") {
             using Feature = prefs::Feature;
             if (!prefs::Applied().Master) {
                 click(ui::MasterBox);
                 click(ui::Row(int(Feature::Model_Viewer)));
                 click(ui::Row(int(Feature::HD_Art)));
                 click(ui::ApplyBox);
+                later();
                 reopen();
             }
             Require_Menu(prefs::Enabled(Feature::Model_Viewer) &&
@@ -518,15 +633,24 @@ void Probe_Menu_Input() {
                 SendMessageA(window,WM_KEYDOWN,code,1);
                 SendMessageA(window,WM_KEYUP,code,0xc0000001);
             };
-            auto search=[&](const char* name) {
+            auto search=[&](const char* name, bool allow_empty=false) {
                 key(VK_DELETE);
                 for (; *name; ++name) SendMessageA(window,WM_CHAR,*name,1);
                 Render_Menu_Input();
-                Require_Menu(viewer.Drawn && viewer.Triangles,"Model did not render");
+                Require_Menu(!viewer.Results.empty() && viewer.Results[viewer.Index]==viewer.Query,
+                             "Viewer selected the wrong model");
+                Require_Menu((viewer.Drawn && viewer.Triangles) ||
+                             (allow_empty && !viewer.Drawn && !viewer.Triangles),"Model did not render");
                 std::fprintf(stderr,"Viewer rendered: %s HD=%d triangles=%u\n",
                              viewer.Results[viewer.Index].c_str(),int(viewer.HD),viewer.Triangles);
             };
             search("ev_at-at");
+            search("ev_stardestroyer_d");
+            search("ev_stardestroyer_hulk");
+            engine::graphics::Request_Development_Stage_Capture();
+            search("ev_stardestroyer_hp00_b-l");
+            engine::graphics::Request_Development_Stage_Capture();
+            search("ev_stardestroyer_hp00_e",true);
             search("ev_tartancruiser");
             auto drag=[&](bool right) {
                 auto point=[&](int x,int y){return MAKELPARAM(int(layout.X+x*layout.Scale),int(layout.Y+y*layout.Scale));};
@@ -545,12 +669,60 @@ void Probe_Menu_Input() {
             Require_Menu(viewer.Zoom==1 && viewer.PanX==0,"Viewer reset failed");
             engine::graphics::Request_Development_Stage_Capture();
             Render_Menu_Input();
+            if (request=="fidelity") {
+                auto capture=[&](const char* label) {
+                    std::fprintf(stderr,"Fidelity capture: %s\n",label);
+                    engine::graphics::Request_Development_Stage_Capture();
+                    Render_Menu_Input();
+                };
+                capture("hull-material");
+                Require_Menu(viewer.Materials && viewer.Drawn,"Material shader unavailable");
+                click(ui::ViewerControl(2)); capture("hull-studio");
+                Require_Menu(!viewer.Materials && viewer.Drawn,"Studio preview failed");
+                click(ui::ViewerControl(2)); click(ui::ViewerControl(3));capture("hull-team");
+                for (int i=0;i<3;++i) click(ui::ViewerControl(3));
+                click(ui::ViewerControl(0)); capture("hull-stock");
+                Require_Menu(!viewer.AllowHD && !viewer.HD && viewer.Zoom==1,"Stock comparison failed");
+                click(ui::ViewerControl(0));
+                search("rv_xwing"); capture("fighter-high");
+                const auto high=viewer.Triangles;
+                click(ui::ViewerControl(1));capture("fighter-low");
+                Require_Menu(viewer.Level==0 && viewer.Triangles && viewer.Triangles<high,"Viewer LOD failed");
+                search("ev_at-at"); capture("walker-bind");
+                Require_Menu(!viewer.Animations.empty(),"No walker animations");
+                for (const auto& clip:viewer.Animations) {
+                    key(VK_F6);
+                    if (clip=="ev_at-at_move_00") break;
+                }
+                capture("walker-start");
+                Require_Menu(viewer.Playing && viewer.Drawn && viewer.Clip>=0 &&
+                             viewer.Animations[viewer.Clip]=="ev_at-at_move_00","Walk animation did not start");
+                const auto until=GetTickCount64()+450;
+                do { Render_Menu_Input(); } while (GetTickCount64()<until);
+                capture("walker-animation");
+                search("ev_stardestroyer");capture("capital-hull");
+                const auto hull=viewer.Triangles;
+                click(ui::ViewerControl(5));capture("capital-assembled");
+                Require_Menu(viewer.Attached && viewer.Triangles>hull,"Hardpoint assembly failed");
+            }
             key(VK_ESCAPE);
             Require_Menu(ui::panel.Screen==ui::Page::Options,"Viewer escape failed");
             click(ui::MoreBox(ui::Row(int(Feature::Model_Viewer))));
             Render_Menu_Input();
             Require_Menu(viewer.Drawn,"Viewer reopen failed");
             click(ui::BackBox);
+            if (request=="fidelity") {
+                while (ui::panel.Scroll<int(Feature::Filtering) && ui::panel.Selectable(ui::Down)) click(ui::DownBox);
+                auto row=[&](int n){return ui::Row(n-ui::First-ui::panel.Scroll);};
+                for (int n:{ui::FilterRow,ui::AARow}) {
+                    if (!ui::panel.Draft.Selected[n-ui::First]) click(row(n));
+                    click(ui::ScaleButton(row(n),ui::Smaller));
+                    click(ui::ScaleButton(row(n),ui::Larger));
+                }
+                Require_Menu(ui::panel.Draft.Filtering==8 && ui::panel.Draft.Samples==4,"Fidelity controls collided");
+                click(ui::ApplyBox);reopen();
+                while (ui::panel.Selectable(ui::Down)) click(ui::DownBox);
+            }
         } else if (request == "renderer") {
             using Feature = prefs::Feature;
             auto row = [](Feature feature) { return ui::Row(static_cast<int>(feature)); };
@@ -576,6 +748,7 @@ void Probe_Menu_Input() {
             Require_Menu(fps() && prefs::Enabled(Feature::Vulkan) && prefs::Enabled(Feature::Native_4K) &&
                          prefs::Enabled(Feature::UI_Scaling) && prefs::Applied().ScalePercent == 110,
                          "Renderer settings not saved");
+            later();
             reopen();
         } else if (request == "enhancements") {
             Require_Menu(!fps() && !prefs::Applied().Master, "Expected a fresh profile");
@@ -603,9 +776,12 @@ void Probe_Menu_Input() {
         engine::graphics::Request_Development_Stage_Capture();
         Render_Menu_Input();
         Require_Menu(ui::Is_Open(), "Enhancements renderer failed");
+        Report_Display_State();
         if (request == "enhancements_reload") {
             click(ui::ResetBox);
+            const bool prompt = engine::graphics::Restart_Required(ui::panel.Draft);
             click(ui::ApplyBox);
+            if (prompt) later();
             Require_Menu(prefs::Applied() == prefs::Preferences{}, "Defaults did not clear selections");
         } else {
             SendMessageA(window,WM_KEYDOWN,VK_ESCAPE,1);
@@ -800,8 +976,28 @@ void Probe_Menu_Input() {
         std::fprintf(stderr, "Tutorial selection: name=%s rows=%zu markers=%zu\n",
                      map->Name.c_str(), tutorial.Maps.size(), engine::ui::Control_Images().size());
         std::fprintf(stderr, "Menu input verified: Tutorial picker rendered\n");
+        if (request == "tutorial_play") {
+            scenario = map->Name.c_str();
+            started = GetTickCount64();
+            Click_Menu_Control(tutorial.Dialog, "IDC_PLAY_BUTTON");
+            step = Step::TutorialGame;
+            return;
+        }
         Click_Menu_Control(tutorial.Dialog, "IDC_CANCEL_BUTTON");
         step = Step::Return;
+        return;
+    }
+    case Step::TutorialGame: {
+        Require_Menu(GetTickCount64() - started < 45000, "Tutorial did not start");
+        auto* mode = *engine::modes::Manager_Field<void*, 0x38>();
+        if (!mode || main() || tutorial.Dialog != -1 || !Current().Input_Enabled || !players::Primary_Count()) return;
+        if (reinterpret_cast<int(*)(void*)>((*static_cast<void***>(mode))[28])(mode) != 0) return;
+        const auto& name = *reinterpret_cast<const game_stl::String*>(static_cast<const unsigned char*>(mode) + 0x348);
+        Require_Menu(!_stricmp(name.c_str(), scenario.c_str()), "Tutorial world mismatch");
+        Render_Menu_Input();
+        std::fprintf(stderr, "Menu input complete: tutorial_play rendered %s\n", name.c_str());
+        std::fflush(stderr);
+        step = Step::Done;
         return;
     }
     case Step::Single:
@@ -881,6 +1077,18 @@ void Probe_Menu_Input() {
             step = Step::SelectMode;
             return;
         }
+        if (request=="battle" && engine::development::Environment("EAW_FORK_FIDELITY_MAP")=="dagobah") {
+            int index=0;
+            for (auto* map:lobby.Maps) {
+                if (map && std::strstr(map->Filename.c_str(),"DAGOBAH")) break;
+                ++index;
+            }
+            Require_Menu(index<int(lobby.Maps.size()),"Missing water map");
+            if (lobby.Selected!=lobby.Maps[index]) {
+                Click_Menu_Control(dialog,list.c_str(),index);
+                Require_Menu(lobby.Selected==lobby.Maps[index],"Water map click failed");
+            }
+        }
         auto& roster = lobby.Players;
         auto choice = [&](const std::string& key) {
             return engine::ui::Named_Control_Selection_Index_Signed(gui, dialog, &key);
@@ -899,12 +1107,34 @@ void Probe_Menu_Input() {
                          choice("IDC_PLAYER_NAME_" + suffix) == (i ? player.Difficulty + 2 : 0),
                          "Skirmish player controls do not reflect the roster");
         }
+        if (request == "skirmish") {
+            static unsigned action = 0;
+            for (int i = 0; i < 2; ++i) {
+                for (auto prefix : {"IDC_PLAYER_NAME_", "IDC_PLAYER_FACTION_", "IDC_PLAYER_COLOR_", "IDC_PLAYER_TEAM_"}) {
+                    const std::string key = prefix + std::to_string(i);
+                    auto* box = static_cast<engine::ui::Combobox*>(engine::ui::Find_Named_Control(gui, dialog, &key));
+                    Require_Menu(box && box->Base.Vtable == engine::ui::Combobox_Table() && box->Child,
+                                 "Missing skirmish dropdown");
+                    auto* popup = static_cast<engine::ui::Listbox*>(box->Child);
+                    const bool expanded = action == 1 && key == "IDC_PLAYER_FACTION_0";
+                    Require_Menu(bool(box->Open) == expanded && bool(popup->Active) == expanded,
+                                 "Skirmish dropdown visibility mismatch");
+                }
+            }
+            engine::graphics::Request_Development_Stage_Capture();
+            if (action < 2) {
+                Render_Menu_Input();
+                Click_Menu_Control(dialog, "IDC_PLAYER_FACTION_0", action ? roster.Data[0].Faction : -1);
+                ++action;
+                return;
+            }
+        }
         Render_Menu_Input();
         std::fprintf(stderr, "Skirmish selection: map=%s rows=%d mode=%d slots=%d human=%d ai=%d preview=%s\n",
                      lobby.Selected->Filename.c_str(), rows, lobby.Mode, lobby.Slots, roster.Data[0].Faction,
                      roster.Data[1].Faction, lobby.Preview ? "map" : "generic");
         std::fprintf(stderr, "Menu input verified: Skirmish rendered\n");
-        if (request == "battle" || request == "space") {
+        if (play_skirmish) {
             battle_map = lobby.Selected->Filename.c_str();
             Click_Menu_Control(dialog, "IDC_SKIRMISH_START_GAME_BUTTON");
             started = GetTickCount64();
@@ -1000,6 +1230,21 @@ void Probe_Menu_Input() {
         std::fprintf(stderr, "Skirmish battle ready: map=%s kind=%d players=%d human=%d ai=%d\n", name.c_str(), kind, players::Primary_Count(),
                      lobby.Players.Data[0].Faction, lobby.Players.Data[1].Faction);
         std::fprintf(stderr, "Menu input complete: %s rendered\n", request.c_str());
+        std::fflush(stderr);
+        step = engine::development::Environment("EAW_FORK_COMBAT")=="1" ? Step::Combat : Step::Done;
+        return;
+    }
+    case Step::Combat: {
+        // Use the player's select-all command only after the actual skirmish starts.
+        const auto* mode = *engine::modes::Manager_Field<const unsigned char*, 0x38>();
+        if (!mode || !Current().Input_Enabled || *reinterpret_cast<const int*>(mode + 0x10) < 75) return;
+        Require_Menu(engine::development::Current().ID.starts_with("check-"), "Combat probe requires a private profile");
+        // Some maps bring in the starting fleet after the camera flyby.
+        if (!leaf::Select_All_Command_XN()) {
+            due = GetTickCount64() + 500;
+            return;
+        }
+        std::fprintf(stderr, "Combat units selected\n");
         std::fflush(stderr);
         step = Step::Done;
         return;
@@ -1175,6 +1420,62 @@ void Probe_Menu_Input() {
             if(ready(id)) Click_Menu_Control(id,"IDC_SUMMARY_DIALOG_CLOSE_BUTTON");
             return;
         }
+        if (request=="planet_keys") {
+            if (!Current().Input_Enabled || engine::ui::Has_Dialogs(gui)) return;
+            // D and F cycle within the current ownership group. Start on a
+            // selectable foreign planet so both directions take the non-local path.
+            auto* bar=static_cast<unsigned char*>(engine::ui::Peek_Command_Bar());
+            Require_Menu(bar && live->Vector[13].Keycode=='D' && live->Vector[12].Keycode=='F',
+                         "Planet navigation requires default bindings");
+            auto* rows=*reinterpret_cast<unsigned char**>(bar+0xde0);
+            const int count=*reinterpret_cast<int*>(bar+0xde8);
+            const int local=leaf::Current_Pointer_Field_4C(players::Primary_Field<void>());
+            auto planet=[&](int i) { return *reinterpret_cast<void**>(rows+i*0x188); };
+            auto foreign=[&](void* object) {
+                auto* owner=static_cast<unsigned char*>(leaf::Get_Cached_Owner_Value_KR(object));
+                return *reinterpret_cast<int*>(owner+4)!=local;
+            };
+            auto index=[&] { return *reinterpret_cast<int*>(bar+0xdf8); };
+            static int start=-1, previous=-1;
+            if (action==0) {
+                for (int i=0; i<count; ++i) {
+                    auto* object=planet(i);
+                    if (!object || !foreign(object)) continue;
+                    auto* data=*reinterpret_cast<unsigned char**>(static_cast<unsigned char*>(object)+0xb8);
+                    if (data && data[0x2c9] && leaf::Select_Campaign_Planet_AAO(bar,object,0)) {
+                        start=i;
+                        break;
+                    }
+                }
+                Require_Menu(start>=0 && index()==start,"No foreign planet selected");
+            } else if (action<=4) {
+                const int key=action%2 ? 'D' : 'F';
+                std::fprintf(stderr,"Planet navigation: key=%c from=%d frame=%u\n",key,index(),frame);
+                std::fflush(stderr);
+                press(key);
+                const int current=index();
+                Require_Menu(current>=0 && current<count && planet(current) &&
+                             planet(current)==*reinterpret_cast<void**>(bar+0x2150) && foreign(planet(current)),
+                             "Planet hotkey lost the selection or changed ownership group");
+                if (action==1) previous=current;
+                Require_Menu(previous!=start && current==(action%2 ? previous : start),
+                             "Planet hotkeys did not round-trip");
+                before=frame;
+                engine::graphics::Request_Development_Stage_Capture();
+                Render_Menu_Input();
+            } else {
+                if (frame<=before+5) return;
+                Require_Menu(index()==start,"Planet selection changed after navigation");
+                std::fprintf(stderr,"Menu input complete: planet_keys start=%d previous=%d before=%u after=%u\n",
+                             start,previous,before,frame);
+                std::fflush(stderr);
+                step=Step::Done;
+                PostMessageA(Current().Window,WM_CLOSE,0,0);
+                return;
+            }
+            ++action;
+            return;
+        }
         constexpr const char* fields[]={"IDC_EDIT_SCROLL_UP","IDC_EDIT_SCROLL_DOWN",
                                        "IDC_EDIT_SCROLL_LEFT","IDC_EDIT_SCROLL_RIGHT"};
         constexpr unsigned wasd[]={'W','S','A','D'};
@@ -1213,10 +1514,21 @@ void Probe_Menu_Input() {
                 Render_Menu_Input();
                 Click_Menu_Control(options.Id,panel::ButtonName);
                 Require_Menu(panel::Is_Open() && pause.Audio_Paused,"Enhancements lost campaign pause");
+                Report_Display_State();
                 engine::graphics::Request_Development_Stage_Capture();
                 Render_Menu_Input();
-                press(VK_ESCAPE);
-                Require_Menu(!panel::Is_Open() && ready(options.Id),"Escape did not return to Options");
+                if (request=="restart_pause") {
+                    // Enable the master switch and Vulkan, then navigate up to Apply.
+                    Require_Menu(!engine::enhancements::Applied().Master,"Expected fresh pause settings");
+                    for (int key : {VK_DOWN,VK_RETURN,VK_DOWN,VK_DOWN,VK_RETURN,VK_UP,VK_UP,VK_UP,VK_RETURN})
+                        press(key);
+                    engine::graphics::Request_Development_Stage_Capture();
+                    Render_Menu_Input();
+                    Require_Menu(panel::panel.RestartShown && pause.Audio_Paused,"Restart prompt lost campaign pause");
+                    press(VK_RETURN);
+                    Require_Menu(!Current().Quit && pause.Audio_Paused,"Later closed the campaign");
+                } else press(VK_ESCAPE);
+                Require_Menu(!panel::Is_Open() && ready(options.Id),"Did not return to Options");
                 action = 14;
                 return;
             }

@@ -9,6 +9,7 @@
 
 #include "core/hook.hpp"
 #include "game/events/event.hpp"
+#include "game/events/ev_c/tactical_build_event.hpp"
 #include "game/gameobject/go_c/go_c.hpp"
 #include "game/gameobject/go_d/go_d.hpp"
 #include "game/leaf/leaf_api.hpp"
@@ -76,21 +77,6 @@ struct SuperWeaponEventRaw {
 };
 static_assert(offsetof(SuperWeaponEventRaw, Type_20) == 0x20);
 static_assert(offsetof(SuperWeaponEventRaw, Mask_48) == 0x48);
-
-// The build event stores an 8-byte -1 at +0x4c, which is not 8-aligned, so it
-// is written as two dwords.
-struct BuildEventRaw {
-    std::uint8_t Pad0[0x20];
-    std::int32_t Type_20;
-    std::uint8_t Pad24[0x24];
-    std::int32_t Mask_48;
-    std::int32_t Value_4c;
-    std::int32_t Value_50;
-};
-static_assert(offsetof(BuildEventRaw, Type_20) == 0x20);
-static_assert(offsetof(BuildEventRaw, Mask_48) == 0x48);
-static_assert(offsetof(BuildEventRaw, Value_4c) == 0x4c);
-static_assert(offsetof(BuildEventRaw, Value_50) == 0x50);
 
 // Pointer vector with an enable byte at +0x30 and an index dword at +0x18.
 struct IndexedListRaw {
@@ -322,14 +308,7 @@ REIMPL_REPLACE(0x1405d6ba0, Construct_Tactical_Super_Weapon_Event);
 
 // ---- 0x1405d7740 ------------------------------------------------------------
 void* Construct_Tactical_Build_Event(void* self) {
-    Construct_Scheduled_Base(self);
-    reimpl::use_original_vtable(self, 0x1408a67b8);
-    auto* obj = static_cast<BuildEventRaw*>(self);
-    obj->Type_20 = 0x21;
-    obj->Mask_48 = 0x3fffff;
-    obj->Value_4c = -1;
-    obj->Value_50 = -1;
-    return self;
+    return ::new (self) TacticalBuildEventClass();
 }
 REIMPL_REPLACE(0x1405d7740, Construct_Tactical_Build_Event);
 

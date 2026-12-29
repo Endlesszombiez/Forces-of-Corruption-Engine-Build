@@ -51,6 +51,16 @@ const Target_Table target_table{Add_Reference,Release_Reference,leaf::PlanetAITa
 const Listener_Table listener_table{Delete_Planet_Target_Listener,leaf::PlanetAITargetLocation_Disconnect_MS,True};
 const Reachability_Table reachability_table{Add_Reference,Release_Reference,leaf::PlanetReachabilityClass_Delete,Destroy_Reachability,Default_Reachability_Data,leaf::Is_Perception_Member_YO,leaf::Find_Filtered_Perception_YM,leaf::Evaluate_Path_Threshold_UJ};
 }
+std::uint32_t Trace_Planet_Id(const void* target) noexcept {
+    if (!target) return UINT32_MAX;
+    const void* table;
+    std::memcpy(&table,target,sizeof table);
+    if (table != &target_table) return UINT32_MAX-1;
+    const auto* planet=static_cast<const Planet_Target*>(target)->Planet;
+    std::uint32_t id=0x3fffff;
+    if (planet) std::memcpy(&id,static_cast<const std::uint8_t*>(planet)+0x50,sizeof id);
+    return id;
+}
 void* Find_Planet_Target(void* const* first,void* const* last,const void* planet) noexcept {
     if (!planet) return nullptr;
     for (; first != last; ++first) {

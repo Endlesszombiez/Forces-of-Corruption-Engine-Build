@@ -278,9 +278,7 @@ void Initialize_Options_Dialog_VB() {
     if(!*audio::Primary_Audio_Field<std::uint8_t,0x0>()) {
         Disable_Control_VB(*id,main ? "IDC_MAIN_OPTIONS_AUDIO" : "IDC_IN_GAME_OPTIONS_AUDIO");
     }
-    // Slot 12 leaves the button visible and shaded. The mod picker and
-    // network settings still require original-image state and callbacks.
-    if(main) Disable_Control_VB(*id,"IDC_MAIN_OPTIONS_MODS");
+    // Network settings still require original-image state and callbacks.
     Disable_Control_VB(*id,main ? "IDC_MAIN_OPTIONS_NETWORK" : "IDC_IN_GAME_OPTIONS_NETWORK");
     const std::string button(engine::ui::enhancements::ButtonName);
     if (engine::ui::Find_Named_Control(UI_Manager_VB(), *id, &button)) {

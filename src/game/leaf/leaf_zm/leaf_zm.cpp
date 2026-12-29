@@ -473,7 +473,7 @@ std::uint32_t Set_Hardpoint_Special_Ability_ZM(void* self,std::uint8_t enabled) 
         void* player=collision::Find_Owner_By_Index(::players::Primary_Field<void>(),hardpoint->Owner->OwnerIndex);
         if(player) {
             result=Set_Type_Special_Ability_ZM(player,hardpoint->Owner->Type,&name,enabled^1);
-            if(!result) Debug_Printf("Hardpoint '%s' failed to %s special ability '%s' on objects of its owner's type '%s'\012",hardpoint->Type->Name.c_str(),reimpl::at<const char>(enabled?0x140865e8c:0x140865e98),name.c_str(),static_cast<Type_ZM*>(hardpoint->Owner->Type)->Name.c_str());
+            if(!result) Debug_Printf("Hardpoint '%s' failed to %s special ability '%s' on objects of its owner's type '%s'\012",hardpoint->Type->Name.c_str(),enabled ? "enable" : "disable",name.c_str(),static_cast<Type_ZM*>(hardpoint->Owner->Type)->Name.c_str());
         }
     }
     game_stl::Tidy(&name);
@@ -571,7 +571,8 @@ std::uint32_t Prompt_Lua_Error_Reload_ZM(void* state) {
     game_stl::String message;
     message.Pointer=static_cast<char*>(game_stl::Allocate_Bytes(0x2010));message.Size=0;message.Capacity=0x200f;message.Pointer[0]=0;
     Format_String_UA(&message,"LuaScript Error in %s.lua!\012\012%s",script->Name.c_str(),script->Error.c_str());
-    const char* question=reimpl::at<const char>(0x140855c80);
+    constexpr char question[]="\n\nDo you wish to reload the script now?";
+    static_assert(sizeof(question)-1==0x27);
     if(message.Capacity-message.Size<0x27) Grow_String_Append_SW(&message,0x27,0,question,0x27);
     else {char* end=const_cast<char*>(message.c_str())+message.Size;message.Size+=0x27;std::memmove(end,question,0x27);end[0x27]=0;}
     script->Error.Size=0;const_cast<char*>(script->Error.c_str())[0]=0;

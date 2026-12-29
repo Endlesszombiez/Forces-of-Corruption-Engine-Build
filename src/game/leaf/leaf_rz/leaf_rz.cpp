@@ -1,3 +1,4 @@
+#include "game/io/verbose_log.hpp"
 #include "game/leaf/leaf_tw/leaf_api_tw.hpp"
 #include "game/config/game_constants.hpp"
 #include "game/simulation/frame_synchronizer.hpp"
@@ -156,8 +157,9 @@ std::int32_t Register_Exit_Callback_RZ() {
 REIMPL_REPLACE(0x1400136a0, leaf::Register_Exit_Callback_RZ);
 
 // 140025760: Retail varargs home-area stores have no observable effect.
-void Debug_Printf_RZ(const char*, ...) {
-    
+void Debug_Printf_RZ(const char* pattern, ...) {
+    if (engine::verbose::Enabled() && pattern)
+        engine::verbose::Debug_Event("Debug_Printf_RZ", __LINE__, pattern);
 }
 REIMPL_REPLACE(0x140025760, leaf::Debug_Printf_RZ);
 

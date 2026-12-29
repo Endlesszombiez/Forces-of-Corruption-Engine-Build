@@ -45,7 +45,7 @@ public:
     bool Unmount(const std::string&);
     bool Clear();
     bool Contains(const std::string&);
-    std::vector<ArchiveMemberInfo> Snapshot_Members();
+    std::vector<ArchiveMemberInfo> Snapshot_Directory(const std::string& normalized_directory);
     void Close_Members(MountedArchiveStruct* mounted=nullptr);
     void* File_Handle(FileClass*);
     FileClass* Open_File(const std::string& name);

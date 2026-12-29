@@ -1,4 +1,6 @@
 #include "game/ui/battle_load.hpp"
+#include "game/io/verbose_log.hpp"
+#include <chrono>
 #include "game/leaf/leaf_l/flag_value_positive.hpp"
 #include "game/ai/selection_cache.hpp"
 #include "game/leaf/leaf_o/next_mode_value.hpp"
@@ -1134,15 +1136,26 @@ std::uintptr_t Refresh_Player_Selection_TI(void* self) {
         Initialize_Plan_Targets_TC(state->Controls[5]); state->Initialized=1;
     }
     auto* singleton=engine::ai::Get_The_AI();
-    auto forward=[](void* control) { // signature from call sites 0x1405f5cc8/5d58: slot 2 tail, RCX; rule 9 don't-care registers.
-        return (*reinterpret_cast<std::uintptr_t(***)(void*,std::uintptr_t,std::uintptr_t,std::uintptr_t)>(control))[2](control,0,0,0);
+    auto forward=[state](unsigned index) {
+        using namespace std::chrono;
+        const bool trace=engine::verbose::Enabled();
+        const auto start=trace ? steady_clock::now() : steady_clock::time_point{};
+        auto* control=state->Controls[index];
+        // Signature from 0x1405f5cc8/5d58: slot 2, RCX, trailing arguments unused.
+        auto result=(*reinterpret_cast<std::uintptr_t(***)(void*,std::uintptr_t,std::uintptr_t,std::uintptr_t)>(control))[2](control,0,0,0);
+        if(trace) {
+            const auto us=duration_cast<microseconds>(steady_clock::now()-start).count();
+            static constexpr const char* names[]{"perception","goals","planning","execution","learning","templates"};
+            if(us>=1000) engine::verbose::Log("AI service","system=%s elapsed_us=%lld",names[index],us);
+        }
+        return result;
     };
     if(engine::ai::The_AI_Mode_Enabled(singleton,state->Mode)) {
-        for(unsigned i=0;i<6;++i) if(Is_Epoch_Current_SA(state->Controls[i])) { if(i==5) return forward(state->Controls[i]); forward(state->Controls[i]); }
+        for(unsigned i=0;i<6;++i) if(Is_Epoch_Current_SA(state->Controls[i])) { if(i==5) return forward(i); forward(i); }
     } else if(!state->Mode) {
         auto* dialog=*engine::simulation::Auto_Resolve_Field<void*,0x0>();
         // signature from call site 0x1405f5c9d: RCX dialog; EAX tested.
-        if((*reinterpret_cast<std::int32_t(***)(void*)>(dialog))[28](dialog) && Is_Epoch_Current_SA(state->Controls[2])) return forward(state->Controls[2]);
+        if((*reinterpret_cast<std::int32_t(***)(void*)>(dialog))[28](dialog) && Is_Epoch_Current_SA(state->Controls[2])) return forward(2);
     }
     return 0;
 }

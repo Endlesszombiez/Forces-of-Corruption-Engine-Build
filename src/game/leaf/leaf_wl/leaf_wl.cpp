@@ -6,6 +6,7 @@
 #include "game/gameobject/movement_layer.hpp"
 #include "game/video/playback.hpp"
 #include "game/video/hud_hint.hpp"
+#include "game/foundation/movie_database.hpp"
 #include "game/ui/command_bar_runtime.hpp"
 #include "game/audio/weather_audio.hpp"
 #include "game/render/weather_system.hpp"
@@ -666,6 +667,11 @@ bool Play_Command_Bar_Hint_WL(void* bar) {
     if(!hud || !hud->Mode || !hud->Draw || !hud->Render_List || !hud->Camera ||
        *engine::video::Field<void*,0x140b30690>() ||
        !leaf_c::Global_Table72_Value(hud->Mode==1?0x27a:0x27b))return false;
+    // Some mods omit this optional hover effect. Check the active database
+    // before touching render lists or allocating a playback session. Looking
+    // it up again also honors a later database reload.
+    const auto* hint=engine::resources::Find_Movie(engine::resources::Movies(),engine::video::kLightLoopMovie);
+    if(!hint || !hint->File.Size)return false;
     return Play_Bar_Movie_WL(bar,engine::video::kLightLoopMovie,1,true);
 }
 bool Command_Bar_Hint_Playing_WL(void* bar) {

@@ -1,3 +1,4 @@
+#include "game/production/placement_buffer.hpp"
 #include "game/application/battle_scoring_trace.hpp"
 #include "game/application/development_session.hpp"
 #include "game/modes/collision_grid.hpp"
@@ -249,10 +250,10 @@ bool ConcentrateFireAttackAbilityClass_Activate_AAU(void* self,void* object,void
     if (!enabled(self,object,target) || !obj->AbilityData) return false;
     auto* ability=static_cast<Expiration_AAU*>(Scan_Records_From_Index_Entry(obj,0x25));
     const char* message;
-    if (!ability) message=reimpl::at<const char>(0x1408c6250);
+    if (!ability) message="Concentrate Fire: missing ability data.";
     // comiss 0,seconds; jb accepts unordered as well as positive seconds.
-    else if (ability->Seconds<=0.0f) message=reimpl::at<const char>(0x1408c62c0);
-    else if (obj->Countdown==0xff) message=reimpl::at<const char>(0x1408c6340);
+    else if (ability->Seconds<=0.0f) message="Concentrate Fire: duration must be positive.";
+    else if (obj->Countdown==0xff) message="Concentrate Fire: missing countdown.";
     else { Apply_Area_Ability_AAH(self,object,target); return true; }
     Log_Warn_Message_Popup(message,0,0);
     return false;
@@ -1167,20 +1168,13 @@ struct ReinforceTask_AAU {std::uint8_t Pad00[0xe8];void* Key;void* Context;};
 FIELD_AAU(ReinforceTask_AAU,Key,0xe8);FIELD_AAU(ReinforceTask_AAU,Context,0xf0);
 struct ReinforceContext_AAU {std::uint8_t Pad00[0x88];struct Link {std::uint8_t Pad00[0x68];void* Goals;}* Owner;};
 FIELD_AAU(ReinforceContext_AAU,Owner,0x88);FIELD_AAU(ReinforceContext_AAU::Link,Goals,0x68);
-struct ReinforcePlayer_AAU {std::uint8_t Pad00[0x4c];std::int32_t Id;std::uint8_t Pad50[0x278];void** Types;};
+struct ReinforcePlayer_AAU {std::uint8_t Pad00[0x4c];std::int32_t Id;std::uint8_t Pad50[0x278];void** Types;std::int32_t TypeCount;};
 FIELD_AAU(ReinforcePlayer_AAU,Id,0x4c);FIELD_AAU(ReinforcePlayer_AAU,Types,0x2c8);
 struct PlacementType_AAU {std::uint8_t Pad00[0x67];std::uint8_t Squadron;std::uint8_t Pad68[0xb4];std::int32_t Id;std::uint8_t Pad120[0x838];struct Member{void* Unknown;PlacementType_AAU* Type;}* Members;std::int32_t Count;std::uint8_t Pad964[0x14e0];std::int32_t SquadronSize;};
 FIELD_AAU(PlacementType_AAU,Squadron,0x67);FIELD_AAU(PlacementType_AAU,Id,0x11c);FIELD_AAU(PlacementType_AAU,Members,0x958);FIELD_AAU(PlacementType_AAU,Count,0x960);FIELD_AAU(PlacementType_AAU,SquadronSize,0x1e44);
 struct ReinforceCommand_AAU {std::uint8_t Pad00[0x30];std::uint8_t Listener;};FIELD_AAU(ReinforceCommand_AAU,Listener,0x30);
 struct CommandManager_AAU {std::uint8_t Pad00[0x10];game_stl::Vector<void*> Commands;};FIELD_AAU(CommandManager_AAU,Commands,0x10);
 struct PlacementPoint_AAU {float V[3];};
-struct EpochBlock_AAU {std::uint8_t Pad00[0xd4];std::int32_t Epoch;};FIELD_AAU(EpochBlock_AAU,Epoch,0xd4);
-void Enter_Reinforce_Guard_AAU(std::uintptr_t guard,std::uintptr_t destructor,EpochBlock_AAU* tls) {
-    if(*reimpl::at<std::int32_t>(guard)>tls->Epoch) {
-        reimpl::call<void>(0x14076a054,reimpl::at<void>(guard));
-        if(*reimpl::at<std::int32_t>(guard)==-1){reimpl::call<std::int32_t>(0x140769ee4,reimpl::at<void>(destructor));reimpl::call<void>(0x140769ff4,reimpl::at<void>(guard));}
-    }
-}
 }
 namespace leaf {
 void* Place_Task_Reinforcements_AAU(void* self,std::uintptr_t,const float* position,float distance) {
@@ -1188,16 +1182,19 @@ void* Place_Task_Reinforcements_AAU(void* self,std::uintptr_t,const float* posit
     void* goals=static_cast<ReinforceContext_AAU*>(task->Context)->Owner->Goals;if(!goals)return nullptr;
     auto* ids=static_cast<game_stl::Vector<std::int32_t>*>(Collect_Owner_Unit_Ids_UB(goals,task->Key));
     if(ids->Last==ids->First)return nullptr;
-    auto* tls=reinterpret_cast<EpochBlock_AAU**>(__readgsqword(0x58))[*reimpl::at<std::uint32_t>(0x140b3b9a0)];
-    Enter_Reinforce_Guard_AAU(0x140b3ae38,0x1407fa830,tls);
-    auto* types=reimpl::at<game_stl::Vector<PlacementType_AAU*>>(0x140b3ae20);if(types->Last!=types->First)types->Last=types->First;
+    engine::production::Placement_Buffer<PlacementType_AAU*> requested,remaining;
+    engine::production::Placement_Buffer<PlacementPoint_AAU> locations;
+    auto* types=&requested.Values;
+    auto* points=&locations.Values;
+    auto* copy=&remaining.Values;
     auto* player=reimpl::original<ReinforcePlayer_AAU*(*)(void*)>(0x1405f7020)(task->Context);if(!player)return nullptr;
     for(std::uint32_t i=0;i<static_cast<std::uint64_t>(ids->Last-ids->First);++i) {
-        auto* type=static_cast<PlacementType_AAU*>(player->Types[ids->First[i]]);if(!type)continue;
+        const auto id=ids->First[i];
+        if(id<0 || id>=player->TypeCount)continue;
+        auto* type=static_cast<PlacementType_AAU*>(player->Types[id]);if(!type)continue;
         if(types->Last==types->End)Insert_Qword_SV(types,types->Last,&type);else *types->Last++=type;
     }
-    Enter_Reinforce_Guard_AAU(0x140b3ae58,0x1407fa730,tls);auto* points=reimpl::at<game_stl::Vector<PlacementPoint_AAU>>(0x140b3ae40);Resize_Uninitialized_Triples_SV(points,0);
-    Enter_Reinforce_Guard_AAU(0x140b3ae78,0x1407fa8a0,tls);auto* copy=reimpl::at<game_stl::Vector<PlacementType_AAU*>>(0x140b3ae60);
+    if(types->First==types->Last)return nullptr;
     auto** first=types->First;auto** last=types->Last;const auto count=last-first;
     if(static_cast<std::uint64_t>(copy->End-copy->First)<static_cast<std::uint64_t>(count))Reset_Qword_Capacity_SW(copy,count);
     std::memcpy(copy->First,first,count*8);copy->Last=copy->First+count;
@@ -1221,9 +1218,9 @@ void* Place_Task_Reinforcements_AAU(void* self,std::uintptr_t,const float* posit
         type=static_cast<PlacementType_AAU*>(GameObject_Get_Effective_Type_OV(object));if(!type)continue;
         reimpl::original<void(*)(void*,void*)>(0x1406c1dc0)(goals,type);
         if(type->Count<1)Append_Type_And_Value_YK(self,type,0xffffffff);
-        else if(type->Members[0].Type) {
+        else if(type->Members && type->Members[0].Type) {
             if(!type->Members[0].Type->Squadron) {for(std::int32_t k=0;k<type->Count;++k)Append_Type_And_Value_YK(self,type->Members[k].Type,0xffffffff);}
-            else {const auto repetitions=static_cast<std::int32_t>(std::ceil(static_cast<float>(type->Count)/static_cast<float>(type->SquadronSize)));for(std::int32_t k=0;k<repetitions;++k)Append_Type_And_Value_YK(self,type,0xffffffff);}
+            else if(type->SquadronSize>0) {const auto repetitions=static_cast<std::int32_t>(std::ceil(static_cast<float>(type->Count)/static_cast<float>(type->SquadronSize)));for(std::int32_t k=0;k<repetitions;++k)Append_Type_And_Value_YK(self,type,0xffffffff);}
         }
     }
     auto* manager=reinterpret_cast<CommandManager_AAU*>(luascript::Alloc_Lua_Table());
@@ -1237,6 +1234,7 @@ void* Place_Task_Reinforcements_AAU(void* self,std::uintptr_t,const float* posit
 REIMPL_REPLACE(0x1406ee010,leaf::Place_Task_Reinforcements_AAU);
 }
 
+#include "game/events/hyper_jump.hpp"
 #include "game/leaf/leaf_aaf/leaf_api_aaf.hpp"
 #include "game/leaf/leaf_bd/leaf_api_bd.hpp"
 #include "game/leaf/leaf_bz/leaf_api_bz.hpp"
@@ -1286,6 +1284,10 @@ static void Dispatch_Fleet_AAU(FleetEvent_AAU* event, bool* direct_landing) {
         auto* pending=audio::Speech_Field<game_stl::Vector<void*>,0x60>();
         if((*engine::modes::Manager_Field<std::uint8_t,0xf0>() || static_cast<std::int32_t>(pending->Last-pending->First)!=0) && !leaf_c::Kind_Is_1_2_Or_4(engine::modes::Manager_Field<leaf_c::Kind18Object,0x0>()) && Has_Current_Owner_Record_BZ(Registry_AAU()))return;
         if(paused)return;
+    }
+    if(event->Action==engine::hyper_jump::Operation) {
+        engine::hyper_jump::Execute(event->Player,event->Fleet,event->Planet,event->Destination,event->Unit,event->Tether);
+        return;
     }
     if(event->Action==8) {
         void* fleet=Fleet_Lookup_AAU(event->Fleet);if(!fleet)return;

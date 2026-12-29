@@ -1,3 +1,5 @@
+#include "game/gameobject/aim_query.hpp"
+#include "game/render/hierarchy_model.hpp"
 #include "game/application/space_restore_trace.hpp"
 #include "game/ai/plan_save.hpp"
 #include "game/application/development_session.hpp"
@@ -1637,7 +1639,25 @@ static_assert(sizeof(Aim_Matrix_UM) == 0x30);
 static_assert(offsetof(Aim_Matrix_UM, Elements) == 0);
 }
 namespace leaf {
-float* Find_Reachable_Target_Point_UM(void* self, float* output, void* target, std::uint8_t* found) {
+namespace {
+enum class Aim_Mode { Serial, Prepared, Verify };
+Aim_Mode Aim_Setting() {
+    static const auto mode = [] {
+        if (engine::development::Background()) {
+            const auto value = engine::development::Environment("EAW_FORK_AIM");
+            if (value == "0") return Aim_Mode::Serial;
+            if (value == "verify") return Aim_Mode::Verify;
+        }
+        return Aim_Mode::Prepared;
+    }();
+    return mode;
+}
+using Aim_Model = engine::graphics::Hierarchy_Model;
+inline bool Clean_Root(const Aim_Model* model) {
+    return model && !model->Parent && !(model->Flags[0] & 0x20);
+}
+template<Aim_Mode Mode>
+float* Reachable_Point(void* self, float* output, void* target, std::uint8_t* found) {
     auto* source = static_cast<Aim_Source_UM*>(self);
     auto* object = static_cast<Aim_Object_UM*>(target);
     *found = 0;
@@ -1647,45 +1667,116 @@ float* Find_Reachable_Target_Point_UM(void* self, float* output, void* target, s
     auto save = [&](const float* point, std::uint8_t success) -> float* {
         output[0] = point[0]; output[1] = point[1]; output[2] = point[2]; *found = success; return output;
     };
-    if (!object->Model || !game::Get_Hierarchy_Model(object->Model)) return save(fallback, 0);
+    auto* target_model = object->Model ? static_cast<Aim_Model*>(game::Get_Hierarchy_Model(object->Model)) : nullptr;
+    if (!target_model) return save(fallback, 0);
+    constexpr bool prepare = Mode != Aim_Mode::Serial;
+    auto check = [](bool equal) {
+        if constexpr (Mode == Aim_Mode::Verify) {
+            if (!equal) {
+                std::fprintf(stderr, "Fork aim mismatch=1\n");
+                std::abort();
+            }
+        }
+    };
+    // A clean root has no work in Update_Hierarchy_Pose. Never bypass a
+    // parent refresh or keep a matrix pointer across a pose callback.
+    auto target_point = [&](Aim_Object_UM* owner, int bone, float* point) {
+        if constexpr (prepare) {
+            if (owner == object && Clean_Root(target_model) && bone >= 0 && bone < target_model->Skeleton->Count) {
+                const auto& m = target_model->Skeleton->Matrices[0].First[bone];
+                for (int k = 0; k < 3; ++k) point[k] = m.Row[k][3];
+                if constexpr (Mode == Aim_Mode::Verify) {
+                    Aim_Matrix_UM reference;
+                    check(alHModel_Copy_Matrix_NF(game::Get_Hierarchy_Model(owner->Model), bone, &reference));
+                    for (int k = 0; k < 3; ++k) check(!std::memcmp(point+k, &reference.Elements[k][3], 4));
+                }
+                return true;
+            }
+        }
+        Aim_Matrix_UM matrix;
+        if (!alHModel_Copy_Matrix_NF(game::Get_Hierarchy_Model(owner->Model), bone, &matrix)) return false;
+        for (int k = 0; k < 3; ++k) point[k] = matrix.Elements[k][3];
+        return true;
+    };
     // Original reuses the saved r9 home slot as float initialization. Its low
     // dword contains the found pointer, not a floating-point constant.
     const auto pointer_bits = static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(found));
     float initial; std::memcpy(&initial, &pointer_bits, 4);
-    Aim_Matrix_UM first, second;
-    auto source_position = [&](float* cached, float divisor) {
-        auto* model = Resolve_Model_Hierarchy_TC(self);
-        if (!model || !alHModel_Copy_Matrix_NF(model, source->First_Bone, &first)) return;
+    // Scope is one weapon against one target. Keep the lazy first
+    // resolution after the first valid target bone and before the range
+    // read. Missing sources retain each loop's original pointer-bit seed.
+    Aim_Model* prepared = nullptr;
+    float origin[3];
+    Aim_Angles angles;
+    auto resolve = [&](float* position) -> Aim_Model* {
+        auto* model = static_cast<Aim_Model*>(Resolve_Model_Hierarchy_TC(self));
+        Aim_Matrix_UM first, second;
+        if (!model || !alHModel_Copy_Matrix_NF(model, source->First_Bone, &first)) return nullptr;
         if (source->Second_Bone < 0) {
-            for (int k = 0; k < 3; ++k) cached[k] = first.Elements[k][3];
-        } else if (alHModel_Copy_Matrix_NF(model, source->Second_Bone, &second)) {
-            const float scale = 1.0f / divisor; // 0x1407ffaf8 / 0x1408007d4.
-            for (int k = 0; k < 3; ++k) cached[k] = (second.Elements[k][3] + first.Elements[k][3]) * scale;
+            for (int k = 0; k < 3; ++k) position[k] = first.Elements[k][3];
+        } else {
+            if (!alHModel_Copy_Matrix_NF(model, source->Second_Bone, &second)) return nullptr;
+            for (int k = 0; k < 3; ++k) position[k] = (second.Elements[k][3] + first.Elements[k][3]) * 0.5f;
+        }
+        return model;
+    };
+    auto source_position = [&](float* cached) {
+        if (prepare && Clean_Root(prepared)) {
+            if constexpr (Mode == Aim_Mode::Verify) {
+                float reference[3];
+                check(resolve(reference) == prepared && !std::memcmp(reference, origin, sizeof origin));
+            }
+            std::memcpy(cached, origin, sizeof origin);
+        } else {
+            auto* model = resolve(cached);
+            if constexpr (prepare) {
+                angles.Ready = false;
+                prepared = Clean_Root(model) ? model : nullptr;
+                if (prepared) std::memcpy(origin, cached, sizeof origin);
+            }
         }
     };
     auto distance = [](const float* a, const float* b) {
         const float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
         return foundation::Square_Root((x*x + y*y) + z*z);
     };
-    auto range = [&]() {
-        float value = Modified_Object_Value_RH(self);
+    float base = 0, expanded = 0;
+    bool has_base = false, has_expanded = false;
+    auto range = [&](bool last) {
         auto* owner = source->Object;
-        if (owner->Type->Alternate_Count > 0 && Entry_Value_At_Or_Null(owner->Type, owner->Variant))
-            value += GameObject_Get_Bounds_Radius_OV(target);
+        if (!prepare || !has_base) {
+            base = Modified_Object_Value_RH(self);
+            has_base = true;
+        }
+        const bool extend = last || (owner->Type->Alternate_Count > 0 && Entry_Value_At_Or_Null(owner->Type, owner->Variant));
+        if (extend && (!prepare || !has_expanded)) {
+            expanded = base + GameObject_Get_Bounds_Radius_OV(target);
+            has_expanded = true;
+        }
+        const float value = extend ? expanded : base;
+        if constexpr (Mode == Aim_Mode::Verify) {
+            float reference = Modified_Object_Value_RH(self);
+            if (extend) reference += GameObject_Get_Bounds_Radius_OV(target);
+            check(!std::memcmp(&reference, &value, 4));
+        }
         return value;
+    };
+    auto within = [&](const float* point) {
+        if (!prepare || !Clean_Root(prepared)) return Within_Attachment_Angles_UC(self, point);
+        const bool result = Test_Attachment_Angles(self, point, angles);
+        if constexpr (Mode == Aim_Mode::Verify) check(result == Within_Attachment_Angles_UC(self, point));
+        return result;
     };
     auto* type = object->Type;
     float cached[3] = {initial, initial, initial};
     for (std::int32_t i = 0; i < type->Bones.ActiveCount; ++i) {
         const auto bone = type->Bones.Vector[i];
-        auto* model = game::Get_Hierarchy_Model(object->Model);
-        Aim_Matrix_UM target_matrix;
-        if (alHModel_Copy_Matrix_NF(model, bone, &target_matrix) != 1) continue;
-        float point[4] = {target_matrix.Elements[0][3], target_matrix.Elements[1][3], target_matrix.Elements[2][3], 0};
-        source_position(cached, 2.0f);
+        float point[4]{};
+        if (!target_point(object, bone, point)) continue;
+        source_position(cached);
         const float separation = distance(cached, point);
-        const float reach = range();
-        if (reach >= separation && Within_Attachment_Angles_UC(self, point) == 1) return save(point, 1);
+        const float reach = range(false);
+        if (reach >= separation && within(point)) return save(point, 1);
     }
     if (object->Attachments && object->Attachments->ActiveCount > 0) {
         const auto count = object->Attachments->ActiveCount;
@@ -1701,14 +1792,12 @@ float* Find_Reachable_Target_Point_UM(void* self, float* output, void* target, s
             if (!(attachment->Type && attachment->Type->Requires_Health == 1 && 0.0f >= attachment->Health)) {
                 auto bone = attachment->Bone;
                 if (bone < 0) bone = attachment->Fallback_Bone;
-                bool has_matrix = false;
-                if (bone >= 0) has_matrix = alHModel_Copy_Matrix_NF(game::Get_Hierarchy_Model(attachment->Object->Model), bone, &first);
-                float point[4] = {};
-                if (has_matrix == 1) for (int k = 0; k < 3; ++k) point[k] = first.Elements[k][3];
-                source_position(attachment_cached, 2.0f);
+                float point[4]{};
+                if (bone >= 0) target_point(attachment->Object, bone, point);
+                source_position(attachment_cached);
                 const float separation = distance(attachment_cached, point);
-                const float reach = range();
-                if (reach >= separation && Within_Attachment_Angles_UC(self, point) == 1) return save(point, 1);
+                const float reach = range(false);
+                if (reach >= separation && within(point)) return save(point, 1);
             }
             index = index + 1 < count ? index + 1 : 0;
         }
@@ -1716,12 +1805,19 @@ float* Find_Reachable_Target_Point_UM(void* self, float* output, void* target, s
     float point[4];
      ::gameobject::Position_With_Type_Offset<float*, float*>(target, point);
     float last_cached[3] = {initial, initial, initial};
-    source_position(last_cached, 2.0f);
+    source_position(last_cached);
     const float separation = distance(last_cached, point);
-    float reach = Modified_Object_Value_RH(self);
-    reach += GameObject_Get_Bounds_Radius_OV(target);
-    if (reach >= separation && Within_Attachment_Angles_UC(self, point) == 1) return save(point, 1);
+    const float reach = range(true);
+    if (reach >= separation && within(point)) return save(point, 1);
     return save(fallback, 0);
+}
+}
+float* Find_Reachable_Target_Point_UM(void* self, float* output, void* target, std::uint8_t* found) {
+    switch (Aim_Setting()) {
+    case Aim_Mode::Serial: return Reachable_Point<Aim_Mode::Serial>(self, output, target, found);
+    case Aim_Mode::Verify: return Reachable_Point<Aim_Mode::Verify>(self, output, target, found);
+    default: return Reachable_Point<Aim_Mode::Prepared>(self, output, target, found);
+    }
 }
 REIMPL_REPLACE(0x140383f70, Find_Reachable_Target_Point_UM);
 }

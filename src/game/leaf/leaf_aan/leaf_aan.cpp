@@ -254,6 +254,7 @@ void Reward_Unique_Unit_AAN(void* self,void* planetArg) {
     if(!planet){Story_Log_Printf_NL("STORY REWARD - Reward Unique Unit - No planet specified\015\012");return;}
     void* planetary=Interface_AAN(planet,3);auto* chosen=planet;
     if(planetary)chosen=static_cast<Object_AAN*>(Find_Object_For_Owner_PJ(planetary,planet,player->Id));
+    if(!chosen){Story_Log_Printf_NL("STORY REWARD - Reward Unique Unit - no eligible planet for player %d\015\012",player->Id);return;}
     void* b=Interface_AAN(chosen,3);
     if(b){void* owner=Planetary_Find_Owner_NF(b);if(owner && owner!=player){auto* alt=static_cast<Object_AAN*>(Find_Object_For_Owner_QK(planetary,planet,player->Id));if(alt)chosen=alt;}}
     Story_Log_Printf_NL("STORY CREATE - CREATING %s NEAR %s (chose %s)\015\012",e->Args[0].c_str(),planet->Type->Name.c_str(),chosen->Type->Name.c_str());

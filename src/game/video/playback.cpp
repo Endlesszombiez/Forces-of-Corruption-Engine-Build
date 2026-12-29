@@ -75,8 +75,7 @@ void purge_list(Session& s,game_stl::List& list){
 }
 void cleanup(Session& s){
  View view(&s);auto& v=s.Value;
- // Both recovered descriptor forwarders return immediately for a null crawl.
- // A non-null crawl still requires its unrecovered cleanup; do not fabricate success.
+ // Release the per-playback scene and textures before retiring the movie.
  if(s.Published && v.Definition && static_cast<resources::Movie_Definition*>(v.Definition)->Crawl){
   reimpl::original<void(*)(void*)>(0x1405db3d0)(static_cast<resources::Movie_Definition*>(v.Definition)->Crawl);
   reimpl::original<void(*)(void*)>(0x1405dac10)(static_cast<resources::Movie_Definition*>(v.Definition)->Crawl);

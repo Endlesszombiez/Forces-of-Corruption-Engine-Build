@@ -4,6 +4,9 @@
 #include "game/ui/command_bar_runtime.hpp"
 #include "game/resources/black_market_items.hpp"
 #include "game/foundation/campaign_database.hpp"
+#include "game/foundation/campaign_record.hpp"
+#include "game/io/verbose_log.hpp"
+#include "game/leaf/leaf_ca/leaf_api_ca.hpp"
 #include "game/factions/database_runtime.hpp"
 #include "game/camera/motion_runtime.hpp"
 #include "game/foundation/fixed_enums.hpp"
@@ -108,7 +111,9 @@
 #include "game/leaf/leaf_js/leaf_api_js.hpp"
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <string>
 
 namespace {
 // Story-event owner: dispatcher loads its plot at +0x630 and player at +0x638.
@@ -294,10 +299,6 @@ void* Story_Faction_ABJ(const game_stl::String& name) {
 void* Find_Player_ABJ(void* faction) {
     return leaf_c::Find_By_Key68(::players::Primary_Field<leaf_c::KeyedArrayOwner>(), faction);
 }
-void Uppercase_ABJ(char* text) {
-    foundation::Uppercase(text);
-}
-
 void* Object_Manager_ABJ() {
     return (*engine::modes::Manager_Field<Mode_Manager_ABJ*,0x38>())->Objects;
 }
@@ -554,19 +555,30 @@ void Dispatch_Chained_Reward_ABJ(void* self, void* planet, void*& pendingVictory
         return;
     case 0x22: Reward_Invade_Planet_SQ(self); return;
     case 0x23: {
-        if (!p[0].Size || !p[1].Size) {
-            Story_Log_Printf_NL("STORY REWARD - Requires two parameters: campaign name & rebel/empire index (0 or 1)"); return;
+        // LOAD_CAMPAIGN names a campaign set member and a faction database index.
+        // Use the same non-inserting lookup as the menu (272-byte name buffer).
+        if (!p[0].Size || p[0].Size >= 272 || !p[1].Size) {
+            Story_Log_Printf_NL("STORY REWARD - LOAD_CAMPAIGN requires a campaign name and faction index\015\012");
+            return;
         }
-        const auto side = Integer_ABJ(p[1]);
-        char name[192]; std::strcpy(name, p[0].c_str()); Uppercase_ABJ(name);
-        const auto hash = crc32_bytes_Entry(name, static_cast<std::uint32_t>(std::strlen(name)), 0);
-        Story_Log_Printf_NL("STORY REWARD - Loading campaign %s, side %s\015\012", name, side ? reimpl::at<const char>(0x14086ea04) : reimpl::at<const char>(0x14086ea0c));
-        struct Campaign_ABJ { std::uint8_t Unknown[0x208]; std::int32_t Type; };
-        static_assert(offsetof(Campaign_ABJ, Type) == 0x208);
-        auto* campaign = reinterpret_cast<Campaign_ABJ*>(reimpl::original<std::uint64_t (*)(void*, std::uint32_t)>(0x1404792f0)(engine::resources::Campaigns(), hash));
-        void* selected = campaign ? Find_Selection_Type_SX(engine::resources::Campaigns(), campaign->Type, side) : nullptr;
-        if (!selected) { Story_Log_Printf_NL("STORY REWARD - Unable to find campaign data\015\012"); return; }
-        *engine::tutorial::Field<void*>(0x80) = selected;
+        char* end = nullptr;
+        const std::int32_t side = std::strtol(p[1].c_str(), &end, 10);
+        if (end == p[1].c_str() || *end || side < 0 || side >= engine::factions::Primary().Objects.Count()) {
+            Story_Log_Printf_NL("STORY REWARD - LOAD_CAMPAIGN: invalid faction index %.64s\015\012", p[1].c_str());
+            return;
+        }
+        const std::string name(p[0].c_str(), p[0].Size);
+        auto* database = engine::resources::Campaigns();
+        using engine::resources::Campaign_Record;
+        auto* campaign = static_cast<Campaign_Record*>(Lookup_Uppercase_Name_CA(database, &name));
+        auto* selected = campaign ? static_cast<Campaign_Record*>(Find_Selection_Type_SX(database, campaign->Crc, side)) : nullptr;
+        if (!selected) {
+            Story_Log_Printf_NL("STORY REWARD - Unable to find campaign %.192s for faction %d\015\012", name.c_str(), side);
+            return;
+        }
+        Story_Log_Printf_NL("STORY REWARD - Loading campaign %.192s, faction %d\015\012", selected->Name.c_str(), side);
+        engine::verbose::Log("story", "LOAD_CAMPAIGN selected=%s faction=%d", selected->Name.c_str(), side);
+        engine::tutorial::State().Pending_Map = selected;
         if (p[2].Size) { auto value = static_cast<std::uint32_t>(Integer_ABJ(p[2])); if (value < 3) *engine::tutorial::Field<std::uint32_t>(0x88) = value; }
         if (p[3].Size) { auto value = static_cast<std::uint32_t>(Integer_ABJ(p[3])); if (value < 6) *engine::tutorial::Field<std::uint32_t>(0x8c) = value; }
         return;
@@ -583,7 +595,8 @@ void Dispatch_Chained_Reward_ABJ(void* self, void* planet, void*& pendingVictory
         const auto percentage = Integer_ABJ(p[1]);
         const float fraction = static_cast<float>(percentage) / 100.0f;
         auto limit = p[2].Size ? Integer_ABJ(p[2]) : 1;
-        char name[192]; std::strcpy(name, p[0].c_str()); Uppercase_ABJ(name);
+        std::string text(p[0].c_str(),p[0].Size);
+        const char* name = foundation::Uppercase(text.data());
         Story_Log_Printf_NL("STORY REWARD - Set health of %s, to %d percent\015\012", name, percentage);
         void* type = Find_Type_ABJ(name);
         if (!type) { Story_Log_Printf_NL("STORY REWARD - Error!  Can't find type %s\015\012", name); return; }
@@ -710,17 +723,21 @@ void Dispatch_Chained_Reward_ABJ(void* self, void* planet, void*& pendingVictory
     }
     case 0x3a: Reward_Reinforcements_TM(self); return;
     case 0x3c: {
-        auto* depth = reimpl::at<std::int32_t>(0x140b3073c);
-        if (*depth >= 3) { Story_Log_Printf_NL("STORY ERROR - Event resets itself over and over forever: %s in branch %s\015\012", p[1].c_str(), p[0].c_str()); return; }
+        // RESET_BRANCH may immediately trigger another reset on this call stack.
+        static thread_local unsigned depth = 0;
+        if (depth >= 3) { Story_Log_Printf_NL("STORY ERROR - Event resets itself over and over forever: %s in branch %s\015\012", p[1].c_str(), p[0].c_str()); return; }
         if (!p[0].Size) return;
-        ++*depth;
+        struct Reset_Scope {
+            Reset_Scope() { ++depth; }
+            ~Reset_Scope() { --depth; }
+        } scope;
         Reset_Story_Group_AAN(event->Owner, p[0].c_str());
         Story_Log_Printf_NL("STORY REWARD - Resetting branch %s\015\012", p[0].c_str());
         if (p[1].Size) {
             Lookup_Then_Call_Zero_Args(event->Owner, p[1].c_str());
             Story_Log_Printf_NL("STORY REWARD - Triggering event %s in branch %s\015\012", p[1].c_str(), p[0].c_str());
         }
-        *depth = static_cast<std::int32_t>(static_cast<std::uint32_t>(*depth) - 1); return;
+        return;
     }
     case 0x3d: {
         if (p[0].Size) {

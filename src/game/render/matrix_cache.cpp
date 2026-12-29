@@ -3,6 +3,18 @@
 #include "game/render/transform_state.hpp"
 #include "game/leaf/leaf_fu/leaf_api_fu.hpp"
 #include "game/leaf/leaf_ll/leaf_api_ll.hpp"
+#include "mesh_packet.hpp"
+namespace {
+using namespace engine::graphics::shader_jobs;
+void Shader_Inverse(void* output, float* determinant, const void* matrix) noexcept {
+    auto serial=[&]() noexcept { engine::math::Matrix_Inverse(output,determinant,matrix); };
+    if (!scene || !active || determinant || !scene->Resolve({Op::Inverse,matrix},output,serial)) serial();
+}
+void Shader_Product(void* output, const void* left, const void* right) noexcept {
+    auto serial=[&]() noexcept { engine::math::Matrix_Multiply(output,left,right); };
+    if (!scene || !active || !scene->Resolve({Op::Product,left,right},output,serial)) serial();
+}
+}
 namespace leaf {
 // Native D3D9-layout matrix caches. Recovered dirty-flag flow is retained;
 // matrix arithmetic and storage are independent of the original image.
@@ -15,7 +27,7 @@ void* Cached_Inverse_Of_EEE4() {
     std::uint8_t& dirty = *engine::graphics::Transform_Field<std::uint8_t,0x2>();
     void* out = engine::graphics::Transform_Field<void,0x7bc>();
     if (dirty != 0) {
-        engine::math::Matrix_Inverse( out, nullptr,
+        Shader_Inverse( out, nullptr,
                             engine::graphics::Transform_Field<void,0x384>());
         dirty = 0;
     }
@@ -30,7 +42,7 @@ void* Cached_Product_EEE4_EF24() {
     std::uint8_t& dirty = *engine::graphics::Transform_Field<std::uint8_t,0x8>();
     void* out = engine::graphics::Transform_Field<void,0x93c>();
     if (dirty != 0) {
-        engine::math::Matrix_Multiply( out, engine::graphics::Transform_Field<void,0x384>(),
+        Shader_Product( out, engine::graphics::Transform_Field<void,0x384>(),
                             engine::graphics::Transform_Field<void,0x3c4>());
         dirty = 0;
     }
@@ -46,7 +58,7 @@ void* Cached_Transposed_Inverse_EEA4() {
     std::uint8_t& dirty = *engine::graphics::Transform_Field<std::uint8_t,0x4>();
     void* out = engine::graphics::Transform_Field<void,0x83c>();
     if (dirty != 0) {
-        engine::math::Matrix_Inverse( out, nullptr,
+        Shader_Inverse( out, nullptr,
                             engine::graphics::Transform_Field<void,0x344>());
         engine::math::Matrix_Transpose( out, out);
         dirty = 0;
@@ -62,7 +74,7 @@ void* Cached_Product_EEA4_EEE4() {
     std::uint8_t& dirty = *engine::graphics::Transform_Field<std::uint8_t,0x5>();
     void* out = engine::graphics::Transform_Field<void,0x87c>();
     if (dirty != 0) {
-        engine::math::Matrix_Multiply( out, engine::graphics::Transform_Field<void,0x344>(),
+        Shader_Product( out, engine::graphics::Transform_Field<void,0x344>(),
                             engine::graphics::Transform_Field<void,0x384>());
         dirty = 0;
     }
@@ -80,11 +92,11 @@ void* Cached_Product_Of_D_And_EF24() {
     if (dirty != 0) {
         std::uint8_t& dirty_d = *engine::graphics::Transform_Field<std::uint8_t,0x5>();
         if (dirty_d != 0) {
-            engine::math::Matrix_Multiply( engine::graphics::Transform_Field<void,0x87c>(),
+            Shader_Product( engine::graphics::Transform_Field<void,0x87c>(),
                                 engine::graphics::Transform_Field<void,0x344>(), engine::graphics::Transform_Field<void,0x384>());
         }
         dirty_d = 0;
-        engine::math::Matrix_Multiply( out, engine::graphics::Transform_Field<void,0x87c>(),
+        Shader_Product( out, engine::graphics::Transform_Field<void,0x87c>(),
                             engine::graphics::Transform_Field<void,0x3c4>());
         dirty = 0;
     }
@@ -102,11 +114,11 @@ void* Cached_Inverse_Of_D() {
     if (dirty != 0) {
         std::uint8_t& dirty_d = *engine::graphics::Transform_Field<std::uint8_t,0x5>();
         if (dirty_d != 0) {
-            engine::math::Matrix_Multiply( engine::graphics::Transform_Field<void,0x87c>(),
+            Shader_Product( engine::graphics::Transform_Field<void,0x87c>(),
                                 engine::graphics::Transform_Field<void,0x344>(), engine::graphics::Transform_Field<void,0x384>());
         }
         dirty_d = 0;
-        engine::math::Matrix_Inverse( out, nullptr,
+        Shader_Inverse( out, nullptr,
                             engine::graphics::Transform_Field<void,0x87c>());
         dirty = 0;
     }
@@ -126,7 +138,7 @@ void* Cached_Product_4DC_35C() {
         dirty = 0;
         std::uint8_t& dirty_inverse = *engine::graphics::Transform_Field<std::uint8_t,0x3>();
         if (dirty_inverse != 0) {
-            engine::math::Matrix_Inverse( engine::graphics::Transform_Field<void,0x7fc>(),
+            Shader_Inverse( engine::graphics::Transform_Field<void,0x7fc>(),
                                 nullptr, engine::graphics::Transform_Field<void,0x344>());
         }
         dirty_inverse = 0;
@@ -140,7 +152,7 @@ void* Get_Lazy_Inverse_Matrix() {
     std::uint8_t* dirty = engine::graphics::Transform_Field<std::uint8_t,0x3>();
     void* matrix = engine::graphics::Transform_Field<void,0x7fc>();
     if (*dirty != 0) {
-        engine::math::Matrix_Inverse( matrix, nullptr,
+        Shader_Inverse( matrix, nullptr,
                             engine::graphics::Transform_Field<void,0x344>());
         *dirty = 0;
     }

@@ -43,7 +43,7 @@ struct Travel_Weight_Cache {
     bool audit=false;
     Entry* Select(int player, bool symmetric, int count) noexcept {
         if (player < 0 || static_cast<unsigned>(player) >= slots.size() ||
-            count < 64 || count > 512) return nullptr;
+            count < 50 || count > 512) return nullptr;
         return &slots[player][symmetric];
     }
 };

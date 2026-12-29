@@ -17,12 +17,16 @@ namespace engine::io {
 namespace {
 thread_local ScriptProbeScope* current = nullptr;
 }
-ScriptProbeScope::ScriptProbeScope() noexcept : previous(current) { current = this; }
+ScriptProbeScope::ScriptProbeScope(Pass scope) noexcept : previous(current), pass(scope) { current = this; }
 ScriptProbeScope::~ScriptProbeScope() { current = previous; }
+bool ScriptProbeScope::Tracks(const std::string& path) const noexcept {
+    if (pass == Pass::CommandBar) return path.ends_with(".fx") || path.ends_with(".fxo");
+    return path.ends_with(".lua") || path.ends_with(".lc");
+}
 unsigned long ScriptProbeScope::Lookup(const std::string& path) const {
     if (misses) {
         const auto found = misses->find(path);
-        if (found != misses->end()) return found->second;
+        if (found != misses->end()) { ++hits; return found->second; }
     }
     return ERROR_SUCCESS;
 }
@@ -30,7 +34,9 @@ void ScriptProbeScope::Remember(const std::string& path, unsigned long error) {
     if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) return;
     try {
         if (!misses) misses.emplace();
-        if (misses->size() < 1024) misses->emplace(path, error);
+        // Initial plan discovery can probe over 10,000 distinct paths in a large mod.
+        const auto limit = pass == Pass::PlanDirectory ? 16384u : 1024u;
+        if (misses->size() < limit) misses->emplace(path, error);
     } catch (const std::bad_alloc&) {
         // An optional optimization must not turn a missing file into a failure.
     }
@@ -101,7 +107,9 @@ bool engine::io::ScriptProbeScope::Animation_Missing(const std::string& path) {
                 // Index once, even for large loose mod folders. If any name
                 // needs Windows Unicode case folding, use normal opens instead.
                 auto add = [&](const wchar_t* name) {
-                    if (directory.names.size() >= 4096) return false;
+                    // Gameplay spawns search the same directories as the command
+                    // bar. Count both long names and 8.3 aliases in every pass.
+                    if (directory.names.size() >= 16384u) return false;
                     auto& key = directory.names.emplace_back(name);
                     for (auto& c : key) {
                         if (c >= 127) return false;
@@ -134,8 +142,8 @@ HANDLE disk_open(const std::string& path,int access,bool append){
         SetLastError(ERROR_FILE_NOT_FOUND);
         return INVALID_HANDLE_VALUE;
     }
-    const bool script = probes && access == FILE_ACCESS_READ && (path.ends_with(".lua") || path.ends_with(".lc"));
-    if (script) {
+    const bool tracked = probes && access == FILE_ACCESS_READ && probes->Tracks(path);
+    if (tracked) {
         if (const auto error = probes->Lookup(path)) {
             SetLastError(error);
             return INVALID_HANDLE_VALUE;
@@ -149,7 +157,7 @@ HANDLE disk_open(const std::string& path,int access,bool append){
     }
     auto handle=CreateFileW(name.c_str(),access==FILE_ACCESS_READ?GENERIC_READ:GENERIC_WRITE,
         FILE_SHARE_READ,nullptr,access==FILE_ACCESS_READ?OPEN_EXISTING:(append?OPEN_ALWAYS:CREATE_ALWAYS),FILE_ATTRIBUTE_NORMAL,nullptr);
-    if (script && handle == INVALID_HANDLE_VALUE) {
+    if (tracked && handle == INVALID_HANDLE_VALUE) {
         const auto error = GetLastError();
         probes->Remember(path, error);
         SetLastError(error);

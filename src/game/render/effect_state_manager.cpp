@@ -1,4 +1,5 @@
 #include "effect_state_manager.hpp"
+#include "mesh_submission.hpp"
 #include "device_cache.hpp"
 #include "render_state.hpp"
 #include "game/foundation/memory.hpp"
@@ -38,13 +39,13 @@ HRESULT Effect_State_Manager::LightEnable(DWORD index,BOOL enabled) noexcept {re
 // cached calls can return a pointer/residual register, so retain the recovered
 // S_OK adapter contract after invoking those services.
 HRESULT Effect_State_Manager::SetRenderState(D3DRENDERSTATETYPE state,DWORD value) noexcept {if(!Device() || state<0 || state>255)return D3DERR_INVALIDCALL;engine::graphics::Set_Render_State(state,value);return S_OK;}
-HRESULT Effect_State_Manager::SetTexture(DWORD stage,IDirect3DBaseTexture9* texture) noexcept {if(!Device() || (stage>=16 && (stage<D3DDMAPSAMPLER || stage>D3DVERTEXTEXTURESAMPLER3)))return D3DERR_INVALIDCALL;if(stage>=16)return Device()->SetTexture(stage,texture);leaf::Set_Cached_Texture_LY(stage,texture);return S_OK;}
+HRESULT Effect_State_Manager::SetTexture(DWORD stage,IDirect3DBaseTexture9* texture) noexcept {if((!submission::active && !Device()) || (stage>=16 && (stage<D3DDMAPSAMPLER || stage>D3DVERTEXTEXTURESAMPLER3)))return D3DERR_INVALIDCALL;if(stage>=16)return Device()->SetTexture(stage,texture);leaf::Set_Cached_Texture_LY(stage,texture);return S_OK;}
 HRESULT Effect_State_Manager::SetTextureStageState(DWORD stage,D3DTEXTURESTAGESTATETYPE state,DWORD value) noexcept {if(!Device())return D3DERR_INVALIDCALL;leaf::Count_And_Forward_Three_To_Global_Slot67(stage,state,value);return S_OK;}
 HRESULT Effect_State_Manager::SetSamplerState(DWORD sampler,D3DSAMPLERSTATETYPE state,DWORD value) noexcept {if(!Device() || (sampler>=16 && (sampler<D3DDMAPSAMPLER || sampler>D3DVERTEXTEXTURESAMPLER3)) || state<1 || state>13)return D3DERR_INVALIDCALL;if(sampler>=16)return Device()->SetSamplerState(sampler,state,value);leaf::Cache_Sampler_State_MF(sampler,state,value);return S_OK;}
 HRESULT Effect_State_Manager::SetNPatchMode(float segments) noexcept {return Device()?Device()->SetNPatchMode(segments):D3DERR_INVALIDCALL;}
 HRESULT Effect_State_Manager::SetFVF(DWORD value) noexcept {if(!Device())return D3DERR_INVALIDCALL;leaf::Set_Global_FVF_RX(value);return S_OK;}
 HRESULT Effect_State_Manager::SetVertexShader(IDirect3DVertexShader9* shader) noexcept {if(!Device())return D3DERR_INVALIDCALL;leaf::Set_Current_And_Notify(shader);return S_OK;}
-HRESULT Effect_State_Manager::SetVertexShaderConstantF(UINT first,const float* values,UINT count) noexcept {if(!Device() || first>256 || count>256-first || (!values && count))return D3DERR_INVALIDCALL;// The recovered CPU cache has room for registers0..254; register255
+HRESULT Effect_State_Manager::SetVertexShaderConstantF(UINT first,const float* values,UINT count) noexcept {if((!submission::active && !Device()) || first>256 || count>256-first || (!values && count))return D3DERR_INVALIDCALL;// The recovered CPU cache has room for registers0..254; register255
     // aliases statistics in that layout. Upload that final valid D3D register
     // directly rather than overwriting engine counters.
     if(!count)return S_OK;

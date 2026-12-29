@@ -28,6 +28,7 @@
 #include "game/players/registry_access.hpp"
 #include "game/collision/collision_common.hpp"
 #include "core/hook.hpp"
+#include "game/behaviors/planet_query.hpp"
 #include "game/leaf/leaf_aas/leaf_api_aas.hpp"
 #include "game/leaf/leaf_aaj/leaf_api_aaj.hpp"
 #include "game/leaf/leaf_aak/leaf_api_aak.hpp"
@@ -788,9 +789,13 @@ void Process_Pending_Spawns_AAS(void* self){
   const auto variants=count(variant),originals=count(prerequisite);
   if(originals>=variants||!behavior->Owner)erase=true;
   else{
-   *reimpl::at<void*>(0x140b2ef88)=variant;*reimpl::at<std::int32_t>(0x140a288fc)=request->Player;
-   void* planet=Find_Closest_Filtered_Object_NT(System_AAS_Ptr()->Objects,behavior->Owner->Position,nullptr,3,-1,-1,-1,reimpl::at<void>(0x1403ffdf0),nullptr);
-   *reimpl::at<std::int32_t>(0x140a288fc)=-1;*reimpl::at<void*>(0x140b2ef88)=nullptr;
+   void* planet;
+   {
+    engine::planets::Scoped_Filter filter(request->Player,variant);
+    auto predicate = reimpl::original<bool(*)(void*)>(0x1403ffdf0);
+    planet=Find_Closest_Filtered_Object_NT(System_AAS_Ptr()->Objects,behavior->Owner->Position,
+        nullptr,3,-1,-1,-1,reinterpret_cast<void*>(predicate),nullptr);
+   }
    if(!planet)erase=true;
    else if(request->Type&&request->Player!=-1){void* iface=Query_AAS(planet,6);if(iface){void* spawned=Create_Constructed_Object_AAC(iface,request->Type,planet,request->Player);if(spawned){
     const auto player=leaf_c::Current_Pointer_Field_4C(reinterpret_cast<leaf_c::PointerList*>(::players::Primary_Field<void>()));

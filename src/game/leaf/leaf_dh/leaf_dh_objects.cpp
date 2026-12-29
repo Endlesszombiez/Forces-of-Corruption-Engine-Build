@@ -1,6 +1,7 @@
 #include "game/leaf/leaf_dh/leaf_api_dh.hpp"
 #include "game/datapack/dp_c/tactical_build_objects_data_pack.hpp"
 #include "game/modes/manager.hpp"
+#include "game/lua/script/blocking_status.hpp"
 // Leaf group dh: small object routines. Original names are unknown for all of
 // them; the names describe what each routine does.
 
@@ -54,15 +55,6 @@ static_assert(offsetof(NameOwner, NameInline) == 0x480);
 static_assert(offsetof(NameOwner, NameSize) == 0x490);
 static_assert(offsetof(NameOwner, NameCapacity) == 0x498);
 static_assert(offsetof(NameOwner, Checksum) == 0x4a0);
-
-// Object created by 0x140540650. Its base constructor is 0x1407d8d80.
-struct BinkMovieBlockStatus {
-    std::uint8_t Unknown00[0x20];
-    std::int32_t Field20;
-    std::uint8_t Unknown24[0xc];
-};
-static_assert(sizeof(BinkMovieBlockStatus) == 0x30);
-static_assert(offsetof(BinkMovieBlockStatus, Field20) == 0x20);
 
 // Subobject at +0x298 of a unit. Byte at +0x46 is a flag, qword at +0x520 is a value.
 struct Subsystem {
@@ -250,22 +242,8 @@ std::uint32_t Update_Name_Checksum(void* self) {
     return owner->Checksum;
 }
 
-// 0x140540650. Allocates and constructs a BinkMovieBlockStatus with Field20 =
-// value. The base constructor is 0x1407d8d80. When the allocation fails the
-// original stores value to address 0x20 (a null-page write that faults); that
-// is kept as it is.
 void* Create_BinkMovieBlockStatus(std::int32_t value) {
-    auto* object = static_cast<BinkMovieBlockStatus*>(
-        reimpl::call<void*>(0x140769c58, std::size_t{0x30}));
-    if (object == nullptr) {
-        *reinterpret_cast<volatile std::int32_t*>(std::uintptr_t{0x20}) = value;
-        return nullptr;
-    }
-    std::memset(object, 0, sizeof(BinkMovieBlockStatus));
-    leaf::Construct_Blocking_Status(static_cast<void*>(object));
-    reimpl::use_original_vtable(object, 0x140891b90);
-    object->Field20 = value;
-    return object;
+    return engine::lua::New_Bink_Movie_Status(value);
 }
 
 // 0x140549460. Returns true when the unit has a block whose Flag131 is zero.

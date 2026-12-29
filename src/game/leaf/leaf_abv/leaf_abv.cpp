@@ -1,3 +1,5 @@
+#include "game/modes/threat_cells.hpp"
+#include "game/application/development_session.hpp"
 #include "game/application/content_title.hpp"
 #include "game/render/model_asset_names.hpp"
 #include "game/leaf/leaf_ah/leaf_api_ah.hpp"
@@ -16,6 +18,7 @@
 #include "game/foundation/identity_map.hpp"
 #include "game/io/dynamic_vector.hpp"
 #include "game/io/script_probe_scope.hpp"
+#include "game/io/verbose_log.hpp"
 #include "game/statics/msvc_stl.hpp"
 #include "game/leaf/leaf_aaj/leaf_api_aaj.hpp"
 #include "game/leaf/leaf_aao/leaf_api_aao.hpp"
@@ -524,6 +527,16 @@ U Load_Goal_References_ABV(void* self, void* input) {
 REIMPL_REPLACE(0x140722130, leaf::Load_Goal_References_ABV);
 
 void Update_All_Player_States_ABV(void* self) {
+    using Cells = engine::modes::Threat_Cells;
+    static const auto layout = [] {
+        if (engine::development::Background()) {
+            auto value = engine::development::Environment("EAW_FORK_THREAT_CELLS");
+            if (value == "verify") return Cells::Mode::Verify;
+            if (value == "0") return Cells::Mode::Off;
+        }
+        return Cells::Mode::Run;
+    }();
+    Cells cells(layout);
     engine::io::ScriptProbeScope script_probes;
     engine::lua::ScriptChunkScope script_chunks;
     auto* list = static_cast<Player_List_ABV*>(self);
@@ -531,6 +544,8 @@ void Update_All_Player_States_ABV(void* self) {
         // ASSIGNMENT RULING: 140287e70 takes only RCX.
         Update_Player_State_ABQ(list->Players[i]);
     }
+    if (script_chunks.Hits() || script_probes.Hits())
+        engine::verbose::Log("AI scripts","reused chunks=%u loose misses=%u",script_chunks.Hits(),script_probes.Hits());
 }
 REIMPL_REPLACE(0x140297e30, leaf::Update_All_Player_States_ABV);
 

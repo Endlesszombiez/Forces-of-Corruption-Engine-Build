@@ -1,3 +1,4 @@
+#include "game/io/verbose_log.hpp"
 #include "game/modes/manager.hpp"
 #include "game/application/native_routine_dispatch.hpp"
 #include "game/application/development_session.hpp"
@@ -7,6 +8,8 @@
 #include "game/profile/player_profile.hpp"
 #include "game/profile/enhancements.hpp"
 #include "game/application/runtime.hpp"
+#include "game/application/restart.hpp"
+#include "game/application/update_check.hpp"
 #include "game/application/background_cursor.hpp"
 #include "game/application/native_debugger_query.hpp"
 #include "game/application/native_client_coordinates.hpp"
@@ -53,6 +56,7 @@ void Open_Installed_Profile() {
 
 int WINAPI WinMain(HINSTANCE instance,HINSTANCE previous,LPSTR command_line,int show){
     try {
+        engine::restart::Wait_For_Parent();
         engine::development::Configure(command_line);
         if (!engine::development::Current().Enabled) Open_Installed_Profile();
         engine::enhancements::Load(engine::development::Current().Root);
@@ -63,6 +67,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE previous,LPSTR command_line,int 
             MessageBoxA(nullptr,error.what(),"EngineFork - Forces of Corruption",MB_OK|MB_ICONERROR);
         return 2;
     }
+    engine::updates::Start_Check();
     if(engine::development::Current().Enabled)SetUnhandledExceptionFilter(+[](EXCEPTION_POINTERS* exception)->LONG{engine::standalone::Capture_Crash(exception);return EXCEPTION_EXECUTE_HANDLER;});
     engine::standalone::Startup_Log("EngineFork: entering application startup; campaign playability remains under development.\r\n");
     try {
@@ -70,6 +75,7 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE previous,LPSTR command_line,int 
         const auto routines=reimpl::native_entry::Routine_Dispatch_Statistics();
         char routine_log[160];std::snprintf(routine_log,sizeof routine_log,"Fork native routine dispatch: registered=%zu ambiguous=%zu.\r\n",routines.Registered,routines.Ambiguous);
         engine::standalone::Startup_Log(routine_log);
+        engine::verbose::Log("startup", "%s", routine_log);
         engine::application::Background_Startup_Cursor_Scope background_cursor;
         engine::application::Background_Mouse_Input_Scope background_mouse;
         engine::application::Native_Debugger_Query_Scope native_debugger_query;
@@ -106,9 +112,20 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE previous,LPSTR command_line,int 
         const auto& identity=engine::steam::Shared_Identity();
         char message[256];std::snprintf(message,sizeof message,"Run_Game_ACT returned %d; Steam enabled=%u account=%u; window=%p.\r\n",result,static_cast<unsigned>(identity.Enabled),identity.Account,static_cast<void*>(engine::application::Current().Window));
         engine::standalone::Startup_Log(message);
+        const auto dispatch = reimpl::native_entry::Routine_Dispatch_Statistics();
+        engine::verbose::Log("exit", "result=%d steam=%u resolved=%llu missing=%llu", result,
+                             unsigned(identity.Enabled), dispatch.Resolved, dispatch.Missing);
+        if (!result && !engine::restart::Launch_If_Requested()) {
+            engine::standalone::Startup_Log("Restart failed. Start StarWarsG.exe manually.\r\n");
+            if (!engine::development::Background())
+                MessageBoxW(nullptr,L"Could not restart the game. Please start StarWarsG.exe manually.",
+                            L"Forces of Corruption",MB_OK | MB_ICONERROR);
+            return 3;
+        }
         return result;
     }catch(const std::exception& error){
+        engine::verbose::Log("exception", "%s", error.what());
         engine::standalone::Startup_Log("Independent startup exception: ");engine::standalone::Startup_Log(error.what());engine::standalone::Startup_Log("\r\n");
-    }catch(...){engine::standalone::Startup_Log("Independent startup: unknown exception.\r\n");}
+    }catch(...){engine::verbose::Log("exception", "unknown");engine::standalone::Startup_Log("Independent startup: unknown exception.\r\n");}
     return 1;
 }

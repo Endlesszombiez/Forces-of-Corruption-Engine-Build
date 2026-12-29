@@ -20,7 +20,7 @@
 #include <string>
 
 #include "core/hook.hpp"
-#include "game/core/debug.hpp"
+#include "game/io/verbose_log.hpp"
 #include "game/leaf/leaf_bd/leaf_api_bd.hpp"
 #include "game/leaf/leaf_bx/leaf_api_bx.hpp"
 #include "game/leaf/leaf_c/leaf_c.hpp"
@@ -167,7 +167,9 @@ ls::LuaTable* LuaDebugPrint_Function_Call(ls::LuaUserVar*, ls::LuaScriptClass*, 
     if (value == nullptr || !ls::Is_Kind_Of(value, ls::type_info::kLuaString)) {
         return nullptr;
     }
-    Debug_Printf("%s", static_cast<ls::LuaString*>(value)->Value.c_str());
+    // The script supplied plain text, never a printf format.
+    if (engine::verbose::Enabled())
+        engine::verbose::Debug_Event("LuaDebugPrint", __LINE__, static_cast<ls::LuaString*>(value)->Value.c_str());
     return nullptr;
 }
 

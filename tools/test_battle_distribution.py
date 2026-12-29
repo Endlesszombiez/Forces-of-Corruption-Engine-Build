@@ -1,0 +1,293 @@
+"""Replay a private Thrawn's Revenge Instant Action order log. Windows x64 only."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+
+from analyze_battle_frames import analyze, impact_summary
+from test_story_rewards import click, close_fixture
+from test_vulkan import checked_package, require, stage_install
+
+WORKSHOP = '1125571106'
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def formation(stage, data, log, count):
+    # Never edit Workshop files. The overlay is under the temporary game.
+    ships = re.findall(r'produced IA_([A-Za-z0-9_]+) at INSTANTACTION_MARKER_([A-Za-z0-9_]+)\.',
+                       log.read_text(errors='replace'))
+    require(len(ships) >= count > 0, f'Need {count} orders, found {len(ships)}')
+    folder = stage / 'FixedTest/Data'
+    script = Path('Scripts/Story/Script_InstantAction_Tactical.lua')
+    story = Path('XML/Conquests/InstantAction/Story_InstantAction_Tactical.xml')
+    for path in (script, story):
+        (folder / path).parent.mkdir(parents=True, exist_ok=True)
+    extra = ['local setup_original = State_Setup_Start', 'function State_Setup_Start(message)',
+             ' setup_original(message)', ' if message == OnUpdate and GetCurrentTime() > 4 and not perf_done then',
+             ' perf_done = true']
+    for i, (ship, marker) in enumerate(ships[:count]):
+        faction = re.sub('[0-9]', '', marker) if marker != 'EXTRA' else 'Independent_Forces'
+        extra.append(f' Spawn_Unit(Find_Object_Type("{ship}"),Create_Position({(i%8-4)*425},'
+                     f'{(i//8-2)*500},0),Find_Player("{faction}"))')
+    extra += [f' DebugMessage("PERF_FLEET_READY_{count}")', ' end', 'end', '']
+    (folder / script).write_bytes((data / script).read_bytes() + b'\r\n' + '\r\n'.join(extra).encode())
+    xml, n = re.subn(rb'STORY_CLICK_GUI</Event_Type>(\s*)<Event_Param1>b_camera_t</Event_Param1>',
+                     rb'STORY_ELAPSED</Event_Type>\1<Event_Param1>7.5</Event_Param1>', (data / story).read_bytes())
+    require(n == 2, 'Unexpected Instant Action story version')
+    (folder / story).write_bytes(xml)
+    return {path.name: digest(folder / path) for path in (script, story)}
+
+
+def submission_summary(log, mode, workers):
+    rows = [line for line in log.splitlines() if line.startswith('Fork submission ')]
+    barriers = re.findall(r'Fork mesh fences device=(\d+) binding=(\d+) pixel=(\d+) pass=(\d+) '
+                          r'bypassed=(\d+) reclaimed=(\d+)', log)
+    if not workers or not mode:
+        require(not rows and not barriers, 'Unexpected mesh command submission')
+        return {}
+    requests = re.findall(r'Development D3D CreateDevice: status=0x00000000 .*?flags=0x([0-9a-fA-F]+)', log)
+    require(requests and all(int(flags, 16) & 4 for flags in requests), 'Expected multithreaded device')
+    totals = dict.fromkeys(('draws', 'worker_draws', 'batches', 'fences', 'errors', 'work', 'overlap', 'wait'), 0)
+    for line in rows:
+        values = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
+        require(values.keys() == totals.keys() and not values['errors'] and
+                values['worker_draws'] <= values['draws'] and values['overlap'] <= values['work'],
+                f'Invalid submission or failed device command in {line}')
+        for key in totals:
+            totals[key] += values[key]
+    require(totals['draws'] and len(barriers) == len(rows), 'Missing draw or barrier records')
+    counts = [sum(map(int, column)) for column in zip(*barriers)]
+    require(sum(counts[:4]) == totals['fences'], 'Incomplete submission barriers')
+    totals['barriers'] = dict(zip(('device', 'binding', 'pixel', 'pass', 'bypassed', 'reclaimed'), counts))
+    require(totals['worker_draws'] == 8 * totals['batches'] and
+            totals['worker_draws'] + counts[5] * 8 <= totals['draws'], 'Incorrect batch accounting')
+    require(bool(totals['worker_draws']) == (mode == '1'), 'Wrong mesh submission path')
+    if mode == '1':
+        require(totals['batches'] and totals['overlap'], 'No mesh worker overlap measured')
+    return totals
+
+
+def shader_summary(log, mode, workers):
+    frames = [line for line in log.splitlines() if line.startswith('Fork shaders ')]
+    jobs = re.findall(r'Fork shader work source=\d+ ops=\d+ worker=(\d+) overlap=(\d+)', log)
+    if not workers:
+        require(not frames and 'Fork shader work' not in log, 'Serial reference submitted shader work')
+        return {}
+    require(frames and jobs, 'No shader packet activity')
+    require(all(f'verify={int(mode == "verify")} mismatch=0' == line.split('combined=')[-1].split(' ', 1)[-1]
+                for line in frames), 'Shader output differs from serial or verification mode is wrong')
+    totals = {}
+    for key in ('inv', 'mul', 'sh', 'combined'):
+        pairs = re.findall(rf' {key}=(\d+)/(\d+)', log)
+        require(len(pairs) == len(frames), 'Incomplete shader counters')
+        totals[key] = [sum(map(int, column)) for column in zip(*pairs)]
+    overlap = sum(int(pair[1]) for pair in jobs)
+    require(overlap and any(pair[0] for pair in totals.values()), 'No worker overlap or results used')
+    return dict(frames=len(frames), jobs=len(jobs), overlap_ns=overlap, hits_and_requests=totals)
+
+
+def play(exe, folder, args, workers, warm):
+    root = folder / 'EngineFork/FoC'
+    root.mkdir(parents=True)
+    cache = root / 'cache/generated-mips'
+    if warm and warm.is_dir():
+        shutil.copytree(warm, cache)
+    (root / 'enhancements.ini').write_text(
+        'Enabled=1\nVerboseLogging=1\nVulkan=1\nExplicitMSAA=1\nSamples=4\nUnitDetail=1\n'
+        'EnhancedLighting=1\nWorldFiltering=1\nAnisotropy=8\n')
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('EAW_FORK_', 'EAW_DEV_', 'DXVK_'))}
+    env.update(LOCALAPPDATA=str(folder), EAW_DEV_BACKGROUND='1', EAW_FORK_MOUSE_INPUT='1',
+               EAW_FORK_AUDIO_UPDATES='1', EAW_FORK_STORY_UPDATES='1', EAW_FORK_CAMPAIGN_FRAMES='0',
+               EAW_FORK_SCALE_TIMING='1', EAW_FORK_SCALE_ALL_PHASES='1', EAW_FORK_AI_TRACE='1',
+               EAW_FORK_FRAME_METRICS='1' if args.probe == 'time' else args.probe,
+               EAW_FORK_CAMPAIGN='CAMPAIGN_INSTANTACTION_EMPIREOFTHEHAND', EAW_FORK_WORKERS=str(workers))
+    for name in ('aim', 'threat_cells', 'collision_walk', 'placement_region', 'particle_slots'):
+        value = getattr(args, name, None)
+        if value is not None:
+            env['EAW_FORK_' + name.upper()] = value
+    if args.impacts:
+        env['EAW_FORK_COMBAT'] = '1'
+    if getattr(args, 'mesh_submit', None):
+        env['EAW_FORK_MESH_SUBMIT'] = args.mesh_submit
+    if args.resources:
+        env.update(EAW_FORK_MESH_METRICS='1', EAW_FORK_TEXTURE_METRICS='1')
+    if args.motion_probe:
+        env['EAW_FORK_MOTION_PROBE'] = '1'
+    if args.shader_packets:
+        env['EAW_FORK_SHADER_PACKETS'] = args.shader_packets
+    if args.async_depth:
+        env['EAW_FORK_ASYNC_DEPTH'] = args.async_depth
+    if args.reference_pacing:
+        env['EAW_FORK_REFERENCE_PACING'] = '1'
+    command = [exe, 'WINDOWED', 'SCREENWIDTH=1280', 'SCREENHEIGHT=720', f'FPSCAP={args.cap}',
+               'MODPATH=FixedTest\\', f'STEAMMOD={WORKSHOP}']
+    info = subprocess.STARTUPINFO()
+    info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    info.wShowWindow = subprocess.SW_HIDE
+    log = folder / 'run.log'
+    started = fast = done = False
+    report = ''
+    until = time.monotonic() + args.timeout
+    with log.open('wb') as output:
+        proc = subprocess.Popen(command, cwd=exe.parent, env=env, startupinfo=info,
+                                creationflags=subprocess.CREATE_NO_WINDOW, stdout=output, stderr=subprocess.STDOUT)
+        try:
+            with log.open(errors='replace') as reader:
+                while proc.poll() is None and time.monotonic() < until:
+                    time.sleep(.25)
+                    report += reader.read()
+                    if 'UNRESOLVED' in report or 'probe failed' in report:
+                        break
+                    verbose = next((root / 'logs').glob('verbose*'), None)
+                    if not verbose:
+                        continue
+                    play_log = verbose.read_text(errors='replace').partition('[battle] EventReturned')[2]
+                    if not started and 'mode=space frame=0 ' in play_log:
+                        time.sleep(.9)
+                        click(proc, report, 798, 663)
+                        started = True
+                    samples = re.findall(r'mode=space frame=(\d+)', play_log)
+                    if not samples:
+                        continue
+                    frame = int(samples[-1])
+                    if args.fast and frame >= 320 and not fast:
+                        click(proc, report, 168, 510)
+                        fast = True
+                    if frame >= args.stop:
+                        done = True
+                        break
+            if proc.poll() is None and 'Development D3D CreateDevice:' in report:
+                close_fixture(proc, report)
+            proc.wait(timeout=55)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    raw = log.read_text(errors='replace')
+    require(done and started and proc.returncode == 0 and 'phase=ShutdownReturned' in raw
+            and 'Graphics backend: Vulkan' in raw and 'Fidelity backbuffer: requested=4 actual=4' in raw
+            and 'UNRESOLVED' not in raw and 'probe failed' not in raw, f'Run failed in {log}')
+    verbose = verbose.read_text(errors='replace')
+    require('[exit] result=0 steam=1' in verbose and 'missing=0' in verbose and
+            not any(t in verbose for t in ('[guard]', '[crash]', 'sync_error=1', '[lua error]')),
+            f'Inspect diagnostics in {folder}')
+    stats = analyze(raw, 500, args.stop)
+    require(stats['steps_ms']['total']['n'] == args.stop - 499 and stats['failed'] == 0,
+            'Incomplete simulation or unsuccessful presentation')
+    if args.motion_probe:
+        require(any(int(draws) for draws in re.findall(r'Fork motion sync=\d+ alpha=\S+ draws=(\d+)', raw)),
+                'No interpolated mesh draws')
+    submission = submission_summary(raw, getattr(args, 'mesh_submit', None), workers)
+    if submission:
+        stats['submission'] = submission
+        print('Mesh submission', submission, flush=True)
+    if args.shader_packets:
+        stats['shaders'] = shader_summary(raw, args.shader_packets, workers)
+        print('Shader packets', stats['shaders'], flush=True)
+    if args.async_depth:
+        records = re.findall(r'Fork depth pass=\d+ count=(\d+) ready=(\d) matched=(\d) verify=(\d) mismatch=(\d)', raw)
+        require(not any(int(row[4]) for row in records), 'Asynchronous draw order differs from serial')
+        if not workers:
+            require(not records, 'Serial reference submitted depth work')
+        else:
+            checked = [int(n) for n, _, used, verify, _ in records
+                       if int(used) and int(verify) == (args.async_depth == 'verify')]
+            require(checked, 'No asynchronous depth orders consumed')
+            stats['depth'] = dict(attempts=len(records), resolved=len(checked), tasks=sum(checked))
+            print('Depth batches', stats['depth'], flush=True)
+    if getattr(args, 'particle_slots', None) == 'verify':
+        counts = re.findall(r'Fork particle slots update=(\d+) draw=(\d+) .* mismatch=0', raw)
+        require(counts and all(int(n) for n in counts[-1]), 'Missing particle update or draw checks')
+        stats['particle_slots_checked'] = dict(zip(('update', 'draw'), map(int, counts[-1])))
+    if getattr(args, 'threat_cells', None) == 'verify':
+        cells = re.findall(r'Fork cell records built=(\d+) reused=(\d+) overflow=(\d+) runs=(\d+)', raw)
+        require(cells, 'No shared threat cells checked')
+        totals = [sum(map(int, values)) for values in zip(*cells)]
+        stats['cells'] = dict(zip(('built', 'reused', 'overflow', 'runs'), totals))
+        require(stats['cells']['reused'], 'No shared threat records reused')
+        print('Threat records', stats['cells'], flush=True)
+    if args.probe == 'pixels':
+        require(stats.get('pixel_checks') == stats['completed'], 'Missing pixel signatures')
+    if args.impacts:
+        stats['impacts'] = impact_summary(log, args.stop)
+        print('Damage events', stats['impacts'], flush=True)
+    (folder / 'frames.json').write_text(json.dumps(stats, indent=2) + '\n')
+    print(f"{stats['fps']:.2f} presents/s, {stats['steps_per_second']:.2f} steps/s", flush=True)
+    return cache, stats.get('impacts')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('game', type=Path, help='Steam game root containing corruption and GameData')
+    parser.add_argument('orders', type=Path, help='Private verbose log containing Instant Action production orders')
+    parser.add_argument('--count', type=int, default=36)
+    parser.add_argument('--stop', type=int, default=1350)
+    parser.add_argument('--workers', type=int, nargs='+', choices=range(5), default=[0, 1, 4])
+    parser.add_argument('--fast', action='store_true')
+    parser.add_argument('--cap', type=int, choices=(60, 144), default=144)
+    parser.add_argument('--probe', choices=('time', 'gpu', 'pixels'), default='time')
+    parser.add_argument('--warm', action='store_true', help='Seed later profiles with the first generated mip cache')
+    parser.add_argument('--resources', action='store_true')
+    parser.add_argument('--impacts', action='store_true',
+                        help='Compare ordered direct damage records through --stop. Adds logging overhead.')
+    parser.add_argument('--mesh-submit', choices=('inline', '1'),
+                        help='Record sorted mesh draws and submit inline or on a worker (hidden DXVK only)')
+    parser.add_argument('--shader-packets', choices=('1', 'verify'),
+                        help='Prepare shader values from the previous frame during simulation')
+    parser.add_argument('--async-depth', choices=('1', 'verify'), help='Private scene depth packet experiment')
+    parser.add_argument('--aim', choices=('0', '1', 'verify'), help='Prepare weapon geometry per target')
+    parser.add_argument('--threat-cells', choices=('0', '1', 'verify'), help='Share ordered cell membership during player updates')
+    parser.add_argument('--collision-walk', choices=('0', '1'), help='Use predecoded collision walks for hot meshes')
+    parser.add_argument('--particle-slots', choices=('0', '1', 'verify'), help='Index occupied particle slots')
+    parser.add_argument('--placement-region', choices=('0', '1'), help='Filter later placement rings to a local region')
+    parser.add_argument('--reference-pacing', action='store_true')
+    parser.add_argument('--motion-probe', action='store_true',
+                        help='Diagnostic rigid motion only, requires normal speed and pixel checks')
+    parser.add_argument('--timeout', type=int, default=240)
+    args = parser.parse_args()
+    require(args.stop >= 550, 'Expected a usable combat interval')
+    require(not args.motion_probe or (args.probe == 'pixels' and not args.fast and not args.reference_pacing),
+            'Use --motion-probe with --probe pixels at normal speed and standard pacing')
+    build = Path(__file__).resolve().parents[1] / 'build'
+    package, sha = checked_package(build)
+    data = args.game.resolve().parents[1] / 'workshop/content/32470' / WORKSHOP / 'Data'
+    with tempfile.TemporaryDirectory(dir=build, prefix='battle-install-') as private:
+        exe = stage_install(args.game, Path(private), package, sha)
+        files = formation(exe.parent, data, args.orders, args.count)
+        reference = warm = None
+        for workers in args.workers:
+            running = subprocess.check_output(['tasklist', '/FI', 'IMAGENAME eq StarWarsG.exe', '/NH'])
+            require(b'starwarsg.exe' not in running.lower(), 'Another game is active')
+            folder = Path(tempfile.mkdtemp(dir=build, prefix=f'check-battle-{workers}-'))
+            print(folder, sha, flush=True)
+            (folder / 'case.json').write_text(json.dumps(dict(exe=sha, overrides=files, orders=digest(args.orders),
+                count=args.count, workers=workers, fast=args.fast, cap=args.cap, probe=args.probe,
+                warm=bool(warm), motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
+                async_depth=args.async_depth, shader_packets=args.shader_packets, mesh_submit=args.mesh_submit,
+                aim=args.aim, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
+                placement_region=args.placement_region, particle_slots=args.particle_slots,
+                resources=args.resources, impacts=args.impacts), indent=2)+'\n')
+            cache, impacts = play(exe, folder, args, workers, warm)
+            if reference is None:
+                reference = folder / 'run.log'
+                reference_impacts = impacts
+                if args.warm:
+                    warm = cache
+            else:
+                import sys
+                subprocess.run([sys.executable, '-B', Path(__file__).with_name('compare_ai_trace.py'),
+                                reference, folder / 'run.log', '--through', str(args.stop)], check=True)
+                require(impacts == reference_impacts, f'Combat impacts differ in {reference} and {folder}')
+
+
+if __name__ == '__main__':
+    main()

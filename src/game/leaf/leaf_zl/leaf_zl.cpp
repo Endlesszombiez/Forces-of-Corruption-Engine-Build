@@ -911,9 +911,11 @@ void Cancel_Movement_For_Objects_ZL(void* system,void* input) {
             if(offset!=0) { x=x+offset; y=y+offset; }
             float gridY=(y+engine::modes::Terrain_Grid().Offset_Y)/ engine::modes::Terrain_Grid().Cell_Height;
             float gridX=(x+engine::modes::Terrain_Grid().Offset_X)/ engine::modes::Terrain_Grid().Cell_Width;
-            // cvttss2si keeps the original indefinite result on out-of-range / NaN.
-            auto index=static_cast<std::uint32_t>(_mm_cvttss_si32(_mm_set_ss(gridY)))* *reinterpret_cast<std::uint32_t*>(&engine::modes::Terrain_Grid())+static_cast<std::uint32_t>(_mm_cvttss_si32(_mm_set_ss(gridX)));
-            auto* cell=reinterpret_cast<Grid_Cell_ZL*>(engine::modes::Terrain_Grid().Cells)+static_cast<std::int32_t>(index);
+            const auto& grid=engine::modes::Terrain_Grid();
+            const auto row=_mm_cvttss_si32(_mm_set_ss(gridY));
+            const auto column=_mm_cvttss_si32(_mm_set_ss(gridX));
+            if(!grid.Cells || row<0 || row>=grid.Height || column<0 || column>=grid.Width) continue;
+            auto* cell=grid.Cells+static_cast<std::size_t>(row)*grid.Width+column;
             std::uint32_t result[2]; result[0]=0;
             if(!Match_Faction_Mask_UB(cell,result,object)) continue;
         }

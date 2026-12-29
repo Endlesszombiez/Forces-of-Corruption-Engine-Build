@@ -1,4 +1,10 @@
 #include "effect_lifecycle.hpp"
+#include "effect_object.hpp"
+#include "game/profile/enhancements.hpp"
+#include "game/leaf/leaf_mf/leaf_api_mf.hpp"
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
 #include "effect_bindings.hpp"
 #include "effect_state_manager.hpp"
 #include "effect_parameters.hpp"
@@ -20,6 +26,65 @@
 namespace engine::graphics {
 namespace {
 std::uint8_t fog_enable=0;
+// Only override trilinear world passes. Restore both states before D3DX
+// releases a pass so the shared sampler cache and the device stay in sync.
+struct FilterScope {
+    void* Owner=nullptr;
+    DWORD Max[4]{};
+    unsigned Mask=0;
+};
+thread_local FilterScope filters;
+void Restore_Filter(void* owner) noexcept {
+    if (filters.Owner!=owner) return;
+    for (unsigned i=0;i<4;++i) if (filters.Mask&(1u<<i)) {
+        leaf::Cache_Sampler_State_MF(i,D3DSAMP_MINFILTER,D3DTEXF_LINEAR);
+        leaf::Cache_Sampler_State_MF(i,D3DSAMP_MAXANISOTROPY,filters.Max[i]);
+    }
+    filters={};
+}
+void Filter_World(void* owner) noexcept {
+    if (filters.Owner || !enhancements::Enabled(enhancements::Feature::Filtering)) return;
+    const char* base=static_cast<alD3dEffect*>(owner)->Name.c_str();
+    for (const char* p=base;*p;++p) if (*p=='/' || *p=='\\') base=p+1;
+    const auto length=std::strcspn(base,".");
+    unsigned material=0;
+    bool world=false;
+    for (const auto* n:{"MeshBumpColorize","MeshGlossColorize","MeshGloss","RSkinGlossColorize",
+                         "RSkinGloss","RSkinBumpColorize","TerrainRenderBump","TerrainRenderBumpDual",
+                         "TerrainMeshBump","TerrainMeshGloss","Planet"}) {
+        if (std::strlen(n)==length && !_strnicmp(n,base,length)) {world=true;break;}
+        ++material;
+    }
+    if (!world) return;
+    auto* d=Device();
+    static thread_local IDirect3DDevice9* last=nullptr;
+    static thread_local DWORD limit=0;
+    if (last!=d) {
+        D3DCAPS9 caps{};
+        if (!d || FAILED(d->GetDeviceCaps(&caps))) return;
+        limit=(caps.TextureFilterCaps&D3DPTFILTERCAPS_MINFANISOTROPIC)?caps.MaxAnisotropy:0;
+        last=d;
+    }
+    const auto value=std::min(limit,DWORD(enhancements::Applied().Filtering));
+    if (value<2) return;
+    for (unsigned i=0;i<4;++i) {
+        auto* states=Device_Cache_Field<DWORD,0x4e0>()+16*i;
+        if (states[D3DSAMP_MINFILTER]!=D3DTEXF_LINEAR || states[D3DSAMP_MIPFILTER]!=D3DTEXF_LINEAR ||
+            states[D3DSAMP_ADDRESSU]!=D3DTADDRESS_WRAP || states[D3DSAMP_ADDRESSV]!=D3DTADDRESS_WRAP) continue;
+        DWORD old=states[D3DSAMP_MAXANISOTROPY];
+        if ((!old || old>limit) && FAILED(d->GetSamplerState(i,D3DSAMP_MAXANISOTROPY,&old))) continue;
+        filters.Owner=owner;
+        filters.Max[i]=old;
+        filters.Mask|=1u<<i;
+        leaf::Cache_Sampler_State_MF(i,D3DSAMP_MAXANISOTROPY,value);
+        leaf::Cache_Sampler_State_MF(i,D3DSAMP_MINFILTER,D3DTEXF_ANISOTROPIC);
+        static thread_local DWORD reported[16]{};
+        if (reported[material]!=value) {
+            std::fprintf(stderr,"World filtering: %lux effect=%s stage=%u\n",value,base,i);
+            reported[material]=value;
+        }
+    }
+}
 template<class T> T& Field(void* owner,std::size_t offset){return *reinterpret_cast<T*>(static_cast<std::byte*>(owner)+offset);}
 template<class Fn> Fn Slot(void* object,unsigned index){return reinterpret_cast<Fn>((*static_cast<void***>(object))[index]);}
 void Keep_Failure(HRESULT& result,HRESULT next) noexcept {if(SUCCEEDED(result)&&FAILED(next))result=next;}
@@ -64,13 +129,18 @@ HRESULT Begin_Effect_Rendering(void* owner,void* context_a,void* context_b,unsig
 }
 HRESULT Begin_Effect_Pass(void* owner,unsigned pass) noexcept {
     if(!owner)return E_POINTER;if(!Field<void*>(owner,0x70))return S_OK;
-    auto* effect=Field<void*>(owner,0x68);return effect?Slot<HRESULT(*)(void*,unsigned)>(effect,64)(effect,pass):D3DERR_INVALIDCALL;
+    auto* effect=Field<void*>(owner,0x68);
+    const auto hr=effect?Slot<HRESULT(*)(void*,unsigned)>(effect,64)(effect,pass):D3DERR_INVALIDCALL;
+    if (SUCCEEDED(hr)) Filter_World(owner);
+    return hr;
 }
 HRESULT End_Effect_Pass(void* owner) noexcept {
+    Restore_Filter(owner);
     if(!owner)return E_POINTER;if(!Field<void*>(owner,0x70))return S_OK;
     auto* effect=Field<void*>(owner,0x68);return effect?Slot<HRESULT(*)(void*)>(effect,66)(effect):D3DERR_INVALIDCALL;
 }
 HRESULT End_Effect_Rendering(void* owner) noexcept {
+    Restore_Filter(owner);
     if(!owner)return E_POINTER;if(!Field<void*>(owner,0x70))return S_OK;
     auto* effect=Field<void*>(owner,0x68);auto* device=Device();if(!effect||!device)return D3DERR_INVALIDCALL;
     HRESULT status=S_OK;const auto cleanup=Field<int>(owner,0xa0);

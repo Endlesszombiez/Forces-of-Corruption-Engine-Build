@@ -118,9 +118,8 @@ void* Find_First_With_Roots(ArchiveManagerClass& manager,const char* pattern,WIN
         for(const auto& root:(use_priority?priority:fallback))add_disk(*state,Join_Content_Path(root,directory),mask,seen);
     };
     root_search(true);add_disk(*state,disk_directory,mask,seen);
-    for(const auto& member:manager.Snapshot_Members()){
-        const auto key=Normalize_Archive_Path(member.Name);
-        if(!key.starts_with(directory)||key.size()==directory.size())continue;
+    for(const auto& member:manager.Snapshot_Directory(directory)){
+        const auto& key=member.Name;
         const auto rest=key.substr(directory.size());const auto separator=rest.find('\\');
         const bool folder=separator!=std::string::npos;const auto name=folder?rest.substr(0,separator):rest;
         if(name.empty()||!Wildcard_Match(mask,name)||!seen.insert(name).second)continue;

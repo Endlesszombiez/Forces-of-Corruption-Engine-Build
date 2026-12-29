@@ -394,7 +394,7 @@ REIMPL_REPLACE(0x1404352f0,leaf::Update_Tether_Model_WT);
 #include "game/leaf/leaf_ov/leaf_api_ov.hpp"
 #include "game/leaf/leaf_sl/leaf_api_sl.hpp"
 namespace {
-struct Selection_Source_WT {std::uint8_t Gap0[0x1188];DynamicVectorClass<void*> Groups[1];};CHECK_WT(Selection_Source_WT,Groups,0x1188);
+struct Selection_Source_WT {std::uint8_t Gap0[0x1188];DynamicVectorClass<void*> Groups[77];};CHECK_WT(Selection_Source_WT,Groups,0x1188);
 struct Selection_Mode_WT {std::uint8_t Gap0[0x203c];I32 Mode;};CHECK_WT(Selection_Mode_WT,Mode,0x203c);
 struct Selection_Node_WT {std::uint8_t Gap0[8];Selection_Node_WT* Next;std::uint8_t Gap10[8];std::uint8_t* Member;};CHECK_WT(Selection_Node_WT,Next,8);CHECK_WT(Selection_Node_WT,Member,0x18);
 struct Selection_List_WT {std::uint8_t Gap0[8];Selection_Node_WT Sentinel;};CHECK_WT(Selection_List_WT,Sentinel,8);
@@ -404,15 +404,18 @@ namespace leaf {
 void Select_Related_Objects_WT(void* self,void* input){
  void* object=reinterpret_cast<void*>(leaf_c::Root_Slot(static_cast<leaf_c::ParentSlotNode*>(input),0));
  // signature from call site 0x14030da70: RCX input only; EAX count, slot 60.
- I32 count=Slot_WT<I32(*)(void*)>(input,60)(input);DynamicVectorClass<void*> selected;reimpl::use_original_vtable(&selected,0x140800488);selected.Vector=nullptr;selected.ActiveCount=0;selected.VectorMax=0;selected.IsAllocated=0;
- if(count==1){if(static_cast<Selection_Mode_WT*>(self)->Mode==1){selected.Vector=static_cast<void**>(reimpl::call<void*>(0x140769c9c,U64{0x50}));selected.VectorMax=10;selected.Vector[0]=object;++selected.ActiveCount;}
+ I32 count=Slot_WT<I32(*)(void*)>(input,60)(input);
+ DynamicVectorClass<void*> selected{};
+ engine::ui::Install_Command_Vector(&selected,engine::ui::CommandVector::Objects);
+ if(count==1){if(static_cast<Selection_Mode_WT*>(self)->Mode==1)Append_Selection_WT(selected,object);
   else if(object&&GameObject_Get_Effective_Type_OV(object)){I32 index=0;if(!Has_Restricted_Unit_VU(self,object))index=static_cast<I32>(leaf_c::Root_Slot(static_cast<leaf_c::ParentSlotNode*>(input),1));auto* source=&static_cast<Selection_Source_WT*>(self)->Groups[index];for(I32 i=0;i<source->ActiveCount;++i)Append_Selection_WT(selected,source->Vector[i]);}
   else Append_Selection_WT(selected,object);
  }else {void* type=object?GameObject_Get_Effective_Type_OV(object):nullptr;I32 player=Current_Pointer_Field_4C(::players::Primary_Field<void>());auto* world=static_cast<World_WT*>(*engine::modes::Manager_Field<void*,0x38>());auto* list=reinterpret_cast<Selection_List_WT*>(leaf_c::Entry72_At(static_cast<leaf_c::Entry72Owner*>(world->Registry),player));
   for(auto* node=list->Sentinel.Next;node!=&list->Sentinel;node=node->Next){void* candidate=node->Member?node->Member-0x18:nullptr;if((candidate?GameObject_Get_Effective_Type_OV(candidate):nullptr)==type)Append_Selection_WT(selected,candidate);}}
  void* storage=game_stl::Game_New(0x248);void* event=storage?Construct_Select_Event_TA(storage):nullptr;Collect_Unique_Object_Ids(event,&selected);Add_Outgoing_Event_SL(events::Outgoing_Field<void>(),event);
  // signature from call site 0x14030e148: RCX local vector, DL 1; result ignored.
- auto callback=*engine::simulation::Auto_Resolve_Field<void(*)(void*,std::uint8_t),0x20>();if(callback)callback(&selected,1);Free_Dynamic_WT(&selected);
+ auto callback=*engine::simulation::Auto_Resolve_Field<void(*)(void*,std::uint8_t),0x20>();if(callback)callback(&selected,1);
+ engine::ui::Destroy_Command_Vector(&selected,engine::ui::CommandVector::Objects);
 }
 REIMPL_REPLACE(0x14030da30,leaf::Select_Related_Objects_WT);
 }

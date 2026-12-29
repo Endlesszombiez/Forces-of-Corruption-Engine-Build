@@ -1,4 +1,6 @@
 #include "game/statics/tiny_templates.hpp"
+#include "game/ai/decision_trace.hpp"
+#include "game/ai/planet_target.hpp"
 #include "game/lua/script/wrapped_object_value.hpp"
 #include "game/ui/dialog_activity.hpp"
 #include "game/modes/resources.hpp"
@@ -541,6 +543,15 @@ bool Select_Category_Goals_ABZ(void* self, void* proposals, I32 category) {
         U32 index = 0;
         do {
             Lookup_Reference_Element_NL(&retained, &reference, static_cast<U32>(category), index);
+            if (engine::ai::Trace_Decisions() && reference) {
+                // Same fields as Print_AI_Goal_UW. Read the raw scores before attachment.
+                const auto* selected = static_cast<const Goal_ABZ*>(reference);
+                U32 scores[2];
+                std::memcpy(scores, selected->Pad50, sizeof scores);
+                const auto* name = reinterpret_cast<const game_stl::String*>(selected->Definition->Value);
+                std::fprintf(stderr,"AI trace goal category=%d name=%s planet=%u scores=%08x,%08x\n",
+                    category, name->c_str(), engine::ai::Trace_Planet_Id(selected->Evaluator), scores[0], scores[1]);
+            }
             Attach_Proposal_Plan_Behavior_CW(owner->Manager->PlanBehavior, reference);
             Register_Goal_TW(current, &reference);
             Release_If_Set_ABZ(reference);

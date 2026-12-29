@@ -9,6 +9,7 @@
 #include "game/players/registry_access.hpp"
 #include "game/collision/collision_common.hpp"
 #include "game/net/packet_pool.hpp"
+#include "threat_players.hpp"
 #include <xmmintrin.h>
 namespace {
 #define FIELD(T,M,O) static_assert(offsetof(T,M)==O)
@@ -52,17 +53,20 @@ void Remove_Grid_Influence_MV(void* self,void* entry) {
     const bool secondary=item->Owner->Flag34b==-1 && item->Owner->Flag348==-1;
     std::int64_t cell=static_cast<std::int32_t>(static_cast<std::uint32_t>(width)*static_cast<std::uint32_t>(y0)+static_cast<std::uint32_t>(x0));
     const std::int64_t row_skip=static_cast<std::int32_t>(static_cast<std::uint32_t>(x0)-1U+static_cast<std::uint32_t>(width)-static_cast<std::uint32_t>(x1));
+    engine::modes::Threat_Players recipients;
     for(auto y=y0;y<=y1;++y) {
         if(y>=grid->Height) return;
         for(auto x=x0;x<=x1 && x<grid->Width;++x) {
-            for(std::int32_t i=0;i<Table_Count();++i) {
+            // An unlink observer can reenter the game. In that case keep the
+            // original live lookup on every cell, even for small rosters.
+            recipients.Visit(Table_Count(), !membership::Before_Unlink, [&](int i) {
                 auto* player=collision::Find_Owner_By_Index(::players::Primary_Field<void>(),i);
-                if(player && Child_Id_Lookup_Then_Check(item->Owner,player,0)) {
-                    auto* values=grid->Primary[i].Values;
-                    float v=values[cell]-rating; values[cell]=v>0.0f ? v : 0.0f;
-                    if(secondary) { values=grid->Secondary[i].Values; v=values[cell]-rating; values[cell]=v>0.0f ? v : 0.0f; }
-                }
-            }
+                return player && Child_Id_Lookup_Then_Check(item->Owner,player,0);
+            }, [&](int i) {
+                auto* values=grid->Primary[i].Values;
+                float v=values[cell]-rating; values[cell]=v>0.0f ? v : 0.0f;
+                if(secondary) { values=grid->Secondary[i].Values; v=values[cell]-rating; values[cell]=v>0.0f ? v : 0.0f; }
+            });
             net::Detach_Membership(grid->Membership[cell],item); ++cell;
         }
         cell+=row_skip;

@@ -1,5 +1,6 @@
 #include "unit_models.hpp"
 #include "asset_paths.hpp"
+#include "mesh_support.hpp"
 #include "game/io/content.hpp"
 #include "game/model/vertex_types.hpp"
 #include "game/profile/enhancements.hpp"
@@ -70,19 +71,23 @@ Matrix Compose(const Matrix& a, const Matrix& b) {
     }
     return out;
 }
-void Skeleton(Bytes data, std::vector<Matrix>& bones) {
+using Bone=Joint;
+void Skeleton(Bytes data, std::vector<Bone>& bones) {
     unsigned count = 0;
     Chunks(data,[&](unsigned id, Bytes b) {
         if (id==0x201) count=Value(b);
         if (id!=0x202) return;
         const auto index=bones.size();
+        std::string label;
         Chunks(b,[&](unsigned kind, Bytes bone) {
+            if (kind==0x203) label=Text(bone);
             if (kind<0x204 || kind>0x206) return;
             Check(bone.size()==52+4*(kind-0x204));
             const auto parent=Value(bone);
             auto local=Value<Matrix>(bone,bone.size()-48);
             Check(!index || parent<index);
-            bones.push_back(index ? Compose(bones[parent],local) : local);
+            const bool enabled=kind==0x204 || Value(bone,4)!=0;
+            bones.push_back({label,parent,index ? Compose(bones[parent].Bind,local) : local,local,enabled});
         });
         Check(bones.size()==index+1);
     });
@@ -140,8 +145,8 @@ bool Helper(std::string_view name) {
 }
 
 // Use the same binding order for previews and live renderables. Partial packs
-// can target individual named surfaces. A single unnamed replacement uses
-// the first visible body surface, skipping shadow volumes and engine markers.
+// can target individual named surfaces. The legacy single-part fallback uses
+// name heuristics only. It may select a hidden helper, which the viewer reports.
 void Match(Model& parts, const std::vector<std::string_view>& slots) {
     std::vector<bool> taken(slots.size());
     for (size_t i=0; i<parts.size(); ++i) {
@@ -158,29 +163,43 @@ void Match(Model& parts, const std::vector<std::string_view>& slots) {
         part.Target=index;
     }
 }
-Model Decode(Bytes data, bool hd) {
+Model Decode(Bytes data, bool hd, std::vector<Joint>* rig=nullptr) {
     Model result;
-    std::vector<Matrix> bones;
+    std::vector<Bone> bones;
     bool wide=false;
     unsigned slot=0;
     Chunks(data,[&](unsigned id, Bytes b) {
         if (id==0x200) Skeleton(b,bones);
         if (id==0x400) {
-            std::string name, texture;
+            std::string name, texture, normal, gloss, effect;
+            bool hidden=false;
             unsigned expected=0;
             const size_t begin=result.size();
             Chunks(b,[&](unsigned kind, Bytes c) {
                 if (kind==0x401) name=Text(c);
-                if (kind==0x402) { Check(c.size()==128); expected=Value(c); }
+                if (kind==0x402) {
+                    Check(c.size()==128);
+                    expected=Value(c);
+                    // Same flag as model_loading.cpp. The next word marks
+                    // queryable geometry, including visible hardpoints.
+                    hidden=Value(c,32)==1;
+                }
                 if (kind==0x10100) {
-                    texture.clear();
+                    texture.clear(); normal.clear(); gloss.clear();
+                    effect.clear();
                     Chunks(c,[&](unsigned field, Bytes param) {
+                        if (field==0x10101) effect=Asset_Basename(Text(param).c_str());
                         if (field!=0x10105) return;
                         std::string key;
                         Chunks(param,[&](unsigned x, Bytes v) {
                             if (x==1) key=Text(v);
-                            if (x==2 && (_stricmp(key.c_str(),"BaseTexture")==0 ||
-                                         _stricmp(key.c_str(),"DiffuseTexture")==0)) texture=Asset_Basename(Text(v).c_str());
+                            if (x!=2) return;
+                            const auto path=Text(v);
+                            const auto filename=path.substr(path.find_last_of("/\\")+1);
+                            if (!Safe_Name(filename)) return;
+                            if (!_stricmp(key.c_str(),"BaseTexture") || !_stricmp(key.c_str(),"DiffuseTexture")) texture=filename;
+                            if (!_stricmp(key.c_str(),"NormalTexture")) normal=filename;
+                            if (!_stricmp(key.c_str(),"GlossTexture")) gloss=filename;
                         },true);
                     });
                 }
@@ -188,9 +207,13 @@ Model Decode(Bytes data, bool hd) {
                 Part& part=result.emplace_back();
                 part.Name=name;
                 part.Slot=slot;
-                part.Texture=Safe_Name(texture) ? texture : "";
-                const auto lower=Asset_Basename(name.c_str());
-                part.Hidden=Helper(lower);
+                part.Texture=texture; part.Normal=normal; part.Gloss=gloss;
+                part.Colorize=effect.ends_with("colorize");
+                part.Detail=Parse_Mesh_LOD(name.c_str());
+                part.Hidden=hidden || effect.ends_with("shadowvolume") || effect=="meshcollision" ||
+                    effect=="meshshield" || Parse_Mesh_Alternate(name.c_str())>0;
+                if (effect=="meshalpha" || effect=="rskinalpha") part.Blend=Preview_Blend::Alpha;
+                if (effect=="meshadditive" || effect=="rskinadditive") part.Blend=Preview_Blend::Additive;
                 Geometry(part,c,wide);
             });
             Check(!name.empty() && result.size()-begin==expected);
@@ -205,20 +228,25 @@ Model Decode(Bytes data, bool hd) {
                 if (field==3) bone=Value(v);
             },true);
             Check(index<slot && bone<bones.size());
-            for (auto& part:result) if (part.Slot==index && part.Bones.empty()) part.Transform=bones[bone];
+            for (auto& part:result) if (part.Slot==index && part.Bones.empty()) {
+                part.JointIndex=int(bone);
+                part.Transform=bones[bone].Bind;
+                part.Hidden |= !bones[bone].Enabled;
+            }
         });
     });
     Check(!result.empty() && (!hd || wide));
+    if (rig) *rig=std::move(bones);
     return result;
 }
 }
 
-std::vector<std::string> Catalog() {
+static std::vector<std::string> Enumerate(const std::string& pattern) {
     std::vector<std::string> names;
     auto* manager=The_Archive_Manager();
     if (!manager) return names;
     WIN32_FIND_DATAA data{};
-    auto* handle=engine_io::Find_First(*manager,"Data\\Art\\Models\\*.alo",&data);
+    auto* handle=engine_io::Find_First(*manager,pattern.c_str(),&data);
     if (handle==INVALID_HANDLE_VALUE) return names;
     struct Close { void* Manager; void* Handle; ~Close(){engine_io::Close_Search(Manager,Handle);} } close{manager,handle};
     do {
@@ -228,6 +256,13 @@ std::vector<std::string> Catalog() {
     std::sort(names.begin(),names.end());
     names.erase(std::unique(names.begin(),names.end()),names.end());
     return names;
+}
+std::vector<std::string> Catalog() { return Enumerate("Data\\Art\\Models\\*.alo"); }
+std::vector<std::string> Clips(const std::string& name) {
+    if (!Safe_Name(name)) return {};
+    auto clips=Enumerate("Data\\Art\\Models\\"+name+"_*.ala");
+    std::erase_if(clips,[&](auto& s){return !s.starts_with(name+"_");});
+    return clips;
 }
 bool Prepare_Folders() noexcept {
     if (!enhancements::Enabled(enhancements::Feature::HD_Art)) return true;
@@ -252,7 +287,7 @@ bool Prepare_Folders() noexcept {
         return false;
     }
 }
-Model Read_Stock(const std::string& name) {
+Model Read_Stock(const std::string& name,std::vector<Joint>* rig,int requested,int* highest) {
     Check(Safe_Name(name));
     FileClass stream(("Data\\Art\\Models\\"+name+".alo").c_str());
     Check(stream.Open(FILE_ACCESS_READ,false));
@@ -261,10 +296,23 @@ Model Read_Stock(const std::string& name) {
     std::vector<unsigned char> data(size);
     Check(stream.Read(data.data(),size)==static_cast<int>(size));
     stream.Close();
-    return Decode(data,false);
+    auto parts=Decode(data,false,rig);
+    // Full detail uses the highest numbered LOD. Keep every slot for
+    // matching HD replacements, including meshes that the viewer skips.
+    int detail=-1;
+    for (const auto& part:parts) if (!part.Hidden)
+        detail=std::max(detail,Parse_Mesh_LOD(part.Name.c_str()));
+    if (highest) *highest=detail;
+    if (requested>=0 && requested<=detail) detail=requested;
+    for (auto& part:parts) {
+        const auto lod=Parse_Mesh_LOD(part.Name.c_str());
+        if (lod>=0 && lod!=detail) part.Hidden=true;
+    }
+    return parts;
 }
-Model Read_HD(const std::string& name, const std::vector<std::string_view>& slots) {
-    if (!enhancements::Enabled(enhancements::Feature::HD_Art) || !Safe_Name(name)) return {};
+Model Read_HD(const std::string& name, const std::vector<std::string_view>& slots,std::string* report) {
+    // Gameplay uses the launch setting. The viewer can preview newly enabled art.
+    if (!Safe_Name(name)) return {};
     const auto root=Root();
     if (!Plain_Directory(root)) return {};
     std::vector<fs::path> folders{root/name};
@@ -289,8 +337,10 @@ Model Read_HD(const std::string& name, const std::vector<std::string_view>& slot
                 Check(bool(file.read(reinterpret_cast<char*>(data.data()),size)));
                 auto model=Decode(data,true);
                 Match(model,slots);
+                if (report) report->clear();
                 return model;
             } catch (...) {
+                if (report) *report="Invalid geometry or unmatched slots";
                 std::fprintf(stderr,"HD3D rejected candidate for %s\n",name.c_str());
             }
         }

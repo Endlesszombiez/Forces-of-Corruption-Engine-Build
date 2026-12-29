@@ -1,3 +1,4 @@
+#include "game/render/particle_slots.hpp"
 #include "game/render/particles.hpp"
 #include "game/foundation/array_storage.hpp"
 #include "game/render/particle_geometry.hpp"
@@ -210,6 +211,7 @@ void* Clone_Particle_Identifiers_YT(void* self){return static_cast<engine::graph
 REIMPL_REPLACE(0x140162980,leaf::Clone_Particle_Identifiers_YT);
 void Release_Record_Buffers(void* self){
     auto* p=static_cast<engine::graphics::Particles*>(self);
+    engine::graphics::particle_slots::Index::Forget(p->Records);
     if(p->Records){foundation::Deallocate(p->Records);p->Records=nullptr;}
     p->Vector270.Last=p->Vector270.First;p->Count=0;p->ZeroE8=0;p->ModeTable=nullptr;
     if(p->Zero288){foundation::Deallocate(reinterpret_cast<void*>(p->Zero288));p->Zero288=0;}
@@ -222,6 +224,7 @@ void Reset_State_And_Record_Indices_BV(void* self){
     const auto n=static_cast<std::size_t>(p->Count>0?p->Count:0);
     engine::graphics::Reserve_Particle_Indices(*p,n);
     for(std::size_t i=0;i<n;++i){p->Records[i].Time=-1;p->Records[i].State=0;p->Records[i].FirstIndex=0;p->Records[i].SecondIndex=0;*p->Indices.Last++=static_cast<std::uint16_t>(i);}
+    engine::graphics::particle_slots::Index::Reset(p->Records, p->Count);
     p->Value10c=p->Value124=0;p->Pending=p->Flag1bd=p->Flag290=0;p->Value120=-1;
     for(auto& v:p->Minimum)v=std::bit_cast<float>(std::uint32_t{0x5d5e0b6b});for(auto& v:p->Maximum)v=std::bit_cast<float>(std::uint32_t{0xdd5e0b6b});
 }
@@ -240,3 +243,20 @@ REIMPL_REPLACE(0x14016f4a0,Delete_Particle_Member);
 REIMPL_REPLACE(0x14016f4ac,Delete_Particle_Cull);
 REIMPL_REPLACE(0x14016f640,Particle_Name);
 REIMPL_REPLACE(0x14016f650,Particle_Type);
+
+#include "game/application/development_session.hpp"
+namespace engine::graphics::particle_slots {
+Mode Setting() noexcept {
+    static const auto mode = [] {
+        try {
+            if (development::Background()) {
+                const auto value = development::Environment("EAW_FORK_PARTICLE_SLOTS");
+                if (value == "0") return Mode::Off;
+                if (value == "verify") return Mode::Verify;
+            }
+        } catch (...) { return Mode::Off; }
+        return Mode::Indexed;
+    }();
+    return mode;
+}
+}

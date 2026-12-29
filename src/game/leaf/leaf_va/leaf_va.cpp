@@ -1020,7 +1020,7 @@ bool Start_Earthquake_Attack_VA(void* self, void* target) {
     if (!earthquake || (object->State && ::leaf::Ratio_110_At_Most_Limit_Entry(object->State))) return false;
     auto* record = static_cast<Ability_Record_VA*>(Scan_Records_From_Index_Entry(target, 0x36));
     if (!record) return false;
-    SpecialAbilityManagerClass_Cancel_Named_OJ(earthquake->Ability_Manager, reimpl::at<const char>(0x1408b59c8), 0);
+    SpecialAbilityManagerClass_Cancel_Named_OJ(earthquake->Ability_Manager, "Earthquake_Attack_Ability", 0);
     earthquake->Duration = static_cast<std::int32_t>(static_cast<float>(*engine::simulation::Synchronizer_Field<std::int32_t,0x20>()) * record->Duration);
     const float radius = static_cast<Earthquake_Ability_VA*>(self)->Radius;
     earthquake->Active = 1;

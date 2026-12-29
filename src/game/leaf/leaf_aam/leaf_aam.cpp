@@ -248,11 +248,12 @@ void Obliterate_Player_Planet_Assets_AAM(void* self, void* planet, void* player)
     auto* owner_object = static_cast<Planet_Behavior_AAM*>(self)->Object;
     auto* owner_data = static_cast<Planet_Data_AAM*>(owner_object->Planet);
     std::int32_t player_id = selected->Id;
-    auto print = [&](std::uintptr_t format) {
-        Debug_Printf(reimpl::at<const char>(format), static_cast<Object_Type_AAM*>(object->Type)->Name.c_str(), selected->Faction->c_str());
+    auto print = [&](const char* assets) {
+        Debug_Printf("Removing %s at %s for player %d\n", assets,
+                     static_cast<Object_Type_AAM*>(object->Type)->Name.c_str(), selected->Id);
     };
     if (static_cast<Planet_Data_AAM*>(object->Planet)->SpaceOwner == player_id) {
-        print(0x140868970);
+        print("orbital structures");
         Process_Pending_Objects_BU(object->Planet, object);
         auto* data = static_cast<Planet_Data_AAM*>(object->Planet);
         if (data->SpaceLevel > 0) {
@@ -266,14 +267,14 @@ void Obliterate_Player_Planet_Assets_AAM(void* self, void* planet, void* player)
         player_id = selected->Id;
     }
     if (static_cast<Planet_Data_AAM*>(object->Planet)->GroundOwner == player_id) {
-        print(0x1408689b0);
+        print("ground structures");
         Trim_Contained_Units_To_Level_AAK(owner_data, 0, object, -1);
     }
     if (owner_data->FleetCount > 0) {
         for (std::int64_t i = owner_data->FleetCount - 1; i >= 0; --i) {
             Object_AAM* fleet = owner_data->Fleets[i];
             if (fleet && Player_By_Index_AAM(fleet->Owner) == player) {
-                print(0x1408689f8);
+                print("fleet");
                 Remove_Contained_Heroes_AAA(Get_Behavior_AAM(fleet, 4), fleet);
                 Destroy_Object_ZI(fleet, 1);
             }
@@ -283,7 +284,7 @@ void Obliterate_Player_Planet_Assets_AAM(void* self, void* planet, void* player)
         for (std::int64_t i = owner_data->CompanyCount - 1; i >= 0; --i) {
             Object_AAM* company = owner_data->Companies[i];
             if (Player_By_Index_AAM(company->Owner) == player) {
-                print(0x140868a28);
+                print("company");
                 Destroy_Child_Objects_CA(reinterpret_cast<std::uintptr_t>(Get_Behavior_AAM(company, 5)), company, nullptr);
                 Destroy_Object_ZI(company, 1);
             }

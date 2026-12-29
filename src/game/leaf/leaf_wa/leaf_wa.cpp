@@ -1,3 +1,4 @@
+#include "game/io/verbose_log.hpp"
 #include "game/production/construction_record.hpp"
 #include "game/leaf/leaf_l/flag_value_positive.hpp"
 #include "game/leaf/leaf_rz/leaf_api_rz.hpp"
@@ -864,6 +865,8 @@ void Cancel_Enabled_Unit_Abilities_WA(void*,void* input) {
 REIMPL_REPLACE(0x1404376f0,leaf::Cancel_Enabled_Unit_Abilities_WA);
 
 void Lua_Warning_WA(void* self,const char* format,...) {
+    if(format && engine::verbose::Enabled())
+        engine::verbose::Log("lua warning", "%s | %s", self ? static_cast<Lua_Script_Large_WA*>(self)->Name.c_str() : "(no script)", format);
     if(!format||!engine::lua::Callbacks().Warning)return;
     va_list arguments;va_start(arguments,format);char message[1032];
     auto* options=(&foundation::formatting::Printf_Options());

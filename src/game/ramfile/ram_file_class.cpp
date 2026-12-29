@@ -69,14 +69,26 @@ void RAMFileClass::Copy_From_File(FileClass* source){
     const auto size=source->Size();if(size>INT_MAX)throw std::length_error("RAM file source size");
     const int position=Memory_Open?static_cast<int>(Tell()):0;const auto end=std::uint64_t(position)+size;if(end>INT_MAX)throw std::length_error("RAM file copy size");
     if(!size){if(!Memory_Open)Open(FILE_ACCESS_READ,false);return;}
-    Block data(static_cast<std::uint8_t*>(foundation::Allocate(size)));std::uint32_t got=0;
-    while(got<size){const auto read=source->Read(data.get()+got,size-got);if(read<=0)throw std::runtime_error("Short RAM file source");got+=read;}
-    if(!Buffer || end>static_cast<unsigned>(Capacity)){
-        const auto capacity=capacity_for((std::max)(end,std::uint64_t(kBlock)));Block staged(static_cast<std::uint8_t*>(foundation::Allocate(capacity)));
-        if(Buffer&&Length)std::memcpy(staged.get(),Buffer,Length);foundation::Deallocate(Buffer);Buffer=staged.release();Capacity=capacity;
+    // On growth, stage the read directly in the final allocation. Keep
+    // Buffer alive and untouched until the last byte succeeds, even if
+    // the source aliases the old storage. In-place overwrites still stage.
+    const bool grow=!Buffer || end>static_cast<unsigned>(Capacity);
+    const int capacity=grow ? capacity_for(end) : Capacity;
+    Block data(static_cast<std::uint8_t*>(foundation::Allocate(grow ? capacity : size)));
+    auto* dest=data.get()+(grow ? position : 0);
+    std::uint32_t got=0;
+    while(got<size){
+        const auto read=source->Read(dest+got,size-got);
+        if(read<=0 || static_cast<unsigned>(read)>size-got)throw std::runtime_error("Short RAM file source");
+        got+=read;
     }
+    if(grow){
+        const auto prefix=(std::min)(Length,position);
+        if(prefix)std::memcpy(data.get(),Buffer,prefix);
+        foundation::Deallocate(Buffer);Buffer=data.release();Capacity=capacity;
+    } else std::memcpy(static_cast<std::uint8_t*>(Buffer)+position,dest,size);
     if(position>Length)std::memset(static_cast<std::uint8_t*>(Buffer)+Length,0,position-Length);
-    Offset=position;LinePos=LineBytes=0;std::memcpy(static_cast<std::uint8_t*>(Buffer)+position,data.get(),size);Length=(std::max)(Length,static_cast<int>(end));
+    Offset=position;LinePos=LineBytes=0;Length=(std::max)(Length,static_cast<int>(end));
     if(!Memory_Open){Memory_Open=true;Offset=0;Access=FILE_ACCESS_READ;}
     // Copy_From_File fills at the current offset and leaves that offset in place.
 }

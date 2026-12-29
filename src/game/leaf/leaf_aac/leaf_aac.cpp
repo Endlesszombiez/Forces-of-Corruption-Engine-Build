@@ -1,3 +1,4 @@
+#include "game/foundation/object_modifiers.hpp"
 #include "game/application/space_restore_trace.hpp"
 #include "game/gameobject/registry_resources.hpp"
 #include "game/modes/land_pathfinder.hpp"
@@ -782,10 +783,11 @@ struct Construction_Object_AAC {std::uint8_t Pad[0xb8];Planet_State_AAC* Planet;
 static_assert(offsetof(Construction_Object_AAC,Planet)==0xb8);static_assert(offsetof(Construction_Object_AAC,Type)==0x298);
 }
 namespace leaf {
-void* Create_Constructed_Object_AAC(void* self,void* input,void* planet,std::int32_t player) {
+Construction_Result_AAC Construct_Galactic_Type_AAC(void* self,void* input,void* planet,std::int32_t player) {
     auto* type=static_cast<Construction_Type_AAC*>(input);auto* object=static_cast<Construction_Object_AAC*>(planet);
     auto is=[&](std::int32_t bit) {return leaf_c::Bit_Test_Table(reinterpret_cast<leaf_c::BitTableOwner*>(type),bit,-1);};
-    if(!Flag_B9_Or_Linked_2C8_Entry(object->Type,planet)) {if(is(0x5b)) return nullptr;if(is(0x5f)) return nullptr;}
+    if(!Flag_B9_Or_Linked_2C8_Entry(object->Type,planet)) {if(is(0x5b)) return {};if(is(0x5f)) return {};}
+    bool starbase_applied=false;
     void* result=nullptr;auto* state=object->Planet;
     auto print=[&](const char* format) {Debug_Printf(format,type->Name.c_str(),object->Type->Name.c_str());};
     if(!is(0x5b)) {
@@ -794,6 +796,7 @@ void* Create_Constructed_Object_AAC(void* self,void* input,void* planet,std::int
             Post_Constructed_Type_UQ(static_cast<Game_Mode_AAC*>(mode)->Movement,planet,type);
             state->SpaceLevel=type->Level;state->SpaceState=0;state->SpaceOwner=player;state->SpaceType=type;
             if(type->Level<=1) Process_Pending_Objects_BU(state,planet);
+            starbase_applied=true;
         } else {
             if(is(0x5f)) {
                 if(state->Owner==-1) state->Owner=player;print("* * * Special ground structure '%s' constructed at %s.\n");
@@ -808,7 +811,10 @@ void* Create_Constructed_Object_AAC(void* self,void* input,void* planet,std::int
         }
     }
     if(type->Additional) Create_Constructed_Object_AAC(self,type->Additional,planet,player);
-    return result;
+    return {result,starbase_applied};
+}
+void* Create_Constructed_Object_AAC(void* self,void* input,void* planet,std::int32_t player) {
+    return Construct_Galactic_Type_AAC(self,input,planet,player).Object;
 }
 REIMPL_REPLACE(0x140400b40,leaf::Create_Constructed_Object_AAC);
 void Damage_And_Emit_Surface_Effect_AAC(void*,void* object,void* source,float damage) {
@@ -968,10 +974,7 @@ std::uint32_t Update_Firing_Behavior_AAC(void* self,void* object,std::uint32_t f
     Projectile_Record_AAC projectile;Construct_Object_Scale_Record_WS(&projectile,object);projectile.Bone=boneId;void* combat=nullptr;
     if(s->PointSet==1) std::memcpy(projectile.Point,s->Point,sizeof s->Point);
     else {combat=Get_Combat_Target_OZ(self);projectile.Target=combat;if(s->Hardpoint) projectile.Hardpoint=static_cast<Hardpoint*>(s->Hardpoint)->Index;}
-    // Eleven tree settings occupy [rbp-20,rbp+1c0); modifiers begin at +100.
-    struct Settings {std::uint8_t Trees[0x100];std::uint8_t Modifiers[0xe0];};static_assert(sizeof(Settings)==0x1e0);AAC_OFF(Settings,Modifiers,0x100);
-    Settings settings;Construct_Eleven_Tree_Settings_LA(&settings);
-    if(static_cast<std::uint8_t>(Merge_Object_Parameters_MC(object,&settings))) {void* plus=engine::modifiers::Float_Plus_Table();void* greater=engine::modifiers::Float_Greater_Table();projectile.Scale*=Reduce_Float_Modifiers_OV(settings.Modifiers,&plus,&greater)+1.0f;}
+    projectile.Scale=Apply_Tactical_Stat(object,Tactical_Stat::Range,projectile.Scale);
     void* spawned=Spawn_Projectile_ZU(&projectile);
     observed(spawned?"spawn":"rejected");
     if(spawned) {
@@ -992,7 +995,7 @@ std::uint32_t Update_Firing_Behavior_AAC(void* self,void* object,std::uint32_t f
         if(oldRemaining==delay) Update_Production_Time_RR(self,object,s);
         if(o->Flag369!=-1) {s->PointSet=0;s->DelayOverride=0;s->Point[0]=0;s->Point[1]=0;s->Point[2]=0;}
     }
-    Destroy_Eleven_Trees_QQ(&settings);return 0x650000;
+    return 0x650000;
 }
 REIMPL_REPLACE(0x14054d090,leaf::Update_Firing_Behavior_AAC);
 }
