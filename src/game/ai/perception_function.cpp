@@ -1,5 +1,7 @@
 #include "perception_function.hpp"
 #include "perception_expression.hpp"
+#include "perceptual_wrappers.hpp"
+#include <algorithm>
 #include "game/simulation/work_profile.hpp"
 #include "game/leaf/leaf_qf/leaf_api_qf.hpp"
 #include "game/leaf/leaf_vt/leaf_api_vt.hpp"
@@ -21,6 +23,7 @@ using perception_detail::Operation;
 struct Perception_Program_Node {
     Expression_Kind Kind = Expression_Kind::Number;
     Operation Operator = Operation::Add;
+    bool LiteralList = false;
     double Value = 0;
     game_stl::String Text{};
     std::vector<std::int32_t> Path, Keys;
@@ -137,6 +140,12 @@ bool Compile(const Expression& expression,Perception_Function& function) {
             else {node->Keys.push_back(token);if(!Compile(expression.Children[i],function))success=false;}
         }
         if(!success) {Report_Perception_Error(function.Name.c_str(),"Unknown lookup token or invalid parameter");return false;}
+        node->LiteralList=node->Path.size()==3 && !node->Keys.empty() &&
+            node->Keys.size()==expression.Children.size() &&
+            std::all_of(node->Keys.begin(),node->Keys.end(),[&](auto key){return key==node->Keys.front();}) &&
+            std::all_of(expression.Children.begin(),expression.Children.end(),[](const auto& child){
+                return child.Kind==Expression_Kind::String;
+            });
         break;
     }
     case Expression_Kind::Call: {
@@ -183,8 +192,21 @@ bool Execute(const Perception_Program_Node& node,Operand_Stack& stack,const Perc
     if(stack.size()<node.Keys.size()) {Report_Perception_Error(name,"Missing perception parameter operand");return false;}
     simulation::Work_Profile::Hit(simulation::Work_Profile::Lookup);
     simulation::Work_Profile::Token timing(node.Path.empty() ? -1 : node.Path.back());
-    static const bool reuse=development::Background() &&
-        development::Environment("EAW_FORK_BINDINGS")=="1";
+    static const auto mode=development::Background() ? development::Environment("EAW_FORK_BINDINGS") : "";
+    static const bool verify=mode=="verify";
+    static const bool probe=mode=="literal" || verify;
+    static const bool reuse=mode=="1" || probe;
+    double predicted=0;
+    const bool hit=probe && node.LiteralList && Try_Literal_Type(context,node.Path.data(),node.Keys[0],
+        stack.values().last(node.Keys.size()),predicted);
+    if (hit) {
+        simulation::Work_Profile::Hit(simulation::Work_Profile::Literal);
+        if (!verify) {
+            stack.consume(static_cast<unsigned>(node.Keys.size()));
+            stack.push_back(predicted);
+            return true;
+        }
+    }
     if (stack.bindings) simulation::Work_Profile::Hit(simulation::Work_Profile::Reused);
     else stack.bindings.emplace();
     auto& state=*stack.bindings;
@@ -198,6 +220,14 @@ bool Execute(const Perception_Program_Node& node,Operand_Stack& stack,const Perc
     const bool success=services.Evaluate(context,binding,result);
     (binding.*services.Clear)();
     if (!reuse || !state.Reset()) stack.bindings.reset();
+    if (hit) {
+        if (!success || std::memcmp(&result,&predicted,sizeof result)!=0)
+            throw std::logic_error("Literal type cache mismatch");
+        static thread_local unsigned long long checked=0;
+        ++checked;
+        if (!(checked & (checked-1)))
+            std::fprintf(stderr,"Fork literal verified=%llu\n",checked);
+    }
     if(success)stack.push_back(result);
     return success;
 }

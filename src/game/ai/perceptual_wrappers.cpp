@@ -37,6 +37,10 @@
 #include "planet_evaluator.hpp"
 #include "game/foundation/dynamic_vector_storage.hpp"
 #include "perceptual_wrappers.hpp"
+#include "literal_cache.hpp"
+#include "perception_runtime.hpp"
+#include "game/lua/script/lua_script.hpp"
+#include <bit>
 #include "game/leaf/leaf_sf/leaf_api_sf.hpp"
 #include "game/leaf/leaf_wm/leaf_api_wm.hpp"
 #include "game/leaf/leaf_wo/leaf_api_wo.hpp"
@@ -873,6 +877,66 @@ void* New_Galactic_Player_Callback(std::uintptr_t callback,std::int32_t age){
  return p;
 }
 void* Delete_Cached_Evaluator(void* p,std::uint32_t flags){Finish_Cached(p,(flags&1)!=0);return p;}
+// Probe only the exact, native, pure MI -> MI -> WP IsType chain.
+// Resolve live maps on every invocation. No address survives a lookup.
+// Missing entries still populate the original serializable cache via WF.
+bool Try_Literal_Type(const Perception_Context* context, const std::int32_t* path,
+                      std::int32_t parameter, std::span<const double> args, double& value) {
+    using perception_detail::Match;
+    if (path[0]!=Perception_Token_Slot(0x140a43c58) ||
+        path[1]!=Perception_Token_Slot(0x140a43c74) ||
+        path[2]!=Perception_Token_Slot(0x140a43dd0) ||
+        parameter!=Perception_Token_Slot(0x140a43c68)) return false;
+    void* owner=const_cast<Perception_Context*>(context);
+    for (unsigned i=0;i<3;++i) {
+        if (i) {
+            // PerceptualEvaluatorClass_Evaluate_MI reads the map at +0x40.
+            if ((*static_cast<const Table**>(owner))->Evaluate!=leaf::PerceptualEvaluatorClass_Evaluate_MI)
+                return false;
+            owner=static_cast<unsigned char*>(owner)+0x40;
+        }
+        owner=reinterpret_cast<void*>(Lookup_Perception_Local(owner,path[i]));
+        if (!owner) return false;
+    }
+    if (*static_cast<const Table**>(owner)!=&cached) return false;
+    const auto& evaluator=*static_cast<Cached*>(owner);
+    if (evaluator.Age!=-1 || evaluator.Callback!=reinterpret_cast<void*>(Callback_Name)) return false;
+
+    // Literal nodes push stable addresses of uppercased game strings.
+    // TO binds operands in reverse and folds repeated keys into a table.
+    const auto literal=[&](std::size_t i) -> const game_stl::String& {
+        return *std::bit_cast<const game_stl::String*>(args[args.size()-1-i]);
+    };
+    const auto equal=[&](luascript::LuaVar* stored, std::size_t index) {
+        if (!stored || stored->Get_Var_Type()!=luascript::LUAVAR_STRING) return Match::Fallback;
+        const auto& a=static_cast<luascript::LuaString*>(stored)->Value;
+        const auto& b=literal(index);
+        return a.Size==b.Size && !std::memcmp(a.c_str(),b.c_str(),a.Size) ? Match::Exact : Match::Different;
+    };
+    const auto sum=static_cast<std::uint32_t>(parameter)+
+        static_cast<std::uint32_t>(args.size()==1 ? literal(0).Size : args.size());
+    const auto* hit=perception_detail::Find_Literal(evaluator.Head,sum,[&](const Cache_Node& record) {
+        const auto& map=*reinterpret_cast<const Perception_Evaluator_Map*>(record.Bindings+8);
+        if (map.Size!=1 || map.Head->Next->Key!=parameter) return Match::Different;
+        auto* entry=reinterpret_cast<luascript::LuaVar*>(map.Head->Next->Value);
+        if (args.size()==1) return equal(entry,0);
+        if (!entry || entry->Get_Var_Type()!=luascript::LUAVAR_TABLE) return Match::Fallback;
+        const auto& items=static_cast<luascript::LuaTable*>(entry)->Value;
+        if (items.size()!=args.size()) return Match::Different;
+        for (std::size_t i=0;i<args.size();++i) {
+            const auto result=equal(items.First[i],i);
+            if (result!=Match::Exact) return result;
+        }
+        return Match::Exact;
+    });
+    if (!hit) return false;
+    // WP treats frame zero as invalid even for permanent entries.
+    std::uint32_t frame;
+    std::memcpy(&frame,hit->Bindings+0x50,sizeof frame);
+    if (!frame) return false;
+    std::memcpy(&value,hit->Bindings+0x48,sizeof value);
+    return true;
+}
 void* New_Cached_Evaluator(Cached_Evaluator_Kind kind,std::uintptr_t callback,std::int32_t age){auto* p=static_cast<Cached*>(game_stl::Game_New(0xb0));
  try{game::Construct_Perceptual_Evaluator(p);}catch(...){game_stl::Game_Delete(p,0xb0);throw;}
  *reinterpret_cast<const Table**>(p)=kind==Cached_Evaluator_Kind::Game?&game_cached:kind==Cached_Evaluator_Kind::TacticalGame?&tactical_game_cached:kind==Cached_Evaluator_Kind::Player?&player_cached:kind==Cached_Evaluator_Kind::TacticalPlayer?&tactical_player_cached:kind==Cached_Evaluator_Kind::Ship?&ship_cached:kind==Cached_Evaluator_Kind::TacticalLocation?&tactical_location_cached:kind==Cached_Evaluator_Kind::TacticalUnit?&tactical_unit_cached:kind==Cached_Evaluator_Kind::TacticalObject?&tactical_object_cached:&cached;*reinterpret_cast<const Diagnostics_Table**>(p->Base+0x18)=kind==Cached_Evaluator_Kind::Visible?&visible_diagnostics:kind==Cached_Evaluator_Kind::Type?&cached_type_diagnostics:kind==Cached_Evaluator_Kind::Game?&game_diagnostics:kind==Cached_Evaluator_Kind::TacticalGame?&tactical_game_diagnostics:kind==Cached_Evaluator_Kind::Player?&cached_player_diagnostics:kind==Cached_Evaluator_Kind::TacticalPlayer?&cached_tactical_player_diagnostics:kind==Cached_Evaluator_Kind::Ship?&cached_ship_diagnostics:kind==Cached_Evaluator_Kind::TacticalLocation?&cached_tactical_location_diagnostics:kind==Cached_Evaluator_Kind::TacticalUnit?&cached_tactical_unit_diagnostics:kind==Cached_Evaluator_Kind::TacticalObject?&cached_tactical_object_diagnostics:&cached_planet_diagnostics;

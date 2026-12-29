@@ -11,7 +11,7 @@ public:
     using Clock=std::chrono::steady_clock;
     enum Kind : unsigned {
         Perception, Goals, Planning, Execution, Learning, Templates,
-        Generate, Select, Paths, Store, Scripts, Opens, Reads, Sources, Candidates, Evaluate, Lookup, Reused, Count
+        Generate, Select, Paths, Store, Scripts, Opens, Reads, Sources, Candidates, Evaluate, Lookup, Reused, Literal, Count
     };
 private:
     inline static thread_local Work_Profile* active=nullptr;
@@ -30,7 +30,6 @@ public:
         total.ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
         ++total.calls;
     }
-    static bool Enabled() noexcept { return active!=nullptr; }
     // Child lookups are timed separately. Only copied XML token numbers
     // survive a call. Never keep a pointer to a perception program or state.
     class Token {
@@ -87,7 +86,7 @@ public:
         active=previous;
         if (!previous) Token::Report(tick);
         constexpr const char* names[]={"perception","goals","planning","execution","learning","templates",
-            "generate","select","paths","store","scripts","opens","reads","sources","candidates","evaluate","lookup","reused"};
+            "generate","select","paths","store","scripts","opens","reads","sources","candidates","evaluate","lookup","reused","literal"};
         static_assert(sizeof names/sizeof *names==Count);
         char line[1024];
         int pos=std::snprintf(line,sizeof line,"Fork work sync=%u",tick);

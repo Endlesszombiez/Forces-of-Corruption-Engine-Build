@@ -137,7 +137,7 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
     env.update(LOCALAPPDATA=str(folder), EAW_DEV_BACKGROUND="1", EAW_FORK_MOUSE_INPUT="1",
                EAW_FORK_MENU_INPUT=case, EAW_FORK_COMBAT="1", EAW_FORK_CAPTURE_FRAME="600")
     if bindings:
-        env['EAW_FORK_BINDINGS'] = '1'
+        env['EAW_FORK_BINDINGS'] = bindings
     if camera_frames:
         require(follow_combat and rigid_frames, 'Use the moving tactical camera fixture')
         env['EAW_FORK_CAMERA_FRAMES'] = '1'

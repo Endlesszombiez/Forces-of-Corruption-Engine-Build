@@ -1,6 +1,9 @@
 #pragma once
 #include <cstdint>
+#include <span>
 namespace engine::ai {
+struct Perception_Context;
+bool Try_Literal_Type(const Perception_Context*,const std::int32_t*,std::int32_t,std::span<const double>,double&);
 void* Construct_Tactical_Location_Evaluator(void*);
 void Install_Location_Evaluator_Tables(void*,bool space) noexcept;
 void* New_Space_Location_Evaluator();
