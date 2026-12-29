@@ -1,4 +1,5 @@
 #include "frame_tape.hpp"
+#include "material_frame.hpp"
 #include "texture_budget.hpp"
 #include "game/render/texture.hpp"
 #include "game/render/render_thread.hpp"
@@ -51,7 +52,7 @@ void alD3dTexture::Reload_File(std::uint32_t quality) {
     }
 }
 bool alD3dTexture::Save_DDS(const char* filename) const noexcept {return g::Save_Texture_DDS(Native_Texture(),filename);}
-alD3dTexture2D::alD3dTexture2D():Resource(nullptr),Flag80(0) {}
+alD3dTexture2D::alD3dTexture2D():Resource(nullptr),Flag80(0) {g::materials::texture2d.Register(this);}
 alD3dTexture2D::alD3dTexture2D(IDirect3DTexture9* texture):alD3dTexture2D() {
     Resource=texture;
     if(Resource) {
@@ -65,7 +66,7 @@ const g::Texture_Runtime_Type* alD3dTexture2D::Runtime_Type() const noexcept {re
 std::uint32_t alD3dTexture2D::Kind() const noexcept {return 0;}
 IDirect3DBaseTexture9* alD3dTexture2D::Native_Texture() const noexcept {return Resource;}
 HRESULT alD3dTexture2D::Create_GPU() noexcept {return g::Create_Texture_2D_Resource(Resource_Fields());}
-alD3dTextureCube::alD3dTextureCube():Resource(nullptr) {}
+alD3dTextureCube::alD3dTextureCube():Resource(nullptr) {g::materials::cube.Register(this);}
 alD3dTextureCube::alD3dTextureCube(IDirect3DCubeTexture9* texture):alD3dTextureCube() {
     Resource=texture;if(Resource){Resource->AddRef();g::texture_payload+=6*g::Texture_Bytes(Resource);}
 }

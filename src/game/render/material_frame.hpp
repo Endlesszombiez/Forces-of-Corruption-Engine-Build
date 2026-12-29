@@ -1,0 +1,36 @@
+#pragma once
+#include <atomic>
+#include <cstring>
+#include <cstdint>
+
+namespace engine::graphics::materials {
+// Match the precise native table without calling mod callbacks during Seal.
+struct Table {
+    std::atomic<const void*> registered{nullptr};
+    static const void* Read(const void* object) noexcept {
+        const void* result=nullptr;
+        if (object) std::memcpy(&result,object,sizeof result);
+        return result;
+    }
+    void Register(const void* object) noexcept {
+        registered.store(Read(object),std::memory_order_relaxed);
+    }
+    bool Matches(const void* object) const noexcept {
+        auto table=registered.load(std::memory_order_relaxed);
+        return table && Read(object)==table;
+    }
+};
+inline Table instance,effect,texture2d,cube;
+
+class Frame {
+    struct Storage;
+    Storage* storage=nullptr;
+    unsigned long long serial=0;
+public:
+    Frame()=default;
+    Frame(const Frame&)=delete;
+    Frame& operator=(const Frame&)=delete;
+    ~Frame();
+    void Bind(void*& renderer,unsigned long long id) noexcept;
+};
+}

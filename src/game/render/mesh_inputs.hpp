@@ -6,6 +6,8 @@
 #include "task_context.hpp"
 #include <cstdio>
 #include <memory>
+#include <type_traits>
+namespace engine::graphics::materials { class Frame; }
 
 namespace engine::graphics::mesh_inputs {
 // Main and shadow collection can both refresh a hierarchy. Freeze once,
@@ -69,8 +71,9 @@ public:
     // including unwind and nested renders. No task survives this frame.
     using Check=bool(*)(const Mesh_Render_Task&) noexcept;
     using Layout=IDirect3DVertexDeclaration9*(*)(std::size_t) noexcept;
+    template<class Bind=std::nullptr_t>
     bool Seal(Render_Task_Context& context,const void* table,unsigned long long id,
-              Check trusted=nullptr,Layout layout=nullptr) noexcept {
+              Check trusted=nullptr,Layout layout=nullptr,Bind bind=nullptr) noexcept {
         if (storage || !table) return false;
         std::uint64_t total=0;
         for (auto& list:context.Lists) total+=list.Count;
@@ -107,14 +110,14 @@ public:
                 if (!owner || key!=owner+0x38 || reinterpret_cast<std::uintptr_t>(base->Argument)!=owner+0x98 ||
                     !task.Mesh || count==limit) { ++skipped; continue; }
                 auto* data=static_cast<Mesh_Geometry*>(task.Mesh)->Skin_Indices;
-                const auto* list=reinterpret_cast<const skin_inputs::Indices*>(data);
+                const auto* indices=reinterpret_cast<const skin_inputs::Indices*>(data);
                 skin_inputs::Range palette{};
-                if (list->Count) {
+                if (indices->Count) {
                     const bool valid=trusted && trusted(task);
                     auto& pool=storage->pool;
                     if (valid && !pool) pool.reset(new(std::nothrow) skin_inputs::Pool);
                     if (!valid || !pool ||
-                        !builder.Add(*pool,*static_cast<skin_inputs::Source*>(task.Material),*list,palette)) {
+                        !builder.Add(*pool,*static_cast<skin_inputs::Source*>(task.Material),*indices,palette)) {
                         ++skipped;
                         ++skin_misses;
                         continue;
@@ -140,6 +143,7 @@ public:
                     local.geometry=&geometry;
                     local.uses=&uses;
                     local.bypass=&bypass;
+                    if constexpr (!std::is_same_v<Bind,std::nullptr_t>) bind(base->Context);
                 }
                 std::memcpy(value.matrix,task.Matrix,sizeof value.matrix);
                 std::memcpy(value.bounds,base->Argument,sizeof value.bounds);
@@ -168,5 +172,5 @@ public:
         return nullptr;
     }
 };
-void Seal(Frame&,Render_Task_Context&,unsigned long long) noexcept;
+void Seal(Frame&,materials::Frame&,Render_Task_Context&,unsigned long long) noexcept;
 }

@@ -8,6 +8,7 @@
 #include "game/leaf/leaf_bn/leaf_api_bn.hpp"
 #include "mesh_render.hpp"
 #include "mesh_inputs.hpp"
+#include "material_frame.hpp"
 #include "hierarchy_model.hpp"
 #include "tick_attachments.hpp"
 #include "mesh_packet.hpp"
@@ -74,7 +75,7 @@ static_assert(offsetof(Material_Context, Entries) == 0x28);
 static_assert(offsetof(Material_Context, Index) == 0xb0);
 
 }
-void mesh_inputs::Seal(mesh_inputs::Frame& inputs,Render_Task_Context& context,unsigned long long serial) noexcept {
+void mesh_inputs::Seal(mesh_inputs::Frame& inputs,materials::Frame& materials,Render_Task_Context& context,unsigned long long serial) noexcept {
     auto trusted=[](const Mesh_Render_Task& task) noexcept {
         auto* child=static_cast<const Renderable*>(task.Base.Task);
         void** table;
@@ -86,7 +87,8 @@ void mesh_inputs::Seal(mesh_inputs::Frame& inputs,Render_Task_Context& context,u
             tick_attachments::Count(skeleton->Matrices[1])>=unsigned(skeleton->Count);
     };
     if (!inputs.Seal(context,Mesh_Task_Table,serial,trusted,
-                     HD_Units_Active() ? nullptr : model::Vertex_Declaration))
+                     HD_Units_Active() ? nullptr : model::Vertex_Declaration,
+                     [&](void*& renderer) noexcept { materials.Bind(renderer,serial); }))
         std::fprintf(stderr,"Fork mesh inputs unavailable serial=%llu reason=capacity\n",serial);
 }
 float* Mesh_Level_Scale() noexcept {static float value=1.0f;return &value;}

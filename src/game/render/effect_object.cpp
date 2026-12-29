@@ -1,4 +1,5 @@
 #include "game/render/effect_object.hpp"
+#include "material_frame.hpp"
 #include "game/render/effect_lifecycle.hpp"
 #include "game/foundation/memory.hpp"
 #include "game/leaf/leaf_qi/leaf_api_qi.hpp"
@@ -24,6 +25,7 @@ void* Delete_Effect_Resource(void* resource,std::uint64_t flags) {return Delete_
 void* alD3dEffect::operator new(std::size_t bytes) {return foundation::Allocate(bytes);}
 void alD3dEffect::operator delete(void* block) noexcept {foundation::Deallocate_Sized(block,sizeof(alD3dEffect));}
 alD3dEffect::alD3dEffect():Phase(3),Processing(0),Context(nullptr),Name{},Effect(nullptr),Technique(nullptr),Software_Processing(0),CPU_Skinning(0),Lod(0),Index(-1),Visible_Passes(0),Cleanup_Pass(-1),State(0),Cache(nullptr),Saved_Fog(0),Bindings{},Textures{engine::graphics::Effect_Texture_Vector_Vtable(),nullptr,0,0},Invalid(-1),Parameters{},Filename{},File_Context(nullptr),File_Generation(0),Source(nullptr),Cached{},Tail{} {
+    engine::graphics::materials::effect.Register(this);
     leaf::Construct_D3dResource_Linked(&Resource);Resource.Methods=&engine::graphics::Effect_Resource_Methods;
     Name.Capacity=Filename.Capacity=15;
     engine::graphics::Clear_Effect_Bindings(this);

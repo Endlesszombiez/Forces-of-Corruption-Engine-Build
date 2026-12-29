@@ -2,6 +2,11 @@
 #include "game/render/render_state.hpp"
 #include <cstdio>
 #include "game/render/effect_instance.hpp"
+#include "material_frame.hpp"
+#include "material_values.hpp"
+#include "texture.hpp"
+#include <memory>
+#include <optional>
 #include "game/render/effect_bindings.hpp"
 #include "game/foundation/memory.hpp"
 #include "core/hook.hpp"
@@ -12,10 +17,16 @@ namespace leaf {std::uint32_t crc32_bytes_Entry(const void*,std::uint32_t,std::u
 namespace game {std::uint32_t crc32_words(const void*,std::uint32_t,std::uint32_t) noexcept;}
 namespace {
 template<class F> F Slot(void* p,unsigned index){return reinterpret_cast<F>((*static_cast<void***>(p))[index]);}
+bool Planet_Inspection_Enabled() noexcept {
+ static const bool enabled=engine::development::Background() && GetEnvironmentVariableA("EAW_FORK_CAPTURE_FRAME",nullptr,0)>1;
+ return enabled;
+}
+bool Inspect_Planet(const char* name) noexcept {
+ return name && (!_stricmp(name,"PLANET") || !_stricmp(name,"Planet.fx") || !_stricmp(name,"data/art/shaders/Planet.fx"));
+}
 void Trace_Planet_Material(alD3dEffectInstance* self,std::uint32_t passes){
- static const bool enabled=engine::development::Background()&&!engine::development::Environment("EAW_FORK_CAPTURE_FRAME").empty();
- static unsigned count=0;if(!enabled||count>=8)return;
- const auto* name=self->Name_Text();if(!name||(_stricmp(name,"PLANET")&&_stricmp(name,"Planet.fx")&&_stricmp(name,"data/art/shaders/Planet.fx")))return;
+ static unsigned count=0;if(!Planet_Inspection_Enabled()||count>=8)return;
+ const auto* name=self->Name_Text();if(!Inspect_Planet(name))return;
  ++count;auto* effect=self->Effect;
  std::fprintf(stderr,"Fork planet material: draw=%u instance=%p effect=%s passes=%u lod=%d visible_passes=%u\n",count,self,name,passes,effect->Lod,effect->Visible_Passes);
  for(int i=0;i<self->Parameter_Count();++i){auto* p=self->Parameters.First[i];const auto kind=p->Methods->Type(p);const auto* parameter=self->Parameter_Name(i);
@@ -44,8 +55,9 @@ void ValShaderInstance::Set_Context(void* p) noexcept{Context=p;}std::uint32_t V
 std::int32_t ValShaderInstance::Find_Parameter(const char* name){for(int i=0;i<Parameter_Count();++i)if(_stricmp(Parameter_Name(i),name)==0)return i;return -1;}
 // Six exact RET base methods; concrete instances override every setter.
 void ValShaderInstance::Set_Float(std::int32_t,float){}void ValShaderInstance::Set_Vector2(std::int32_t,const void*){}void ValShaderInstance::Set_Vector3(std::int32_t,const void*){}void ValShaderInstance::Set_Vector4(std::int32_t,const void*){}void ValShaderInstance::Set_Int(std::int32_t,const void*){}void ValShaderInstance::Set_Texture(std::int32_t,void*){}
-alD3dEffectInstance::alD3dEffectInstance() noexcept:Effect(nullptr),Parameters{},Zero(0),Cached_Generation(0),Key_Hash(0){}
+alD3dEffectInstance::alD3dEffectInstance() noexcept:Effect(nullptr),Parameters{},Zero(0),Cached_Generation(0),Key_Hash(0){engine::graphics::materials::instance.Register(this);}
 alD3dEffectInstance::alD3dEffectInstance(const alD3dEffectInstance& source):ValShaderInstance(source),Effect(source.Effect),Parameters{},Zero(0),Cached_Generation(source.Cached_Generation),Key_Hash(source.Key_Hash){
+ engine::graphics::materials::instance.Register(this);
  if(Effect)Effect->AddRef();try{const auto count=source.Parameters.First?source.Parameters.Last-source.Parameters.First:0;if(count){auto* values=static_cast<engine::graphics::Instance_Parameter**>(game_stl::Allocate_Bytes(count*sizeof(void*)));Parameters={values,values,values+count};for(auto* p=source.Parameters.First;p!=source.Parameters.Last;++p){auto* copy=static_cast<engine::graphics::Instance_Parameter*>((*p)->Methods->Clone(*p));if(!copy)throw std::bad_alloc();*Parameters.Last++=copy;}}}catch(...){Clear_Parameters();if(Parameters.First)game_stl::Free_Storage(&Parameters);if(Effect)Effect->Release();throw;}}
 alD3dEffectInstance::~alD3dEffectInstance(){Clear_Parameters();if(Parameters.First)game_stl::Free_Storage(&Parameters);if(Effect)Effect->Release();}
 void alD3dEffectInstance::Clear_Parameters() noexcept{for(auto* p=Parameters.First;p!=Parameters.Last;++p)if(*p)(*p)->Methods->Delete(*p,1);Parameters.Last=Parameters.First;}
@@ -59,7 +71,150 @@ std::int32_t alD3dEffectInstance::Find_Parameter(const char* name){const auto ha
 std::int32_t alD3dEffectInstance::Parameter_Type(std::int32_t i){Refresh_Parameters();auto* p=Parameters.First[i];return p->Methods->Type(p);}const char* alD3dEffectInstance::Parameter_Name(std::int32_t i){Refresh_Parameters();auto* p=Parameters.First[i];if(!p->Handle)return nullptr;engine::graphics::Effect_Parameter_Description description{};Slot<HRESULT(*)(void*,void*,engine::graphics::Effect_Parameter_Description*)>(Effect->Effect,4)(Effect->Effect,p->Handle,&description);return description.Name;}
 void alD3dEffectInstance::Set_Float(std::int32_t i,float value){Set_Vector2(i,&value);}void alD3dEffectInstance::Set_Vector2(std::int32_t i,const void* value){Refresh_Parameters();auto* p=Parameters.First[i];p->Methods->Set(p,value);}void alD3dEffectInstance::Set_Vector3(std::int32_t i,const void* v){Set_Vector2(i,v);}void alD3dEffectInstance::Set_Vector4(std::int32_t i,const void* v){Set_Vector2(i,v);}void alD3dEffectInstance::Set_Int(std::int32_t i,const void* v){Set_Vector2(i,v);}void alD3dEffectInstance::Set_Texture(std::int32_t i,void* v){Refresh_Parameters();engine::graphics::Set_Instance_Texture(Parameters.First[i],v);}
 void alD3dEffectInstance::Set_Context(void* value) noexcept{Context=value;Key_Hash=game::crc32_words(&Context,8,0);for(auto* p=Parameters.First;p!=Parameters.Last;++p)if((*p)->Methods->Type(*p)==6){auto* texture=static_cast<engine::graphics::Instance_Texture_Parameter*>(static_cast<void*>(*p))->Texture;Key_Hash=game::crc32_words(&texture,8,Key_Hash);}}
-std::uint32_t alD3dEffectInstance::Begin(void* a,void* b){Refresh_Parameters();for(auto* p=Parameters.First;p!=Parameters.Last;++p)(*p)->Methods->Apply(*p,Effect);if(*engine::graphics::Alternate_Effect_Bindings_Storage()){if(FAILED(engine::graphics::Apply_Effect_Bindings(Effect,a,b)))return 0;Slot<HRESULT(*)(void*)>(Effect->Effect,65)(Effect->Effect);Trace_Planet_Material(this,1);return 1;}const auto passes=Effect->Begin(a,b);Trace_Planet_Material(this,passes);return passes;}
+static std::uint32_t Begin_Bound_Effect(alD3dEffectInstance* owner,void* a,void* b) {
+    auto* asset=owner->Effect;
+    if (*engine::graphics::Alternate_Effect_Bindings_Storage()) {
+        if (FAILED(engine::graphics::Apply_Effect_Bindings(asset,a,b))) return 0;
+        Slot<HRESULT(*)(void*)>(asset->Effect,65)(asset->Effect);
+        Trace_Planet_Material(owner,1);
+        return 1;
+    }
+    const auto passes=asset->Begin(a,b);
+    Trace_Planet_Material(owner,passes);
+    return passes;
+}
+std::uint32_t alD3dEffectInstance::Begin(void* a,void* b) {
+    Refresh_Parameters();
+    for(auto* p=Parameters.First;p!=Parameters.Last;++p) (*p)->Methods->Apply(*p,Effect);
+    return Begin_Bound_Effect(this,a,b);
+}
+
+namespace engine::graphics::materials {
+namespace {
+struct Proxy final : alD3dEffectInstance {
+    Value* first;
+    unsigned count;
+    unsigned* applied;
+    unsigned* refreshed;
+    IUnknown* original;
+    void* technique;
+    std::uint32_t Begin(void* a,void* b) override {
+        ++*applied;
+        auto* raw=Effect->Effect;
+        if (!raw) return 0;
+        const auto generation=Effect->File_Generation;
+        const bool reload=generation!=Cached_Generation || original!=raw || technique!=Effect->Technique;
+        Apply(first,count,reload,
+            [&](unsigned hash) { return Find_Effect_Parameter_Handle_Hash(Effect,hash); },
+            [&](void* handle,const void* data,unsigned bytes) {
+                Slot<HRESULT(*)(void*,void*,const void*,unsigned)>(raw,20)(raw,handle,data,bytes);
+            },
+            [&](void* handle,IDirect3DBaseTexture9* texture) {
+                Slot<HRESULT(*)(void*,void*,void*)>(raw,52)(raw,handle,texture);
+            });
+        if (reload) {
+            ++*refreshed;
+            Cached_Generation=generation;
+            original=raw;
+            technique=Effect->Technique;
+        }
+        return Begin_Bound_Effect(this,a,b);
+    }
+};
+bool Read_Texture(void* object,IDirect3DBaseTexture9*& resource) noexcept {
+    if (texture2d.Matches(object)) resource=static_cast<alD3dTexture2D*>(object)->Resource;
+    else if (cube.Matches(object)) resource=static_cast<alD3dTextureCube*>(object)->Resource;
+    else return false;
+    return true;
+}
+}
+
+struct Frame::Storage {
+    static constexpr unsigned limit=8192,slots=2*limit;
+    static inline thread_local std::unique_ptr<Storage> spare;
+    Values<65536> values;
+    std::optional<Proxy> entries[limit];
+    struct Index { const void* source; unsigned index; };
+    Index cache[slots];
+    unsigned count,bound,hits,applied,refreshed,unsupported,stale,capacity,unknown,textures;
+    void Reset() noexcept {
+        std::memset(cache,0,sizeof cache);
+        count=bound=hits=applied=refreshed=unsupported=stale=capacity=unknown=textures=0;
+    }
+    void Bind(void*& renderer) noexcept {
+        if (!instance.Matches(renderer)) { ++unsupported; return; }
+        auto& source=*static_cast<const alD3dEffectInstance*>(renderer);
+        auto* asset=source.Effect;
+        if (!effect.Matches(asset) || !asset->Effect || asset->CPU_Skinning==1) { ++unsupported; return; }
+        const auto refs=std::atomic_ref<std::uint32_t>(asset->RefCount).load(std::memory_order_relaxed);
+        // The planet inspector needs original parameter names on this asset only.
+        if (!refs || refs==UINT32_MAX || (Planet_Inspection_Enabled() && Inspect_Planet(asset->Name.c_str()))) {
+            ++unsupported;
+            return;
+        }
+        // Let the ordinary first use refresh stale handles on the source.
+        if (source.Cached_Generation!=asset->File_Generation) { ++stale; return; }
+        const auto hash=(reinterpret_cast<std::uintptr_t>(renderer)>>4)*11400714819323198485ull;
+        Index* slot=nullptr;
+        for (unsigned i=0;i<32;++i) {
+            auto& item=cache[((hash>>50)+i)&(slots-1)];
+            if (!item.source) { slot=&item; break; }
+            if (item.source==renderer) {
+                renderer=&*entries[item.index];
+                ++bound;
+                ++hits;
+                return;
+            }
+        }
+        if (!slot || count==limit) { ++capacity; return; }
+        const unsigned start=values.Size();
+        switch (values.Copy(source.Parameters,Read_Texture)) {
+          case Failure::None: break;
+          case Failure::Capacity: ++capacity; return;
+          case Failure::Texture: ++textures; return;
+          default: ++unknown; return;
+        }
+        auto& target=entries[count].emplace();
+        target.Phase=source.Phase;
+        target.Processing=source.Processing;
+        target.Key_Hash=source.Key_Hash;
+        target.Set_Effect(asset);
+        target.Cached_Generation=source.Cached_Generation;
+        target.original=asset->Effect;
+        target.technique=asset->Technique;
+        target.first=values.At(start);
+        target.count=values.Size()-start;
+        target.applied=&applied;
+        target.refreshed=&refreshed;
+        *slot={renderer,count++};
+        renderer=&target;
+        ++bound;
+    }
+};
+
+void Frame::Bind(void*& renderer,unsigned long long id) noexcept {
+    if (!serial) {
+        serial=id;
+        storage=Storage::spare.release();
+        if (!storage) storage=new(std::nothrow) Storage;
+        if (storage) storage->Reset();
+        else std::fprintf(stderr,"Fork material unavailable serial=%llu reason=allocation\n",id);
+    }
+    if (storage) storage->Bind(renderer);
+}
+
+Frame::~Frame() {
+    if (!storage) return;
+    auto& s=*storage;
+    std::fprintf(stderr,"Fork material inputs serial=%llu bound=%u unique=%u shared=%u values=%u applied=%u refreshed=%u unsupported=%u stale=%u capacity=%u unknown=%u textures=%u\n",
+        serial,s.bound,s.count,s.hits,s.values.Size(),s.applied,s.refreshed,s.unsupported,s.stale,s.capacity,s.unknown,s.textures);
+    while (s.count) s.entries[--s.count].reset();
+    s.values.Clear();
+    if (!Storage::spare) Storage::spare.reset(storage);
+    else delete storage;
+}
+}
+
 std::int32_t alD3dEffectInstance::Begin_Pass(std::uint32_t pass){return *engine::graphics::Alternate_Effect_Bindings_Storage()?0:Effect->Begin_Pass(pass);}std::int32_t alD3dEffectInstance::End_Pass(){return *engine::graphics::Alternate_Effect_Bindings_Storage()?0:Effect->End_Pass();}std::uintptr_t alD3dEffectInstance::End(){return *engine::graphics::Alternate_Effect_Bindings_Storage()?0:Effect->End();}
 
 namespace engine::graphics {
