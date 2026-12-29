@@ -9,6 +9,7 @@ class Draw_Clock {
     std::uint32_t stamp=0, rate=0, remaining=0;
     std::uintptr_t scene=0;
     unsigned deferred=0;
+    std::uint64_t capture_ns=0;
 public:
     void Bind(std::uintptr_t owner, std::uint32_t fps) noexcept {
         if (!owner || !fps || fps>1000) {
@@ -17,6 +18,7 @@ public:
             scene=owner;
             rate=fps;
             remaining=0;
+            capture_ns=0;
             deferred=0;
         }
     }
@@ -45,6 +47,27 @@ public:
         const unsigned saved=late<=500 ? static_cast<unsigned>(late) : (carry ? 500u : 0u);
         remaining=1000-saved;
         stamp=now;
+    }
+    // For an integer number of presentations per step, aim to finish
+    // extraction on the simulation clock grid. Adjust only the next start,
+    // never delay a sealed scene, advance a tick early or erase debt.
+    void Align(std::uint32_t sample,std::uint32_t hz,std::uint64_t credit,
+               std::uint64_t elapsed_ns) noexcept {
+        if (!hz || !rate || rate%hz || rate/hz<2 || credit>=1000 ||
+            !elapsed_ns || elapsed_ns>=500000000ull/rate) {
+            capture_ns=0;
+            return;
+        }
+        // Units are thousandths of one presentation period. The prediction
+        // excludes Present, idle, GPU readback, and time waiting at a barrier.
+        capture_ns=capture_ns ? (capture_ns*7+elapsed_ns)/8 : elapsed_ns;
+        const auto lead=(capture_ns*rate+500000)/1000000;
+        const auto phase=(1000-credit)*(rate/hz);
+        const auto spent=std::uint64_t(stamp-sample)*rate;
+        if (spent>=phase+500) return;
+        // The nearest phase-aligned deadline lies half to one and a half
+        // periods ahead. Round up to milliseconds only in Delay().
+        remaining=500u+static_cast<unsigned>((phase+2500-(spent%1000)-lead)%1000);
     }
     std::uint32_t Rest(std::uint32_t now, std::uint32_t sample,
                        std::uint32_t step_delay) const noexcept {

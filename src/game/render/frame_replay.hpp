@@ -190,6 +190,9 @@ void Begin() noexcept {
     }
     fallback("gpu_backpressure");
 }
+long long Publication_Time() noexcept {
+    return awaiting ? channel.current->tape.queued : 0;
+}
 void Service_Idle(unsigned milliseconds) noexcept {
     // Only spend time that ACT would have slept. If a tick is due, SL
     // retains control and the packet continues independently.

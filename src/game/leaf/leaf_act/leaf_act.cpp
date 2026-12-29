@@ -1617,6 +1617,8 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                         engine::timing::Sleep_Frame(wait);
                                     draws.Begin(Loading_Time_ACT(),carry_draws);
                                 }
+                                const auto extraction_start=draws.Active() && engine::graphics::frames::Enabled()
+                                    ? engine::graphics::frames::Stamp() : 0;
                                 float alpha=1;
                                 if (rigid_frames && clock.Rate() && clock.Credit()<1000) {
                                     const auto age=Loading_Time_ACT()-now;
@@ -1633,6 +1635,10 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                     !engine::ui::Splash_Control().Create_After_Frame;
                                 Render_Loop_Frame_ACQ(static_cast<U8>(regular && delta!=0.0f), midpoint,
                                                       share_wait ? &presentation : nullptr,draws.Active(),capture_scene);
+                                if (extraction_start && engine::graphics::frames::awaiting) {
+                                    const auto elapsed_ns=engine::graphics::frames::Publication_Time()-extraction_start;
+                                    draws.Align(now,clock.Rate(),clock.Credit(),elapsed_ns);
+                                }
                                 const bool completed = engine::graphics::Completed_Render_Frames() == before + 1u;
                                 if (battle && completed) pacing.Completed(battle, current_frame, step, render_now, Loading_Time_ACT());
                                 if (time_work) {

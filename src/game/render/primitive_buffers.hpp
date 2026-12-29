@@ -45,6 +45,7 @@ template<class T,unsigned Slot> T* Primitive_Buffer_Field() noexcept {
 Dynamic_Vertex_Buffer* Primitive_Vertex_24() noexcept;
 Dynamic_Vertex_Buffer* Primitive_Vertex_36() noexcept;
 Dynamic_Index_Buffer* Primitive_Indices() noexcept;
+void Discard_Unused_Indices(const void* source,std::int32_t count) noexcept;
 Primitive_Index_Pool* Primitive_Index_Buffers() noexcept;
 Primitive_Vertex_Pool* Primitive_Vertex_Buffers_24() noexcept;
 Primitive_Vertex_Pool* Primitive_Vertex_Buffers_36() noexcept;

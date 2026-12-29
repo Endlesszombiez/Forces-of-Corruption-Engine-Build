@@ -11,6 +11,7 @@ void Begin() noexcept;
 bool Seal() noexcept;
 bool Drain(const char* reason) noexcept;
 void Service_Idle(unsigned milliseconds) noexcept;
+long long Publication_Time() noexcept;
 bool Enabled() noexcept;
 HRESULT Consume_Failure() noexcept;
 void Check_Completion();

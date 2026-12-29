@@ -35,7 +35,9 @@ void Draw(unsigned mode,bool textured,std::uint32_t color,int quality){
  for(unsigned i=0;i<6;++i)vertices[i]={x[i],y[i],0,color,textured&&(i==1||i==2||i==4)?1.f:0.f,textured&&(i==0||i==1||i==3)?1.f:0.f};
  Check(Unlock_Dynamic_Vertex_Buffer(Primitive_Vertex_24()));Statistics().Samples[Statistics().Index].Values[1]+=1;
  detail::Primitive_Draw_Scope scope(mode,0,textured?1:0,quality);Check(scope.Status);
- auto* indices=Primitive_Indices();if(indices->Pending>0){Check(Unlock_Dynamic_Index_Buffer(indices));Draw_Indexed_Stream_Range(*Primitive_Vertex_24(),0,*indices,1);}else Draw_Vertex_Buffer(*Primitive_Vertex_24(),0,1,24);
+ // This pass owns exactly two expanded triangles. It never reserved any
+ // indices and must not unlock or consume another pass's pending range.
+ Draw_Vertex_Buffer(*Primitive_Vertex_24(),0,1,24);
  Check(scope.Finish(S_OK));
 }
 }

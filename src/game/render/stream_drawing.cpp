@@ -37,6 +37,7 @@ std::uintptr_t Draw_Stream_Passes(std::int32_t topology,void* effect,IDirect3DIn
  if(index_count>0)Unlock_Dynamic_Index_Buffer(indices);
  auto stream=[](){return Primitive_Vertex_24();};Unlock_Dynamic_Vertex_Buffer(stream());
  const auto count=Slot<std::int32_t(*)(void*,std::uint32_t,std::uint32_t)>(effect,8)(effect,0,0);std::uint8_t result=0;
+ if(count<=0)Discard_Unused_Indices(indices,index_count);
  for(std::int32_t i=0;i<count;++i){
   Slot<void(*)(void*,std::int32_t)>(effect,9)(effect,i);
   if(index_count>0)result=Draw_Indexed_Stream_Range(*stream(),topology,*Primitive_Indices(),i==count-1);

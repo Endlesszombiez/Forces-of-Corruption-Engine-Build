@@ -109,6 +109,15 @@ void* Primitive_Buffer_Slot(unsigned slot) noexcept {
 Dynamic_Vertex_Buffer* Primitive_Vertex_24() noexcept {return static_cast<Dynamic_Vertex_Buffer*>(State().Vertex24);}
 Dynamic_Vertex_Buffer* Primitive_Vertex_36() noexcept {return static_cast<Dynamic_Vertex_Buffer*>(State().Vertex36);}
 Dynamic_Index_Buffer* Primitive_Indices() noexcept {return static_cast<Dynamic_Index_Buffer*>(State().Indices);}
+// A zero-pass effect already unmapped this range. Advance it as the
+// final draw would, without binding the buffer or issuing a draw.
+void Discard_Unused_Indices(const void* source,std::int32_t count) noexcept {
+    auto* current=Primitive_Indices();
+    if(current && current==source && count>0 && current->Pending==count) {
+        current->Position=Add(current->Position,count);
+        current->Pending=0;
+    }
+}
 Primitive_Index_Pool* Primitive_Index_Buffers() noexcept {return static_cast<Primitive_Index_Pool*>(State().IndexPool);}
 Primitive_Vertex_Pool* Primitive_Vertex_Buffers_24() noexcept {return static_cast<Primitive_Vertex_Pool*>(State().VertexPool24);}
 Primitive_Vertex_Pool* Primitive_Vertex_Buffers_36() noexcept {return static_cast<Primitive_Vertex_Pool*>(State().VertexPool36);}

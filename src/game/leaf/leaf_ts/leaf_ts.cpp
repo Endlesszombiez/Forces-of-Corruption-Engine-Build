@@ -166,6 +166,7 @@ std::uint32_t Draw_Buffer_Passes_TS(std::int32_t topology,void* passes) {
     engine::graphics::Unlock_Dynamic_Vertex_Buffer(buffer);
     // Signature from call sites 0x1401800f0/118/181/196, as the mesh-pass loop above.
     auto count=Slot<std::int32_t(*)(void*,std::uint32_t,std::uint32_t)>(passes,8)(passes,0,0);
+    if(count<=0) engine::graphics::Discard_Unused_Indices(indices,indexed);
     std::uint8_t result=0;
     for(std::int32_t i=0;i<count;++i) {
         Slot<void(*)(void*,std::int32_t)>(passes,9)(passes,i);

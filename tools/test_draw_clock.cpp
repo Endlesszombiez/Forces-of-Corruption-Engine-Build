@@ -71,6 +71,36 @@ int main() {
     assert(clock.Delay(800)==9);
     clock.Begin(809,true);
     assert(clock.Delay(809)==16);
+    // Start on each possible phase, including timer rollover. A stable
+    // 2 ms producer finishes on a fixed-step deadline every second draw.
+    for (unsigned offset=0;offset<33;++offset) {
+        engine::timing::Draw_Clock draw;
+        draw.Bind(5,60);
+        const auto origin=0xffffff00u;
+        unsigned now=origin+offset;
+        unsigned aligned=0;
+        for (unsigned i=0;i<600;++i) {
+            draw.Begin(now,true);
+            draw.Align(now,30,((now-origin)*30u)%1000,2000000);
+            const auto delay=draw.Delay(now);
+            assert(delay>=9 && delay<=25);
+            if (i) {
+                const auto phase=((now-origin+2)*30u)%1000;
+                assert(phase<30 || (phase>=500 && phase<530));
+                aligned+=phase<30;
+            }
+            now+=delay;
+        }
+        assert(aligned>=299 && now-origin>=9991 && now-origin<=10042);
+    }
+    clock.Bind(7,60);
+    clock.Begin(42);
+    clock.Align(42,30,1010,2000000);
+    assert(clock.Delay(42)==17);
+    clock.Align(42,30,0,9000000);
+    assert(clock.Delay(42)==17);
+    clock.Align(42,24,0,2000000);
+    assert(clock.Delay(42)==17);
     // Charge every tick after a 600 ms spawn with a 30 Hz presentation cap.
     for (auto fps:{30u,60u,75u,144u}) {
         engine::timing::Fixed_Step sim;
