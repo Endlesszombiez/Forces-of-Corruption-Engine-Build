@@ -414,6 +414,11 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
                         int(visible) <= int(entries), f'Unmatched visibility work on serial {serial}')
             require(any(row[2] == '0' and int(row[3]) > 1 and int(row[4]) for row in checked),
                     f'No visible entries on the populated tick tree in {log}')
+            if camera_frames:
+                require(re.search(r'Fork visibility sync=\d+ source=0 serial=\d+ tree=0 entries=\d+ '
+                                  r'visible=[1-9]\d* worker=\d+ start=\d+ end=\d+ checked=1 '
+                                  r'reused=[1-9]\d* branches=\d+ updated=\d+ moved=1\b', gameplay),
+                        f'No verified entry reuse with changed camera planes in {log}')
             print('Verified tick visibility', len(checked), 'trees', sum(int(row[4]) for row in checked),
                   'visible entries', flush=True)
         replay_stats = analyze(gameplay, frame_replay)

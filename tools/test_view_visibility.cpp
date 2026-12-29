@@ -43,7 +43,8 @@ Camera_Frustum Frustum(float x) {
 void Compare() {
     std::mt19937 random(654);
     Fixture f;
-    Tape t;
+    Tick_Packet t{};
+    t.data.reset(new std::byte[t.capacity]);
     for (unsigned step=0;step<4096;++step) {
         auto set=[&](float* b) {
             for (unsigned i=0;i<3;++i) {
@@ -54,9 +55,18 @@ void Compare() {
         for (auto& n:f.nodes) set(n.Bounds);
         for (auto& e:f.entries) set(e.Bounds);
         auto view=Frustum(float(step%20));
+        if (step%3) {
+            for (auto& plane:view.Planes) {
+                for (unsigned i=0;i<3;++i) plane[i]=float(int(random()%2001)-1000)/1000.f;
+                plane[3]=float(int(random()%2001)-1000);
+            }
+            for (auto& n:f.nodes) for (auto& x:n.Bounds) x*=25;
+            for (auto& e:f.entries) for (auto& x:e.Bounds) x*=25;
+        }
+        std::memset(t.data.get(),0xa5,24000);
         Tree tree{};
         assert(tree.Copy(t,f.nodes,3*f.size,&view));
-        tree.Classify();
+        tree.Classify(true);
         Cull_Query_Entry* selected[3*f.size]{};
         assert(tree.Resolve(f.owner,&view,selected));
         std::vector<Cull_Query_Entry*> native;
@@ -76,17 +86,34 @@ void Compare() {
         Visit_Frustum(*f.nodes,&view,0,false,[&](auto e){native.push_back(e);});
         assert(native.size()==stats.count);
         for (unsigned i=0;i<stats.count;++i) assert(selected[i]==native[i]);
+        // A relocation within the same live tree changes local counts.
+        auto* last=f.nodes[3].Entries.Last;
+        --f.nodes[3].Entries.Last;
+        auto shifted=view;
+        for (unsigned i=0;i<6;++i) for (unsigned j=0;j<4;++j) {
+            const auto a=tree.range.low[i][j],b=tree.range.high[i][j];
+            const auto x=a+(b-a)*(float(random()%1001)/1000.f);
+            shifted.Planes[i][j]=(std::clamp)(x,a,b);
+        }
+        assert(tree.Select(f.owner,&shifted,selected,stats) && stats.moved);
+        native.clear();
+        Visit_Frustum(*f.nodes,&shifted,0,false,[&](auto e){native.push_back(e);});
+        assert(native.size()==stats.count);
+        for (unsigned i=0;i<stats.count;++i) assert(selected[i]==native[i]);
+        f.nodes[3].Entries.Last=last;
+        shifted.Planes[0][0]=std::numeric_limits<float>::quiet_NaN();
+        assert(!tree.Select(f.owner,&shifted,selected,stats));
         ++f.entries[3*f.size-1].Bounds[0];
         assert(!tree.Resolve(f.owner,&view,selected)); // includes rejected nodes
         --f.entries[3*f.size-1].Bounds[0];
-        ++view.Planes[5][3];
+        view.Planes[5][3]+=40;
         assert(!tree.Resolve(f.owner,&view,selected));
         assert(!tree.Select(f.owner,&view,selected,stats));
-        --view.Planes[5][3];
+        view.Planes[5][3]-=40;
         std::swap(f.nodes[0].Left,f.nodes[0].Right);
         assert(!tree.Resolve(f.owner,&view,selected));
         std::swap(f.nodes[0].Left,f.nodes[0].Right);
-        t.Clear();
+        t.used=0;
     }
 }
 int main() {

@@ -1,6 +1,6 @@
 #pragma once
 #include "cull_queries.hpp"
-#include "frustum_test.hpp"
+#include "frustum_range.hpp"
 #include "frame_tape.hpp"
 #include <cstdio>
 #include <optional>
@@ -16,9 +16,11 @@ struct Tree {
         float bounds[6];
         unsigned first,count,after,children;
         unsigned char input,output,state;
+        bool stable;
     };
     struct Box { float values[6]; };
     Camera_Frustum view;
+    Plane_Range range;
     Node* nodes;
     Box* boxes;
     unsigned* visible;
@@ -41,6 +43,7 @@ struct Tree {
         boxes=entries ? tape.template Optional<Box>(entries) : nullptr;
         visible=entries ? tape.template Optional<unsigned>(entries) : nullptr;
         if (!nodes || (entries && (!boxes || !visible))) return false;
+        if (entries) std::memset(visible,0,sizeof(*visible)*entries);
         size=count=accepted=0;
         auto capture=[&](auto&& visit,const Cull_Query_Node* p)->bool {
             const auto length=p->Entries.size();
@@ -62,8 +65,10 @@ struct Tree {
     }
     // Snapshot consumer only. Skip rejected subtrees in O(1), keep the
     // ancestor plane mask and the native fully-contained shortcut.
-    void Classify() noexcept {
+    void Classify(bool moving=false) noexcept {
         accepted=0;
+        range.valid=false;
+        if (moving) range.Set(view);
         auto visit=[&](auto&& recurse,unsigned index,unsigned mask,bool inside)->unsigned {
             auto& node=nodes[index];
             if (!node.count && !node.children) return node.after;
@@ -71,11 +76,14 @@ struct Tree {
             const auto state=inside ? 2u : Test_Frustum_Box(&view,node.bounds,&mask);
             node.state=static_cast<unsigned char>(inside ? 0 : state);
             node.output=static_cast<unsigned char>(mask);
+            node.stable=moving && !inside && range.Stable(node.bounds,node.input,mask,state,true);
             if (state==1) return node.after;
             for (unsigned i=node.first;i<node.first+node.count;++i) {
                 auto local=mask;
                 visible[i]=state==2 || Test_Frustum_Box(&view,boxes[i].values,&local)!=1;
                 accepted+=visible[i];
+                if (moving && state!=2 && range.Stable(boxes[i].values,mask,local,visible[i] ? 8u : 1u,false))
+                    visible[i]|=2;
             }
             unsigned next=index+1;
             while (next<node.after) next=recurse(recurse,next,mask,state==2);
@@ -101,56 +109,59 @@ struct Tree {
                 const auto j=node.first+i;
                 auto* entry=p->Entries.First[i];
                 if (std::memcmp(boxes[j].values,entry->Bounds,sizeof(Box))) return false;
-                if (visible[j]) selected[found++]=entry;
+                if (visible[j]&1) selected[found++]=entry;
             }
             return (!p->Left || visit(visit,p->Left)) && (!p->Right || visit(visit,p->Right));
         };
         return match(match,owner.Root) && next==size && found==accepted;
     }
 
-    struct Selection { unsigned count=0,reused=0,updated=0,branches=0; };
+    struct Selection { unsigned count=0,reused=0,updated=0,branches=0; bool moved=false; };
     // A lazy pose refresh often changes just a few boxes after publication.
     // Reuse a decision only with the same input mask, planes and numeric
     // operands. A changed node may expose a subtree the worker never visited.
     // Never read an entry result unless its parent was actually partial.
     bool Select(const Cull_Query_Owner& owner,const void* planes,Cull_Query_Entry** selected,
                 Selection& out) const noexcept {
-        if (!owner.Root || !nodes || !size || !planes ||
-            std::memcmp(view.Planes,static_cast<const std::byte*>(planes)+offsetof(Camera_Frustum,Planes),
-                        sizeof view.Planes)) return false;
+        if (!owner.Root || !nodes || !size || !planes) return false;
         out={};
+        out.moved=std::memcmp(view.Planes,static_cast<const std::byte*>(planes)+offsetof(Camera_Frustum,Planes),
+                              sizeof view.Planes)!=0;
+        if (out.moved && !range.Contains(planes)) return false;
         auto walk=[&](auto&& visit,const Cull_Query_Node* p,unsigned index,unsigned mask,bool inside)->bool {
             if (index>=size) return false;
             const auto& node=nodes[index];
-            if (node.children!=unsigned(!!p->Left)+2*unsigned(!!p->Right) || node.count!=p->Entries.size())
-                return false;
-            if (!node.count && !node.children) return true;
+            if (node.children!=unsigned(!!p->Left)+2*unsigned(!!p->Right)) return false;
+            const auto length=p->Entries.size();
+            if (length>limit) return false;
+            if (!length && !node.children) return true;
             unsigned state=2;
             if (!inside) {
-                if (node.state && node.input==mask && !std::memcmp(node.bounds,p->Bounds,sizeof node.bounds)) {
+                if (node.state && (!out.moved || node.stable) && node.input==mask && !std::memcmp(node.bounds,p->Bounds,sizeof node.bounds)) {
                     mask=node.output;
                     state=node.state;
                     ++out.branches;
                 } else {
-                    state=Test_Frustum_Box(&view,p->Bounds,&mask);
+                    state=Test_Frustum_Box(planes,p->Bounds,&mask);
                     ++out.updated;
                 }
             }
             if (state==1) return true;
-            for (unsigned i=0;i<node.count;++i) {
+            for (unsigned i=0;i<length;++i) {
                 auto* entry=p->Entries.First[i];
                 const auto j=node.first+i;
                 if (state!=2) {
-                    if (node.state==8 && node.output==mask &&
+                    if (i<node.count && node.state==8 && node.output==mask && (!out.moved || (visible[j]&2)) &&
                         !std::memcmp(boxes[j].values,entry->Bounds,sizeof(Box))) {
                         ++out.reused;
-                        if (!visible[j]) continue;
+                        if (!(visible[j]&1)) continue;
                     } else {
                         auto local=mask;
                         ++out.updated;
-                        if (Test_Frustum_Box(&view,entry->Bounds,&local)==1) continue;
+                        if (Test_Frustum_Box(planes,entry->Bounds,&local)==1) continue;
                     }
                 }
+                if (out.count==count) return false;
                 selected[out.count++]=entry;
             }
             unsigned child=index+1;
@@ -167,10 +178,10 @@ struct Snapshot {
     Tree trees[2];
     unsigned thread;
     long long start,end;
-    void Prepare() noexcept {
+    void Prepare(bool moving=false) noexcept {
         thread=GetCurrentThreadId();
         start=frames::Stamp();
-        for (auto& tree:trees) tree.Classify();
+        for (auto& tree:trees) tree.Classify(moving);
         end=frames::Stamp();
     }
     static bool Publish(frames::Tape& tape,const Cull_Query_Owner* a,unsigned n,
@@ -201,6 +212,7 @@ struct Tick_Packet : Snapshot {
     static constexpr unsigned capacity=1024*1024;
     std::unique_ptr<std::byte[]> data;
     unsigned used,controls;
+    void Prepare() noexcept { Snapshot::Prepare(true); }
     template<class T> T* Optional(unsigned count) noexcept {
         static_assert(std::is_trivial_v<T> && alignof(T)<=4 && sizeof(T)%4==0);
         if (!count || count>(capacity-used)/sizeof(T)) return nullptr;
@@ -316,7 +328,7 @@ struct Collection {
         // Scratch is only live until linking, before any callbacks.
         static thread_local Cull_Query_Entry* selected[Tree::limit];
         if (!planes || std::memcmp(tree.view.Planes,static_cast<const std::byte*>(planes)+offsetof(Camera_Frustum,Planes),
-                                   sizeof tree.view.Planes)) return miss("planes");
+                                   sizeof tree.view.Planes) && (!tick || !tree.range.Contains(planes))) return miss("planes");
         Tree::Selection selected_stats{};
         if (tick) {
             if (!tree.Select(owner,planes,selected,selected_stats)) return miss("topology");
@@ -343,10 +355,10 @@ struct Collection {
             selected[i]->Query_Next=owner.Results;
             owner.Results=selected[i];
         }
-        std::fprintf(stderr,"Fork visibility sync=%u source=%llu serial=%llu tree=%u entries=%u visible=%u worker=%u start=%lld end=%lld checked=%u reused=%u branches=%u updated=%u\n",
+        std::fprintf(stderr,"Fork visibility sync=%u source=%llu serial=%llu tree=%u entries=%u visible=%u worker=%u start=%lld end=%lld checked=%u reused=%u branches=%u updated=%u moved=%u\n",
                      destination->frame,tick ? 0ull : from->serial,destination->serial,index,tree.count,count,
                      packet->thread,packet->start,packet->end,unsigned(ticks.verify),
-                     selected_stats.reused,selected_stats.branches,selected_stats.updated);
+                     selected_stats.reused,selected_stats.branches,selected_stats.updated,unsigned(selected_stats.moved));
         return true;
     }
 };
