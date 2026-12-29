@@ -117,7 +117,9 @@
 #include "game/timing/fixed_step.hpp"
 #include "game/render/rigid_scene.hpp"
 #include "game/render/particle_stream.hpp"
+#include "game/simulation/type_index.hpp"
 #include "game/timing/presentation_wait.hpp"
+#include "game/timing/draw_clock.hpp"
 #include "game/timing/frame_pacing.hpp"
 #include "game/video/frame_capture_state.hpp"
 #include "game/application/restart.hpp"
@@ -1265,9 +1267,20 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                         engine::development::Environment("EAW_FORK_WORKERS") != "0";
                     const bool effect_frames=rigid_frames &&
                         engine::development::Environment("EAW_FORK_EFFECT_FRAMES")=="1";
+                    std::unique_ptr<engine::simulation::Registry_Work> registry;
+                    if (engine::development::Background()) {
+                        const auto option=engine::development::Environment("EAW_FORK_TYPE_INDEX");
+                        if (option=="1" || option=="verify") {
+                            registry.reset(new(std::nothrow) engine::simulation::Registry_Work);
+                            if (registry) registry->verify=option=="verify";
+                        }
+                    }
                     engine::timing::Fixed_Step clock;
                     engine::timing::Fast_Forward_Pacing pacing;
                     engine::timing::Presentation_Wait presentation;
+                    engine::timing::Draw_Clock draws;
+                    const bool scheduled_draws=fixed_step &&
+                        engine::development::Environment("EAW_FORK_DRAW_CLOCK")=="1";
                     const bool split_pacing = !engine::development::Background() ||
                         engine::development::Environment("EAW_FORK_REFERENCE_PACING") != "1";
                     ULONGLONG next_status = 0;
@@ -1413,7 +1426,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                             if(!wait){previously_advanced=advance;wait=!advance;}
                             if(wait) {
                                 Check_Disconnect_Timeout_LK(now);Poll_Dialog_Votes_SY(engine::modes::Manager_Field<void,0x180>());U32 pause=0;
-                                if(delay!=0&&delay<static_cast<I32>(last_render_cost)){pause=static_cast<U32>(delay);render=false;}
+                                if(!draws.Active()&&delay!=0&&delay<static_cast<I32>(last_render_cost)){pause=static_cast<U32>(delay);render=false;}
                                 // A waiting pump cannot produce a fast-forward midpoint.
                                 // Sleep only to the next tick when no regular draw is due.
                                 if (clock.Rate() && delay>0 && !FrameTiming_Should_Update(
@@ -1432,7 +1445,9 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                     std::fprintf(stderr,"Fork fixed step sync=%u hz=%u credit=%llu mode=%d\n",
                                         frame+1u,clock.Rate(),clock.Credit(),*engine::modes::Manager_Field<I32,0x1c>());
                                 engine::simulation::Sample_Simulation_Frame(engine::simulation::Synchronizer_Field<void,0x0>(),now);
-                                const U32 new_frame=*engine::simulation::Synchronizer_Field<U32,0x0>();Process_Frame_Events_SK(events::Scheduled_Field<void,0x0>(),static_cast<I32>(new_frame));
+                                const U32 new_frame=*engine::simulation::Synchronizer_Field<U32,0x0>();
+                                engine::simulation::Registry_Phase phase(registry.get(),new_frame);
+                                Process_Frame_Events_SK(events::Scheduled_Field<void,0x0>(),static_cast<I32>(new_frame));
                                 if(static_cast<I32>(new_frame)%100==0)Release_AI_Diagnostic_ACT();
                                 const auto events_done=scale_stamp();
                                 engine::graphics::Refresh_Cull_Trees(static_cast<float>(*engine::simulation::Synchronizer_Field<U32,0x0>())/static_cast<float>(*engine::simulation::Synchronizer_Field<I32,0x20>()));
@@ -1503,6 +1518,10 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 !*engine::simulation::Synchronizer_Field<U8,0xb0b1>() &&
                                 !*engine::simulation::Synchronizer_Field<U8,0xb0b2>() &&
                                 !*engine::simulation::Synchronizer_Field<U8,0xb0b3>();
+                            const auto cap=engine::application::Startup().FPS_Cap;
+                            const bool schedule=scheduled_draws && share_wait && clock.Rate() &&
+                                cap>=static_cast<I32>(clock.Rate()) && cap<=1000;
+                            draws.Bind(schedule ? reinterpret_cast<std::uintptr_t>(local) : 0,cap);
                             if (!battle) pacing = {};
                             const U32 step = battle ? static_cast<U32>(battle->Frame) : 0;
                             const bool regular = FrameTiming_Should_Update(engine::simulation::Synchronizer_Field<void,0x0>());
@@ -1523,6 +1542,11 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 // simulation work. Leave SL as the only advancement gate.
                                 if (auto rest = presentation.Take(Loading_Time_ACT()))
                                     engine::timing::Sleep_Frame(rest);
+                                if (draws.Active()) {
+                                    while (const auto wait=draws.Delay(Loading_Time_ACT()))
+                                        engine::timing::Sleep_Frame(wait);
+                                    draws.Begin(Loading_Time_ACT());
+                                }
                                 float alpha=1;
                                 if (rigid_frames && clock.Rate() && clock.Credit()<1000) {
                                     const auto age=Loading_Time_ACT()-now;
@@ -1535,7 +1559,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                     effect_frames && engine::graphics::rigid::fraction>=0,
                                     engine::graphics::rigid::epoch,current_frame);
                                 Render_Loop_Frame_ACQ(static_cast<U8>(regular && delta!=0.0f), midpoint,
-                                                      share_wait ? &presentation : nullptr);
+                                                      share_wait ? &presentation : nullptr,draws.Active());
                                 const bool completed = engine::graphics::Completed_Render_Frames() == before + 1u;
                                 if (battle && completed) pacing.Completed(battle, current_frame, step, render_now, Loading_Time_ACT());
                                 if (time_work) {
@@ -1547,6 +1571,13 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                             }
                             engine::simulation::Sample_Render_Frame(engine::simulation::Synchronizer_Field<void,0x0>(),render_now);
                             const U32 cost=Loading_Time_ACT()-render_now;engine::simulation::Add_Render_Cost(engine::simulation::Synchronizer_Field<void,0x0>(),cost);last_render_cost=cost;
+                            if (draws.Active()) {
+                                // Wake for input and admission before a due simulation tick.
+                                const auto rest=draws.Rest(Loading_Time_ACT(),now,clock.Delay());
+                                if (measure_scale) std::fprintf(stderr,
+                                    "Fork draw clock sync=%u cap=%d rest=%u\n",current_frame,cap,rest);
+                                if (rest) engine::timing::Sleep_Frame(rest);
+                            }
                         }
                     }while(!engine::application::Current().Quit);
                     engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::QuitLoopEnded);

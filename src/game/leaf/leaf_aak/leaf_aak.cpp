@@ -1,3 +1,4 @@
+#include "game/simulation/type_index.hpp"
 #include "game/events/imperial_unrest.hpp"
 #include "game/application/battle_scoring_trace.hpp"
 #include "game/production/cancellation.hpp"
@@ -512,6 +513,7 @@ void Reset_Owner_Type_AAK(Ownership_Object_AAK* object){
   // Signature from call sites 0x1404ca418/5ac (release) and 0x1404ca428/5bc (retain): rcx only.
   using Ref=void(*)(void*);
   if(old)reinterpret_cast<Ref>(old->VTable[1])(old);
+  engine::simulation::Object_Type_Changed();
   object->Type=next;reinterpret_cast<Ref>(next->VTable[0])(next);
  }
 }

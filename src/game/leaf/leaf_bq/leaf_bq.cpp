@@ -1,3 +1,4 @@
+#include "game/simulation/type_index.hpp"
 #include "game/application/space_restore_trace.hpp"
 #include "game/audio/speech_database.hpp"
 #include "game/render/texture_rect.hpp"
@@ -168,25 +169,65 @@ void* Collect_Objects_Of_Type_BQ(void* object, void* type, void* list) {
     auto* self = static_cast<Object_Filter*>(object);
     auto& matches = self->Matches;
     matches.ActiveCount = 0;
-    if (type != nullptr) {
-        auto* chain = list != nullptr ? static_cast<Object_Chain*>(list) : &self->Objects;
-        const auto* sentinel = &chain->Sentinel;
-        for (auto* node = sentinel->Previous; node != sentinel; node = node->Previous) {
-            auto* candidate = Containing_Filter_Object(node->Object_Link);
-            if (candidate != nullptr && candidate->Type == type) {
-                const auto capacity = matches.VectorMax;
-                if (matches.ActiveCount >= capacity) {
-                    const auto increment = capacity / 10 < 10 ? 10 : capacity / 10;
-                    leaf::Resize_Pointer_Vector_BV(&matches, capacity + increment,
-                                       std::uint8_t{0}, std::uint8_t{1});
-                }
-                matches.Vector[matches.ActiveCount] = candidate;
-                ++matches.ActiveCount;
-            }
+    if (!type) return &matches;
+    auto* chain = list ? static_cast<Object_Chain*>(list) : &self->Objects;
+    const auto* sentinel = &chain->Sentinel;
+    auto append=[&](Filter_Object* candidate) {
+        const auto capacity = matches.VectorMax;
+        if (matches.ActiveCount >= capacity) {
+            const auto increment = capacity / 10 < 10 ? 10 : capacity / 10;
+            leaf::Resize_Pointer_Vector_BV(&matches, capacity + increment,
+                                           std::uint8_t{0}, std::uint8_t{1});
         }
+        matches.Vector[matches.ActiveCount++] = candidate;
+    };
+
+    // Optional caller lists have independent membership and may be stack
+    // objects. Never index those. Share the full list only inside one tick.
+    using namespace engine::simulation;
+    if (!list && current_registry) {
+        auto& work=*current_registry;
+        auto* index=&work.index;
+        const bool reuse=index->Valid(chain);
+        if (!reuse && index->Start(chain)) {
+            for (auto* node=sentinel->Previous;node!=sentinel;node=node->Previous) {
+                auto* candidate=Containing_Filter_Object(node->Object_Link);
+                if (candidate && !index->Append(candidate,candidate->Type)) break;
+            }
+            index->Publish();
+        }
+        if (index->Select(chain,type,[&](auto handle){
+                append(static_cast<Filter_Object*>(index->Resolve(handle)));
+            })) {
+            if (work.verify) {
+                // Compare every occurrence while still on the owner's stack.
+                int i=0;
+                for (auto* node=sentinel->Previous;node!=sentinel;node=node->Previous) {
+                    auto* candidate=Containing_Filter_Object(node->Object_Link);
+                    if (!candidate || candidate->Type!=type) continue;
+                    if (i>=matches.ActiveCount || matches.Vector[i++]!=candidate) {
+                        std::fprintf(stderr,"Fork type index mismatch=1 index=%d\n",i);
+                        std::abort();
+                    }
+                }
+                if (i!=matches.ActiveCount) std::abort();
+            }
+            ++work.queries;
+            work.hits+=reuse;
+            if (reuse) work.avoided+=index->Size();
+            work.returned+=matches.ActiveCount;
+            return &matches;
+        }
+        ++work.fallback;
+        matches.ActiveCount=0;
+    }
+    for (auto* node=sentinel->Previous;node!=sentinel;node=node->Previous) {
+        auto* candidate=Containing_Filter_Object(node->Object_Link);
+        if (candidate && candidate->Type==type) append(candidate);
     }
     return &matches;
 }
+
 REIMPL_REPLACE(0x1402a87d0, Collect_Objects_Of_Type_BQ);
 
 void Set_Texture_Pixel_Rect_BQ(void* object, std::uint32_t left, std::uint32_t top,

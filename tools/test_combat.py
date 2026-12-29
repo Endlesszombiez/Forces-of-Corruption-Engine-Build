@@ -72,7 +72,23 @@ def move(proc, report, x, y):
         time.sleep(.2)
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False):
+def index_coverage(log, setting, first=0, last=2**32):
+    rows = re.findall(r'Fork type index sync=(\d+) queries=(\d+) reused=(\d+) avoided=(\d+) '
+                      r'returned=(\d+) checked=(\d+) fallback=(\d+)', log)
+    keys = ('queries', 'reused', 'avoided', 'returned', 'checked', 'fallback')
+    totals = dict.fromkeys(keys, 0)
+    for tick, *values in rows:
+        if first <= int(tick) <= last:
+            for key, value in zip(keys, values):
+                totals[key] += int(value)
+    if setting == 'verify':
+        require(totals['checked'] == totals['queries'], 'Unchecked registry queries')
+    require('Fork type index mismatch' not in log, 'Registry result mismatch')
+    print('Type index', totals, flush=True)
+    return totals
+
+
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False):
     case = "space" if kind == "space" else "battle"
     label = f"{mod}-{kind}" + ("-bounty" if bounty else "")
     if overlay:
@@ -90,6 +106,11 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
     if effect_frames:
         require(rigid_frames, "Effect frames require rigid frames")
         env["EAW_FORK_EFFECT_FRAMES"] = "1"
+    if type_index:
+        env['EAW_FORK_TYPE_INDEX'] = type_index
+    if draw_clock:
+        require(fixed_step and kind == 'space', 'Draw clock requires fixed step space')
+        env['EAW_FORK_DRAW_CLOCK'] = '1'
     if aim:
         env['EAW_FORK_AIM'] = aim
     if particle_stream:
@@ -178,6 +199,11 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
             "background=1", "Skirmish battle ready:")) and "UNRESOLVED" not in report
             and "[exit] result=0 steam=1" in verbose and "missing=0" in verbose
             and not any(s in verbose for s in ("[guard]", "[crash]", "sync_error=1")), log)
+    gameplay = report.partition("Skirmish battle ready:")[2]
+    if type_index:
+        index_coverage(gameplay, type_index)
+    if draw_clock:
+        require('Fork draw clock sync=' in gameplay, f'No scheduled draws in {log}')
     if effect_frames:
         play = report.partition("Skirmish battle ready:")[2]
         rows = re.findall(r"Fork effect history sync=\d+ draws=(\d+) matched=(\d+) changed=(\d+)", play)

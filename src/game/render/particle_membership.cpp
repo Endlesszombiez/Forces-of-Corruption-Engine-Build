@@ -1,3 +1,4 @@
+#include "game/simulation/type_index.hpp"
 #include "game/modes/threat_cells.hpp"
 #include "game/render/particle_state.hpp"
 #include "game/render/particles.hpp"
@@ -17,6 +18,7 @@ std::uintptr_t Prepend(void* list,void* object,bool unique){
     // Original20aa60 inserts through offset0 (next). The existing20a9b0
     // inserts through offset8 (previous); retain both ring directions.
     engine::modes::Threat_Cells::Invalidate(list);
+    engine::simulation::Membership_Changed(list);
     node->RingPrev=owner.Sentinel.RingPrev;node->RingNext=&owner.Sentinel;
     owner.Sentinel.RingPrev=node;node->RingPrev->RingNext=node;member.Chain=node;
     ++owner.Count;owner.Cache=-999;

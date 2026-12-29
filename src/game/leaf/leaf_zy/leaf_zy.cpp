@@ -1,3 +1,4 @@
+#include "game/simulation/type_index.hpp"
 #include <memory_resource>
 #include <vector>
 #include "game/saves/damage_tick.hpp"
@@ -1869,6 +1870,7 @@ std::uint32_t Load_Object_Core_ZY(void* self,void* reader,std::uint8_t compact,s
                             // Signature from 14039d31f: rcx old type; rdx is vtable scratch; release slot 1.
                             auto** table=*static_cast<void***>(object->Type);reinterpret_cast<void(*)(void*)>(table[1])(object->Type);
                         }
+                        engine::simulation::Object_Type_Changed();
                         object->Type=type;
                         // Signature from 14039d32f: rcx new type only; reference acquisition slot 0.
                         auto** table=*static_cast<void***>(type);reinterpret_cast<void(*)(void*)>(table[0])(type);

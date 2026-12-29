@@ -243,7 +243,7 @@ void Render_Frame_ACQ(std::uint8_t allow_capture) {
     Render_Loop_Frame_ACQ(allow_capture, false);
 }
 
-void Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::timing::Presentation_Wait* wait) {
+void Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::timing::Presentation_Wait* wait, bool scheduled) {
     engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::RenderEntered);
     // rule 15: every return has only a residual call/temporary rax.
     if (!engine::application::Current().UI_Ready) return;
@@ -344,7 +344,7 @@ void Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::ti
         engine::video::Frame_Capture().Request = 0;
     }
     Advance_Frame_Time_AAK();
-    auto delay = engine::timing::Frame_Pacing().Next_Delay(engine::application::Startup().FPS_Cap);
+    auto delay = scheduled ? 0u : engine::timing::Frame_Pacing().Next_Delay(engine::application::Startup().FPS_Cap);
     if (wait && delay) {
         const auto requested = delay;
         delay = wait->Split(engine::timing::Clock_Ticks() - engine::timing::Clock_Origin(), delay,

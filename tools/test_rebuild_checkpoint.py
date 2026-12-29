@@ -10,7 +10,8 @@ import subprocess
 import tempfile
 import time
 
-from test_combat import battle
+from test_combat import battle, index_coverage, starting_units, MODS
+from contextlib import nullcontext
 from test_hyper_jump import close_fixture
 from test_vulkan import checked_package, require, stage_install
 
@@ -54,7 +55,7 @@ def archive():
     return target / package.name, sha
 
 
-def campaign(exe, sha, saved=None, *, fixed_step=False):
+def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None):
     idle()
     role = 'read' if saved else 'write'
     profile = Path(tempfile.mkdtemp(dir=BUILD, prefix=f'check-campaign-{role}-'))
@@ -70,6 +71,8 @@ def campaign(exe, sha, saved=None, *, fixed_step=False):
                EAW_FORK_CLICK_PLANETS='1', EAW_FORK_STORY_UPDATES='1', EAW_FORK_CAMPAIGN_FRAMES='0',
                EAW_FORK_SELECT_PLANETS='1', EAW_FORK_MOUSE_INPUT='1', EAW_FORK_SAVE_DIALOG='1',
                EAW_FORK_LOAD_GAME='1')
+    if type_index:
+        env['EAW_FORK_TYPE_INDEX'] = type_index
     if fixed_step:
         env.update(EAW_FORK_FIXED_STEP='1', EAW_FORK_SCALE_TIMING='1')
     if saved:
@@ -113,6 +116,8 @@ def campaign(exe, sha, saved=None, *, fixed_step=False):
             and 'background=1' in report and 'UNRESOLVED' not in report and 'probe failed' not in report
             and '[exit] result=0 steam=1' in verbose and 'missing=0' in verbose
             and not any(s in verbose for s in ('[guard]', '[crash]', 'sync_error=1', '[lua error]')), log)
+    if type_index:
+        index_coverage(report.partition('Fork load state restored:')[2] if saved else report, type_index)
     if fixed_step:
         play = report.partition('Fork load state restored:')[2] if saved else report
         require(re.search(r'Fork fixed step sync=\d+ hz=\d+ credit=\d+ mode=0\b', play),
@@ -164,8 +169,11 @@ def main():
     parser.add_argument('--rigid-frames', action='store_true')
     parser.add_argument('--effect-frames', action='store_true')
     parser.add_argument('--d3d9', action='store_true')
+    parser.add_argument('--type-index', choices=('verify', '1'))
+    parser.add_argument('--draw-clock', action='store_true')
     parser.add_argument('--aim', choices=('verify', 'arc', '0', '1'))
     parser.add_argument('--particle-stream', choices=('1', 'verify', 'reference', 'profile'))
+    parser.add_argument('--skirmish', choices=('base', *MODS), default='base')
     parser.add_argument('--only', choices=('archive', 'space', 'campaign', 'land'))
     parser.add_argument('--cross-load', nargs=3, metavar=('PREVIOUS_BUILD', 'OLD_WRITER', 'NEW_WRITER'))
     args = parser.parse_args()
@@ -182,12 +190,15 @@ def main():
         for kind in ('space', 'land'):
             if args.only in (None, kind):
                 idle()
-                battle(exe, BUILD, sha, 'base', kind, vulkan=not args.d3d9, fixed_step=args.fixed_step,
-                       rigid_frames=args.rigid_frames and kind == 'space', particle_stream=args.particle_stream, aim=args.aim,
-                       effect_frames=args.effect_frames and kind == 'space')
+                troops = args.skirmish == 'rr' and kind == 'land'
+                with (starting_units(exe, args.game) if troops else nullcontext()) as overlay:
+                    battle(exe, BUILD, sha, args.skirmish, kind, vulkan=not args.d3d9, fixed_step=args.fixed_step,
+                           rigid_frames=args.rigid_frames and kind == 'space', particle_stream=args.particle_stream,
+                           aim=args.aim, type_index=args.type_index, draw_clock=args.draw_clock and kind == 'space',
+                           effect_frames=args.effect_frames and kind == 'space', overlay=overlay)
         if args.only in (None, 'campaign'):
-            saved = campaign(exe, sha, fixed_step=args.fixed_step)
-            campaign(exe, sha, saved, fixed_step=args.fixed_step)
+            saved = campaign(exe, sha, fixed_step=args.fixed_step, type_index=args.type_index)
+            campaign(exe, sha, saved, fixed_step=args.fixed_step, type_index=args.type_index)
 
 
 if __name__ == '__main__':
