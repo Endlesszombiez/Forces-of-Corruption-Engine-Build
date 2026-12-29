@@ -4,6 +4,8 @@
 #include "game/application/development_session.hpp"
 #include <wrl/client.h>
 #include <chrono>
+#include <memory>
+#include <cstring>
 #include <cstdio>
 
 namespace engine::graphics::frame_metrics {
@@ -12,7 +14,7 @@ using Microsoft::WRL::ComPtr;
 using Clock = std::chrono::steady_clock;
 using Nanoseconds = std::chrono::nanoseconds;
 
-enum class Mode { Off, Timing, GPU, Pixels };
+enum class Mode { Off, Timing, GPU, Pixels, Regions };
 Mode Requested() noexcept {
     try {
         if (development::Background()) {
@@ -20,6 +22,7 @@ Mode Requested() noexcept {
             if (request == "1") return Mode::Timing;
             if (request == "gpu") return Mode::GPU;
             if (request == "pixels") return Mode::Pixels;
+            if (request == "regions") return Mode::Regions;
         }
     } catch (...) {}
     return Mode::Off;
@@ -27,7 +30,37 @@ Mode Requested() noexcept {
 
 // Read just the fixture's own backbuffer. Ignore alpha and screen edges
 // containing the command bar and timing counters. No surface survives a frame.
-std::uint64_t Pixel_Signature() noexcept {
+// Compare against the previous successful presentation only. A tile requires
+// multiple changed pixels above a channel threshold. This is a continuity
+// diagnostic, not a test for correct gameplay or camera motion by itself.
+struct Region_History {
+    std::unique_ptr<std::uint32_t[]> previous, pending;
+    unsigned width=0, height=0, changed=0, tiles=0;
+    bool valid=false, sampled=false;
+
+    bool Begin(unsigned w, unsigned h) noexcept {
+        sampled=false;
+        if (w<4 || h<3 || w>8192 || h>8192) return false;
+        if (w!=width || h!=height || !previous || !pending) {
+            valid=false;
+            width=w;
+            height=h;
+            previous.reset(new(std::nothrow) std::uint32_t[w*h]);
+            pending.reset(new(std::nothrow) std::uint32_t[w*h]);
+        }
+        return previous && pending;
+    }
+    void Finish(unsigned id, bool success) noexcept {
+        if (!success) return;
+        if (sampled && valid)
+            std::fprintf(stderr,"Fork region id=%u tiles=%u changed=%u area=%u\n",id,tiles,changed,width*height);
+        valid=sampled;
+        if (sampled) previous.swap(pending);
+    }
+};
+Region_History regions;
+std::uint64_t Pixel_Signature(bool measure_regions) noexcept {
+    regions.sampled=false;
     auto* device = Device();
     ComPtr<IDirect3DSurface9> back, resolved, cpu;
     D3DSURFACE_DESC d{};
@@ -48,6 +81,32 @@ std::uint64_t Pixel_Signature() noexcept {
         const auto* rgb = reinterpret_cast<const std::uint32_t*>(row);
         for (UINT x = d.Width / 4; x < d.Width * 3 / 4; ++x)
             hash = (hash ^ (rgb[x] & 0xffffffu)) * 1099511628211ull;
+    }
+    const unsigned left=d.Width/4, top=d.Height/4;
+    const unsigned w=d.Width*3/4-left, h=d.Height*5/8-top;
+    if (measure_regions && regions.Begin(w,h)) {
+        unsigned counts[12]{};
+        regions.changed=regions.tiles=0;
+        for (unsigned y=0; y<h; ++y) {
+            auto* row=static_cast<const char*>(lock.pBits)+std::ptrdiff_t(y+top)*lock.Pitch;
+            auto* source=reinterpret_cast<const std::uint32_t*>(row)+left;
+            std::memcpy(regions.pending.get()+y*w,source,w*sizeof(*source));
+            if (!regions.valid) continue;
+            for (unsigned x=0; x<w; ++x) {
+                const auto before=regions.previous[y*w+x], after=source[x];
+                if (before==after) continue;
+                for (unsigned shift=0; shift<24; shift+=8) {
+                    const auto delta=int((before>>shift)&255)-int((after>>shift)&255);
+                    if (delta<=-12 || delta>=12) {
+                        ++counts[(y*3/h)*4+x*4/w];
+                        ++regions.changed;
+                        break;
+                    }
+                }
+            }
+        }
+        for (unsigned count:counts) if (count*12000ull>=w*h) ++regions.tiles;
+        regions.sampled=true;
     }
     cpu->UnlockRect();
     return hash;
@@ -132,13 +191,14 @@ void Before_Present() noexcept {
     if (mode == Mode::Off || current.present != Clock::time_point{}) return;
     if (current.active && !current.active->Stop(current.id)) Disable_GPU();
     current.active = nullptr;
-    if (mode == Mode::Pixels) current.signature = Pixel_Signature();
+    if (mode == Mode::Pixels || mode == Mode::Regions) current.signature = Pixel_Signature(mode==Mode::Regions);
     current.present = Clock::now();
 }
 void Presented(std::int32_t status) noexcept {
     if (mode == Mode::Off || current.done != Clock::time_point{}) return;
     current.done = Clock::now();
     current.status = status;
+    if (mode==Mode::Regions) regions.Finish(current.id,status==S_OK);
 }
 void Finish() noexcept {
     if (mode == Mode::Off) return;
@@ -154,6 +214,7 @@ void Finish() noexcept {
 void Reset() noexcept {
     mode = Mode::Off;
     current = {};
+    regions={};
     for (auto& slot : ring) slot = {};
     unsupported = false;
 }

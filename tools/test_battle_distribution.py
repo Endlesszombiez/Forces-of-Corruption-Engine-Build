@@ -126,6 +126,8 @@ def play(exe, folder, args, workers, warm):
         env['EAW_FORK_SHADER_PACKETS'] = args.shader_packets
     if args.async_depth:
         env['EAW_FORK_ASYNC_DEPTH'] = args.async_depth
+    if args.fixed_step:
+        env['EAW_FORK_FIXED_STEP'] = '1'
     if args.reference_pacing:
         env['EAW_FORK_REFERENCE_PACING'] = '1'
     command = [exe, 'WINDOWED', 'SCREENWIDTH=1280', 'SCREENHEIGHT=720', f'FPSCAP={args.cap}',
@@ -181,6 +183,10 @@ def play(exe, folder, args, workers, warm):
             not any(t in verbose for t in ('[guard]', '[crash]', 'sync_error=1', '[lua error]')),
             f'Inspect diagnostics in {folder}')
     stats = analyze(raw, 500, args.stop)
+    if args.fixed_step:
+        require('fixed_step' in stats, 'No fixed steps in the timed interval')
+    if args.stop >= 1250:
+        stats['peak'] = analyze(raw, 1100, 1250)
     require(stats['steps_ms']['total']['n'] == args.stop - 499 and stats['failed'] == 0,
             'Incomplete simulation or unsuccessful presentation')
     if args.motion_probe:
@@ -215,7 +221,9 @@ def play(exe, folder, args, workers, warm):
         stats['cells'] = dict(zip(('built', 'reused', 'overflow', 'runs'), totals))
         require(stats['cells']['reused'], 'No shared threat records reused')
         print('Threat records', stats['cells'], flush=True)
-    if args.probe == 'pixels':
+    if args.probe == 'regions':
+        require('region_changes' in stats, 'Incomplete image-region samples')
+    if args.probe in ('pixels', 'regions'):
         require(stats.get('pixel_checks') == stats['completed'], 'Missing pixel signatures')
     if args.impacts:
         stats['impacts'] = impact_summary(log, args.stop)
@@ -234,7 +242,7 @@ def main():
     parser.add_argument('--workers', type=int, nargs='+', choices=range(5), default=[0, 1, 4])
     parser.add_argument('--fast', action='store_true')
     parser.add_argument('--cap', type=int, choices=(60, 144), default=144)
-    parser.add_argument('--probe', choices=('time', 'gpu', 'pixels'), default='time')
+    parser.add_argument('--probe', choices=('time', 'gpu', 'pixels', 'regions'), default='time')
     parser.add_argument('--warm', action='store_true', help='Seed later profiles with the first generated mip cache')
     parser.add_argument('--resources', action='store_true')
     parser.add_argument('--impacts', action='store_true',
@@ -249,6 +257,7 @@ def main():
     parser.add_argument('--collision-walk', choices=('0', '1'), help='Use predecoded collision walks for hot meshes')
     parser.add_argument('--particle-slots', choices=('0', '1', 'verify'), help='Index occupied particle slots')
     parser.add_argument('--placement-region', choices=('0', '1'), help='Filter later placement rings to a local region')
+    parser.add_argument('--fixed-step', action='store_true', help='Use the local tactical debt clock')
     parser.add_argument('--reference-pacing', action='store_true')
     parser.add_argument('--motion-probe', action='store_true',
                         help='Diagnostic rigid motion only, requires normal speed and pixel checks')
@@ -271,7 +280,7 @@ def main():
             print(folder, sha, flush=True)
             (folder / 'case.json').write_text(json.dumps(dict(exe=sha, overrides=files, orders=digest(args.orders),
                 count=args.count, workers=workers, fast=args.fast, cap=args.cap, probe=args.probe,
-                warm=bool(warm), motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
+                warm=bool(warm), fixed_step=args.fixed_step, motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
                 async_depth=args.async_depth, shader_packets=args.shader_packets, mesh_submit=args.mesh_submit,
                 aim=args.aim, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
                 placement_region=args.placement_region, particle_slots=args.particle_slots,

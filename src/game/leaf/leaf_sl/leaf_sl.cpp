@@ -1,4 +1,5 @@
 #include "game/modes/terrain_grid.hpp"
+#include "game/timing/fixed_step.hpp"
 #include "game/leaf/leaf_il/leaf_api_il.hpp"
 #include "game/leaf/leaf_jl/leaf_api_jl.hpp"
 #include "game/leaf/leaf_aa/leaf_api_aa.hpp"
@@ -689,13 +690,17 @@ static_assert(offsetof(IncomePlayer,Faction)==0x68 && offsetof(IncomeOwnerData,P
 static_assert(offsetof(IncomeObject,Owner)==0xb8 && offsetof(IncomeObject,Type)==0x298);
 }
 namespace leaf {
-bool Can_Advance_Frame_SL(void* self,std::uint32_t now,std::int32_t* delay,std::uint8_t* command_wait) {
+bool Schedule_Frame_SL(void* self,std::uint32_t now,std::int32_t* delay,std::uint8_t* command_wait,
+                       const engine::timing::Fixed_Step* clock) {
     auto* sync=static_cast<FrameSync*>(self);
     *delay=0; *command_wait=0; sync->WaitingPlayer=-1;
     if(sync->Disabled) return false;
     const auto mode=*engine::modes::Manager_Field<std::int32_t,0x18>();
     if(mode==0 || mode==3) {
-        if(sync->Rate) {
+        if(clock && clock->Rate()) {
+            *delay=static_cast<std::int32_t>(clock->Delay());
+            if(*delay) return false;
+        } else if(sync->Rate) {
             std::uint32_t rate=sync->Rate;
             if(sync->Fast) rate=120;
             if(sync->Slow) rate=30;
@@ -749,6 +754,9 @@ bool Can_Advance_Frame_SL(void* self,std::uint32_t now,std::int32_t* delay,std::
         if(commands<record.Commands) { Debug_Printf("FrameSynchronizer waiting for player %ls. received_commands = %d, their_commands = %d\012",player->Name.c_str(),commands,record.Commands); return false; }
     }
     sync->LastTime=now; return true;
+}
+bool Can_Advance_Frame_SL(void* self,std::uint32_t now,std::int32_t* delay,std::uint8_t* command_wait) {
+    return Schedule_Frame_SL(self,now,delay,command_wait,nullptr);
 }
 REIMPL_REPLACE(0x14027c5f0,leaf::Can_Advance_Frame_SL);
 

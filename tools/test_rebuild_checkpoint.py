@@ -1,0 +1,147 @@
+"""Verify and retain one local build, then run isolated stock combat and campaign checks."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+
+from test_combat import battle
+from test_hyper_jump import close_fixture
+from test_vulkan import checked_package, require, stage_install
+
+
+BUILD = Path(__file__).resolve().parents[1] / 'build'
+
+
+def digest(path):
+    with path.open('rb') as stream:
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
+
+
+def idle():
+    running = subprocess.check_output(['tasklist', '/FO', 'CSV', '/NH']).lower()
+    for name in (b'starwarsg', b'swfoc', b'starwars_engine', b'ninja', b'cmake', b'msbuild', b'cl', b'link'):
+        require(b'"' + name + b'.exe"' not in running, f'Busy: {name!r}')
+
+
+def archive():
+    package, sha = checked_package(BUILD)
+    record = max((BUILD / 'records').glob('*/result.json'))
+    data = json.loads(record.read_bytes())
+    require(Path(data['source']) == BUILD.parent and Path(data['build']) == BUILD / 'native', record)
+    before, after = [json.loads(record.with_name(f'inputs-{phase}.json').read_bytes())
+                     for phase in ('before', 'after')]
+    require(before == after and after, record)
+    for key, value in after.items():
+        require(digest(BUILD.parent / key) == value, key)
+    for key, value in data['artifacts'].items():
+        require(digest(BUILD / 'native' / key) == value, key)
+    target = BUILD / 'milestones' / record.parent.name
+    target.mkdir(parents=True, exist_ok=True)
+    require(target.resolve() == target, 'Unexpected milestone destination')
+    for source in (package, BUILD / 'native/starwars_engine.pdb', record, record.with_name('inputs-after.json')):
+        retained = target / source.name
+        if not retained.exists():
+            with source.open('rb') as src, retained.open('xb') as dst:
+                shutil.copyfileobj(src, dst)
+        require(digest(retained) == digest(source), retained)
+    print('Verified', target, len(after), 'inputs', sha, flush=True)
+    return target / package.name, sha
+
+
+def campaign(exe, sha, saved=None):
+    idle()
+    role = 'read' if saved else 'write'
+    profile = Path(tempfile.mkdtemp(dir=BUILD, prefix=f'check-campaign-{role}-'))
+    root = profile / 'EngineFork/FoC'
+    root.mkdir(parents=True)
+    (profile / 'package.txt').write_text(sha + '\n')
+    (root / 'enhancements.ini').write_text('Enabled=1\nVerboseLogging=1\n')
+    if saved:
+        shutil.copytree(saved / 'EngineFork/FoC/userdata', root / 'userdata')
+        shutil.copyfile(saved / 'EngineFork/FoC/save-probe-state.bin', root / 'save-probe-state.bin')
+    env = {k: v for k, v in os.environ.items() if not k.startswith(('EAW_FORK_', 'EAW_DEV_', 'DXVK_'))}
+    env.update(LOCALAPPDATA=str(profile), EAW_DEV_BACKGROUND='1', EAW_FORK_CAMPAIGN='SANDBOX_ORIGIN_EMPIRE',
+               EAW_FORK_CLICK_PLANETS='1', EAW_FORK_STORY_UPDATES='1', EAW_FORK_CAMPAIGN_FRAMES='0',
+               EAW_FORK_SELECT_PLANETS='1', EAW_FORK_MOUSE_INPUT='1', EAW_FORK_SAVE_DIALOG='1',
+               EAW_FORK_LOAD_GAME='1')
+    if saved:
+        env.update(EAW_FORK_RESTORE_EXISTING='1')
+    else:
+        env.update(EAW_FORK_DRAG_FLEET='1', EAW_FORK_SAVE_GAME='1')
+    info = subprocess.STARTUPINFO()
+    info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    info.wShowWindow = subprocess.SW_HIDE
+    log = profile / 'campaign.log'
+    print(role, log, flush=True)
+    with log.open('wb') as out:
+        proc = subprocess.Popen([exe, 'WINDOWED', 'SCREENWIDTH=1280', 'SCREENHEIGHT=720', 'FPSCAP=60'],
+                                cwd=exe.parent, env=env, startupinfo=info, stdout=out, stderr=subprocess.STDOUT,
+                                creationflags=subprocess.CREATE_NO_WINDOW)
+        try:
+            until = time.monotonic() + 150
+            while proc.poll() is None and time.monotonic() < until:
+                time.sleep(.25)
+                report = log.read_text(errors='replace')
+                if 'probe failed' in report or 'UNRESOLVED' in report:
+                    break
+                if saved:
+                    tail = report.partition('Fork load state restored:')[2]
+                    frames = re.findall(r'stage=UpdateReturned .*?mode_frame=(\d+)', tail)
+                    if not frames or int(frames[-1]) < int(frames[0]) + 20:
+                        continue
+                elif 'Fork save dialog complete:' not in report:
+                    continue
+                break
+            if proc.poll() is None:
+                close_fixture(proc, log.read_text(errors='replace'))
+            proc.wait(timeout=45)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+    report = log.read_text(errors='replace')
+    verbose = next((root / 'logs').glob('verbose-*.log')).read_text(errors='replace')
+    require(proc.returncode == 0 and 'Steam enabled=1' in report and 'phase=ShutdownReturned' in report
+            and 'background=1' in report and 'UNRESOLVED' not in report and 'probe failed' not in report
+            and '[exit] result=0 steam=1' in verbose and 'missing=0' in verbose
+            and not any(s in verbose for s in ('[guard]', '[crash]', 'sync_error=1', '[lua error]')), log)
+    if saved:
+        match = re.search(r'Fork load state restored: saved_frame=(\d+) restored_frame=(\d+)', report)
+        require(match and 0 <= int(match[2]) - int(match[1]) <= 5, log)
+        frames = re.findall(r'stage=UpdateReturned .*?mode_frame=(\d+)', report[match.end():])
+        require(frames and int(frames[-1]) >= int(match[2]) + 20, log)
+        print('PASS campaign reload', match[2], 'to', frames[-1], flush=True)
+    else:
+        require('Fork save file verified: native_result=1 metadata_match=1' in report and
+                'Fork save dialog complete:' in report, log)
+    return profile
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('game', type=Path)
+    parser.add_argument('--fixed-step', action='store_true')
+    parser.add_argument('--only', choices=('archive', 'space', 'campaign', 'land'))
+    args = parser.parse_args()
+    idle()
+    package, sha = archive()
+    if args.only == 'archive':
+        return
+    with tempfile.TemporaryDirectory(dir=BUILD, prefix='rebuild-install-') as private:
+        exe = stage_install(args.game, Path(private), package, sha)
+        for kind in ('space', 'land'):
+            if args.only in (None, kind):
+                idle()
+                battle(exe, BUILD, sha, 'base', kind, fixed_step=args.fixed_step)
+        if args.only in (None, 'campaign'):
+            campaign(exe, sha, campaign(exe, sha))
+
+
+if __name__ == '__main__':
+    main()

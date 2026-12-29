@@ -37,6 +37,28 @@ class BattleFrames(unittest.TestCase):
         self.assertEqual(work['worst_gap_ms'], dict(gap=50, update=43, render=3.5, other=3.5))
         self.assertEqual(work['total_ms'], dict(gap=100, update=43, render=10.5, other=46.5))
 
+    def test_fixed_step_and_spawn(self):
+        log = (update(126, 340) + 'Fork fixed step sync=500 hz=30 credit=1234\n'
+               + present(1, 500, 0, 0) + present(2, 500, 10, 0)
+               + 'Fork fixed step sync=501 hz=30 credit=534\n' + present(3, 501, 40, 0))
+        report = analyze(log, 500, 501)
+        self.assertEqual(report['fixed_step']['peak_debt_steps'], 1)
+        self.assertEqual(report['fixed_step']['last_debt_steps'], 0)
+        self.assertEqual(report['hitches_ms'][126]['total'], 340)
+        self.assertEqual(report['frame_ms']['median'], 20)
+        self.assertEqual(report['frame_ms']['p99.9'], 30)
+        with self.assertRaises(ValueError):
+            analyze(log + 'Fork fixed step sync=501 hz=30 credit=1\n', 500, 501)
+
+    def test_regions_require_coverage(self):
+        log = (present(1, 5, 0, 100) + 'Fork region id=2 tiles=1 changed=25 area=10000\n'
+               + present(2, 5, 10, 200) + 'Fork region id=3 tiles=3 changed=90 area=10000\n'
+               + present(3, 6, 50, 300))
+        report = analyze(log, 5, 6)
+        self.assertEqual(report['region_changes']['fps'], 20)
+        self.assertEqual(report['changed_rgb']['fps'], 40)
+        self.assertNotIn('region_changes', analyze(log.replace('region id=2', 'region id=4'), 5, 6))
+
     def test_render_envelope(self):
         a = present(1, 5, 10, 1)
         b = present(2, 5, 30, 2)

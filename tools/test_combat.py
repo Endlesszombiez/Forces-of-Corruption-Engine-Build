@@ -72,7 +72,7 @@ def move(proc, report, x, y):
         time.sleep(.2)
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None):
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False):
     case = "space" if kind == "space" else "battle"
     label = f"{mod}-{kind}" + ("-bounty" if bounty else "")
     if overlay:
@@ -87,6 +87,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
     env = {k: v for k, v in os.environ.items() if not k.startswith(("EAW_FORK_", "EAW_DEV_", "DXVK_"))}
     env.update(LOCALAPPDATA=str(folder), EAW_DEV_BACKGROUND="1", EAW_FORK_MOUSE_INPUT="1",
                EAW_FORK_MENU_INPUT=case, EAW_FORK_COMBAT="1", EAW_FORK_CAPTURE_FRAME="600")
+    if fixed_step:
+        env.update(EAW_FORK_FIXED_STEP="1", EAW_FORK_SCALE_TIMING="1")
     command = [exe, "WINDOWED", "SCREENWIDTH=1280", "SCREENHEIGHT=720", "FPSCAP=60"]
     if overlay:
         command.append("MODPATH=" + overlay + "\\")
@@ -166,6 +168,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
             "background=1", "Skirmish battle ready:")) and "UNRESOLVED" not in report
             and "[exit] result=0 steam=1" in verbose and "missing=0" in verbose
             and not any(s in verbose for s in ("[guard]", "[crash]", "sync_error=1")), log)
+    if fixed_step and kind == "space":
+        require("Fork fixed step " in report.partition("Skirmish battle ready:")[2], "Scheduler did not engage")
     require(passed, f"Insufficient combat evidence in {log} ({len(hits)} hits)")
     print("PASS", label, frame, len(hits), "hits", kills, "kills", sorted({hit[3] for hit in hits}), flush=True)
 

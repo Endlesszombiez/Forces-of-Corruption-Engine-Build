@@ -5,7 +5,7 @@ import json
 import math
 from pathlib import Path
 import re
-from statistics import fmean
+from statistics import fmean, median
 
 
 def impact_summary(path, stop):
@@ -46,12 +46,13 @@ def distribution(ns):
     if not ns:
         return None
     ms = sorted(t / 1e6 for t in ns)
-    return dict(n=len(ms), mean=fmean(ms), worst=ms[-1], **{
-        f'p{p}': ms[math.ceil(p * len(ms) / 100) - 1] for p in (50, 95, 99)
+    return dict(n=len(ms), mean=fmean(ms), median=median(ms), worst=ms[-1], **{
+        f'p{p}': ms[math.ceil(p * len(ms) / 100) - 1] for p in (50, 95, 99, 99.9)
     })
 
 
 def tails(gaps):
+    """Reciprocal of the mean duration of the slowest ceil(n * fraction) intervals."""
     ordered = sorted(gaps, reverse=True)
     result = {}
     for key, fraction in [('low_1', .01), ('low_0_1', .001)]:
@@ -93,11 +94,20 @@ def interval_work(frames, steps):
 def analyze(log, start, stop):
     frames, steps, gpu = [], {}, {}
     phase = pending = None
+    hitches, regions = {}, {}
+    clocks = []
     for line in log.splitlines():
         # The outer ACT render timer surrounds camera, particle and GUI
         # updates as well as the ACQ draw and present. Pair it only with
         # the preceding completed frame, even on repeated sync numbers.
-        if line.startswith('Fork scale render:'):
+        if line.startswith('Fork fixed step '):
+            row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
+            if start <= row['sync'] <= stop:
+                clocks.append(row)
+        elif line.startswith('Fork region '):
+            row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
+            regions[row['id']] = row
+        elif line.startswith('Fork scale render:'):
             if pending is not None:
                 ns = int(line.split('ns=')[1])
                 remainder = ns - sum(pending[k] for k in ('draw', 'present', 'after'))
@@ -122,6 +132,8 @@ def analyze(log, start, stop):
             phase['total'] = int(line.split('ns=')[1])
         elif line.startswith('Fork campaign loop: stage=UpdateReturned') and phase:
             sync = int(re.search(r'sync_frame=(\d+)', line)[1])
+            if sync in (126, 746, 777, 808) and sync <= stop:
+                hitches[sync] = {key: value / 1e6 for key, value in phase.items() if key != 'cycles'}
             if start <= sync <= stop:
                 if sync in steps:
                     raise ValueError('Overlapping simulation intervals')
@@ -139,6 +151,16 @@ def analyze(log, start, stop):
                   steps_per_second=(ok[-1]['sync']-ok[0]['sync'])/seconds,
                   sync_changes=sum(a['sync'] != b['sync'] for a, b in zip(ok, ok[1:])))
     report.update(tails(gaps))
+    report['hitches_ms'] = hitches
+    if clocks:
+        if any(b['sync'] <= a['sync'] for a, b in zip(clocks, clocks[1:])):
+            raise ValueError('Overlapping scheduler intervals')
+        report['fixed_step'] = dict(
+            samples=len(clocks), rates=sorted({c['hz'] for c in clocks}),
+            first_credit=clocks[0]['credit'], last_credit=clocks[-1]['credit'],
+            peak_debt_steps=max(c['credit'] // 1000 for c in clocks),
+            last_debt_steps=clocks[-1]['credit'] // 1000,
+            in_debt=sum(c['credit'] >= 1000 for c in clocks))
     for key in ('draw', 'present', 'after'):
         report[key + '_ms'] = distribution([f[key] for f in ok])
     if all('outside_draw' in f for f in ok):
@@ -164,6 +186,14 @@ def analyze(log, start, stop):
                                          trailing_static_ms=(ok[-1]['at']-changes[-1])/1e6)
             if intervals:
                 report['changed_rgb'].update(tails(intervals))
+    if regions and not report['failed'] and all(
+            b['id'] == a['id'] + 1 and b['id'] in regions for a, b in zip(ok, ok[1:])):
+        changes = [ok[0]['at']] + [b['at'] for b in ok[1:] if regions[b['id']]['tiles'] >= 2]
+        intervals = [b-a for a, b in zip(changes, changes[1:])]
+        report['region_changes'] = dict(fps=len(intervals)/seconds, frame_ms=distribution(intervals),
+                                        trailing_static_ms=(ok[-1]['at']-changes[-1])/1e6)
+        if intervals:
+            report['region_changes'].update(tails(intervals))
     if steps:
         if not report['failed'] and all(b['id'] == a['id'] + 1 for a, b in zip(ok, ok[1:])):
             work = interval_work(ok, steps)

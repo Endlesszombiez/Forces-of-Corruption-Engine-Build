@@ -114,6 +114,7 @@
 // Original names unknown; reconstructed from the original x64 instructions.
 #include "game/timing/clock.hpp"
 #include "game/timing/fast_forward.hpp"
+#include "game/timing/fixed_step.hpp"
 #include "game/timing/presentation_wait.hpp"
 #include "game/timing/frame_pacing.hpp"
 #include "game/video/frame_capture_state.hpp"
@@ -734,7 +735,7 @@ static_assert(offsetof(Dialog_Event_ACT,Key)==0x2c);
 // Current game mode; offsets read at 14008e4e2/4f4 and 14008e7e9.
 struct Game_Mode_ACT {
     void** Vtable;U8 Pad8[8];I32 Frame;U8 Pad14[4];void* Objects;void* Registry;
-    void* Campaign;U8 Pad30[0x40];S Map;U8 Pad90[8];U8 Active,Pad99,Audio,Pad9b;I32 Trigger;U8 Story[8];
+    void* Campaign;U8 Pad30[0x40];S Map;U8 Pad90[8];U8 Active,Tactical_Paused,Audio,Pad9b;I32 Trigger;U8 Story[8];
 };
 static_assert(offsetof(Game_Mode_ACT,Vtable)==0);
 static_assert(offsetof(Game_Mode_ACT,Frame)==0x10);
@@ -745,6 +746,9 @@ static_assert(offsetof(Game_Mode_ACT,Objects)==0x18);
 static_assert(offsetof(Game_Mode_ACT,Registry)==0x20);
 static_assert(offsetof(Game_Mode_ACT,Map)==0x70);
 static_assert(offsetof(Game_Mode_ACT,Active)==0x98);
+// Tactical slot 9 (0x1403b8940), used by Increment_Unpaused_Mode_Counter_LY.
+// The manager's galactic pause count can stay nonzero throughout a battle.
+static_assert(offsetof(Game_Mode_ACT,Tactical_Paused)==0x99);
 static_assert(offsetof(Game_Mode_ACT,Audio)==0x9a);
 // LoadingThreadClass (RTTI 140805140); local spans rbp-49 through rbp+26.
 using Loading_Thread_ACT=engine::threading::Battle_Load_Thread;
@@ -1251,6 +1255,9 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                         return static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count());
                     };
                     U32 last_advance=0,last_render_cost=0;U8 previously_advanced=0;
+                    const bool fixed_step = engine::development::Background() &&
+                        engine::development::Environment("EAW_FORK_FIXED_STEP") == "1";
+                    engine::timing::Fixed_Step clock;
                     engine::timing::Fast_Forward_Pacing pacing;
                     engine::timing::Presentation_Wait presentation;
                     const bool split_pacing = !engine::development::Background() ||
@@ -1361,7 +1368,30 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                             (*reimpl::at<BOOL(*)()>(reimpl::Import::USER32_WaitMessage))();
                             engine::application::Trace_Fork_Campaign_Loop("WaitMessageReturned");
                         }else {
-                            I32 delay=0;U8 command_wait=0;const U8 advance=static_cast<U8>(Can_Advance_Frame_SL(engine::simulation::Synchronizer_Field<void,0x0>(),now,&delay,&command_wait));
+                            I32 delay=0;
+                            U8 command_wait=0;
+                            if (fixed_step) {
+                                // Pauses keep the fractional phase and the debt already incurred.
+                                // Explicit steps, recorded commands and network peers use SL's own clock.
+                                const auto kind = *engine::modes::Manager_Field<I32,0x18>();
+                                auto* owner = (kind == 0 || kind == 3) &&
+                                    *engine::modes::Manager_Field<I32,0x1c>() == 2 &&
+                                    !engine::ui::Dialog_Activity().Battle_Load &&
+                                    !engine::ui::Dialog_Activity().Battle_End ? Current_Mode_ACT() : nullptr;
+                                auto hz = *engine::simulation::Synchronizer_Field<U32,0x18>();
+                                if (hz && *engine::simulation::Synchronizer_Field<U8,0xb0b5>()) hz = 120;
+                                if (hz && *engine::simulation::Synchronizer_Field<U8,0x37>()) hz = 30;
+                                if (!owner || !Local_Space_Battle_ACT() || hz > 1000 ||
+                                    owner->Tactical_Paused ||
+                                    *engine::simulation::Synchronizer_Field<U8,0xb0b1>() ||
+                                    *engine::simulation::Synchronizer_Field<U8,0xb0b2>() ||
+                                    *engine::simulation::Synchronizer_Field<U8,0xb0b3>()) hz = 0;
+                                clock.Sample(reinterpret_cast<std::uintptr_t>(owner),frame,now,hz,
+                                    *engine::simulation::Synchronizer_Field<U32,0x50>());
+                            }
+                            const U8 advance=static_cast<U8>(Schedule_Frame_SL(
+                                engine::simulation::Synchronizer_Field<void,0x0>(),now,&delay,&command_wait,
+                                fixed_step ? &clock : nullptr));
                             bool wait=false;
                             if(!advance) {
                                 if(previously_advanced&&command_wait){Display_Current_Event_XU();previously_advanced=advance;wait=true;}
@@ -1370,6 +1400,11 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                             if(wait) {
                                 Check_Disconnect_Timeout_LK(now);Poll_Dialog_Votes_SY(engine::modes::Manager_Field<void,0x180>());U32 pause=0;
                                 if(delay!=0&&delay<static_cast<I32>(last_render_cost)){pause=static_cast<U32>(delay);render=false;}
+                                // A waiting pump cannot produce a fast-forward midpoint.
+                                // Sleep only to the next tick when no regular draw is due.
+                                if (clock.Rate() && delay>0 && !FrameTiming_Should_Update(
+                                        engine::simulation::Synchronizer_Field<void,0x0>()))
+                                    pause=static_cast<U32>(delay);
                                 (*reimpl::at<void(*)(U32)>(reimpl::Import::KERNEL32_Sleep))(pause);
                                 if(now-last_advance>500&&Skirmish_Mode_ACT()&&!*engine::modes::Manager_Field<U8,0x1e4>()){Post_Frame_Event_SX(engine::simulation::Synchronizer_Field<void,0x0>(),1);last_advance=now;}
                             }else {
@@ -1378,6 +1413,9 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 const auto update_start=scale_stamp();
                                 engine::graphics::shader_jobs::Update shader_work;
                                 if(engine::ui::Dialog_Activity().Disconnect)reimpl::original<void(*)()>(0x14009b9f0)();
+                                if (clock.Rate() && clock.Commit() && measure_scale)
+                                    std::fprintf(stderr,"Fork fixed step sync=%u hz=%u credit=%llu\n",
+                                        frame+1u,clock.Rate(),clock.Credit());
                                 engine::simulation::Sample_Simulation_Frame(engine::simulation::Synchronizer_Field<void,0x0>(),now);
                                 const U32 new_frame=*engine::simulation::Synchronizer_Field<U32,0x0>();Process_Frame_Events_SK(events::Scheduled_Field<void,0x0>(),static_cast<I32>(new_frame));
                                 if(static_cast<I32>(new_frame)%100==0)Release_AI_Diagnostic_ACT();
