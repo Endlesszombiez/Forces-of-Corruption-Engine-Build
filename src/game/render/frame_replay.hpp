@@ -475,13 +475,17 @@ void Complete(const char* reason) noexcept {
     long long first=0;
     if ((source && t.source) || view_source) {
         const auto& view=view_source ? t : *t.source;
+        const auto& pinned=view_source ? *t.view_source : *t.source;
+        std::fprintf(stderr,"Fork frame storage serial=%llu own=%zu pinned=%zu\n",serial,
+            t.used+t.adopted+t.optional_used,pinned.used+pinned.adopted+pinned.optional_used);
+        if (motion_check::active) motion_check::active->Receipts_Only();
         for (unsigned i=0;i<t.points;++i) {
             const auto& point=t.receipts[i];
-            if (q.tick==sync+1u && q.tick_start && point.at>q.tick_start && point.at<q.tick_fence)
-                if (!during++) first=point.at;
+            const bool concurrent=q.tick==sync+1u && q.tick_start && point.at>q.tick_start && point.at<q.tick_fence;
+            if (concurrent && !during++) first=point.at;
             if (motion_check::active) motion_check::active->Draw(
                 {point.id,view.view_epoch,view.view_identity,
-                 {point.xyz[0],point.xyz[1],point.xyz[2]},0,0},view.scene_view);
+                 {point.xyz[0],point.xyz[1],point.xyz[2]},0,0},view.scene_view,concurrent ? point.at : 0);
         }
         if (source) std::fprintf(stderr,"Fork sampled motion sync=%u serial=%llu points=%u inside=%u first=%lld\n",
             sync,serial,t.points,during,first);

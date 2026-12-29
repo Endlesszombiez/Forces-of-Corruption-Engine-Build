@@ -46,5 +46,20 @@ int main() {
     assert(!sample(10).nearby);
     point.xyz[0]=0;
     assert(!sample(1).moved);
+    point.xyz[0]=-.01f;
+    h->Begin(2);
+    h->Draw(point,view,42);
+    h->Receipts_Only();
+    auto pixels=[](int,int) { return true; };
+    assert(!h->Compare(1280,720,pixels).at);
+    h->Draw(point,view);
+    auto other=point;
+    other.xyz[0]+=.001f;
+    h->Draw(other,view,50);
+    assert(!h->Compare(1280,720,pixels).at);
+    h->Draw(point,view,60);
+    auto proof=h->Compare(1280,720,pixels);
+    assert(proof.nearby==1 && proof.witness==point.id && proof.at==60);
+    assert(!h->Compare(1280,720,[](int,int){return false;}).at);
     std::puts("Camera compensation, pixel support, generation, failed frame and wrap passed");
 }

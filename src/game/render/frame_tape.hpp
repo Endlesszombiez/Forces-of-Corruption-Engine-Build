@@ -93,7 +93,7 @@ public:
     // It has its own visibility, draw order, camera, state and completion.
     Tape* view_source=nullptr;
     bool view_open=false;
-    void *upload_index=nullptr,*mesh_index=nullptr;
+    void *upload_index=nullptr,*mesh_index=nullptr,*view_camera=nullptr;
     unsigned long long sampled_serial=0,revision=0;
     std::size_t world_bytes=0,world_optional=0,world_upload=0;
     void Reject_Reuse(const char* reason) noexcept {
@@ -176,7 +176,7 @@ public:
         offer=uploaded=false;
         source=view_source=nullptr;
         view_open=false;
-        upload_index=mesh_index=nullptr;
+        upload_index=mesh_index=view_camera=nullptr;
         sampled_serial=0;
         rejected=nullptr;
         malformed=false;
@@ -185,6 +185,9 @@ public:
         view_identity=view_epoch=0;
         result={};
         device=nullptr;
+    }
+    bool Last_Reservation(const void* data,std::size_t bytes) const noexcept {
+        return storage && bytes<=used && data==storage.get()+(used-bytes);
     }
     void* Space(std::size_t bytes) noexcept {
         const auto at=(used+15u)&~std::size_t(15);

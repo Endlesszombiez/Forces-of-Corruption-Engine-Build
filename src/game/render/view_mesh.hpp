@@ -12,17 +12,72 @@ struct View_Draw {
     unsigned mask[8]{};
     bool indices,stream;
     struct Camera {
-        rigid::Matrix expected;
-        float view[16],projection[16],alpha;
-        unsigned semantics;
-        bool observe;
+        float view[16],alpha;
+        static const Camera* Intern(frames::Tape& tape,const void* view,float alpha) noexcept {
+            auto* last=static_cast<const Camera*>(tape.view_camera);
+            if (last && last->alpha==alpha && !std::memcmp(last->view,view,64)) return last;
+            auto* next=tape.Optional<Camera>();
+            if (next) {
+                std::memcpy(next->view,view,64);
+                next->alpha=alpha;
+                tape.view_camera=next;
+            }
+            return next;
+        }
     };
     const Camera* camera=nullptr;
+    unsigned offset=0,matrix=0;
+    bool transpose=false,observe=false,moving=false;
+
+    // Compile only a proven register range shared by both views. The second
+    // command carries neither the resulting matrix nor a sampled transform.
+    // Unrecognized or ambiguous registers use ordinary exact delta encoding.
+    void Compile(const frames::Mesh& fresh,const Capture& capture,const void* rows,
+                 const void* view,const void* projection) noexcept {
+        const auto& base=*source->pose;
+        if (!(capture.alpha>base.alpha && capture.alpha<=1) ||
+            !(capture.semantics & base.semantics & (Clip|World_View)) ||
+            std::memcmp(projection,base.projection,64) ||
+            std::memcmp(rows,capture.sampled,sizeof(rigid::Matrix)) ||
+            ((_mm_getcsr()^output->controls)&~63u)) return;
+        rigid::Matrix target;
+        if (capture.alpha==1) target=base.endpoints.current;
+        else if (!base.endpoints.Interpolate(capture.alpha,target)) return;
+        if (std::memcmp(rows,&target,sizeof target)) return;
+        float old[3][16],next[3][16];
+        base.Matrices(base.sampled,old);
+        Snapshot current=base;
+        std::memcpy(current.view,view,64);
+        current.Matrices(target,next);
+        for (unsigned i=2;i>0;--i) {
+            if (!(base.semantics & capture.semantics & (1u<<i))) continue;
+            Snapshot::Binding from{},to{};
+            if (!Snapshot::Locate(source->mesh,old[i],from) || from.ambiguous ||
+                !Snapshot::Locate(fresh,next[i],to) || to.ambiguous ||
+                from.offset!=to.offset || from.transpose!=to.transpose) continue;
+            bool moved=false,translated=false,changed=false;
+            for (unsigned k=0;k<16;++k) {
+                if (!std::isfinite(old[i][k]) || !std::isfinite(next[i][k])) return;
+                changed|=old[i][k]!=next[i][k];
+                if (k>=12 && k<15) translated|=current.view[k]!=base.view[k];
+                if (k<12 && k%4==3) moved|=target.row[k]!=base.sampled.row[k];
+            }
+            camera=Camera::Intern(*output,view,capture.alpha);
+            if (!camera) return;
+            offset=to.offset;
+            matrix=i;
+            transpose=to.transpose;
+            observe=capture.observe;
+            moving=moved && translated && changed;
+            return;
+        }
+    }
 
     unsigned Pack(const float* fresh,float* packed) noexcept {
         const auto& base=source->mesh;
         unsigned count=0;
         for (unsigned i=0;i<base.low+base.high_count;++i) {
+            if (camera && i>=offset && i<offset+4) continue;
             if (!std::memcmp(base.constants+4*i,fresh+4*i,16)) continue;
             mask[i/32]|=1u<<(i%32);
             std::memmove(packed+4*count++,fresh+4*i,16);
@@ -37,54 +92,40 @@ struct View_Draw {
             std::memcpy(out+4*i,from,16);
         }
     }
-    // Derive camera-dependent matrices on the consumer. Require a byte
-    // match to the independently extracted target, including signed zero.
-    // All other lanes already have the exact new material's values.
+    // Write all four omitted registers before submitting the draw. Never
+    // submit the previous view on an inconsistent trajectory.
     bool Project(float* packed,rigid::Matrix& target) const noexcept {
-        if (!camera || !source->pose) return false;
         const auto& base=*source->pose;
         if (camera->alpha==1.f) target=base.endpoints.current;
         else if (!base.endpoints.Interpolate(camera->alpha,target)) return false;
-        if (std::memcmp(&target,&camera->expected,sizeof target)) return false;
-        Snapshot sample{};
-        sample.semantics=camera->semantics;
+        Snapshot sample=base;
         std::memcpy(sample.view,camera->view,64);
-        std::memcpy(sample.projection,camera->projection,64);
         float calculated[3][16];
         sample.Matrices(target,calculated);
-        frames::Mesh registers{};
-        registers.low=source->mesh.low;
-        registers.high_count=source->mesh.high_count;
-        registers.constants=packed;
-        for (int i=2;i>0;--i) {
-            if (!(camera->semantics&(1u<<i))) continue;
-            Snapshot::Binding binding{};
-            if (!Snapshot::Locate(registers,calculated[i],binding)) continue;
-            auto* destination=packed+4*binding.offset;
-            if (binding.transpose) math::Matrix_Transpose(destination,calculated[i]);
-            else std::memcpy(destination,calculated[i],64);
-            return true;
-        }
-        return false;
+        auto* destination=packed+4*offset;
+        if (transpose) math::Matrix_Transpose(destination,calculated[matrix]);
+        else std::memcpy(destination,calculated[matrix],64);
+        return true;
     }
     template<class Device> HRESULT Submit(Device* device) const noexcept {
         alignas(16) float packed[4*255];
         Expand(packed);
         rigid::Matrix target;
-        const bool projected=Project(packed,target);
+        if (camera && !Project(packed,target)) return D3DERR_INVALIDCALL;
         const auto hr=source->mesh.Submit_View(device,packed,indices,stream);
         if (FAILED(hr)) return hr;
+        const auto at=moving && observe ? frames::Stamp() : 0;
         auto& stats=output->result;
         ++stats.view_meshes;
-        if (projected) {
+        if (camera) {
             const auto& base=*source->pose;
             ++stats.view_poses;
             ++stats.world_draws;
             if (base.endpoints.id>>63) ++stats.tick_worlds;
             else if (base.endpoints.id>>62) ++stats.derived_worlds;
-            if (!(target==base.sampled) && std::memcmp(camera->view,base.view,64)) {
+            if (moving) {
                 ++stats.view_moved;
-                if (camera->observe) output->Observe(base.endpoints.id,target.row,frames::Stamp());
+                if (at) output->Observe(base.endpoints.id,target.row,at);
             }
         } else if (source->pose) ++stats.world_rejected;
         return hr;
@@ -93,8 +134,7 @@ struct View_Draw {
 };
 
 // Called with the last reservation still private. Reclaim its duplicate LOD
-// table and registers. If the compact command cannot fit, expand the original
-// registers in place before taking the ordinary recording path.
+// table and registers only if the compact command fits.
 inline bool Share(frames::Tape& tape,frames::Mesh& mesh,const Capture* capture,
                   const void* rows,const void* view,const void* projection,
                   float* storage,std::size_t reserved) noexcept {
@@ -102,33 +142,29 @@ inline bool Share(frames::Tape& tape,frames::Mesh& mesh,const Capture* capture,
     if (!tape.view_open || !old || !old->mesh_index || old->source || old->view_source ||
         old->generation!=tape.generation || old->serial+1!=tape.serial || old->frame!=tape.frame ||
         old->device!=tape.device || mesh.low>255 || mesh.high_count>255-mesh.low ||
-        mesh.constants!=storage || tape.used<reserved) return false;
+        (mesh.high_count && (mesh.high_first<mesh.low || mesh.high_first>255-mesh.high_count)) ||
+        reserved!=16*(mesh.low+mesh.high_count)+mesh.count*sizeof(*mesh.table) ||
+        mesh.constants!=storage || !tape.Last_Reservation(storage,reserved)) return false;
     const auto* entry=static_cast<const Library*>(old->mesh_index)->Find(mesh,capture);
     if (!entry) return false;
     View_Draw draw{entry,&tape,storage,{},mesh.change_indices,mesh.change_stream};
+    // Stage the delta separately until Store succeeds. Failed admission
+    // leaves all original ranges intact, including the removed matrix.
     const auto saved=tape.optional_used;
-    if (capture && capture->serial==tape.serial && capture->alpha>entry->pose->alpha &&
-        capture->alpha<=1 && (capture->semantics&(Clip|World_View)) &&
-        !std::memcmp(rows,capture->sampled,sizeof(rigid::Matrix))) {
-        if (auto* input=tape.Optional<View_Draw::Camera>()) {
-            std::memcpy(&input->expected,rows,sizeof input->expected);
-            std::memcpy(input->view,view,64);
-            std::memcpy(input->projection,projection,64);
-            input->semantics=capture->semantics;
-            input->alpha=capture->alpha;
-            input->observe=capture->observe;
-            draw.camera=input;
-        }
-    }
+    auto* last=tape.view_camera;
+    if (capture && capture->serial==tape.serial)
+        draw.Compile(mesh,*capture,rows,view,projection);
+    alignas(16) float delta[4*255];
     const auto before=tape.used;
-    const auto count=draw.Pack(storage,storage);
+    const auto count=draw.Pack(storage,delta);
     tape.used=before-reserved+16*count;
-    if (tape.Push("DrawMesh",draw)) return true;
+    if (tape.Push("DrawMesh",draw)) {
+        if (count) std::memcpy(storage,delta,16*count);
+        return true;
+    }
     tape.used=before;
     tape.optional_used=saved;
-    float original[4*255];
-    draw.Expand(original);
-    std::memcpy(storage,original,16*(mesh.low+mesh.high_count));
+    tape.view_camera=last;
     return false;
 }
 }

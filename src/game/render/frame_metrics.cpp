@@ -225,6 +225,9 @@ void Presented(std::int32_t status) noexcept {
             if (regions.valid)
                 std::fprintf(stderr,"Fork object motion id=%u tracked=%u moved=%u nearby=%u lost=%u\n",
                     current.id,observations.tracked,observations.moved,observations.nearby,observations.lost);
+            if (regions.valid && observations.at)
+                std::fprintf(stderr,"Fork mesh witness id=%u track=%llu at=%lld\n",
+                    current.id,observations.witness,observations.at);
             motion_check::active->Commit();
         }
         motion_check::active=nullptr;

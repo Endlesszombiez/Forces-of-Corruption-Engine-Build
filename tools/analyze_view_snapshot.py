@@ -18,6 +18,23 @@ VIEW = re.compile(
     r'points=(\d+) inside=(\d+) first=(\d+) status=(-?\d+) errors=(\d+)')
 
 
+WITNESS = re.compile(r'Fork mesh witness id=(\d+) track=(\d+) at=(\d+)')
+
+
+def witnesses(log):
+    """One successfully drawn track with its own AAY timestamp and local pixel changes."""
+    rows = {}
+    for line in log.splitlines():
+        if not line.startswith('Fork mesh witness'):
+            continue
+        match = WITNESS.fullmatch(line)
+        require(match, f'Malformed mesh witness {line}')
+        pid, track, at = map(int, match.groups())
+        require(pid and track and at and pid not in rows, f'Invalid mesh witness {line}')
+        rows[pid] = dict(track=track, at=at)
+    return rows
+
+
 def camera_pair(before, after, sync):
     """Both layers must share one uncut translated camera and retain their identity."""
     if set(before) != {1, 2} or before.keys() != after.keys():
@@ -39,6 +56,7 @@ def analyze(log):
     _, ready, gameplay = log.partition('Skirmish battle ready:')
     if ready:
         log = gameplay
+    proof = witnesses(log)
     audit = overlap.analyze(log, 'worker')
     require(overlap.accepted(audit) and audit['exact_matches'] == audit['presented'],
             f"Invalid worker replay timeline {audit['first_issues']}")
@@ -100,7 +118,7 @@ def analyze(log):
     require(shares, 'No view snapshots')
     totals = Counter(dict(meshes=0, poses=0, moved=0, uploads=0, bytes=0, quads=0, points=0,
                           inside=0, translated=0, moved_frames=0, nearby=0, visible=0,
-                          inside_frames=0, visible_inside=0))
+                          inside_frames=0, visible_inside=0, witnessed=0))
     examples, pairs = {}, []
     for serial, row in shares.items():
         source, sync, pid = row['source'], row['sync'], row['present_id']
@@ -144,6 +162,10 @@ def analyze(log):
         totals['nearby'] += nearby
         totals['translated'] += translated
         totals['moved_frames'] += row['moved'] > 0
+        receipt = proof.get(pid)
+        if receipt:
+            require(interval and nearby and row['first'] <= receipt['at'] <= second['last_draw']
+                    and interval['start'] < receipt['at'] < interval['end'], f'Unmatched mesh witness {pid}')
         if translated and row['points'] and nearby and regions.get(pid, {}).get('tiles', 0) >= 2:
             totals['visible'] += 1
             example = dict(source=first, second=second, snapshot=row, aay=interval,
@@ -151,6 +173,9 @@ def analyze(log):
                            source_views=cameras[pid-1], second_views=cameras[pid],
                            region=regions[pid], motion=motions[pid],
                            source_owner_ns=costs.get(pid-1), second_owner_ns=costs.get(pid))
+            if receipt:
+                totals['witnessed'] += 1
+                examples.setdefault('witnessed', dict(example, witness=receipt))
             examples.setdefault('visible', example)
             if interval:
                 totals['visible_inside'] += 1

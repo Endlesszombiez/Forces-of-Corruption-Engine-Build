@@ -106,6 +106,14 @@ public:
         const auto elapsed=now-sample;
         if (elapsed>=step_delay) return 0;
         const auto until_step=step_delay-elapsed;
+        // When the display and next tick fall in the same scheduler
+        // quantum, allow an input/admission pump before that boundary.
+        // Otherwise ACT wakes on the tick, advances, and loses the second
+        // sample of the old snapshot. Delay still enforces the actual draw
+        // deadline after owner housekeeping. Never wake early for tick-only
+        // work or spin while the consumer has a pending display.
+        if (paired && wait && wait<=until_step && until_step-wait<=2)
+            return wait>2 ? wait-2 : 0;
         return wait<until_step ? wait : until_step;
     }
 };

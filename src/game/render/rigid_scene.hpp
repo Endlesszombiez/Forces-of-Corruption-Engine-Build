@@ -98,7 +98,7 @@ class Scene {
     const Packet* published=nullptr;
     const Packet* ready=nullptr;
     unsigned used=0, late=0, rejected=0, captured=0;
-    bool submitted=false;
+    bool submitted=false,translated_endpoint=false;
     bool cut_this_tick=true,view_observed=false,translated=false;
     unsigned draws=0, matched=0, owner_draws=0;
     unsigned sourced=0, derived=0, revised=0, absent=0, endpoints_used=0, tick_samples=0;
@@ -138,6 +138,12 @@ public:
             tick,captured,unsigned(submitted),unsigned(valid),used,late,rejected,
             valid ? ns(ready->end-ready->start) : 0LL, valid ? ns(Clock::now()-ready->start) : 0LL,
             valid ? ready->changed : 0u,draws,matched,owner_draws);
+    }
+    // A translated display at the exact step boundary still needs a
+    // trajectory identity to find its sealed geometry. Only that consumer
+    // may use display history. Do not count it as an authoritative tick pose.
+    void Bind_Translated_View() noexcept {
+        translated_endpoint=view_observed && !cut_this_tick && fraction==1.f;
     }
     void Capture(const void* owner,const void* object,const void* matrix) noexcept {
         if (!input || generation!=epoch || owner!=context || !object || !matrix) return;
@@ -182,7 +188,10 @@ public:
         }
         // Current endpoints travel straight to the graphics tape. Do not
         // submit a fake interpolation job or count this as visual motion.
-        if (fraction<1 ? pose.previous==pose.current : !(pose.id & (tick_transforms::tag|tick_transforms::animated))) return;
+        if (fraction<1) {
+            if (pose.previous==pose.current) return;
+        } else if (!(pose.id & (tick_transforms::tag|tick_transforms::animated)) &&
+                   !(translated_endpoint && !(pose.previous==pose.current))) return;
         if (input->count==Packet::limit) {
             input=nullptr;
             ++rejected;
@@ -299,7 +308,8 @@ public:
         const auto& pose=published->data->poses[e.index];
         if (pose.id!=e.frozen || std::memcmp(&pose.current,matrix,sizeof(Matrix))) return false;
         if (!(published->alpha<1)) {
-            if (!endpoints || !(pose.id & (tick_transforms::tag|tick_transforms::animated))) return false;
+            if (!endpoints || (!translated_endpoint &&
+                !(pose.id & (tick_transforms::tag|tick_transforms::animated)))) return false;
             *endpoints=pose;
             if (identity) *identity=pose.id;
             std::memcpy(out,&pose.current,sizeof(Matrix));

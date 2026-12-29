@@ -140,7 +140,10 @@ std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pa
         (*static_cast<void(***)(void*,std::int32_t)>(p->Renderer))[9](p->Renderer,i);
         const auto status=Draw_Level(p->Mesh,snapshot,!snapshot && submission::active,
                                      pose.task ? &pose : nullptr);
-        if (!i && !status && changed && sampled_id && motion_check::active && rigid::active && !submission::active)
+        // Translated snapshot observations must come from a successful
+        // consumer draw. An earlier prediction would occupy its history slot.
+        if (!i && !status && changed && sampled_id && motion_check::active && rigid::active && !submission::active &&
+            !(frames::capturing && frames::capturing->view_source))
             rigid::active->Observe_Mesh(sampled_id,sampled);
         (*static_cast<void(***)(void*)>(p->Renderer))[10](p->Renderer);
     }

@@ -22,9 +22,11 @@ struct Point {
 };
 struct Observations {
     unsigned tracked=0, moved=0, nearby=0, lost=0;
+    std::uint64_t witness=0;
+    long long at=0;
 };
 class History {
-    struct Entry { Point point; unsigned frame; float du,dv; };
+    struct Entry { Point point; unsigned frame; float du,dv; long long inside; };
     static constexpr unsigned size=8192;
     Entry sets[2][size]{};
     unsigned front=0, current=0, previous=0, lost=0;
@@ -37,15 +39,23 @@ public:
         current=frame;
         lost=0;
     }
-    void Draw(Point point,const lasers::View& camera) noexcept {
+    // Before readback, discard predictions from earlier layers of a
+    // dependent display. Keep the preceding successful display untouched.
+    void Receipts_Only() noexcept {
+        for (auto& item:sets[front]) item.frame=0;
+        lost=0;
+    }
+    void Draw(Point point,const lasers::View& camera,long long inside=0) noexcept {
         if (!point.id || !point.view || !point.Project(camera)) return;
         const unsigned slot=unsigned(point.id)&(size-1);
         auto& target=sets[front][slot];
         if (target.frame==current) {
             if (target.point.id!=point.id || target.point.view!=point.view) ++lost;
+            else if (inside && !target.inside && target.point.epoch==point.epoch &&
+                     !std::memcmp(target.point.xyz,point.xyz,sizeof point.xyz)) target.inside=inside;
             return;
         }
-        target={point,current,0,0};
+        target={point,current,0,0,inside};
         const auto& old=sets[1-front][slot];
         if (!previous || current-previous!=1 || old.frame!=previous ||
             old.point.id!=point.id || old.point.epoch!=point.epoch || old.point.view!=point.view) return;
@@ -78,6 +88,10 @@ public:
                 for (int k=x-8;k<=x+8 && hits<4;++k)
                     if (changed(k,j)) ++hits;
             result.nearby+=hits>=4;
+            if (hits>=4 && item.inside && !result.at) {
+                result.at=item.inside;
+                result.witness=p.id;
+            }
         }
         return result;
     }

@@ -174,6 +174,7 @@ struct World_Sample {
    } else if (same_world && key.translated_track && key.translated_track==published.translated_track &&
               frames::Translated_View(published.view,key.view)) {
     if (frames::Pin_View(published.serial,rigid::fraction)) {
+     rigid::active->Bind_Translated_View();
      packet=tape;
      packet->scene_view=lasers::View::Copy(key.view);
      packet->view_identity=key.translated_track;

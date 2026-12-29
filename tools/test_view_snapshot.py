@@ -79,6 +79,18 @@ class ViewSnapshot(unittest.TestCase):
         missing = '\n'.join(line for line in valid().splitlines() if 'scene camera' not in line)
         self.assertEqual(analyze(missing)['visible'], 0)
 
+    def test_receipt_bound_to_same_track(self):
+        proof = 'Fork mesh witness id=12 track=1234 at=400\n'
+        stats = analyze(valid() + proof)
+        self.assertEqual(stats['witnessed'], 1)
+        self.assertEqual(stats['examples']['witnessed']['witness'], dict(track=1234, at=400))
+        self.assertFalse(analyze(valid())['witnessed'])
+        for trace in (valid() + proof*2, valid() + proof.replace('400', '385'),
+                      valid() + proof.replace('400', '445'), valid() + proof.replace('1234', '0'),
+                      valid().replace('nearby=2', 'nearby=0') + proof):
+            with self.assertRaises(RuntimeError):
+                analyze(trace)
+
     def test_tick_wrap(self):
         trace = valid().replace('sync=123', 'sync=4294967295').replace('sync=124', 'sync=0')
         self.assertEqual(analyze(trace)['examples']['visible_inside']['aay']['sync'], 0)

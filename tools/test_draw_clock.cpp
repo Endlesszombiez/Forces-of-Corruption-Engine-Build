@@ -193,6 +193,26 @@ int main() {
             now+=legacy.Delay(now);
         }
     }
+    // A sub-millisecond repeat would otherwise be admitted only after
+    // the next simulation step. Wake for owner work but keep both deadlines.
+    {
+        engine::timing::Draw_Clock draw;
+        draw.Bind(5,60);
+        draw.Begin(16);
+        draw.Align(16,30,480,400000,123,true);
+        const auto due=draw.Delay(16);
+        assert(due==17);
+        assert(draw.Rest(16,16,18)==due-2);
+        assert(draw.Rest(16,16,due)==due-2);
+        assert(draw.Rest(16,16,due-1)==due-1);
+        assert(draw.Rest(16,16,due+3)==due);
+        assert(draw.Rest(16+due-1,16,18)==0);
+        assert(draw.Delay(16+due-1)==1);
+        assert(draw.Delay(16+due)==0);
+        assert(draw.Rest(34,16,18)==0);
+        draw.Bind(0,60);
+        assert(!draw.Active());
+    }
     // Charge every tick after a 600 ms spawn with a 30 Hz presentation cap.
     for (auto fps:{30u,60u,75u,144u}) {
         engine::timing::Fixed_Step sim;

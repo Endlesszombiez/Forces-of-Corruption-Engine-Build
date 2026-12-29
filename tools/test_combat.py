@@ -354,16 +354,16 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
                     start_move = 0
                 hits = [hit for hit in IMPACT.findall(play) if hit[1] != hit[2]]
                 kills = sum(float(before) > 0 >= float(after) for *_, before, after in hits)
-                if release_camera and moved and hits and released_at is None and frame >= int(hits[0][0]) + 120:
+                if release_camera and moved and hits and released_at is None and frame >= int(hits[0][0]) + 360:
                     # Use the same profile binding to untether while combat is visible.
-                    # Leave a full four seconds for motion at a fixed eye as well.
+                    # Sample at least twelve seconds of combat on each side of the toggle.
                     win, window = fixture_window(proc, report)
                     require(win.PostMessageW(window, 0x100, key, 1), 'Untether key down failed')
                     time.sleep(.1)
                     require(win.PostMessageW(window, 0x101, key, 0xc0000001), 'Untether key up failed')
                     released_at = frame
                     print('Released combat camera at', frame, flush=True)
-                if release_camera and (released_at is None or frame < released_at + 120):
+                if release_camera and (released_at is None or frame < released_at + 360):
                     continue
                 # Wait past the floating label's lifetime, including on a fast simulation.
                 awards = re.search(r"\[bounty\] .*credits=[1-9]\d* .*label=1", loops)
@@ -409,7 +409,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
                 from analyze_scene_reuse import analyze as reuse_audit
                 views, reused = view_audit(gameplay), reuse_audit(gameplay)
                 print('Translated views', {k: v for k, v in views.items() if k != 'examples'}, flush=True)
-                require(views['visible_inside'], f'No visible translated mesh overlap in {log}')
+                require(views['visible_inside'] and views['witnessed'],
+                        f'No translated overlapping draw with its own local motion observation in {log}')
                 require(reused['mesh_inside_visible_nearby'], f'No visible reused mesh overlap in {log}')
     if authored_mips:
         print('Authored mips', mip_coverage(report, authored_mips))
