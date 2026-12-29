@@ -91,10 +91,44 @@ def interval_work(frames, steps):
         worst_gap_sync=[frames[index]['sync'], frames[index + 1]['sync']])
 
 
+def pose_motion(log, start=0, stop=2**32-1):
+    """Join pose use to adjacent successful repeated-sync presents and their image evidence."""
+    previous = region = None
+    used = 0
+    result = dict(sampled_draws=0, extra_presents=0, rgb_changes=0, covered=0,
+                  changed_pixels=0, max_changed_pixels=0, multi_tile=0)
+    for line in log.splitlines():
+        if line.startswith('Fork rigid '):
+            used += int(re.search(r'\bused=(\d+)', line)[1])
+        elif line.startswith('Fork region '):
+            region = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
+        elif line.startswith('Fork present '):
+            row = {k: int(v) for k, v in re.findall(r'(\w+)=(-?\d+)', line)}
+            if not row['status'] and start <= row['sync'] <= stop:
+                result['sampled_draws'] += used
+                if (used and previous and previous['sync'] == row['sync'] and
+                        previous['id'] + 1 == row['id']):
+                    result['extra_presents'] += 1
+                    if previous['rgb'] and row['rgb'] and previous['rgb'] != row['rgb']:
+                        result['rgb_changes'] += 1
+                    if region and region['id'] == row['id']:
+                        result['covered'] += 1
+                        result['changed_pixels'] += int(region['changed'] > 0)
+                        result['max_changed_pixels'] = max(result['max_changed_pixels'], region['changed'])
+                        result['multi_tile'] += int(region['tiles'] >= 2)
+                previous = row
+            else:
+                previous = None
+            region = None
+            used = 0
+    return result
+
+
 def analyze(log, start, stop):
     frames, steps, gpu = [], {}, {}
     phase = pending = None
     hitches, regions = {}, {}
+    poses = []
     clocks = []
     for line in log.splitlines():
         # The outer ACT render timer surrounds camera, particle and GUI
@@ -104,6 +138,10 @@ def analyze(log, start, stop):
             row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
             if start <= row['sync'] <= stop:
                 clocks.append(row)
+        elif line.startswith('Fork rigid '):
+            row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
+            if start <= row['sync'] <= stop:
+                poses.append(row)
         elif line.startswith('Fork region '):
             row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
             regions[row['id']] = row
@@ -152,6 +190,15 @@ def analyze(log, start, stop):
                   sync_changes=sum(a['sync'] != b['sync'] for a, b in zip(ok, ok[1:])))
     report.update(tails(gaps))
     report['hitches_ms'] = hitches
+    if poses:
+        report['pose_motion'] = pose_motion(log, start, stop)
+        report['rigid'] = dict(scenes=len(poses), **{
+            key: sum(p[key] for p in poses)
+            for key in ('poses', 'submitted', 'ready', 'used', 'late', 'rejected')})
+        report['rigid']['owner_draws'] = sum(p.get('owner', 0) for p in poses)
+        report['rigid']['worker_draws'] = report['rigid']['used'] - report['rigid']['owner_draws']
+        for key in ('worker', 'age'):
+            report['rigid'][key + '_ms'] = distribution([p[key] for p in poses if p['ready']])
     if clocks:
         if any(b['sync'] <= a['sync'] for a, b in zip(clocks, clocks[1:])):
             raise ValueError('Overlapping scheduler intervals')

@@ -102,7 +102,7 @@ def play(exe, folder, args, workers, warm):
     if warm and warm.is_dir():
         shutil.copytree(warm, cache)
     (root / 'enhancements.ini').write_text(
-        'Enabled=1\nVerboseLogging=1\nVulkan=1\nExplicitMSAA=1\nSamples=4\nUnitDetail=1\n'
+        f'Enabled=1\nVerboseLogging=1\nVulkan={int(not args.d3d9)}\nExplicitMSAA=1\nSamples=4\nUnitDetail=1\n'
         'EnhancedLighting=1\nWorldFiltering=1\nAnisotropy=8\n')
     env = {k: v for k, v in os.environ.items() if not k.startswith(('EAW_FORK_', 'EAW_DEV_', 'DXVK_'))}
     env.update(LOCALAPPDATA=str(folder), EAW_DEV_BACKGROUND='1', EAW_FORK_MOUSE_INPUT='1',
@@ -126,6 +126,8 @@ def play(exe, folder, args, workers, warm):
         env['EAW_FORK_SHADER_PACKETS'] = args.shader_packets
     if args.async_depth:
         env['EAW_FORK_ASYNC_DEPTH'] = args.async_depth
+    if args.rigid_frames:
+        env['EAW_FORK_RIGID_FRAMES'] = '1'
     if args.fixed_step:
         env['EAW_FORK_FIXED_STEP'] = '1'
     if args.reference_pacing:
@@ -175,8 +177,9 @@ def play(exe, folder, args, workers, warm):
                 proc.kill()
                 proc.wait()
     raw = log.read_text(errors='replace')
+    backend = 'Direct3D 9' if args.d3d9 else 'Vulkan'
     require(done and started and proc.returncode == 0 and 'phase=ShutdownReturned' in raw
-            and 'Graphics backend: Vulkan' in raw and 'Fidelity backbuffer: requested=4 actual=4' in raw
+            and f'Graphics backend: {backend}' in raw and 'Fidelity backbuffer: requested=4 actual=4' in raw
             and 'UNRESOLVED' not in raw and 'probe failed' not in raw, f'Run failed in {log}')
     verbose = verbose.read_text(errors='replace')
     require('[exit] result=0 steam=1' in verbose and 'missing=0' in verbose and
@@ -185,6 +188,9 @@ def play(exe, folder, args, workers, warm):
     stats = analyze(raw, 500, args.stop)
     if args.fixed_step:
         require('fixed_step' in stats, 'No fixed steps in the timed interval')
+    if args.rigid_frames:
+        require(stats.get('rigid', {}).get('worker_draws', 0) > 0,
+                f'No worker poses consumed inside measured interval in {log}')
     if args.stop >= 1250:
         stats['peak'] = analyze(raw, 1100, 1250)
     require(stats['steps_ms']['total']['n'] == args.stop - 499 and stats['failed'] == 0,
@@ -257,12 +263,17 @@ def main():
     parser.add_argument('--collision-walk', choices=('0', '1'), help='Use predecoded collision walks for hot meshes')
     parser.add_argument('--particle-slots', choices=('0', '1', 'verify'), help='Index occupied particle slots')
     parser.add_argument('--placement-region', choices=('0', '1'), help='Filter later placement rings to a local region')
+    parser.add_argument('--d3d9', action='store_true', help='Select Direct3D 9 with the same fidelity settings')
+    parser.add_argument('--rigid-frames', action='store_true', help='Interpolate visible rigid poses')
     parser.add_argument('--fixed-step', action='store_true', help='Use the local tactical debt clock')
     parser.add_argument('--reference-pacing', action='store_true')
     parser.add_argument('--motion-probe', action='store_true',
                         help='Diagnostic rigid motion only, requires normal speed and pixel checks')
     parser.add_argument('--timeout', type=int, default=240)
     args = parser.parse_args()
+    require(not args.rigid_frames or (args.fixed_step and not args.motion_probe and
+            not args.fast and not args.reference_pacing and 0 not in args.workers),
+            'Rigid frames need local normal fixed steps, workers and standard pacing')
     require(args.stop >= 550, 'Expected a usable combat interval')
     require(not args.motion_probe or (args.probe == 'pixels' and not args.fast and not args.reference_pacing),
             'Use --motion-probe with --probe pixels at normal speed and standard pacing')
@@ -279,8 +290,8 @@ def main():
             folder = Path(tempfile.mkdtemp(dir=build, prefix=f'check-battle-{workers}-'))
             print(folder, sha, flush=True)
             (folder / 'case.json').write_text(json.dumps(dict(exe=sha, overrides=files, orders=digest(args.orders),
-                count=args.count, workers=workers, fast=args.fast, cap=args.cap, probe=args.probe,
-                warm=bool(warm), fixed_step=args.fixed_step, motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
+                count=args.count, workers=workers, d3d9=args.d3d9, fast=args.fast, cap=args.cap, probe=args.probe,
+                warm=bool(warm), fixed_step=args.fixed_step, rigid_frames=args.rigid_frames, motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
                 async_depth=args.async_depth, shader_packets=args.shader_packets, mesh_submit=args.mesh_submit,
                 aim=args.aim, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
                 placement_region=args.placement_region, particle_slots=args.particle_slots,

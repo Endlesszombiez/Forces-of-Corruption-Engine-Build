@@ -127,6 +127,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('game', type=Path)
     parser.add_argument('--fixed-step', action='store_true')
+    parser.add_argument('--rigid-frames', action='store_true')
+    parser.add_argument('--d3d9', action='store_true')
     parser.add_argument('--only', choices=('archive', 'space', 'campaign', 'land'))
     args = parser.parse_args()
     idle()
@@ -138,7 +140,8 @@ def main():
         for kind in ('space', 'land'):
             if args.only in (None, kind):
                 idle()
-                battle(exe, BUILD, sha, 'base', kind, fixed_step=args.fixed_step)
+                battle(exe, BUILD, sha, 'base', kind, vulkan=not args.d3d9, fixed_step=args.fixed_step,
+                       rigid_frames=args.rigid_frames and kind == 'space')
         if args.only in (None, 'campaign'):
             campaign(exe, sha, campaign(exe, sha))
 

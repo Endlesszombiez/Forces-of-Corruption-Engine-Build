@@ -3,6 +3,7 @@
 #include "game/render/shader_packet.hpp"
 #include "game/render/frame_metrics.hpp"
 #include "game/render/motion_samples.hpp"
+#include "game/render/rigid_scene.hpp"
 #include "game/ui/enhancements.hpp"
 #include "game/leaf/leaf_fg/leaf_api_fg.hpp"
 #include "game/video/frame_capture_state.hpp"
@@ -271,7 +272,10 @@ void Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::ti
             Render_Active_Mode_LZ(modes, elapsed);
             if (auto* scene = engine::graphics::motion::active)
                 std::fprintf(stderr, "Fork motion sync=%u alpha=%g draws=%u\n", sync, scene->alpha, scene->draws);
-        } else Render_Active_Mode_LZ(modes, elapsed);
+        } else {
+            engine::graphics::rigid::World world;
+            Render_Active_Mode_LZ(modes, elapsed);
+        }
     }
     if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) {
         Forward_Flags_Tail_Entry(0, 1, 0, nullptr, nullptr);

@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from analyze_battle_frames import analyze, impact_summary
+from analyze_battle_frames import analyze, impact_summary, pose_motion
 
 
 def present(i, sync, t, rgb, status=0):
@@ -58,6 +58,23 @@ class BattleFrames(unittest.TestCase):
         self.assertEqual(report['region_changes']['fps'], 20)
         self.assertEqual(report['changed_rgb']['fps'], 40)
         self.assertNotIn('region_changes', analyze(log.replace('region id=2', 'region id=4'), 5, 6))
+
+    def test_rigid_snapshot(self):
+        a = 'Fork rigid sync=5 poses=8 submitted=1 ready=1 used=7 late=0 rejected=0 worker=900 age=6200\n'
+        b = 'Fork rigid sync=6 poses=9 submitted=1 ready=0 used=0 late=1 rejected=0 worker=0 age=0\n'
+        row = analyze(a + present(1, 5, 0, 0) + b + present(2, 6, 20, 0), 5, 6)['rigid']
+        self.assertEqual((row['used'], row['poses'], row['late']), (7, 17, 1))
+        self.assertEqual(row['age_ms']['n'], 1)
+
+    def test_pose_motion(self):
+        sample = 'Fork rigid sync=5 poses=8 submitted=1 ready=1 used=7 late=0 rejected=0 worker=900 age=6200\n'
+        region = 'Fork region id=2 tiles=2 changed=53 area=10000\n'
+        log = present(1, 5, 0, 10) + sample + region + present(2, 5, 10, 11)
+        self.assertEqual(pose_motion(log)['multi_tile'], 1)
+        self.assertEqual(pose_motion(log.replace('region id=2', 'region id=1'))['covered'], 0)
+        for skipped in (log.replace('status=0', 'status=-1', 1), log.replace('present id=2', 'present id=3'),
+                        log.replace('used=7', 'used=0'), log.replace('id=2 sync=5', 'id=2 sync=6')):
+            self.assertEqual(pose_motion(skipped)['extra_presents'], 0)
 
     def test_render_envelope(self):
         a = present(1, 5, 10, 1)

@@ -72,7 +72,7 @@ def move(proc, report, x, y):
         time.sleep(.2)
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False):
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False):
     case = "space" if kind == "space" else "battle"
     label = f"{mod}-{kind}" + ("-bounty" if bounty else "")
     if overlay:
@@ -87,6 +87,9 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
     env = {k: v for k, v in os.environ.items() if not k.startswith(("EAW_FORK_", "EAW_DEV_", "DXVK_"))}
     env.update(LOCALAPPDATA=str(folder), EAW_DEV_BACKGROUND="1", EAW_FORK_MOUSE_INPUT="1",
                EAW_FORK_MENU_INPUT=case, EAW_FORK_COMBAT="1", EAW_FORK_CAPTURE_FRAME="600")
+    if rigid_frames:
+        require(fixed_step, "Rigid frames require a fixed-step clock")
+        env.update(EAW_FORK_RIGID_FRAMES="1", EAW_FORK_WORKERS="4", EAW_FORK_FRAME_METRICS="regions")
     if fixed_step:
         env.update(EAW_FORK_FIXED_STEP="1", EAW_FORK_SCALE_TIMING="1")
     command = [exe, "WINDOWED", "SCREENWIDTH=1280", "SCREENHEIGHT=720", "FPSCAP=60"]
@@ -120,7 +123,7 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
                 require(f" players={players} human=0 ai=1" in play.splitlines()[0], "Wrong skirmish roster")
                 loops = verbose.rpartition("[battle] EventReturned")[2]
                 frames = re.findall(rf"mode={kind} frame=(\d+)", loops)
-                if not frames or int(frames[-1]) < 90:
+                if not frames or int(frames[-1]) < (360 if rigid_frames else 90):
                     continue
                 frame = int(frames[-1])
                 if not accelerated:
@@ -168,6 +171,13 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
             "background=1", "Skirmish battle ready:")) and "UNRESOLVED" not in report
             and "[exit] result=0 steam=1" in verbose and "missing=0" in verbose
             and not any(s in verbose for s in ("[guard]", "[crash]", "sync_error=1")), log)
+    if rigid_frames:
+        play = report.partition("Skirmish battle ready:")[2]
+        counts = [(int(n), int(owner)) for n, owner in
+                  re.findall(r"Fork rigid sync=\d+ .*? used=(\d+) .*? owner=(\d+)", play)]
+        workers = sum(n - owner for n, owner in counts)
+        require(workers > 0, f"No worker pose results consumed in {log}")
+        print("Worker pose draws", workers, "scenes", len(counts), flush=True)
     if fixed_step and kind == "space":
         require("Fork fixed step " in report.partition("Skirmish battle ready:")[2], "Scheduler did not engage")
     require(passed, f"Insufficient combat evidence in {log} ({len(hits)} hits)")

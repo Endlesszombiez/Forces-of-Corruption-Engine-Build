@@ -5,6 +5,7 @@
 #include "mesh_render.hpp"
 #include "mesh_packet.hpp"
 #include "motion_samples.hpp"
+#include "rigid_scene.hpp"
 #include "unit_models.hpp"
 #include "mesh_snapshot.hpp"
 #include "transform_state.hpp"
@@ -90,6 +91,7 @@ void* Construct_Mesh_Render_Task(void* self, void* context, void* renderable, st
     using Fn = void* (*)(void*);
     task->Geometry = (*static_cast<Fn**>(renderable))[12](renderable);
     if (shader_jobs::scene) shader_jobs::scene->Capture(context,task->Geometry);
+    if (rigid::active) rigid::active->Capture(context,renderable,task->Geometry);
     return self;
 }
 static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferred);
@@ -102,11 +104,12 @@ std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pa
     constexpr std::uint32_t identity[12]={0x3f800000,0,0,0,0,0x3f800000,0,0,0,0,0x3f800000,0};
     std::uint32_t sampled[12];
     bool interpolate = false;
-    if (motion::active && !snapshot && p->Mesh) {
+    if ((motion::active || rigid::active) && !snapshot && p->Mesh) {
         // Skinned meshes use bone uploads rather than a single rigid transform.
         std::int32_t bones;
         std::memcpy(&bones, static_cast<Mesh_Geometry*>(p->Mesh)->Skin_Indices + 0x10, 4);
-        if (!bones) interpolate = motion::Sample(p->Matrix, sampled);
+        if (!bones) interpolate = rigid::active
+            ? rigid::active->Sample(p->Matrix,sampled) : motion::Sample(p->Matrix,sampled);
     }
     struct Restore_World {
         bool changed;

@@ -1,5 +1,6 @@
 #include "game/io/verbose_log.hpp"
 #include "mesh_submission.hpp"
+#include "rigid_scene.hpp"
 #include "game/render/device_cache.hpp"
 #include "game/ui/enhancements.hpp"
 #include "game/ui/model_viewer.hpp"
@@ -185,6 +186,7 @@ HRESULT Reset_Device(D3DPRESENT_PARAMETERS* parameters) noexcept {
     if(!device || !parameters) return D3DERR_INVALIDCALL;
     if(engine::development::Background() && (!parameters->Windowed || IsWindowVisible(parameters->hDeviceWindow))) return D3DERR_INVALIDCALL;
     submission::Stop();
+    rigid::Reset();
     shader_jobs::Reset();
     Depth_Jobs().Reset();
     frame_metrics::Reset();
@@ -209,6 +211,7 @@ ULONG Release_Device() noexcept {
     submission::Stop();
     submission::mode=submission::Mode::Off;
     Finish_Texture_Cache_Writes();
+    rigid::Reset();
     shader_jobs::Reset();
     Depth_Jobs().Reset();
     frame_metrics::Reset();

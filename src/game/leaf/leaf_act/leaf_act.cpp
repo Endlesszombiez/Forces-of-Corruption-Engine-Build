@@ -115,6 +115,7 @@
 #include "game/timing/clock.hpp"
 #include "game/timing/fast_forward.hpp"
 #include "game/timing/fixed_step.hpp"
+#include "game/render/rigid_scene.hpp"
 #include "game/timing/presentation_wait.hpp"
 #include "game/timing/frame_pacing.hpp"
 #include "game/video/frame_capture_state.hpp"
@@ -1257,6 +1258,9 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                     U32 last_advance=0,last_render_cost=0;U8 previously_advanced=0;
                     const bool fixed_step = engine::development::Background() &&
                         engine::development::Environment("EAW_FORK_FIXED_STEP") == "1";
+                    const bool rigid_frames = fixed_step &&
+                        engine::development::Environment("EAW_FORK_RIGID_FRAMES") == "1" &&
+                        engine::development::Environment("EAW_FORK_WORKERS") != "0";
                     engine::timing::Fixed_Step clock;
                     engine::timing::Fast_Forward_Pacing pacing;
                     engine::timing::Presentation_Wait presentation;
@@ -1508,6 +1512,14 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 // simulation work. Leave SL as the only advancement gate.
                                 if (auto rest = presentation.Take(Loading_Time_ACT()))
                                     engine::timing::Sleep_Frame(rest);
+                                float alpha=1;
+                                if (rigid_frames && clock.Rate() && clock.Credit()<1000) {
+                                    const auto age=Loading_Time_ACT()-now;
+                                    alpha=(clock.Credit()+std::uint64_t(age)*clock.Rate())*.001f;
+                                }
+                                engine::graphics::rigid::Frame poses(rigid_frames,
+                                    share_wait && clock.Rate() && local==Current_Mode_ACT() ? local : nullptr,
+                                    current_frame,alpha);
                                 Render_Loop_Frame_ACQ(static_cast<U8>(regular && delta!=0.0f), midpoint,
                                                       share_wait ? &presentation : nullptr);
                                 const bool completed = engine::graphics::Completed_Render_Frames() == before + 1u;

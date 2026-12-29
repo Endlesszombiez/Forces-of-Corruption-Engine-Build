@@ -1,5 +1,6 @@
 #include "queued_passes.hpp"
 #include "mesh_packet.hpp"
+#include "rigid_scene.hpp"
 #include "task_context.hpp"
 #include "camera_geometry.hpp"
 #include "queued_geometry.hpp"
@@ -47,6 +48,7 @@ template<class Quality>void Render_Passes(void* p,std::uint32_t passes,Quality q
  auto& context=*static_cast<Render_Task_Context*>(p);auto& camera=*static_cast<Camera_Geometry*>(context.Context);
  Pass_Cleanup cleanup{camera};leaf::Apply_Camera_Range_TD(&camera);
  if (shader_jobs::scene) shader_jobs::scene->Submit(p,Transforms().View,Transforms().Projection);
+ if (rigid::active) rigid::active->Submit(p,camera.Transform);
  Prepare_Queued_Geometry(p,passes);Apply_Lighting_Workaround();
  const int shader_level=quality();if(!shader_level)passes&=~0x40u;
  Scene_Depth_Work depth;
