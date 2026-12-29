@@ -85,6 +85,9 @@ class FrameOverlap(unittest.TestCase):
         suffix = (' quads=0 moved=0 meshes=80 other_meshes=0 adopted=0 billboards=0'
                   ' worlds=80 rejected_worlds=3 tick_worlds=58 optional=512\n')
         first = replay(1).rstrip() + suffix
+        derived = first.rstrip() + ' derived_worlds=22\n'
+        self.assertEqual(analyze(derived + tick(), 'worker')['derived_worlds'], 22)
+        self.assertFalse(accepted(analyze(derived.replace('derived_worlds=22', 'derived_worlds=23') + tick(), 'worker')))
         second = (replay(2).rstrip() + suffix).replace('bytes=12345', f'bytes={33*mib}')
         second = second.replace('adopted=0', f'adopted={16*mib}').replace('optional=512', f'optional={mib}')
         stats = analyze(first + second + tick(), 'worker')

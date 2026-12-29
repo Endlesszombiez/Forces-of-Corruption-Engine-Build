@@ -1,4 +1,5 @@
 #include "game/anim/animated_pose.hpp"
+#include "game/render/tick_transforms.hpp"
 #include "game/anim/pose_session.hpp"
 #include "game/anim/animation_math.hpp"
 #include "game/anim/skeleton.hpp"
@@ -53,7 +54,8 @@ void Evaluate_Animated_Skeleton(void* self,std::uintptr_t,const void* root,void*
     };
     if (lease.Get()) Pose_Session::Current()->Sample_Local(animation,time,tracks,matrices,sample);
     else sample();
-    skeleton->Matrices[0].First[0]=*transform;
+    const auto* selected=graphics::tick_transforms::Evaluation::Select(transform->Row[0]);
+    std::memmove(skeleton->Matrices[0].First,selected,sizeof(Bone_Matrix));
     for(std::int32_t bone=1;bone<skeleton->Count;++bone) {
         const auto parent=skeleton->Constants->Parents.First[bone];
         if(((static_cast<std::uint8_t>((skeleton->Flags.First[bone]&0x78)-0x30))&0xf7)==0) {
@@ -120,6 +122,7 @@ float Evaluate_Static_Skeleton(void* self, std::uintptr_t, const float* root) {
     if(skeleton->Count<0) throw std::invalid_argument("Negative bone count");
     if(!skeleton->Count) return *(graphics::Statistics_Field<float,0x24>()+graphics::Statistics().Index*12);
     auto* first = &skeleton->Matrices[0].First[0];
+    root=graphics::tick_transforms::Evaluation::Select(root);
     for (std::size_t i = 0; i < 12; ++i) first->Row[i / 4][i % 4] = root[i];
     for (std::int32_t i = 1; i < skeleton->Count; ++i) {
         const auto parent_index = skeleton->Constants->Parents.First[i];
@@ -174,6 +177,7 @@ void* Evaluate_Blended_Skeleton(void* self,std::uintptr_t,const float* root,void
     if(state->Count<0) throw std::invalid_argument("Negative bone count");
     if(!state->Count) return graphics::Statistics_Field<float,0x24>();
     if(!clipA||!clipB) throw std::invalid_argument("Missing blend clip");
+    root=graphics::tick_transforms::Evaluation::Select(root);
     for(int r=0;r<3;++r)for(int c=0;c<4;++c)state->Matrices[0].First[0].Row[r][c]=root[r*4+c];
     for(std::int32_t i=1;i<state->Count;++i) {
         const auto parent=state->Constants->Parents.First[i]; const auto track=i-1;

@@ -106,6 +106,7 @@ struct Draw {
         if (rebuilt && SUCCEEDED(hr)) {
             ++stats.world_draws;
             if (pose->endpoints.id>>63) ++stats.tick_worlds;
+            else if (pose->endpoints.id>>62) ++stats.derived_worlds;
         }
         return hr;
     }

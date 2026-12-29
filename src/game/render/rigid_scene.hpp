@@ -101,7 +101,7 @@ class Scene {
     bool submitted=false;
     bool cut_this_tick=true,view_observed=false,translated=false;
     unsigned draws=0, matched=0, owner_draws=0;
-    unsigned sourced=0, revised=0, absent=0, endpoints_used=0, tick_samples=0;
+    unsigned sourced=0, derived=0, revised=0, absent=0, endpoints_used=0, tick_samples=0;
     unsigned queued_lasers=0, laser_draws=0, laser_used=0, laser_checked=0;
     static unsigned Birth(const void* address) noexcept {
         return address ? motion::generations[motion::Index(address)].load(std::memory_order_relaxed) : 0;
@@ -126,9 +126,9 @@ public:
         if (queued_lasers || laser_draws)
             std::fprintf(stderr,"Fork lasers sync=%u queued=%u draws=%u prepared=%u checked=%u fallback=%u\n",
                 tick,queued_lasers,laser_draws,laser_used,laser_checked,laser_draws-laser_used);
-        if (sourced || absent || revised) std::fprintf(stderr,
-            "Fork pose sources sync=%u published=%u revised=%u missing=%u current=%u interpolated=%u\n",
-            tick,sourced,revised,absent,endpoints_used,tick_samples);
+        if (sourced || derived || absent || revised) std::fprintf(stderr,
+            "Fork pose sources sync=%u published=%u revised=%u missing=%u current=%u interpolated=%u derived=%u\n",
+            tick,sourced,revised,absent,endpoints_used,tick_samples,derived);
         if (!captured && !rejected) return;
         auto ns=[](Clock::duration t) {
             return static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(t).count());
@@ -166,19 +166,23 @@ public:
         if (e.serial==h.serial) return;
         Pose pose{e.id,e.from,e.to};
         if (const auto* table=tick_transforms::Published(mode_key,generation,tick)) {
-            const auto* value=table->Find({address,parent,birth,pb});
-            if (!value) ++absent;
-            else if (std::memcmp(value->current,&now,sizeof now)) ++revised;
+            const tick_transforms::Key k{address,parent,birth,pb};
+            const auto* exact=table->Find(k);
+            const bool direct=exact && !std::memcmp(exact->current,&now,sizeof now);
+            const auto* value=direct ? exact : tick_transforms::Evaluated(k);
+            if (!value && !exact) ++absent;
+            else if (!value || std::memcmp(value->current,&now,sizeof now)) ++revised;
             else {
-                pose.id=value->id;
+                pose.id=direct ? value->id : (value->id & ~tick_transforms::tag)|tick_transforms::animated;
                 std::memcpy(&pose.previous,value->previous,sizeof now);
                 std::memcpy(&pose.current,value->current,sizeof now);
-                ++sourced;
+                if (direct) ++sourced;
+                else ++derived;
             }
         }
         // Current endpoints travel straight to the graphics tape. Do not
         // submit a fake interpolation job or count this as visual motion.
-        if (fraction<1 ? pose.previous==pose.current : !(pose.id & tick_transforms::tag)) return;
+        if (fraction<1 ? pose.previous==pose.current : !(pose.id & (tick_transforms::tag|tick_transforms::animated))) return;
         if (input->count==Packet::limit) {
             input=nullptr;
             ++rejected;
@@ -286,7 +290,7 @@ public:
         const auto& pose=published->data->poses[e.index];
         if (pose.id!=e.frozen || std::memcmp(&pose.current,matrix,sizeof(Matrix))) return false;
         if (!(published->alpha<1)) {
-            if (!endpoints || !(pose.id & tick_transforms::tag)) return false;
+            if (!endpoints || !(pose.id & (tick_transforms::tag|tick_transforms::animated))) return false;
             *endpoints=pose;
             if (identity) *identity=pose.id;
             std::memcpy(out,&pose.current,sizeof(Matrix));

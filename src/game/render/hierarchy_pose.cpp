@@ -1,4 +1,5 @@
 #include "game/render/hierarchy_pose.hpp"
+#include "tick_transforms.hpp"
 #include "game/anim/animated_pose.hpp"
 #include "game/anim/skeleton.hpp"
 #include "game/render/renderable_mesh_type.hpp"
@@ -50,6 +51,7 @@ void Update_Hierarchy_Pose(void* self,std::uintptr_t pass_rdx,std::uintptr_t pas
     // The old scene-owner lookup supplied only a discarded evaluator argument.
     // Its traversal has no pose effect; all three evaluators use owned state.
     constexpr std::uintptr_t unused=0;
+    tick_transforms::Evaluation publication(object->Root.Values,object->Parent);
     switch(object->Mode) {
     case 0: animation::Evaluate_Static_Skeleton(object->Skeleton,unused,object->Root.Values);break;
     case 1: animation::Evaluate_Animated_Skeleton(object->Skeleton,unused,&object->Root,object->ClipA,object->FrameA);break;
@@ -58,6 +60,10 @@ void Update_Hierarchy_Pose(void* self,std::uintptr_t pass_rdx,std::uintptr_t pas
     object->Flags&=0xdf;
     for(std::uint32_t i=0;i<static_cast<std::uint64_t>(object->Attachments.Last-object->Attachments.First);++i) {
         auto& record=object->Attachments.First[i];auto* child=record.Object;std::int32_t bone=record.Bone;
+        if (tick_transforms::rendering && !(child->Type_Flags&2) &&
+            bone>=0 && bone<object->Skeleton->Count && !(object->Skeleton->Flags.First[bone]&0x78))
+            publication.Bind(reinterpret_cast<const float*>(reinterpret_cast<const std::byte*>(child)+0x38),
+                self,bone,object->Skeleton->Matrices[0].First[bone].Row[0]);
         // signature from call site 0x14012c915: rcx child, rdx transform; r8 is slot-address scratch.
         reinterpret_cast<void(*)(void*,const animation::Bone_Matrix*)>(child->Vtable[11])(child,object->Skeleton->Matrices[0].First+bone);
         if(!bone) {

@@ -1607,6 +1607,9 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                             if (regular || midpoint) {
                                 const auto render_start=scale_stamp();
                                 const auto before = engine::graphics::Completed_Render_Frames();
+                                engine::graphics::tick_transforms::Render render_poses(
+                                    rigid_frames && share_wait && clock.Rate() && !local->Tactical_Paused ? local : nullptr,
+                                    engine::graphics::rigid::epoch,current_frame);
                                 // Keep camera, effects and GUI clocks on their original schedule.
                                 if (regular) {
                                     {

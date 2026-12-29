@@ -7,6 +7,7 @@ namespace engine::graphics::tick_transforms {
 // are eligible for copying to frame slots and asynchronous preparation.
 using Id=std::uint64_t;
 constexpr Id tag=Id{1}<<63;
+constexpr Id animated=Id{1}<<62;
 struct Value {
     Id id;
     float previous[12],current[12];
@@ -14,6 +15,8 @@ struct Value {
 struct Key {
     std::uintptr_t matrix,parent;
     unsigned birth,parent_birth;
+    Id root=0;
+    int bone=0;
     bool operator==(const Key&) const = default;
     static Key Read(const float* rows,const void* owner) noexcept {
         const auto parent=reinterpret_cast<std::uintptr_t>(owner);
@@ -71,6 +74,11 @@ struct Table {
 };
 struct Journal {
     Table buffers[2];
+    // Unlike the sealed simulation tables, these collect lazy animation
+    // results on the owner. No worker ever holds a directory pointer.
+    Table late[2];
+    Table* evaluated=nullptr;
+    const Table* last=nullptr;
     const Table* published=nullptr;
     std::uintptr_t mode=0;
     Id epoch=0;
@@ -90,6 +98,7 @@ class Tick {
     std::uintptr_t mode;
     Id generation;
     unsigned sync,step;
+    unsigned attachments=0;
 public:
     Tick(const void* owner,Id epoch,unsigned frame,unsigned before) noexcept :
         mode(reinterpret_cast<std::uintptr_t>(owner)),generation(epoch),sync(frame),step(before) {
@@ -111,6 +120,10 @@ public:
     void Write(const float* rows,const void* parent) noexcept {
         output->Write(Key::Read(rows,parent),rows,previous,next_id);
     }
+    void Attachment(const float* child_rows,const void* parent,const float* computed_rows) noexcept {
+        output->Write(Key::Read(child_rows,parent),computed_rows,previous,next_id);
+        ++attachments;
+    }
     bool Publish(const void* owner,Id epoch,unsigned frame,unsigned after) noexcept {
         if (writer!=this) return false;
         writer=nullptr;
@@ -121,9 +134,12 @@ public:
         j.epoch=generation;
         j.sync=sync;
         j.step=after;
+        j.last=previous ? j.evaluated : nullptr;
+        j.evaluated=&j.late[output==j.buffers+1];
+        j.evaluated->Clear();
         j.published=output;
-        std::fprintf(stderr,"Fork tick poses sync=%u step=%u count=%u rewrites=%u dropped=%u consecutive=%u\n",
-            sync,after,output->count,output->rewrites,output->dropped,unsigned(previous!=nullptr));
+        std::fprintf(stderr,"Fork tick poses sync=%u step=%u count=%u rewrites=%u dropped=%u consecutive=%u attachments=%u\n",
+            sync,after,output->count,output->rewrites,output->dropped,unsigned(previous!=nullptr),attachments);
         return true;
     }
 };
@@ -131,4 +147,78 @@ inline const Table* Published(std::uintptr_t mode,Id epoch,unsigned sync) noexce
     if (!journal || journal->mode!=mode || journal->epoch!=epoch || journal->sync!=sync) return nullptr;
     return journal->published;
 }
+inline const Value* Evaluated(Key key) noexcept {
+    const auto& table=*journal->evaluated;
+    const auto s=table.Slot(key);
+    if (s==Table::buckets || !table.index[s]) return nullptr;
+    const auto i=table.index[s]-1;
+    const auto& source=table.keys[i];
+    key.root=source.root;
+    key.bone=source.bone;
+    return key==source ? table.values+i : nullptr;
+}
+
+// A lazy animation can run in elapsed advance, before a scene is queued.
+// Limit access to one render scope, checking the same publication at the
+// actual root read (after animation callbacks) and each attachment write.
+class Render;
+inline thread_local Render* rendering=nullptr;
+class Render {
+    Render* outer=rendering;
+    std::uintptr_t mode;
+    Id epoch;
+    unsigned frame;
+public:
+    unsigned roots=0,changed=0,absent=0,children=0;
+    Render(const void* owner,Id generation,unsigned sync) noexcept :
+        mode(reinterpret_cast<std::uintptr_t>(owner)),epoch(generation),frame(sync) {
+        rendering=owner && Current() ? this : nullptr;
+    }
+    const Table* Current() const noexcept { return Published(mode,epoch,frame); }
+    Render(const Render&)=delete;
+    ~Render() {
+        rendering=outer;
+        if (roots || changed || absent)
+            std::fprintf(stderr,"Fork hierarchy sync=%u roots=%u changed=%u missing=%u children=%u overflow=%u\n",
+                frame,roots,changed,absent,children,Current() ? journal->evaluated->dropped : 0u);
+    }
+};
+class Evaluation;
+inline thread_local Evaluation* evaluation=nullptr;
+class Evaluation {
+    Evaluation* outer=evaluation;
+    Render* frame=rendering;
+    const float* rows;
+    Key key{};
+    Id root=0;
+public:
+    Evaluation(const float* matrix,const void* parent) noexcept : rows(matrix) {
+        if (frame) key=Key::Read(rows,parent);
+        evaluation=frame ? this : nullptr;
+    }
+    Evaluation(const Evaluation&)=delete;
+    ~Evaluation() { evaluation=outer; }
+    static const float* Select(const float* source) noexcept {
+        auto* e=evaluation;
+        if (!e || e->rows!=source || e->frame!=rendering) return source;
+        auto* table=rendering->Current();
+        if (!table) return source;
+        const auto* published=table->Find(e->key);
+        if (!published) { ++rendering->absent; return source; }
+        if (e->key!=Key::Read(source,reinterpret_cast<const void*>(e->key.parent)) ||
+            std::memcmp(source,published->current,48)) { ++rendering->changed; return source; }
+        ++rendering->roots;
+        e->root=published->id;
+        return published->current;
+    }
+    void Bind(const float* child,const void* parent,int bone,const float* computed) const noexcept {
+        if (!root || frame!=rendering || !frame->Current()) return;
+        auto k=Key::Read(child,parent);
+        if (k.parent_birth!=key.birth || k.parent+0x38!=key.matrix) return;
+        k.root=root;
+        k.bone=bone;
+        journal->evaluated->Write(k,computed,journal->last,next_id);
+        ++frame->children;
+    }
+};
 }

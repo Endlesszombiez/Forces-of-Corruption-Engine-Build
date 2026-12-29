@@ -1,5 +1,7 @@
 #include "hierarchy_model.hpp"
 #include "collision_children.hpp"
+#include "tick_attachments.hpp"
+#include "tick_transforms.hpp"
 #include "segment_box.hpp"
 #include "game/application/development_session.hpp"
 #include <bit>
@@ -58,7 +60,11 @@ void* Hierarchy_Model::Clone(){return new Hierarchy_Model(*this);}
 const char* Hierarchy_Model::Name() const noexcept{return Model_Name.c_str();}
 void Hierarchy_Model::Queue(void* c){Queue_Hierarchy(this,c);}
 float Hierarchy_Model::Local_Bounds(float* out){std::memcpy(out,&Bounds,sizeof Bounds);return Bounds.Extent[2];}
-std::uintptr_t Hierarchy_Model::Set_Transform(const float* matrix){const auto result=Renderable::Set_Transform(matrix);Flags[0]|=0x20;return result;}
+std::uintptr_t Hierarchy_Model::Set_Transform(const float* matrix){
+ const auto result=Renderable::Set_Transform(matrix);Flags[0]|=0x20;
+ if(auto* tick=tick_transforms::writer)tick_attachments::Publish(*this,*tick);
+ return result;
+}
 void Hierarchy_Model::Attach_Scene(void* scene){for(auto* p=Children.First;p!=Children.Last;++p)p->Object->Attach_Scene(scene);}
 void Hierarchy_Model::Detach_Scene(void* scene){for(auto* p=Children.First;p!=Children.Last;++p)p->Object->Detach_Scene(scene);}
 void Hierarchy_Model::Update_Parent(){Update_Hierarchy_Pose(this);}

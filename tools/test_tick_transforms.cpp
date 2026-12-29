@@ -92,5 +92,42 @@ int main() {
     }
     Reset();
     assert(saved.current[3]==8);
+
+    struct Object { std::byte pad[0x38]; float transform[12]; } model{},child{},fixed{};
+    for (unsigned frame=1;frame<=4;++frame) {
+        model.transform[3]=float(frame);
+        child.transform[3]=20.f+frame;
+        float offset[12]{};
+        offset[3]=40.f+frame;
+        Tick input(&mode,9,frame,frame);
+        input.Write(model.transform,parent);
+        input.Attachment(fixed.transform,&model,offset);
+        assert(input.Publish(&mode,9,frame,frame+1));
+        Render scope(&mode,9,frame);
+        assert(rendering==&scope);
+        auto* authored=scope.Current()->Find(Key::Read(fixed.transform,&model));
+        assert(authored && authored->current[3]==offset[3]);
+        assert(authored->previous[3]==(frame==1 ? 41.f : 39.f+frame));
+        Evaluation origin(model.transform,parent);
+        const auto* root=Evaluation::Select(model.transform);
+        assert(root!=model.transform && root[3]==frame);
+        origin.Bind(child.transform,&model,frame<3 ? 1 : 2,child.transform);
+        auto* value=Evaluated(Key::Read(child.transform,&model));
+        assert(value && value->current[3]==20.f+frame);
+        assert(value->previous[3]==(frame%2 ? 20.f+frame : 19.f+frame));
+        {
+            Evaluation nested(child.transform,&model);
+            assert(Evaluation::Select(model.transform)==model.transform);
+        }
+        model.transform[3]=-1;
+        assert(Evaluation::Select(model.transform)==model.transform);
+        if (frame==4) {
+            Reset();
+            assert(Evaluation::Select(model.transform)==model.transform);
+            origin.Bind(child.transform,&model,2,child.transform);
+            assert(!scope.Current());
+        }
+    }
+    assert(!evaluation && !rendering);
     std::puts("Verified tick publication, repeat writes, reuse, wrap, invalidation, cancellation and saturation");
 }
