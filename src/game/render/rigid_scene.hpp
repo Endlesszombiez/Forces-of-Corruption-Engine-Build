@@ -101,6 +101,7 @@ class Scene {
     bool submitted=false,display_endpoint=false;
     bool cut_this_tick=true,view_observed=false,translated=false;
     unsigned draws=0, matched=0, owner_draws=0;
+    unsigned qualified=0,clean=0,lazy=0,unbound=0;
     unsigned sourced=0, derived=0, revised=0, absent=0, endpoints_used=0, tick_samples=0;
     unsigned queued_lasers=0, laser_draws=0, laser_used=0, laser_checked=0;
     static unsigned Birth(const void* address) noexcept {
@@ -126,6 +127,8 @@ public:
         if (queued_lasers || laser_draws)
             std::fprintf(stderr,"Fork lasers sync=%u queued=%u draws=%u prepared=%u checked=%u fallback=%u\n",
                 tick,queued_lasers,laser_draws,laser_used,laser_checked,laser_draws-laser_used);
+        if (qualified || unbound) std::fprintf(stderr,
+            "Fork bound children sync=%u matched=%u sealed=%u evaluated=%u invalid=%u\n",tick,qualified,clean,lazy,unbound);
         if (sourced || derived || absent || revised) std::fprintf(stderr,
             "Fork pose sources sync=%u published=%u revised=%u missing=%u current=%u interpolated=%u derived=%u\n",
             tick,sourced,revised,absent,endpoints_used,tick_samples,derived);
@@ -171,16 +174,21 @@ public:
         if (e.serial==h.serial) return;
         Pose pose{e.id,e.from,e.to};
         if (const auto* table=tick_transforms::Published(mode_key,generation,tick)) {
-            const tick_transforms::Key k{address,parent,birth,pb};
-            const auto* exact=table->Find(k);
+            tick_transforms::Key k{address,parent,birth,pb};
+            const bool scoped=tick_transforms::Binding::Applies(owner,object);
+            const bool valid=!scoped || tick_transforms::binding->Qualify(k,scene,*table);
+            if (scoped) valid ? ++qualified : ++unbound;
+            const auto* exact=valid ? table->Find(k) : nullptr;
             const bool direct=exact && !std::memcmp(exact->current,&now,sizeof now);
-            const auto* value=direct ? exact : tick_transforms::Evaluated(k);
+            const auto* value=direct ? exact : !valid ? nullptr :
+                scoped ? tick_transforms::journal->evaluated->Find(k) : tick_transforms::Evaluated(k);
             if (!value && !exact) ++absent;
             else if (!value || std::memcmp(value->current,&now,sizeof now)) ++revised;
             else {
                 pose.id=direct ? value->id : (value->id & ~tick_transforms::tag)|tick_transforms::animated;
                 std::memcpy(&pose.previous,value->previous,sizeof now);
                 std::memcpy(&pose.current,value->current,sizeof now);
+                if (scoped) direct ? ++clean : ++lazy;
                 if (direct) ++sourced;
                 else ++derived;
             }
@@ -291,13 +299,17 @@ public:
         motion_check::active->Draw({id,generation,history->views.Identity(),
             {value.row[3],value.row[7],value.row[11]},0,0},published->view);
     }
-    bool Sample(const void* matrix,void* out,Id* identity=nullptr,Pose* endpoints=nullptr) noexcept {
+    bool Sample(const void* matrix,void* out,Id* identity=nullptr,Pose* endpoints=nullptr,
+                std::uintptr_t original=0) noexcept {
         if (!published || generation!=epoch || !matrix ||
             published->epoch!=epoch || published->tick!=tick) return false;
         ++draws;
-        const auto& e=history->entries[motion::Index(matrix)];
-        if (e.serial!=history->serial || e.address!=reinterpret_cast<std::uintptr_t>(matrix) ||
-            e.birth!=Birth(matrix) || e.index>=published->count) return false;
+        // Frozen tasks use the former matrix address for hash/generation
+        // lookup only. All component reads come from the sealed value.
+        const auto* key=original ? reinterpret_cast<const void*>(original) : matrix;
+        const auto& e=history->entries[motion::Index(key)];
+        if (e.serial!=history->serial || e.address!=reinterpret_cast<std::uintptr_t>(key) ||
+            e.birth!=Birth(key) || e.index>=published->count) return false;
         // No dereference of the task's owner after a material callback.
         if (e.parent_birth!=Birth(e.parent ? reinterpret_cast<const void*>(e.parent+0x38) : nullptr) ||
             e.scene_birth!=Birth(reinterpret_cast<const void*>(scene+0x38))) return false;

@@ -1,5 +1,6 @@
 #include "game/render/draw_profile.hpp"
 #include "hierarchy_model.hpp"
+#include "tick_transforms.hpp"
 #include "task_context.hpp"
 #include "render_features.hpp"
 #include "render_state.hpp"
@@ -479,6 +480,7 @@ void Queue_Hierarchy(void* self, void* context, std::uintptr_t pass_r8, std::uin
     }
     for (std::uint32_t i = 0; i < static_cast<std::uint64_t>(model->BindingsLast - model->BindingsFirst); ++i) {
         void* object = model->BindingsFirst[i].Object;
+        tick_transforms::Binding binding(context,self,model->Metadata,object,model->BindingsFirst[i].Index);
         // signature from call site 0x14012c5c5: rcx child, rdx context;
         // slot 8 render, all other values are volatile from preceding calls.
         Virtual_ACQ<void (*)(void*, void*)>(object, 8)(object, context);

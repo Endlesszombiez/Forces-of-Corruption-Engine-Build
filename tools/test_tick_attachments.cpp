@@ -41,6 +41,10 @@ struct Writer {
     struct Sample { const float* key; const void* parent; float rows[12]; };
     Sample values[8]{};
     unsigned count=0;
+    void Child(const float* key,const void* parent,std::uint64_t root,int bone) noexcept {
+        assert(root==42 && bone>=0);
+        Attachment(key,parent,key);
+    }
     void Attachment(const float* key,const void* parent,const float* rows) noexcept {
         assert(count<8);
         auto& s=values[count++];
@@ -85,6 +89,28 @@ int main() {
         for (float v:meshes[i].Transform) assert(v==0);
     }
     for (const auto& m:pose) for (const auto& row:m.Row) for (float v:row) assert(v==0);
+
+    Root observed=root;
+    for (auto& mesh:meshes) mesh.Parent=&observed;
+    std::memcpy(&pose[0],root.Transform,48);
+    pose[2]=identity;
+    for (auto& b:bindings) std::memcpy(b.Object->Transform,&pose[b.Bone],48);
+    auto observe=[&] {
+        Writer output;
+        tick_attachments::Observe(observed,42,output);
+        return output.count;
+    };
+    assert(observe()==4);
+    flags[1]=8; assert(observe()==2); flags[1]=5;
+    observed.Flags[0]=0x20; assert(!observe()); observed.Flags[0]=0;
+    observed.Mode=1; assert(!observe()); observed.ClipA=&observed; assert(observe()==4);
+    observed.Mode=2; assert(!observe()); observed.Mode=0;
+    pose[0].Row[0][0]+=1; assert(!observe()); pose[0].Row[0][0]-=1;
+    meshes[2].Transform[3]=22; assert(observe()==3);
+    pose[2].Row[0][3]=std::numeric_limits<float>::infinity();
+    std::memcpy(meshes[2].Transform,&pose[2],48);
+    assert(observe()==2);
+    for (auto& mesh:meshes) mesh.Parent=&root;
 
     // Invalid ancestors only suppress their descendants. Bone 255 is on
     // an independent branch, and bone zero always uses the root directly.

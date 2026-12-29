@@ -6,6 +6,7 @@
 #include "postprocess_resources.hpp"
 #include "scene_frame.hpp"
 #include "mesh_packet.hpp"
+#include "mesh_inputs.hpp"
 #include "rigid_scene.hpp"
 #include "vulkan_display.hpp"
 #include "device.hpp"
@@ -232,6 +233,8 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  // A sampled camera lives through task cleanup. Never install this copy
  // in the game mode, picking controller or the scene's camera slot.
  Camera_Geometry visual;
+ // Declare before Context_Lifetime. Task deletion can run during unwind.
+ mesh_inputs::Frame inputs;
  Render_Task_Context context;Construct_Render_Task_Context(&context,scene.Camera,p);Context_Lifetime lifetime{context};context.Enabled=flags;
  shader_jobs::Scene shader_scene(&context);
  rigid::Scene poses(&context,p);
@@ -296,6 +299,8 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  }
  Camera_Geometry debug;leaf::Construct_Float_Defaults_KJ(&debug);
  if(members.Debug_Camera){Build_Scene_Debug_Camera(debug,*static_cast<Camera_Geometry*>(scene.Camera),debug_height);context.Context=&debug;Set_Fog_Enable(0);}else context.Context=view();
+ if (sample.collection && sample.collection==frames::capturing && rigid::active==&poses)
+  mesh_inputs::Seal(inputs,context,sample.collection->serial);
  Render_Queued_Passes(&context,0xbff,quality);Clear_Render_Tasks(&context);
  sample.Close(scene,members);
  if(members.Debug_Camera){

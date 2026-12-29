@@ -34,7 +34,7 @@ std::uint8_t Get_Hierarchy_Local_Lights() noexcept{return Hierarchy_Options().Lo
 const Renderable_Type* Light_Renderable_Type() noexcept{static const Renderable_Type type{0,Base_Renderable_Type()};return &type;}
 void* Hierarchy_Model::operator new(std::size_t n){return foundation::Allocate(n);}
 void Hierarchy_Model::operator delete(void* p) noexcept{foundation::Deallocate(p);}
-Hierarchy_Model::Hierarchy_Model(){Flags[0]|=0x80;}
+Hierarchy_Model::Hierarchy_Model(){tick_attachments::Register(this);Flags[0]|=0x80;}
 Hierarchy_Model::Hierarchy_Model(const Hierarchy_Model& from):Hierarchy_Model(){
  try{
   Model_Name=from.Model_Name;Bounds=from.Bounds;Marked_Bounds=from.Marked_Bounds;std::memcpy(Color,from.Color,sizeof Color);std::memcpy(Explicit_Min,from.Explicit_Min,sizeof Explicit_Min);std::memcpy(Explicit_Max,from.Explicit_Max,sizeof Explicit_Max);

@@ -1,5 +1,7 @@
 #include "game/render/frame_handoff.hpp"
 #include "game/render/view_visibility.hpp"
+#include "game/render/hierarchy_model.hpp"
+#include "game/render/tick_attachments.hpp"
 #include "game/render/simple_scene_membership.hpp"
 #include "game/render/game_scene.hpp"
 #include "game/io/verbose_log.hpp"
@@ -1114,7 +1116,10 @@ void Publish_Space_Visibility_ACT(Game_Mode_ACT* mode,unsigned frame,engine::gra
     for (auto* node=sentinel.RingNext;node!=&sentinel;node=node->RingNext) {
         const auto* member=static_cast<const MultiLinkedListMember*>(node->Reserved18);
         const auto* object=static_cast<const Renderable*>(member);
-        if (object && object->Parent==layer) transforms.Root(object->Transform,layer);
+        if (!object || object->Parent!=layer) continue;
+        const auto root=transforms.Root(object->Transform,layer);
+        if (root && tick_attachments::Known(object))
+            tick_attachments::Observe(*static_cast<const Hierarchy_Model*>(object),root,transforms);
     }
     visibility::ticks.Publish(layer,rigid::epoch,frame,*a,a->Count,*b,b->Count,
                               *static_cast<const Camera_Geometry*>(scene.Camera),Membership_Revision(layer),

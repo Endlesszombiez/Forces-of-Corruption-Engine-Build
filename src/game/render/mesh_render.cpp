@@ -7,6 +7,7 @@
 #include "device_cache.hpp"
 #include "game/leaf/leaf_bn/leaf_api_bn.hpp"
 #include "mesh_render.hpp"
+#include "mesh_inputs.hpp"
 #include "mesh_packet.hpp"
 #include "motion_samples.hpp"
 #include "rigid_scene.hpp"
@@ -70,6 +71,10 @@ static_assert(offsetof(Material_Context, Entries) == 0x28);
 static_assert(offsetof(Material_Context, Index) == 0xb0);
 
 }
+void mesh_inputs::Seal(mesh_inputs::Frame& inputs,Render_Task_Context& context,unsigned long long serial) noexcept {
+    if (!inputs.Seal(context,Mesh_Task_Table,serial))
+        std::fprintf(stderr,"Fork mesh inputs unavailable serial=%llu reason=capacity\n",serial);
+}
 float* Mesh_Level_Scale() noexcept {static float value=1.0f;return &value;}
 void Bind_Mesh_Transforms(void* self) {
  auto* mesh=static_cast<Mesh_Geometry*>(self);std::int32_t count;std::memcpy(&count,mesh->Skin_Indices+0x10,4);
@@ -102,13 +107,15 @@ static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferre
                                  const mesh_world::Capture* pose=nullptr);
 std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pass_r8,std::uintptr_t pass_r9) {
     auto* p=static_cast<Task_Draw_Layout*>(self);
+    const auto* frozen=mesh_inputs::Frame::Resolve(self,p->Matrix);
     mesh_lifetime::Ticket ticket;
     if (mesh_lifetime::active && frames::capturing && rigid::active && rigid::active->Main_Pass()) {
         // Only the task's own renderable can supply the lifetime witness.
         // Save its identity before any effect callback can release it.
         const auto* task=static_cast<const Mesh_Task_Layout*>(self);
         const auto object=reinterpret_cast<std::uintptr_t>(task->Renderable);
-        if (object && object+offsetof(Renderable,Transform)==reinterpret_cast<std::uintptr_t>(task->Geometry))
+        if (frozen) ticket=frozen->ticket;
+        else if (object && object+offsetof(Renderable,Transform)==reinterpret_cast<std::uintptr_t>(task->Geometry))
             ticket=mesh_lifetime::active->Observe(task->Renderable);
     }
     // Signature from call site 14015e1c1: RCX and untouched entry RDX/R8/R9; AL tested.
@@ -126,7 +133,7 @@ std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pa
         std::int32_t bones;
         std::memcpy(&bones, static_cast<Mesh_Geometry*>(p->Mesh)->Skin_Indices + 0x10, 4);
         if (!bones) interpolate = rigid::active
-            ? rigid::active->Sample(p->Matrix,sampled,&sampled_id,&endpoints) : motion::Sample(p->Matrix,sampled);
+            ? rigid::active->Sample(p->Matrix,sampled,&sampled_id,&endpoints,frozen ? frozen->key : 0) : motion::Sample(p->Matrix,sampled);
     }
     const bool changed=interpolate && (!sampled_id || alpha<1);
     struct Restore_World {

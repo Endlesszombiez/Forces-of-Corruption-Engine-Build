@@ -5,6 +5,7 @@
 #define NOMINMAX
 #endif
 #include "game/render/rigid_scene.hpp"
+#include "game/render/mesh_inputs.hpp"
 #include <cstdlib>
 #include <optional>
 
@@ -199,6 +200,107 @@ void Lifetime() {
     Fixture::Display(f,11,1,true).Reject();
 }
 
+void Qualified_Children() {
+    using namespace tick_transforms;
+    Fixture f;
+    f.parent->Set_Attachment_Parent(&f.layer);
+    Id prior=0;
+    for (unsigned n=1;n<=4;++n) {
+        f.Set(float(n),float(n*2));
+        Tick t(&f.mode,rigid::epoch,n,n-1);
+        const auto id=t.Root(f.parent->Transform,&f.layer);
+        CHECK(id);
+        const int bone=n==4 ? 9 : 7;
+        if (n!=3) t.Write(f.child->Transform,&*f.parent);
+        t.Child(f.child->Transform,&*f.parent,id,bone);
+        CHECK(t.Publish(&f.mode,rigid::epoch,n,n));
+        Render scope(&f.mode,rigid::epoch,n);
+        auto k=Key::Read(f.child->Transform,&*f.parent);
+        k.root=id;
+        k.bone=bone;
+        const auto* v=scope.Current()->Find(k);
+        CHECK(v && (!prior || (v->id==prior)==(n!=4)));
+        CHECK(v->previous[3]==(n==2 ? 2.f : float(2*n)));
+        prior=v->id;
+        Binding active(f.context.get(),&*f.parent,&f.layer,&*f.child,bone);
+        if (n==1) { Fixture::Display(f,n,1,false).Reject(); continue; }
+        {
+            Binding wrong(f.context.get(),&*f.parent,&f.layer,&*f.child,bone+1);
+            Fixture::Display(f,n,1,false).Reject();
+        }
+        ++f.parent->Transform[3];
+        Fixture::Display(f,n,1,false).Reject();
+        --f.parent->Transform[3];
+        const auto pair=Fixture::Display(f,n,1,false).Expect(float(2*n));
+        CHECK(pair.id==prior);
+        if (n==4) {
+            motion::Invalidate(f.layer.Transform);
+            Fixture::Display(f,n,1,false).Reject();
+        }
+    }
+}
+
+void Frozen_Tasks() {
+    Fixture f;
+    const auto expected=f.Seed();
+    auto& context=*f.context;
+    for (auto& b:context.Lists) b.Sentinel.Next=b.Sentinel.Prev=&b.Sentinel;
+    auto& b=context.Lists[0];
+    Mesh_Render_Task task{};
+    Mesh_Geometry mesh{};
+    float sh[27]{};
+    task.Base.VTable=&mesh;
+    task.Base.Task=&*f.child;
+    task.Base.Argument=&f.child->World_Bounds;
+    task.Base.SelectedContext=sh;
+    task.Mesh=&mesh;
+    task.Matrix=reinterpret_cast<const std::uint32_t*>(f.child->Transform);
+    Render_Context_Node node{&b.Sentinel,&b.Sentinel,{nullptr,&task,nullptr}};
+    b.Sentinel.Next=b.Sentinel.Prev=&node;
+    b.Count=9000;
+    const auto* live=task.Matrix;
+    mesh_inputs::Frame inputs;
+    CHECK(!inputs.Seal(context,&mesh,1) && task.Matrix==live);
+    b.Count=1;
+    {
+        mesh_inputs::Frame skin;
+        mesh.Skin_Indices[16]=1;
+        CHECK(skin.Seal(context,&mesh,1) && task.Matrix==live);
+        mesh.Skin_Indices[16]=0;
+    }
+    Fixture::Display display(f,11,1,true);
+    sh[26]=9;
+    f.child->World_Bounds.Extent[2]=7;
+    CHECK(inputs.Seal(context,&mesh,1));
+    CHECK(task.Matrix!=live && task.Base.SelectedContext!=sh && task.Base.Argument!=&f.child->World_Bounds);
+    CHECK(!mesh_inputs::Frame::Resolve(&mesh,task.Matrix));
+    CHECK(!mesh_inputs::Frame::Resolve(&task,task.Matrix+1));
+    CHECK(!mesh_inputs::Frame::Resolve(&task,live));
+    const auto* item=mesh_inputs::Frame::Resolve(&task,task.Matrix);
+    CHECK(item && item->key==reinterpret_cast<std::uintptr_t>(live));
+    sh[26]=-1;
+    f.child->World_Bounds.Extent[2]=-1;
+    f.child->Transform[3]=-1;
+    display.Reject();
+    Matrix output{};
+    Pose pair{};
+    CHECK(display.scene.Sample(task.Matrix,&output,nullptr,&pair,item->key));
+    CHECK(pair.id==expected.id && output==At(8));
+    CHECK(static_cast<float*>(task.Base.SelectedContext)[26]==9);
+    CHECK(static_cast<float*>(task.Base.Argument)[5]==7);
+    try {
+        mesh_inputs::Frame nested;
+        CHECK(nested.Seal(context,&mesh,2));
+        CHECK(mesh_inputs::Frame::Resolve(&task,task.Matrix)==item);
+        throw 1;
+    } catch (int) {}
+    f.child.reset();
+    CHECK(!display.scene.Sample(task.Matrix,&output,nullptr,&pair,item->key));
+    CHECK(!std::memcmp(task.Matrix,&expected.current,sizeof(Matrix)));
+    rigid::Reset();
+    CHECK(mesh_inputs::Frame::Resolve(&task,task.Matrix)==item);
+}
+
 void Published_Tick() {
     Fixture f;
     f.Publish(10);
@@ -216,6 +318,8 @@ int main() {
     Cuts();
     Lifetime();
     Published_Tick();
+    Qualified_Children();
+    Frozen_Tasks();
     CHECK(!rigid::active && !rigid::history && !rigid::in_world);
     std::puts("Translated endpoint admission, same-tick history and renderable lifetime passed");
 }

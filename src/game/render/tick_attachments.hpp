@@ -9,6 +9,21 @@
 namespace engine::graphics::tick_attachments {
 constexpr unsigned bone_limit=256, child_limit=512;
 
+// The final C++ hierarchy class installs this vptr in both constructors.
+// A custom/native adapter must keep its virtual path.
+inline std::atomic<void**> hierarchy_table{};
+inline void Register(const void* model) noexcept {
+    void** table;
+    std::memcpy(&table,model,sizeof table);
+    if (table) hierarchy_table.store(table,std::memory_order_relaxed);
+}
+inline bool Known(const void* model) noexcept {
+    if (!model) return false;
+    void** table;
+    std::memcpy(&table,model,sizeof table);
+    return table && table==hierarchy_table.load(std::memory_order_relaxed);
+}
+
 // Check the game's vector layout before any indexing. Reject incomplete
 // arrays during load or teardown, including a partially installed capacity.
 template<class Array>
@@ -20,6 +35,44 @@ inline std::size_t Count(const Array& a) noexcept {
     if (!first || first%alignof(T) || last<=first || last>end ||
         (last-first)%sizeof(T) || (end-first)%sizeof(T)) return 0;
     return (last-first)/sizeof(T);
+}
+
+// At the paid boundary take final already-evaluated world rows, including
+// animated models with no pending update. Never run a lazy evaluator here.
+// Validate the whole chain, since a parent can be camera-facing too.
+template<class Model,class Writer>
+void Observe(const Model& model,std::uint64_t root,Writer& tick) noexcept {
+    const auto* skeleton=model.Skeleton;
+    if (!root || !skeleton || (model.Flags[0]&0x20) || model.Before_Render ||
+        model.Mode>1 || (model.Mode && !model.ClipA) || skeleton->Animation ||
+        !skeleton->Constants || skeleton->Count<=0 || unsigned(skeleton->Count)>bone_limit) return;
+    const auto children=Count(model.Children);
+    const auto mesh_table=collision_children::mesh_table.load(std::memory_order_relaxed);
+    if (!mesh_table || !children || children>child_limit) return;
+    const auto n=unsigned(skeleton->Count);
+    const auto& matrices=skeleton->Matrices[0];
+    const auto& parents=skeleton->Constants->Parents;
+    if (Count(matrices)<n || Count(skeleton->Flags)<n || Count(parents)<n ||
+        std::memcmp(model.Transform,matrices.First,sizeof model.Transform)) return;
+    bool valid[bone_limit];
+    unsigned built=0;
+    for (unsigned i=0;i<children;++i) {
+        const auto& binding=model.Children.First[i];
+        const auto index=unsigned(binding.Bone);
+        const auto* child=binding.Object;
+        if (!child || index>=n) continue;
+        void** table;
+        std::memcpy(&table,child,sizeof table);
+        if (table!=mesh_table || child->Parent!=&model || (child->Flags[1]&(2u|8u))) continue;
+        for (;built<=index;++built) {
+            const auto parent=unsigned(parents.First[built]);
+            valid[built]=!(skeleton->Flags.First[built]&~5u) && (!built || (parent<built && valid[parent]));
+        }
+        if (!valid[index] || std::memcmp(child->Transform,matrices.First+index,sizeof child->Transform)) continue;
+        bool finite=true;
+        for (float x:child->Transform) finite &= std::isfinite(x);
+        if (finite) tick.Child(child->Transform,&model,root,binding.Bone);
+    }
 }
 
 // Predict only the static path of Evaluate_Static_Skeleton. The caller

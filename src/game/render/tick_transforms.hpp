@@ -53,7 +53,7 @@ struct Table {
         const unsigned i=index[s]-1;
         return keys[i]==key ? &values[i] : nullptr;
     }
-    void Write(Key key,const float* rows,const Table* previous,Id& next,bool observed=false,bool cut=false) noexcept {
+    void Write(Key key,const float* rows,const Table* previous,Id& next,bool observed=false,bool cut=false,bool qualify=false) noexcept {
         const auto s=Slot(key);
         if (s==buckets || (!index[s] && count==limit)) { ++dropped; return; }
         const bool replace=index[s]!=0;
@@ -63,7 +63,7 @@ struct Table {
         if (replace) ++rewrites;
         if (!replace || keys[i]!=key) {
             keys[i]=key;
-            const auto* before=!replace && previous ? previous->Find(key) : nullptr;
+            const auto* before=(!replace || qualify) && previous ? previous->Find(key) : nullptr;
             value.id=before ? before->id : tag|++next;
             paired[i]=before!=nullptr;
             if (before) std::memcpy(value.previous,before->current,sizeof value.previous);
@@ -102,7 +102,7 @@ class Tick {
     std::uintptr_t mode;
     Id generation;
     unsigned sync,step;
-    unsigned attachments=0,observed=0,inserted=0;
+    unsigned attachments=0,observed=0,inserted=0,clean=0;
 public:
     Tick(const void* owner,Id epoch,unsigned frame,unsigned before) noexcept :
         mode(reinterpret_cast<std::uintptr_t>(owner)),generation(epoch),sync(frame),step(before) {
@@ -143,6 +143,24 @@ public:
         value=output->Find(key);
         return value ? value->id : 0;
     }
+    void Child(const float* rows,const void* parent,Id id,int bone) noexcept {
+        if (writer!=this || !rows || !parent || !id || bone<0) return;
+        const auto* root_rows=reinterpret_cast<const float*>(static_cast<const std::byte*>(parent)+0x38);
+        const auto slot=output->Slot(Key::Read(root_rows,nullptr));
+        if (slot==Table::buckets || !output->index[slot]) return;
+        const auto i=output->index[slot]-1;
+        auto k=Key::Read(rows,parent);
+        if (output->values[i].id!=id || output->keys[i].birth!=k.parent_birth) return;
+        // A setter recorded earlier in the same tick knows only the parent.
+        // Qualify its final value with the actual attachment. A change seen
+        // outside a paid write cannot establish an interpolation interval.
+        const auto* raw=output->Find(k);
+        const bool paid=raw && !std::memcmp(raw->current,rows,sizeof raw->current);
+        k.root=id;
+        k.bone=bone;
+        output->Write(k,rows,previous,next_id,!paid,!output->paired[i],paid);
+        ++clean;
+    }
     bool Accepts(const void* owner,Id epoch,unsigned frame,unsigned after) const noexcept {
         return writer==this && mode==reinterpret_cast<std::uintptr_t>(owner) &&
                generation==epoch && frame==sync && after-step==1;
@@ -161,6 +179,7 @@ public:
         j.evaluated=&j.late[output==j.buffers+1];
         j.evaluated->Clear();
         j.published=output;
+        if (clean) std::fprintf(stderr,"Fork sealed children sync=%u count=%u\n",sync,clean);
         if (observed) std::fprintf(stderr,"Fork scene roots sync=%u observed=%u inserted=%u\n",sync,observed,inserted);
         std::fprintf(stderr,"Fork tick poses sync=%u step=%u count=%u rewrites=%u dropped=%u consecutive=%u attachments=%u\n",
             sync,after,output->count,output->rewrites,output->dropped,unsigned(previous!=nullptr),attachments);
@@ -205,6 +224,46 @@ public:
         if (roots || changed || absent)
             std::fprintf(stderr,"Fork hierarchy sync=%u roots=%u changed=%u missing=%u children=%u overflow=%u\n",
                 frame,roots,changed,absent,children,Current() ? journal->evaluated->dropped : 0u);
+    }
+};
+// ACT-only scoped attachment identity. Acquired after BeforeRender,
+// billboard orientation, visibility, lighting and modifier callbacks.
+// A nested hierarchy masks the outer binding even if it is unsupported.
+class Binding;
+inline thread_local Binding* binding=nullptr;
+class Binding {
+    Binding* outer=binding;
+    Render* frame=rendering;
+    const void* context;
+    const void* object;
+    const void* parent;
+    const void* layer;
+    int bone;
+    Key child{};
+public:
+    Binding(const void* ctx,const void* model,const void* scene,const void* item,int index) noexcept :
+        context(ctx),object(item),parent(model),layer(scene),bone(index) {
+        binding=nullptr;
+        if (!frame || !item || !model || !ctx) return;
+        child=Key::Read(reinterpret_cast<const float*>(static_cast<const std::byte*>(item)+0x38),model);
+        binding=this;
+    }
+    Binding(const Binding&)=delete;
+    ~Binding() { binding=outer; }
+    static bool Applies(const void* ctx,const void* item) noexcept {
+        return binding && binding->frame==rendering && binding->context==ctx && binding->object==item;
+    }
+    // Validate at the mesh task's actual slot-12 read, after child callbacks.
+    // No model callback, key or bone array is handed to a worker.
+    bool Qualify(Key& key,std::uintptr_t scene,const Table& table) const noexcept {
+        if (bone<0 || child!=key || scene!=reinterpret_cast<std::uintptr_t>(layer) ||
+            !frame || frame!=rendering || frame->Current()!=&table) return false;
+        const auto* rows=reinterpret_cast<const float*>(static_cast<const std::byte*>(parent)+0x38);
+        const auto* root=table.Find(Key::Read(rows,layer));
+        if (!root || std::memcmp(rows,root->current,sizeof root->current)) return false;
+        key.root=root->id;
+        key.bone=bone;
+        return true;
     }
 };
 class Evaluation;
