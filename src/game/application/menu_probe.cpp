@@ -17,6 +17,7 @@
 #include "game/render/vulkan_display.hpp"
 #include "game/ui/gameplay_options.hpp"
 #include "game/profile/player_profile.hpp"
+#include "game/leaf/leaf_bz/leaf_api_bz.hpp"
 #include "game/profile/registry_profile.hpp"
 #include <array>
 #include <cwchar>
@@ -1243,6 +1244,13 @@ void Probe_Menu_Input() {
         if (!leaf::Select_All_Command_XN()) {
             due = GetTickCount64() + 500;
             return;
+        }
+        if (engine::development::Environment("EAW_FORK_FOLLOW_COMBAT")=="1") {
+            auto* bindings=player_profile::Global().KeySettings.Storage();
+            Require_Menu(bindings->Vector && bindings->ActiveCount>0x4e,"Missing cinematic binding");
+            const auto key=bindings->Vector[0x4e].Keycode;
+            Require_Menu(key && leaf::Find_Key_Binding_BZ(bindings,key)==0x4e,"Cinematic key conflict");
+            std::fprintf(stderr,"Fork combat camera binding=%u\n",unsigned(key));
         }
         std::fprintf(stderr, "Combat units selected\n");
         std::fflush(stderr);

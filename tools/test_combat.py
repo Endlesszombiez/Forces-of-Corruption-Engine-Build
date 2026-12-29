@@ -136,6 +136,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
     env = {k: v for k, v in os.environ.items() if not k.startswith(("EAW_FORK_", "EAW_DEV_", "DXVK_"))}
     env.update(LOCALAPPDATA=str(folder), EAW_DEV_BACKGROUND="1", EAW_FORK_MOUSE_INPUT="1",
                EAW_FORK_MENU_INPUT=case, EAW_FORK_COMBAT="1", EAW_FORK_CAPTURE_FRAME="600")
+    if follow_combat:
+        env.update(EAW_FORK_FOLLOW_COMBAT="1", EAW_FORK_POPULATION="1", EAW_FORK_SCALE_TIMING="1")
     if laser_frames:
         require(rigid_frames, "Laser geometry requires rigid frames")
         env['EAW_FORK_LASER_FRAMES'] = laser_frames
@@ -209,9 +211,15 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
                         target = (156, 561) if kind == "space" else (142, 678)
                     move(proc, report, *target)
                     if follow_combat:
-                        # Center the view with a regular minimap click. Keep
-                        # normal speed so combat runs on the draw timeline.
-                        click(proc, report, *target)
+                        # Read the active profile's own cinematic binding.
+                        # Keep normal speed throughout combat.
+                        match = re.search(r'Fork combat camera binding=(\d+)', play)
+                        require(match, 'No native cinematic binding')
+                        win, window = fixture_window(proc, report)
+                        key = int(match[1])
+                        require(win.PostMessageW(window, 0x100, key, 1), 'Camera key down failed')
+                        time.sleep(.1)
+                        require(win.PostMessageW(window, 0x101, key, 0xc0000001), 'Camera key up failed')
                     moved = True
                     start_move = frame
                 if mod in MODS and moved and start_move and frame >= start_move + 450:
@@ -248,6 +256,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
         index_coverage(gameplay, type_index)
     if draw_clock:
         require('Fork draw clock sync=' in gameplay, f'No scheduled draws in {log}')
+    if follow_combat:
+        require('Fork population sync=' in gameplay, 'No tactical population samples')
     if laser_frames:
         lasers = laser_coverage(gameplay, laser_frames)
         if follow_combat:

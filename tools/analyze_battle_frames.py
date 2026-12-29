@@ -124,6 +124,21 @@ def pose_motion(log, start=0, stop=2**32-1):
     return result
 
 
+def workload(rows):
+    # Samples are observed post-checksum or after the elapsed-mode advance.
+    # Missing ticks are not zeros, especially during fast-forward.
+    keys = rows[0].keys() - {'sync'}
+    if any(row.keys() - {'sync'} != keys for row in rows):
+        raise ValueError('Partial workload sample')
+    if any(b['sync'] <= a['sync'] for a, b in zip(rows, rows[1:])):
+        raise ValueError('Overlapping workload intervals')
+    result = dict(samples=len(rows), first=rows[0]['sync'], last=rows[-1]['sync'])
+    for key in sorted(keys):
+        peak = max(rows, key=lambda row: row[key])
+        result[key] = dict(mean=fmean(row[key] for row in rows), peak=peak[key], peak_sync=peak['sync'])
+    return result
+
+
 def analyze(log, start, stop):
     frames, steps, gpu = [], {}, {}
     phase = pending = None
@@ -132,11 +147,16 @@ def analyze(log, start, stop):
     clocks = []
     streams = []
     centers = []
+    populations, effects = [], []
     for line in log.splitlines():
         # The outer ACT render timer surrounds camera, particle and GUI
         # updates as well as the ACQ draw and present. Pair it only with
         # the preceding completed frame, even on repeated sync numbers.
-        if line.startswith('Fork effect history sync='):
+        if line.startswith(('Fork population sync=', 'Fork active effects sync=')):
+            row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
+            if start <= row['sync'] <= stop:
+                (populations if line.startswith('Fork population') else effects).append(row)
+        elif line.startswith('Fork effect history sync='):
             row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
             if start <= row['sync'] <= stop:
                 centers.append(row)
@@ -200,6 +220,10 @@ def analyze(log, start, stop):
                   sync_changes=sum(a['sync'] != b['sync'] for a, b in zip(ok, ok[1:])))
     report.update(tails(gaps))
     report['hitches_ms'] = hitches
+    if populations:
+        report['population'] = workload(populations)
+    if effects:
+        report['effects'] = workload(effects)
     if centers:
         report['effect_history'] = dict(samples=len(centers), **{
             key: sum(p[key] for p in centers)

@@ -173,7 +173,13 @@ public:
         auto* pending=input;
         input=nullptr;
         const auto birth=Birth(reinterpret_cast<const void*>(scene+0x38));
-        if (history->views.Cut(scene,birth,tick,camera.Transform)) { ++rejected; return; }
+        const bool cut=history->views.Cut(scene,birth,tick,camera.Transform);
+        if (laser_mode) {
+            const auto* t=camera.Transform;
+            std::fprintf(stderr,"Fork scene camera sync=%u scene=%llu birth=%u cut=%u eye=%.9g,%.9g,%.9g forward=%.9g,%.9g,%.9g\n",
+                tick,history->views.Identity(),birth,unsigned(cut),t[3],t[7],t[11],t[2],t[6],t[10]);
+        }
+        if (cut) { ++rejected; return; }
         cut_this_tick=false;
         if (pending->laser_count) pending->view=lasers::View::Copy(camera);
         if (pending->count && pending->alpha<1) {

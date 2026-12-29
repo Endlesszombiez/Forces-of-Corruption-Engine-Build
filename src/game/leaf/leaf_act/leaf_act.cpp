@@ -118,6 +118,8 @@
 #include "game/render/rigid_scene.hpp"
 #include "game/render/particle_stream.hpp"
 #include "game/simulation/type_index.hpp"
+#include "game/simulation/population.hpp"
+#include "game/render/effect_census.hpp"
 #include "game/timing/presentation_wait.hpp"
 #include "game/timing/draw_clock.hpp"
 #include "game/timing/frame_pacing.hpp"
@@ -1262,6 +1264,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                     U32 last_advance=0,last_render_cost=0;U8 previously_advanced=0;
                     const bool fixed_step = engine::development::Background() &&
                         engine::development::Environment("EAW_FORK_FIXED_STEP") == "1";
+                    const bool census=measure_scale && engine::development::Environment("EAW_FORK_POPULATION")=="1";
                     const bool rigid_frames = fixed_step &&
                         engine::development::Environment("EAW_FORK_RIGID_FRAMES") == "1" &&
                         engine::development::Environment("EAW_FORK_WORKERS") != "0";
@@ -1503,6 +1506,10 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                     }
                                     if(measure_scale)std::fprintf(stderr,"Fork scale update: ns=%lld\n",ns);
                                 }
+                                if (census) {
+                                    if (auto* current=Local_Space_Battle_ACT())
+                                        engine::simulation::Population::Report(new_frame,current->Objects,current->Registry);
+                                }
                                 engine::application::Trace_Fork_Campaign_Loop("UpdateReturned",true);
                                 if(::players::Deferred_Players().ActiveCount>0)Process_Leaving_Players_ABX(1);last_advance=now;
                             }
@@ -1534,7 +1541,10 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 const auto before = engine::graphics::Completed_Render_Frames();
                                 // Keep camera, effects and GUI clocks on their original schedule.
                                 if (regular) {
-                                    Update_Mode_Elapsed_PE(engine::modes::Manager_Field<void,0x0>(),delta);
+                                    {
+                                        engine::graphics::Effect_Census effects(census && local && delta>0,current_frame);
+                                        Update_Mode_Elapsed_PE(engine::modes::Manager_Field<void,0x0>(),delta);
+                                    }
                                     Broadcast_Effect_Value_CV(delta);
                                     Update_GUI_Elements_ZG(engine::ui::Command_Bar_At<void,0x140b27f60>(),delta);
                                     engine::ui::Update_Targeting_HUD(engine::ui::HUD_Field<void,0x0>());

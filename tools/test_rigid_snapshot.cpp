@@ -23,12 +23,18 @@ struct Delayed {
 
 int main() {
     Views views;
+    assert(!views.Identity());
     for (unsigned frame=1;frame<=32;++frame)
-        for (unsigned i=1;i<=16;++i)
+        for (unsigned i=1;i<=16;++i) {
             assert(views.Cut(i*256,1,frame,translate(float(i*1000)).row)==(frame==1));
+            assert(views.Identity()==i);
+        }
     assert(views.Cut(256,2,33,translate(1000).row));
     assert(views.Cut(256,2,33,translate(1000).row));
+    const auto reborn=views.Identity();
+    assert(reborn>16);
     assert(!views.Cut(256,2,34,translate(1001).row));
+    assert(views.Identity()==reborn);
     assert(views.Cut(256,2,35,translate(2000).row));
     assert(views.Cut(256,2,37,translate(2000).row));
     Matrix out{};

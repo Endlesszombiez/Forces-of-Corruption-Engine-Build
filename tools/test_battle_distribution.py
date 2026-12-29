@@ -111,6 +111,8 @@ def play(exe, folder, args, workers, warm):
                EAW_FORK_SCALE_TIMING='1', EAW_FORK_SCALE_ALL_PHASES='1', EAW_FORK_AI_TRACE='1',
                EAW_FORK_FRAME_METRICS='1' if args.probe == 'time' else args.probe,
                EAW_FORK_CAMPAIGN='CAMPAIGN_INSTANTACTION_EMPIREOFTHEHAND', EAW_FORK_WORKERS=str(workers))
+    if args.population:
+        env['EAW_FORK_POPULATION'] = '1'
     if args.draw_clock:
         require(args.fixed_step and not args.reference_pacing and not args.fast, 'Use normal fixed step pacing')
         env['EAW_FORK_DRAW_CLOCK'] = '1'
@@ -222,6 +224,9 @@ def play(exe, folder, args, workers, warm):
         require(terms['items'] and (args.threat_terms == 'reference' or terms['hits']),
                 'No eligible threat work in measured interval')
         stats['threat_terms'] = terms
+    if args.population:
+        require(stats.get('population', {}).get('projectiles', {}).get('peak'), 'No live projectile samples')
+        require(stats.get('effects', {}).get('particles', {}).get('peak'), 'No particle observations')
     if args.type_index:
         stats['type_index'] = index_coverage(raw, args.type_index, 500, args.stop)
     if args.draw_clock:
@@ -310,6 +315,7 @@ def main():
     parser.add_argument('--async-depth', choices=('1', 'verify'), help='Private scene depth packet experiment')
     parser.add_argument('--particle-stream', choices=('1', 'verify', 'profile', 'reference'))
     parser.add_argument('--cpu', action='store_true', help='Sample private process and window-thread CPU and memory')
+    parser.add_argument('--population', action='store_true')
     parser.add_argument('--laser-frames', choices=('1', 'verify'))
     parser.add_argument('--effect-frames', action='store_true')
     parser.add_argument('--threat-terms', choices=('1', 'verify', 'reference', 'profile'))
@@ -352,7 +358,7 @@ def main():
                 count=args.count, workers=workers, d3d9=args.d3d9, fast=args.fast, cap=args.cap, probe=args.probe,
                 warm=bool(warm), laser_frames=args.laser_frames, effect_frames=args.effect_frames, fixed_step=args.fixed_step, rigid_frames=args.rigid_frames, motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
                 async_depth=args.async_depth, shader_packets=args.shader_packets, mesh_submit=args.mesh_submit,
-                threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
+                population=args.population, threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
                 aim=args.aim, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
                 placement_region=args.placement_region, particle_slots=args.particle_slots, particle_stream=args.particle_stream,
                 resources=args.resources, impacts=args.impacts, cpu=args.cpu), indent=2)+'\n')

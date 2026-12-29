@@ -76,13 +76,17 @@ struct Pose {
 class Views {
     struct View {
         std::uintptr_t scene=0;
-        Id serial=0;
+        Id serial=0,identity=0;
         unsigned birth=0, tick=0;
         Matrix camera{};
         bool cut=false;
     } views[16];
     Id next=0;
 public:
+    Id Identity() const noexcept {
+        for (const auto& item:views) if (item.serial==next) return item.identity;
+        return 0;
+    }
     bool Cut(std::uintptr_t scene,unsigned birth,unsigned tick,const float* camera) noexcept {
         auto* pick=views;
         for (auto& item:views) {
@@ -96,6 +100,7 @@ public:
             const auto delta=std::fabs(v.camera.row[i]-camera[i]);
             cut=!(delta<=(i%4==3 ? 128.f : .1f));
         }
+        if (!v.serial || v.scene!=scene || v.birth!=birth) v.identity=next+1;
         v.scene=scene;
         v.serial=++next;
         v.birth=birth;

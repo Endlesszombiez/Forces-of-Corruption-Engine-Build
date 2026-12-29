@@ -50,6 +50,20 @@ class BattleFrames(unittest.TestCase):
         with self.assertRaises(ValueError):
             analyze(log + 'Fork fixed step sync=501 hz=30 credit=1\n', 500, 501)
 
+    def test_population(self):
+        a = 'Fork population sync=20 combatants=13 projectiles=50 fighter_mask=4\n'
+        b = 'Fork population sync=21 combatants=12 projectiles=80 fighter_mask=4\n'
+        e = 'Fork active effects sync=21 groups=5 emitters=7 particles=80\n'
+        raw = a + present(1, 20, 0, 0) + b + e + present(2, 21, 35, 0)
+        report = analyze(raw, 20, 21)
+        self.assertEqual(report['population']['projectiles'], dict(mean=65, peak=80, peak_sync=21))
+        self.assertEqual(report['population']['combatants']['peak_sync'], 20)
+        self.assertEqual(report['effects']['samples'], 1)
+        with self.assertRaises(ValueError):
+            analyze(raw + e, 20, 21)
+        with self.assertRaises(ValueError):
+            analyze(raw.replace('combatants=12 ', ''), 20, 21)
+
     def test_effect_publication(self):
         def sample(frame, submitted, changed):
             return (f'Fork effect history sync={frame} draws=6 matched=4 changed={changed} captured={submitted*6} '

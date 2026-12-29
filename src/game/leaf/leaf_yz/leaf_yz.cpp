@@ -1,3 +1,4 @@
+#include "game/render/effect_census.hpp"
 #include "game/leaf/leaf_aa/leaf_api_aa.hpp"
 #include "game/leaf/leaf_rz/leaf_api_rz.hpp"
 #include "game/gameobject/animation_state.hpp"
@@ -1097,6 +1098,7 @@ void Update_Particle_Group_YZ(void* self,float delta) {
    }
   }
  }
+ engine::graphics::Effect_Census::Observe(s->Elements);
  std::uint8_t all_done=1; bool remove=!s->Attachment && !s->Persistent;
  for(std::uint32_t i=0;static_cast<std::uint64_t>(i)<Particle_Count_YZ(s);++i) {
   all_done=static_cast<std::uint8_t>(all_done&static_cast<std::uint8_t>(Query_Flag_Or_Byte_194(s->Elements.First[i])));
