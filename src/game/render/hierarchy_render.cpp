@@ -1,3 +1,4 @@
+#include "game/render/draw_profile.hpp"
 #include "hierarchy_model.hpp"
 #include "task_context.hpp"
 #include "render_features.hpp"
@@ -339,34 +340,37 @@ void Queue_Hierarchy(void* self, void* context, std::uintptr_t pass_r8, std::uin
         auto* view = render->Cameras.View;
         Bounds_ACQ bounds;
         leaf::Update_Renderable_Bounds_OW(self, &bounds);
-        float input[4], center[4], right[4], up[4], forward[4];
-        input[0] = bounds.Center.X; input[1] = bounds.Center.Y; input[2] = bounds.Center.Z;
-        leaf::Project_Position_CB(view, input, center);
-        input[0] = bounds.Extent.X + bounds.Center.X; input[1] = bounds.Center.Y; input[2] = bounds.Center.Z;
-        leaf::Project_Position_CB(view, input, right);
-        input[0] = bounds.Center.X; input[1] = bounds.Extent.Y + bounds.Center.Y; input[2] = bounds.Center.Z;
-        leaf::Project_Position_CB(view, input, up);
-        input[0] = bounds.Center.X; input[1] = bounds.Center.Y; input[2] = bounds.Extent.Z + bounds.Center.Z;
-        leaf::Project_Position_CB(view, input, forward);
-        const float fy = center[1] - forward[1];
-        const float fx = center[0] - forward[0];
-        const float ux = center[0] - up[0];
-        const float rx = center[0] - right[0];
-        const float uy = center[1] - up[1];
-        const float ry = center[1] - right[1];
-        float coverage = ux * ux + uy * uy;
-        const float forward_area = fx * fx + fy * fy;
-        const float right_area = rx * rx + ry * ry;
-        // MAXSS chooses the second operand for equal/unordered inputs.
-        coverage = coverage > forward_area ? coverage : forward_area;
-        coverage = coverage > right_area ? coverage : right_area;
-        coverage *= 10.995574f; // checked 10.995574f
-        if (!(coverage >= 0.0f)) coverage = 0.0f;
-        else {
-            const float one = (1.0f);
-            coverage = coverage < one ? coverage : one;
-        }
-        model->ScreenCoverage = coverage;
+        model->ScreenCoverage=Choose_Coverage(false,view,bounds.Center.X,bounds.Center.Y,bounds.Center.Z,
+            bounds.Extent.X,bounds.Extent.Y,bounds.Extent.Z,10.995574f,[&] {
+            float input[4], center[4], right[4], up[4], forward[4];
+            input[0] = bounds.Center.X; input[1] = bounds.Center.Y; input[2] = bounds.Center.Z;
+            leaf::Project_Position_CB(view, input, center);
+            input[0] = bounds.Extent.X + bounds.Center.X; input[1] = bounds.Center.Y; input[2] = bounds.Center.Z;
+            leaf::Project_Position_CB(view, input, right);
+            input[0] = bounds.Center.X; input[1] = bounds.Extent.Y + bounds.Center.Y; input[2] = bounds.Center.Z;
+            leaf::Project_Position_CB(view, input, up);
+            input[0] = bounds.Center.X; input[1] = bounds.Center.Y; input[2] = bounds.Extent.Z + bounds.Center.Z;
+            leaf::Project_Position_CB(view, input, forward);
+            const float fy = center[1] - forward[1];
+            const float fx = center[0] - forward[0];
+            const float ux = center[0] - up[0];
+            const float rx = center[0] - right[0];
+            const float uy = center[1] - up[1];
+            const float ry = center[1] - right[1];
+            float coverage = ux * ux + uy * uy;
+            const float forward_area = fx * fx + fy * fy;
+            const float right_area = rx * rx + ry * ry;
+            // MAXSS chooses the second operand for equal/unordered inputs.
+            coverage = coverage > forward_area ? coverage : forward_area;
+            coverage = coverage > right_area ? coverage : right_area;
+            coverage *= 10.995574f; // checked 10.995574f
+            if (!(coverage >= 0.0f)) coverage = 0.0f;
+            else {
+                const float one = (1.0f);
+                coverage = coverage < one ? coverage : one;
+            }
+            return coverage;
+        });
     }
     Update_Hierarchy_Visibility(self, 0);
     std::int32_t depth = colors->Depth;

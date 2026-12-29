@@ -111,6 +111,8 @@ def play(exe, folder, args, workers, warm):
                EAW_FORK_SCALE_TIMING='1', EAW_FORK_SCALE_ALL_PHASES='1', EAW_FORK_AI_TRACE='1',
                EAW_FORK_FRAME_METRICS='1' if args.probe == 'time' else args.probe,
                EAW_FORK_CAMPAIGN='CAMPAIGN_INSTANTACTION_EMPIREOFTHEHAND', EAW_FORK_WORKERS=str(workers))
+    if args.projection:
+        env['EAW_FORK_PROJECTION'] = args.projection
     if args.bindings:
         env['EAW_FORK_BINDINGS'] = args.bindings
     if args.work_profile:
@@ -151,6 +153,9 @@ def play(exe, folder, args, workers, warm):
     info.wShowWindow = subprocess.SW_HIDE
     log = folder / 'run.log'
     cpu_rows = []
+    counters = None
+    if args.utilization:
+        import battle_utilization
     thread_id = None
     if args.cpu:
         from battle_cpu import sample, summarize
@@ -161,6 +166,8 @@ def play(exe, folder, args, workers, warm):
         proc = subprocess.Popen(command, cwd=exe.parent, env=env, startupinfo=info,
                                 creationflags=subprocess.CREATE_NO_WINDOW, stdout=output, stderr=subprocess.STDOUT)
         try:
+            if args.utilization:
+                counters = battle_utilization.Sampler(proc.pid)
             with log.open(errors='replace') as reader:
                 while proc.poll() is None and time.monotonic() < until:
                     time.sleep(.25)
@@ -179,6 +186,8 @@ def play(exe, folder, args, workers, warm):
                     if not samples:
                         continue
                     frame = int(samples[-1])
+                    if counters and started and frame >= 400 and proc.poll() is None:
+                        counters.observe(frame)
                     if args.cpu and started and frame >= 450 and proc.poll() is None:
                         if thread_id is None:
                             win, window = fixture_window(proc, report)
@@ -197,6 +206,9 @@ def play(exe, folder, args, workers, warm):
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
+            if counters:
+                counters.close()
+                (folder / 'utilization.json').write_text(json.dumps(counters.rows, indent=2) + '\n')
     raw = log.read_text(errors='replace')
     backend = 'Direct3D 9' if args.d3d9 else 'Vulkan'
     require(done and started and proc.returncode == 0 and 'phase=ShutdownReturned' in raw
@@ -209,6 +221,11 @@ def play(exe, folder, args, workers, warm):
     if args.cpu:
         (folder / 'cpu.json').write_text(json.dumps(cpu_rows, indent=2) + '\n')
     stats = analyze(raw, 500, args.stop)
+    if counters:
+        util = battle_utilization.summarize(counters.rows, 500, args.stop)
+        stats['utilization'] = util
+        print('Utilization intervals', util.get('samples', 0), 'available counters',
+              {k: len(v) for k, v in util.items() if isinstance(v, dict)}, flush=True)
     if args.cpu:
         stats['cpu'] = summarize(cpu_rows, 500, args.stop)
         require(stats['cpu'], 'Insufficient process samples')
@@ -228,7 +245,11 @@ def play(exe, folder, args, workers, warm):
         require(terms['items'] and (args.threat_terms == 'reference' or terms['hits']),
                 'No eligible threat work in measured interval')
         stats['threat_terms'] = terms
+    if args.projection == 'verify':
+        require('Fork projection pd=0 verified=' in raw, 'No verified hierarchy projections')
     if args.work_profile:
+        draw = stats.get('inclusive_draw_ns_and_calls', {})
+        require(draw.get('samples') and draw.get('scene_calls', {}).get('peak'), 'Missing active scene costs')
         work = stats.get('inclusive_work_ns_and_calls', {})
         require(work.get('samples') == args.stop - 499 and work.get('goals_calls', {}).get('peak'),
                 'Missing simulation or AI service samples')
@@ -262,6 +283,8 @@ def play(exe, folder, args, workers, warm):
         print('Particle intervals', counts, flush=True)
     if args.stop >= 1250:
         stats['peak'] = analyze(raw, 1100, 1250)
+        if counters:
+            stats['peak']['utilization'] = battle_utilization.summarize(counters.rows, 1100, 1250)
         if args.cpu:
             stats['peak']['cpu'] = summarize(cpu_rows, 1100, 1250)
     require(stats['steps_ms']['total']['n'] == args.stop - 499 and stats['failed'] == 0,
@@ -318,7 +341,7 @@ def main():
     parser.add_argument('--stop', type=int, default=1350)
     parser.add_argument('--workers', type=int, nargs='+', choices=range(5), default=[0, 1, 4])
     parser.add_argument('--fast', action='store_true')
-    parser.add_argument('--cap', type=int, choices=(60, 144), default=144)
+    parser.add_argument('--cap', type=int, choices=(30, 60, 75, 144), default=144)
     parser.add_argument('--probe', choices=('time', 'gpu', 'pixels', 'regions'), default='time')
     parser.add_argument('--warm', action='store_true', help='Seed later profiles with the first generated mip cache')
     parser.add_argument('--resources', action='store_true')
@@ -330,9 +353,12 @@ def main():
                         help='Prepare shader values from the previous frame during simulation')
     parser.add_argument('--async-depth', choices=('1', 'verify'), help='Private scene depth packet experiment')
     parser.add_argument('--particle-stream', choices=('1', 'verify', 'profile', 'reference'))
+    parser.add_argument('--utilization', action='store_true',
+                        help='Intrusive Windows host core, fixture GPU engine and thread samples')
     parser.add_argument('--cpu', action='store_true', help='Sample private process and window-thread CPU and memory')
     parser.add_argument('--population', action='store_true')
     parser.add_argument('--work-profile', action='store_true')
+    parser.add_argument('--projection', choices=('packed', 'verify'))
     parser.add_argument('--bindings', nargs='?', const='1', choices=('1', 'literal', 'verify', 'index', 'verify-index'))
     parser.add_argument('--laser-frames', choices=('1', 'verify'))
     parser.add_argument('--effect-frames', action='store_true')
@@ -376,10 +402,10 @@ def main():
                 count=args.count, workers=workers, d3d9=args.d3d9, fast=args.fast, cap=args.cap, probe=args.probe,
                 warm=bool(warm), laser_frames=args.laser_frames, effect_frames=args.effect_frames, fixed_step=args.fixed_step, rigid_frames=args.rigid_frames, motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
                 async_depth=args.async_depth, shader_packets=args.shader_packets, mesh_submit=args.mesh_submit,
-                population=args.population, bindings=args.bindings, work_profile=args.work_profile, threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
+                projection=args.projection, population=args.population, bindings=args.bindings, work_profile=args.work_profile, threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
                 aim=args.aim, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
                 placement_region=args.placement_region, particle_slots=args.particle_slots, particle_stream=args.particle_stream,
-                resources=args.resources, impacts=args.impacts, cpu=args.cpu), indent=2)+'\n')
+                resources=args.resources, impacts=args.impacts, cpu=args.cpu, utilization=args.utilization), indent=2)+'\n')
             cache, impacts = play(exe, folder, args, workers, warm)
             if reference is None:
                 reference = folder / 'run.log'

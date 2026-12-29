@@ -59,6 +59,19 @@ class BattleFrames(unittest.TestCase):
         self.assertEqual(work['select']['mean'], 150)
         self.assertEqual(work['goals_calls']['peak_sync'], 20)
 
+    def test_multiple_draws_per_tick(self):
+        a = 'Fork draw work sync=20 hierarchy=20 scene=100 scene_calls=2\n'
+        b = 'Fork draw work sync=20 hierarchy=30 scene=300 scene_calls=2\n'
+        report = analyze(a + present(1, 20, 0, 0) + b + present(2, 20, 17, 0)
+                         + present(3, 21, 35, 0), 20, 21)
+        draws = report['inclusive_draw_ns_and_calls']
+        self.assertEqual(draws['samples'], 2)
+        self.assertEqual(draws['scene']['mean'], 200)
+        self.assertEqual(draws['hierarchy']['peak'], 30)
+        with self.assertRaises(ValueError):
+            analyze(a.replace('sync=20', 'sync=21') + present(1, 20, 0, 0)
+                    + b + present(2, 21, 35, 0), 20, 21)
+
     def test_population(self):
         a = 'Fork population sync=20 combatants=13 projectiles=50 fighter_mask=4\n'
         b = 'Fork population sync=21 combatants=12 projectiles=80 fighter_mask=4\n'

@@ -35,6 +35,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("game", type=Path, help="Stock game folder with corruption and GameData")
     parser.add_argument("--workshop", action="store_true", help="Also load the first installed FoC subscription")
+    parser.add_argument("--selection-only", action="store_true",
+                        help="Limit coverage to mod selection on fresh launches, no live renderer switch")
     args = parser.parse_args()
     build = Path(__file__).resolve().parents[1] / "build"
     package, digest = checked_package(build)
@@ -61,6 +63,9 @@ def main():
         run(exe, folder, "mods_later")
         require("Mods startup: local=Local Test workshop=0" in run(exe, folder, "enhancements"), folder)
         require(not (folder / "EngineFork/FoC/next-mod.txt").exists(), folder)
+        if args.selection_only:
+            print("Fresh-launch mod selection passed.", digest)
+            return
         require("Enhancements resumed:" in run(exe, fresh(), "restart_pause"), "Campaign did not resume")
 
         # The two children do not inherit test handles. Their startup log and the

@@ -1,3 +1,4 @@
+#include "game/render/draw_profile.hpp"
 #include "game/ui/battle_load.hpp"
 #include "game/ai/force_evaluator.hpp"
 #include "game/foundation/modifier_functors.hpp"
@@ -446,24 +447,27 @@ void Update_Projected_Size_PD(void* self, void** camera) {
     if (!view) return;
     float bounds[6];
     Update_Renderable_Bounds_OW(self, bounds);
-    // Stack slots for projection outputs are 16 bytes apart, and bounds occupy 24 bytes.
-    float point[4], origin[4], x[4], y[4], z[4];
-    point[0]=bounds[0]; point[1]=bounds[1]; point[2]=bounds[2];
-    Project_Position_CB(view, point, origin);
-    point[0]=bounds[3]+bounds[0]; point[1]=bounds[1]; point[2]=bounds[2];
-    Project_Position_CB(view, point, x);
-    point[0]=bounds[0]; point[1]=bounds[4]+bounds[1]; point[2]=bounds[2];
-    Project_Position_CB(view, point, y);
-    point[0]=bounds[0]; point[1]=bounds[1]; point[2]=bounds[5]+bounds[2];
-    Project_Position_CB(view, point, z);
-    const float zx=origin[0]-z[0], zy=origin[1]-z[1];
-    const float yx=origin[0]-y[0], yy=origin[1]-y[1];
-    const float xx=origin[0]-x[0], xy=origin[1]-x[1];
-    __m128 value = _mm_set_ss(zx*zx + zy*zy);
-    value = _mm_max_ss(value, _mm_set_ss(yx*yx + yy*yy));
-    value = _mm_max_ss(value, _mm_set_ss(xx*xx + xy*xy));
-    const float scaled = _mm_cvtss_f32(value) * *reimpl::at<float>(0x140818e58);
-    object->ProjectedSize = scaled >= 0 ? _mm_cvtss_f32(_mm_min_ss(_mm_set_ss(scaled), _mm_set_ss(1))) : 0;
+    object->ProjectedSize=engine::graphics::Choose_Coverage(true,view,bounds[0],bounds[1],bounds[2],
+        bounds[3],bounds[4],bounds[5],*reimpl::at<float>(0x140818e58),[&] {
+        // Stack slots for projection outputs are 16 bytes apart, and bounds occupy 24 bytes.
+        float point[4], origin[4], x[4], y[4], z[4];
+        point[0]=bounds[0]; point[1]=bounds[1]; point[2]=bounds[2];
+        Project_Position_CB(view, point, origin);
+        point[0]=bounds[3]+bounds[0]; point[1]=bounds[1]; point[2]=bounds[2];
+        Project_Position_CB(view, point, x);
+        point[0]=bounds[0]; point[1]=bounds[4]+bounds[1]; point[2]=bounds[2];
+        Project_Position_CB(view, point, y);
+        point[0]=bounds[0]; point[1]=bounds[1]; point[2]=bounds[5]+bounds[2];
+        Project_Position_CB(view, point, z);
+        const float zx=origin[0]-z[0], zy=origin[1]-z[1];
+        const float yx=origin[0]-y[0], yy=origin[1]-y[1];
+        const float xx=origin[0]-x[0], xy=origin[1]-x[1];
+        __m128 value = _mm_set_ss(zx*zx + zy*zy);
+        value = _mm_max_ss(value, _mm_set_ss(yx*yx + yy*yy));
+        value = _mm_max_ss(value, _mm_set_ss(xx*xx + xy*xy));
+        const float scaled = _mm_cvtss_f32(value) * *reimpl::at<float>(0x140818e58);
+        return scaled >= 0 ? _mm_cvtss_f32(_mm_min_ss(_mm_set_ss(scaled), _mm_set_ss(1))) : 0;
+    });
 }
 REIMPL_REPLACE(0x14012dd00, leaf::Update_Projected_Size_PD);
 

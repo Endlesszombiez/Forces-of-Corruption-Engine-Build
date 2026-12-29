@@ -9,6 +9,7 @@
 #include "queued_geometry.hpp"
 #include "queued_passes.hpp"
 #include "camera_fitting.hpp"
+#include "draw_profile.hpp"
 #include "light_context.hpp"
 #include "scene_render_settings.hpp"
 #include "terrain_source.hpp"
@@ -81,6 +82,7 @@ void Build_Scene_Debug_Camera(Camera_Geometry& debug,const Camera_Geometry& came
 namespace {
 float Min(float a,float b){return a<b?a:b;}float Max(float a,float b){return a>b?a:b;}
 template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Quality quality,Terrain terrain,float debug_height){
+ Draw_Profile::Span timer(Draw_Profile::Scene);
  auto& scene=*static_cast<Scene*>(p);auto& members=*static_cast<Simple_Scene_Members*>(p);
  // A sampled camera lives through task cleanup. Never install this copy
  // in the game mode, picking controller or the scene's camera slot.
@@ -89,7 +91,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  shader_jobs::Scene shader_scene(&context);
  rigid::Scene poses(&context,p);
  Apply_Scene_Render_Settings(p);
- rigid::Matrix sampled;
+ rigid::Matrix sampled{};
  const bool translated=rigid::camera_frames && scene.Camera && !members.Debug_Camera &&
     members.Submit && poses.Visual_Camera(*static_cast<Camera_Geometry*>(scene.Camera),sampled);
  if(translated){
@@ -126,7 +128,10 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  if(scene.Terrain)terrain(scene.Terrain,&context);
  Renderable_Bounds bounds; // Original leaves this unwritten when Submit==false.
  if(members.Submit){
-  Slot<void(*)(void*,void*)>(p,8)(p,&context);Accumulate_Queued_Task_Bounds(&context,bounds.Center);
+  {
+   Draw_Profile::Span collect(Draw_Profile::Collect);
+   Slot<void(*)(void*,void*)>(p,8)(p,&context);Accumulate_Queued_Task_Bounds(&context,bounds.Center);
+  }
   if(scene.Terrain){
    float t[6];Terrain_Height_Bounds(scene.Terrain,t);float bottom=t[2]-t[5],old=bounds.Center[2]-bounds.Extent[2];
    if(bottom>old){bottom=Max(old,bottom);const float top=Min((t[5]+t[2])*1.5f,bounds.Extent[2]+bounds.Center[2]);
@@ -134,7 +139,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
     bounds.Center[2]=(top+bottom)*.5f;bounds.Extent[2]=std::fabs(top-bottom)*.5f;
    }
   }
-  if(members.Fit_Camera&&!(context.Enabled&6)){const bool fit=Fit_Camera_To_Box(&fitted,&direction.X,&bounds,view(),0);if(members.Fit_Camera&&fit&&!(context.Enabled&6)){context.Context=&fitted;Set_Render_Context_Flags(&context,0x40);Slot<void(*)(void*,void*)>(p,8)(p,&context);}}
+  if(members.Fit_Camera&&!(context.Enabled&6)){Draw_Profile::Span shadow(Draw_Profile::Shadow);const bool fit=Fit_Camera_To_Box(&fitted,&direction.X,&bounds,view(),0);if(members.Fit_Camera&&fit&&!(context.Enabled&6)){context.Context=&fitted;Set_Render_Context_Flags(&context,0x40);Slot<void(*)(void*,void*)>(p,8)(p,&context);}}
  }
  Camera_Geometry debug;leaf::Construct_Float_Defaults_KJ(&debug);
  if(members.Debug_Camera){Build_Scene_Debug_Camera(debug,*static_cast<Camera_Geometry*>(scene.Camera),debug_height);context.Context=&debug;Set_Fog_Enable(0);}else context.Context=view();

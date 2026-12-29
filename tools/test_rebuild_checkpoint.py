@@ -55,7 +55,7 @@ def archive():
     return target / package.name, sha
 
 
-def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_terms=None, bindings=False):
+def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_terms=None, bindings=False, projection=None):
     idle()
     role = 'read' if saved else 'write'
     profile = Path(tempfile.mkdtemp(dir=BUILD, prefix=f'check-campaign-{role}-'))
@@ -71,6 +71,8 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
                EAW_FORK_CLICK_PLANETS='1', EAW_FORK_STORY_UPDATES='1', EAW_FORK_CAMPAIGN_FRAMES='0',
                EAW_FORK_SELECT_PLANETS='1', EAW_FORK_MOUSE_INPUT='1', EAW_FORK_SAVE_DIALOG='1',
                EAW_FORK_LOAD_GAME='1')
+    if projection:
+        env['EAW_FORK_PROJECTION'] = projection
     if bindings:
         env['EAW_FORK_BINDINGS'] = bindings
     if threat_terms:
@@ -182,6 +184,7 @@ def main():
     parser.add_argument('--threat-terms', choices=('1', 'verify', 'reference', 'profile'))
     parser.add_argument('--type-index', choices=('verify', '1'))
     parser.add_argument('--draw-clock', action='store_true')
+    parser.add_argument('--projection', choices=('packed', 'verify'))
     parser.add_argument('--aim', choices=('verify', 'arc', '0', '1'))
     parser.add_argument('--particle-stream', choices=('1', 'verify', 'reference', 'profile'))
     parser.add_argument('--skirmish', choices=('base', *MODS), default='base')
@@ -207,13 +210,13 @@ def main():
                            rigid_frames=args.rigid_frames and kind == 'space', particle_stream=args.particle_stream,
                            aim=args.aim, type_index=args.type_index, threat_terms=args.threat_terms,
                            draw_clock=args.draw_clock and kind == 'space',
-                           bindings=args.bindings, camera_frames=args.camera_frames and kind == 'space',
+                           projection=args.projection, bindings=args.bindings, camera_frames=args.camera_frames and kind == 'space',
                            follow_combat=args.follow_combat and kind == 'space',
                            laser_frames=args.laser_frames if kind == 'space' else None,
                            effect_frames=args.effect_frames and kind == 'space', overlay=overlay)
         if args.only in (None, 'campaign'):
-            saved = campaign(exe, sha, bindings=args.bindings, fixed_step=args.fixed_step, type_index=args.type_index, threat_terms=args.threat_terms)
-            campaign(exe, sha, saved, bindings=args.bindings, fixed_step=args.fixed_step, type_index=args.type_index, threat_terms=args.threat_terms)
+            saved = campaign(exe, sha, projection=args.projection, bindings=args.bindings, fixed_step=args.fixed_step, type_index=args.type_index, threat_terms=args.threat_terms)
+            campaign(exe, sha, saved, projection=args.projection, bindings=args.bindings, fixed_step=args.fixed_step, type_index=args.type_index, threat_terms=args.threat_terms)
 
 
 if __name__ == '__main__':

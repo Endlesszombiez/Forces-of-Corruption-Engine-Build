@@ -1,4 +1,5 @@
 #include "queued_passes.hpp"
+#include "draw_profile.hpp"
 #include "mesh_packet.hpp"
 #include "rigid_scene.hpp"
 #include "task_context.hpp"
@@ -49,7 +50,8 @@ template<class Quality>void Render_Passes(void* p,std::uint32_t passes,Quality q
  Pass_Cleanup cleanup{camera};leaf::Apply_Camera_Range_TD(&camera);
  if (shader_jobs::scene) shader_jobs::scene->Submit(p,Transforms().View,Transforms().Projection);
  if (rigid::active) rigid::active->Submit(p,camera);
- Prepare_Queued_Geometry(p,passes);Apply_Lighting_Workaround();
+ { Draw_Profile::Span geometry(Draw_Profile::Geometry); Prepare_Queued_Geometry(p,passes); }
+ Apply_Lighting_Workaround();
  const int shader_level=quality();if(!shader_level)passes&=~0x40u;
  Scene_Depth_Work depth;
  depth.Start(p,passes);
@@ -58,6 +60,7 @@ template<class Quality>void Render_Passes(void* p,std::uint32_t passes,Quality q
   if(!(passes&(1u<<pass)))continue;
   auto& bucket=context.Lists[pass];
   if(bucket.Sentinel.Prev!=&bucket.Sentinel){
+   Draw_Profile::Span bucket_timer(pass==8||pass==11 ? Draw_Profile::Sorted : Draw_Profile::Opaque);
    context.Zero18=pass;Phase_Run phase(&effects[pass]);
    if(pass==6){cleanup.Previous_Bias=camera.NearScale;cleanup.Bias=true;camera.NearScale=.001f;Update_Camera_Projection(camera);leaf::Apply_Camera_Range_TD(&camera);}
    Draw_Queued_Bucket(p,&bucket,pass==8||pass==11,depth,pass);context.Zero18=pass;phase.Finish();
@@ -70,6 +73,7 @@ template<class Quality>void Render_Passes(void* p,std::uint32_t passes,Quality q
     if(distortion&&!Render_Features().Bypass_Distortion)Check(Device()->Clear(0,nullptr,D3DCLEAR_TARGET,0x8080ff,1,0));}
   }
  }
+ Draw_Profile::Span compose(Draw_Profile::Compose);
  if(Render_Features().Distortion&&context.Defaults.Storage[0]&&!Render_Features().Bypass_Distortion)Check(Compose_Distortion());
  if(Render_Features().Bloom&&context.Defaults.Storage[1]){Bloom_Settings settings;std::memcpy(&settings,context.Defaults.Storage+4,sizeof settings);Check(Compose_Bloom(settings));}
 }

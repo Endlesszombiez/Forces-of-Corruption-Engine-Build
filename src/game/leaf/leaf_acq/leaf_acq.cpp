@@ -2,6 +2,7 @@
 #include "game/application/demo_timer.hpp"
 #include "game/render/shader_packet.hpp"
 #include "game/render/frame_metrics.hpp"
+#include "game/render/draw_profile.hpp"
 #include "game/render/motion_samples.hpp"
 #include "game/render/rigid_scene.hpp"
 #include "game/ui/enhancements.hpp"
@@ -256,11 +257,13 @@ void Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::ti
     void* movie = engine::video::Field<void,0x140b306dd>();
     if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>() && Device_Is_Ready_ACQ()) Update_Current_Mode_LY(modes);
     engine::graphics::Set_Frame_Clear_Color(engine::graphics::Global_Color_Data(engine::graphics::Global_Color::Frame_Clear));
-    if (!(leaf::Begin_Render_Frame_ZO(nullptr,nullptr,1,1,1,0) & 0xff)) return;
+    if (!leaf::Begin_Render_Frame_ZO(nullptr,nullptr,1,1,1,0)) return;
     engine::graphics::shader_jobs::Frame shader_frame(*engine::simulation::Synchronizer_Field<std::uint32_t,0x0>());
     engine::graphics::frame_metrics::Begin(*engine::simulation::Synchronizer_Field<std::uint32_t,0x0>());
     engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::RenderFrameBegun);
     if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) {
+        engine::graphics::Draw_Profile profile(*engine::simulation::Synchronizer_Field<std::uint32_t,0>());
+        engine::graphics::Draw_Profile::Span active_mode(engine::graphics::Draw_Profile::Mode);
         static const bool probe = engine::development::Background() &&
             engine::development::Environment("EAW_FORK_MOTION_PROBE") == "1";
         if (probe) {
