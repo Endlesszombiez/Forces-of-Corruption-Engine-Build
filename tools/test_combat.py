@@ -72,7 +72,7 @@ def move(proc, report, x, y):
         time.sleep(.2)
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False):
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None):
     case = "space" if kind == "space" else "battle"
     label = f"{mod}-{kind}" + ("-bounty" if bounty else "")
     if overlay:
@@ -87,6 +87,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
     env = {k: v for k, v in os.environ.items() if not k.startswith(("EAW_FORK_", "EAW_DEV_", "DXVK_"))}
     env.update(LOCALAPPDATA=str(folder), EAW_DEV_BACKGROUND="1", EAW_FORK_MOUSE_INPUT="1",
                EAW_FORK_MENU_INPUT=case, EAW_FORK_COMBAT="1", EAW_FORK_CAPTURE_FRAME="600")
+    if particle_stream:
+        env.update(EAW_FORK_PARTICLE_STREAM=particle_stream, EAW_FORK_SCALE_TIMING="1")
     if rigid_frames:
         require(fixed_step, "Rigid frames require a fixed-step clock")
         env.update(EAW_FORK_RIGID_FRAMES="1", EAW_FORK_WORKERS="4", EAW_FORK_FRAME_METRICS="regions")
@@ -171,6 +173,14 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
             "background=1", "Skirmish battle ready:")) and "UNRESOLVED" not in report
             and "[exit] result=0 steam=1" in verbose and "missing=0" in verbose
             and not any(s in verbose for s in ("[guard]", "[crash]", "sync_error=1")), log)
+    if particle_stream:
+        play = report.partition("Skirmish battle ready:")[2]
+        batches = [tuple(map(int, row)) for row in re.findall(
+            r"Fork particle stream sync=\d+ batches=(\d+) survivors=(\d+) retired=(\d+) checked=(\d+)", play)]
+        require(batches and sum(row[1] for row in batches), f"No particle stream work in {log}")
+        if particle_stream == "verify":
+            require(all(row[0] == row[3] for row in batches), f"Unchecked stream batches in {log}")
+        print("Particle batches, survivors, retirements, checked", list(map(sum, zip(*batches))), flush=True)
     if rigid_frames:
         play = report.partition("Skirmish battle ready:")[2]
         counts = [(int(n), int(owner)) for n, owner in

@@ -116,6 +116,7 @@
 #include "game/timing/fast_forward.hpp"
 #include "game/timing/fixed_step.hpp"
 #include "game/render/rigid_scene.hpp"
+#include "game/render/particle_stream.hpp"
 #include "game/timing/presentation_wait.hpp"
 #include "game/timing/frame_pacing.hpp"
 #include "game/video/frame_capture_state.hpp"
@@ -1414,6 +1415,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                             }else {
                                 ULONG64 cycles_before=0;
                                 if(measure_scale)QueryThreadCycleTime(GetCurrentThread(),&cycles_before);
+                                if (measure_scale) engine::graphics::particle_stream::Report(frame);
                                 const auto update_start=scale_stamp();
                                 engine::graphics::shader_jobs::Update shader_work;
                                 if(engine::ui::Dialog_Activity().Disconnect)reimpl::original<void(*)()>(0x14009b9f0)();

@@ -110,7 +110,7 @@ def play(exe, folder, args, workers, warm):
                EAW_FORK_SCALE_TIMING='1', EAW_FORK_SCALE_ALL_PHASES='1', EAW_FORK_AI_TRACE='1',
                EAW_FORK_FRAME_METRICS='1' if args.probe == 'time' else args.probe,
                EAW_FORK_CAMPAIGN='CAMPAIGN_INSTANTACTION_EMPIREOFTHEHAND', EAW_FORK_WORKERS=str(workers))
-    for name in ('aim', 'threat_cells', 'collision_walk', 'placement_region', 'particle_slots'):
+    for name in ('aim', 'threat_cells', 'collision_walk', 'placement_region', 'particle_slots', 'particle_stream'):
         value = getattr(args, name, None)
         if value is not None:
             env['EAW_FORK_' + name.upper()] = value
@@ -191,6 +191,12 @@ def play(exe, folder, args, workers, warm):
     if args.rigid_frames:
         require(stats.get('rigid', {}).get('worker_draws', 0) > 0,
                 f'No worker poses consumed inside measured interval in {log}')
+    if args.particle_stream:
+        counts = stats.get('particle_stream', {})
+        require(counts.get('survivors'), 'Particle stream did not engage')
+        if args.particle_stream == 'verify':
+            require(counts['checked'] == counts['batches'], 'Unchecked particle stream')
+        print('Particle intervals', counts, flush=True)
     if args.stop >= 1250:
         stats['peak'] = analyze(raw, 1100, 1250)
     require(stats['steps_ms']['total']['n'] == args.stop - 499 and stats['failed'] == 0,
@@ -258,6 +264,7 @@ def main():
     parser.add_argument('--shader-packets', choices=('1', 'verify'),
                         help='Prepare shader values from the previous frame during simulation')
     parser.add_argument('--async-depth', choices=('1', 'verify'), help='Private scene depth packet experiment')
+    parser.add_argument('--particle-stream', choices=('1', 'verify', 'profile', 'reference'))
     parser.add_argument('--aim', choices=('0', '1', 'verify'), help='Prepare weapon geometry per target')
     parser.add_argument('--threat-cells', choices=('0', '1', 'verify'), help='Share ordered cell membership during player updates')
     parser.add_argument('--collision-walk', choices=('0', '1'), help='Use predecoded collision walks for hot meshes')
@@ -294,7 +301,7 @@ def main():
                 warm=bool(warm), fixed_step=args.fixed_step, rigid_frames=args.rigid_frames, motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
                 async_depth=args.async_depth, shader_packets=args.shader_packets, mesh_submit=args.mesh_submit,
                 aim=args.aim, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
-                placement_region=args.placement_region, particle_slots=args.particle_slots,
+                placement_region=args.placement_region, particle_slots=args.particle_slots, particle_stream=args.particle_stream,
                 resources=args.resources, impacts=args.impacts), indent=2)+'\n')
             cache, impacts = play(exe, folder, args, workers, warm)
             if reference is None:

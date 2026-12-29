@@ -130,11 +130,16 @@ def analyze(log, start, stop):
     hitches, regions = {}, {}
     poses = []
     clocks = []
+    streams = []
     for line in log.splitlines():
         # The outer ACT render timer surrounds camera, particle and GUI
         # updates as well as the ACQ draw and present. Pair it only with
         # the preceding completed frame, even on repeated sync numbers.
-        if line.startswith('Fork fixed step '):
+        if line.startswith('Fork particle stream sync='):
+            row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
+            if start <= row['sync'] <= stop:
+                streams.append(row)
+        elif line.startswith('Fork fixed step '):
             row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
             if start <= row['sync'] <= stop:
                 clocks.append(row)
@@ -190,6 +195,10 @@ def analyze(log, start, stop):
                   sync_changes=sum(a['sync'] != b['sync'] for a, b in zip(ok, ok[1:])))
     report.update(tails(gaps))
     report['hitches_ms'] = hitches
+    if streams:
+        report['particle_stream'] = dict(samples=len(streams), **{
+            key: sum(p[key] for p in streams)
+            for key in ('batches', 'survivors', 'retired', 'checked', 'fallback', 'capacity', 'ns')})
     if poses:
         report['pose_motion'] = pose_motion(log, start, stop)
         report['rigid'] = dict(scenes=len(poses), **{

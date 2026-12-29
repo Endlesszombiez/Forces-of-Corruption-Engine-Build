@@ -1,4 +1,8 @@
 #include "game/render/particle_slots.hpp"
+#include "game/render/particle_stream.hpp"
+#include <chrono>
+#include <memory>
+#include <cstdlib>
 #include "game/io/verbose_log.hpp"
 #include "game/modes/mode_vectors.hpp"
 #include "game/core/frame_profiling.hpp"
@@ -500,6 +504,8 @@ static_assert(offsetof(ParticleSystem,Stopped)==0x2cc);
 void Push_Word(game_stl::Vector<std::uint16_t>& v,std::uint16_t value){if(v.Last==v.End)leaf::Insert_Word_Reallocate_TD(&v,v.Last,&value);else *v.Last++=value;}
 void Reserve_Words(game_stl::Vector<std::uint16_t>& v,std::int32_t count){if(count){const auto capacity=static_cast<std::uint64_t>(static_cast<std::int64_t>(count));foundation::Reserve_Words_As<std::uint16_t*>(&v,capacity);}}
 void Prefetch(const void* p){leaf::Prefetch_If_Enabled_RX(p);}
+float Sse_Min(float a,float b);
+float Sse_Max(float a,float b);
 bool Alive(const Particle& p){return (std::bit_cast<std::uint32_t>(p.Age)&0x80000000U)==0;}
 void Refresh_Transform(ParticleSystem* s,float blend){Mat34 buffer;auto* t=static_cast<Mat34*>(leaf::Interpolate_Particle_Transform_NO(s->Owner,&buffer,blend));s->Transform=*t;auto* o=s->Owner;s->Motion={o->MotionB.X+o->MotionA.X,o->MotionB.Y+o->MotionA.Y,o->MotionB.Z+o->MotionA.Z};}
 bool Visible_Owner(ParticleOwner* o){return !o->Hidden||*engine::graphics::Particle_Override_Field()!=0;}
@@ -517,8 +523,7 @@ void Retire_Particle_VR(void* self,std::int32_t index){
  if(child&&(s->Owner->ChildFlags&1)&&child->Burst){auto* next=static_cast<ParticleSystem*>(Find_Holder_Index_By_Id(s->Owner,child->Id,nullptr));if(Visible_Owner(next->Owner)){Refresh_Transform(next,1);next->Disabled=0;next->ChildPosition=p->Position;next->LastEmission=-1;next->Age=0;Update_Particle_System_VR(next,next->Step);next->ChildPosition={0,0,0};next->Disabled=1;}}
 }
 REIMPL_REPLACE(0x14016a7d0,leaf::Retire_Particle_VR);
-void Age_And_Integrate_Particles_VR(void* self,float delta){
- auto* s=static_cast<ParticleSystem*>(self);const float bound=std::bit_cast<float>(std::uint32_t{0x5d5e0b6b});s->BoundsMin={bound,bound,bound};s->BoundsMax={-bound,-bound,-bound};
+static void Integrate_Legacy(ParticleSystem* s,float delta){
  game_stl::Vector<std::uint16_t> indices{};Reserve_Words(indices,s->Count);
  // Keep the original live loop for child bursts. They can re-enter
  // emitter processing, change storage or switch integration modes.
@@ -547,6 +552,135 @@ void Age_And_Integrate_Particles_VR(void* self,float delta){
   if(!s->Config->IntegrationMode)Integrate_Particle_VR(s,index,delta);else if(!p->Handled)reimpl::original<void(*)(void*,std::int32_t,float)>(0x140167350)(s,index,delta);
  }
  if(indices.First)game_stl::Free_Storage(&indices);
+}
+namespace {
+namespace stream = engine::graphics::particle_stream;
+
+// Only run this kernel when the live traversal cannot trigger another
+// emitter, change its storage or enter a pose callback. Each record is
+// independent until the ordered min/max and free-list reductions.
+bool Can_Stream(const ParticleSystem& s) {
+    const auto& c=*s.Config;
+    return s.Count>0 && s.Count<=32767 && !c.IntegrationMode && !c.Physics &&
+        !c.DeathChild && !c.TrailChild && s.Owner && !c.LocalCoordinates &&
+        (!s.Owner->Model || (c.RadialForce<0.01f && c.RadialForce> -0.01f));
+}
+
+template<class Retire>
+void Stream_Particles(ParticleSystem& s,float delta,Retire retire) {
+    const auto& c=*s.Config;
+    const auto a=c.Acceleration;
+    const bool accelerate=c.Gravity>=0.01f || !(c.Gravity> -0.01f) ||
+        a.X*a.X+a.Y*a.Y+a.Z*a.Z>0.01f;
+    Vec3 force=a;
+    if (accelerate) {
+        if (s.Owner->Model && c.LocalAcceleration) force=Transform_Acceleration(s.Transform,a);
+        force.Z-=c.Gravity;
+    }
+    auto low=s.BoundsMin,high=s.BoundsMax;
+    const engine::graphics::particle_slots::Index slots(s.Particles,s.Count);
+    const unsigned n=s.Count;
+    for (unsigned i=0;i<n;++i) {
+        if (slots) {
+            i=slots.Next<false>(i,n,[&](unsigned j){return s.Particles[j].Age;});
+            if (i==n) break;
+        }
+        auto& p=s.Particles[i];
+        if (!Alive(p)) continue;
+        p.Age=delta+p.Age;
+        p.Delta=delta;
+        if (!(p.Lifetime>p.Age)) {
+            retire(i);
+            continue;
+        }
+        if (accelerate) {
+            p.Velocity.X=force.X*delta+p.Velocity.X;
+            p.Velocity.Y=force.Y*delta+p.Velocity.Y;
+            p.Velocity.Z=force.Z*delta+p.Velocity.Z;
+        }
+        p.Previous=p.Position;
+        auto& v=p.CombinedVelocity;
+        v={p.Velocity.X+p.Drift.X,p.Drift.Y+p.Velocity.Y,p.Drift.Z+p.Velocity.Z};
+        if (c.InheritMotion) {
+            v.X=c.MotionFactor*s.Motion.X+v.X;
+            v.Y=s.Motion.Y*c.MotionFactor+v.Y;
+            v.Z=s.Motion.Z*c.MotionFactor+v.Z;
+        }
+        p.Position.X=delta*v.X+p.Position.X;
+        p.Position.Y=v.Y*delta+p.Position.Y;
+        p.Position.Z=v.Z*delta+p.Position.Z;
+        const float r=Particle_Radius(&s,i);
+        low.X=Sse_Min(p.Position.X-r,low.X);
+        low.Y=Sse_Min(p.Position.Y-r,low.Y);
+        low.Z=Sse_Min(p.Position.Z-r,low.Z);
+        high.X=Sse_Max(r+p.Position.X,high.X);
+        high.Y=Sse_Max(r+p.Position.Y,high.Y);
+        high.Z=Sse_Max(p.Position.Z+r,high.Z);
+    }
+    s.BoundsMin=low;
+    s.BoundsMax=high;
+}
+
+// Verify against the live multipass operation. The private dense copy
+// deliberately visits even the reset slots. It never touches the live slot
+// index, calls a child, allocates a game vector or advances a random stream.
+void Verify_Stream(ParticleSystem& s,float delta) {
+    struct Scratch {
+        Particle records[32767];
+        std::uint16_t deaths[32767];
+    };
+    static thread_local std::unique_ptr<Scratch> scratch;
+    if (!scratch) scratch.reset(new Scratch);
+    ParticleSystem copy;
+    std::memcpy(&copy,&s,sizeof copy);
+    copy.Particles=scratch->records;
+    const auto bytes=sizeof(Particle)*s.Count;
+    std::memcpy(copy.Particles,s.Particles,bytes);
+    unsigned deaths=0;
+    Stream_Particles(copy,delta,[&](unsigned i) {
+        scratch->deaths[deaths++]=static_cast<std::uint16_t>(i);
+        --copy.ActiveCount;
+        copy.Particles[i].Delta=0;
+        copy.Particles[i].Age=-1;
+    });
+    const auto before=s.Free.First ? s.Free.size() : 0;
+    Integrate_Legacy(&s,delta);
+    const auto after=s.Free.First ? s.Free.size() : 0;
+    if (copy.ActiveCount!=s.ActiveCount || after!=before+deaths ||
+        (deaths && std::memcmp(s.Free.First+before,scratch->deaths,deaths*sizeof(std::uint16_t))) ||
+        std::memcmp(copy.Particles,s.Particles,bytes) ||
+        std::memcmp(&copy.BoundsMin,&s.BoundsMin,sizeof(Vec3)) ||
+        std::memcmp(&copy.BoundsMax,&s.BoundsMax,sizeof(Vec3))) {
+        std::fprintf(stderr,"Fork particle stream mismatch=1 capacity=%d active=%d deaths=%u\n",
+                     s.Count,s.ActiveCount,deaths);
+        std::fflush(stderr);
+        std::abort();
+    }
+    ++stream::totals.checked;
+}
+}
+void Age_And_Integrate_Particles_VR(void* self,float delta) {
+    auto& s=*static_cast<ParticleSystem*>(self);
+    const float bound=std::bit_cast<float>(std::uint32_t{0x5d5e0b6b});
+    s.BoundsMin={bound,bound,bound};
+    s.BoundsMax={-bound,-bound,-bound};
+    const auto mode=stream::Setting();
+    if (mode==stream::Mode::Original || !Can_Stream(s)) {
+        if (mode!=stream::Mode::Original) ++stream::totals.fallback;
+        return Integrate_Legacy(&s,delta);
+    }
+    const auto before=s.ActiveCount;
+    using Clock=std::chrono::steady_clock;
+    const bool profile=mode==stream::Mode::Profile || mode==stream::Mode::Reference;
+    const auto start=profile ? Clock::now() : Clock::time_point{};
+    if (mode==stream::Mode::Reference) Integrate_Legacy(&s,delta);
+    else if (mode==stream::Mode::Verify) Verify_Stream(s,delta);
+    else Stream_Particles(s,delta,[&](unsigned i){Retire_Particle_VR(&s,i);});
+    if (profile) stream::totals.ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count();
+    ++stream::totals.batches;
+    stream::totals.survivors+=s.ActiveCount;
+    stream::totals.retired+=before-s.ActiveCount;
+    stream::totals.capacity+=s.Count;
 }
 REIMPL_REPLACE(0x140166020,leaf::Age_And_Integrate_Particles_VR);
 void Update_Particle_System_VR(void* self,float delta){
