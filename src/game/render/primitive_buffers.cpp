@@ -1,4 +1,5 @@
 #include "primitive_buffers.hpp"
+#include "frame_upload.hpp"
 #include "game/foundation/array_storage.hpp"
 #include "game/foundation/memory.hpp"
 #include "core/hook.hpp"
@@ -91,11 +92,12 @@ template<class Pool> std::uint32_t Advance(Pool* pool,std::int32_t count,void** 
     pool->Cursor=Add(pool->Cursor,count);pool->Offset=Add(pool->Offset,count);
     return static_cast<std::uint32_t>(*offset);
 }
-template<class Pool> HRESULT Unlock(Pool* pool) noexcept {
+template<class Pool> HRESULT Unlock(Pool* pool,bool abort=false) noexcept {
     if(!pool || !pool->Locked || !pool->Buffers.First || pool->Current<0 || pool->Current>=pool->Buffers.Last-pool->Buffers.First)return D3DERR_INVALIDCALL;
     // Unlock invalidates the CPU mapping, including any staged scratch.
     // The command's range metadata remains available to the draw pass.
     pool->Locked=nullptr;
+    if(abort && frames::Discard_Upload(pool->Buffers.First[pool->Current]->Buffer))return S_OK;
     if constexpr(std::is_same_v<Pool,Primitive_Index_Pool>)return Unlock_Dynamic_Index_Buffer(pool->Buffers.First[pool->Current]);
     else return Unlock_Dynamic_Vertex_Buffer(pool->Buffers.First[pool->Current]);
 }
@@ -159,7 +161,12 @@ void Commit_Primitive_Buffer_Ranges(game_stl::Vector<void*>& listeners,void* arg
     std::int32_t narrow=-1,wide=-1,indices=-1;
     struct Locks {
         bool Narrow=false,Wide=false,Indices=false,Completed=false;
-        ~Locks(){if(Narrow)Unlock_Primitive_Vertex_24();if(Wide)Unlock_Primitive_Vertex_36();if(Indices)Unlock_Primitive_Indices();if(!Completed)Reset_Primitive_Pools();}
+        ~Locks(){
+            if(Narrow)Unlock(Primitive_Vertex_Buffers_24(),!Completed);
+            if(Wide)Unlock(Primitive_Vertex_Buffers_36(),!Completed);
+            if(Indices)Unlock(Primitive_Index_Buffers(),!Completed);
+            if(!Completed)Reset_Primitive_Pools();
+        }
     } locks;
     if(count24>0){Lock_Primitive_Vertex_24(count24,&narrow);if(narrow<0)throw std::runtime_error("Cannot lock primitive vertex24 range");locks.Narrow=true;}
     if(count36>0){Lock_Primitive_Vertex_36(count36,&wide);if(wide<0)throw std::runtime_error("Cannot lock primitive vertex36 range");locks.Wide=true;}

@@ -107,6 +107,19 @@ Channel channel;
 }
 bool Enabled() noexcept { return channel.real && channel.owner==GetCurrentThreadId(); }
 HRESULT Consume_Failure() noexcept { return std::exchange(channel.fault,S_OK); }
+HRESULT Check_Submission(HRESULT status) noexcept {
+    // A capacity or API barrier may have executed a staged upload on the
+    // owner. Pooled unlock runs in a destructor that cannot propagate its
+    // HRESULT. Latch the fault for the same recovery gate as worker errors.
+    if (FAILED(status) && Enabled()) {
+        auto& q=channel;
+        q.failed=true;
+        if (SUCCEEDED(q.fault) || status==D3DERR_DEVICELOST || status==D3DERR_DEVICENOTRESET)
+            q.fault=status;
+        std::fprintf(stderr,"Fork replay failure sync=%u submission=%ld\n",q.frame,static_cast<long>(status));
+    }
+    return status;
+}
 void Check_Completion() {
     if (channel.exception) std::rethrow_exception(std::exchange(channel.exception,{}));
 }
@@ -266,6 +279,7 @@ void Complete(const char* reason) noexcept {
     const auto r=t.result;
     const auto sync=t.frame,draws=t.draws,commands=t.count,producer=t.producer;
     const auto bytes=t.used,serial=t.serial;
+    const auto meshes=t.meshes,legacy_meshes=t.legacy_meshes;
     const auto queued=t.queued,baseline=t.baseline;
     const auto generation=t.generation;
     const auto present_id=frame_metrics::Current_Id();
@@ -294,9 +308,9 @@ void Complete(const char* reason) noexcept {
         frame_metrics::Finish();
     }
     q.inside=false;
-    std::fprintf(stderr,"Fork replay sync=%u serial=%llu mode=%s draws=%u commands=%u bytes=%zu queued=%lld start=%lld first_draw=%lld last_draw=%lld end=%lld wait=%lld status=%ld errors=%u producer=%u consumer=%u inside=%u sample=%lld cpu=%llu generation=%llu baseline=%lld present_id=%u quads=%u moved=%u\n",
+    std::fprintf(stderr,"Fork replay sync=%u serial=%llu mode=%s draws=%u commands=%u bytes=%zu queued=%lld start=%lld first_draw=%lld last_draw=%lld end=%lld wait=%lld status=%ld errors=%u producer=%u consumer=%u inside=%u sample=%lld cpu=%llu generation=%llu baseline=%lld present_id=%u quads=%u moved=%u meshes=%u other_meshes=%u\n",
         sync,serial,q.worker ? "worker" : "inline",draws,commands,bytes,queued,r.start,r.first,r.final,r.end,
-        waited,static_cast<long>(status),r.errors,producer,r.thread,inside,sample,r.cycles,generation,baseline,present_id,r.quads,r.interpolated);
+        waited,static_cast<long>(status),r.errors,producer,r.thread,inside,sample,r.cycles,generation,baseline,present_id,r.quads,r.interpolated,meshes,legacy_meshes);
     if (r.errors) std::fprintf(stderr,"Fork replay failure sync=%u status=%ld\n",sync,r.failure);
 }
 void Tick_Begin(unsigned frame) noexcept {

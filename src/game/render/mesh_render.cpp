@@ -1,5 +1,7 @@
 #include "game/render/draw_scope.hpp"
 #include "mesh_submission.hpp"
+#include "frame_handoff.hpp"
+#include "frame_mesh.hpp"
 #include "device_cache.hpp"
 #include "game/leaf/leaf_bn/leaf_api_bn.hpp"
 #include "mesh_render.hpp"
@@ -140,7 +142,51 @@ std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pa
     return (*static_cast<End**>(p->Renderer))[11](p->Renderer,0,0,0);
 }
 std::uintptr_t Draw_Mesh_Level(void* object,std::uint8_t snapshot) {
+    frames::Barrier("synchronous_mesh");
     return Draw_Level(object,snapshot,false);
+}
+// Consume existing cache updates exactly once. The legacy narrow mesh queue
+// and full-scene capture are mutually exclusive. Reserve before touching
+// bindings so an unsupported range can take the ordinary path intact.
+static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result) {
+    const auto low=*Device_Cache_Field<unsigned,0x18>();
+    const auto first=*High_Constant_Begin(),end=*High_Constant_End();
+    if (low>255 || end>255 || first<72 || first>end) return false;
+    const auto high=end>72 ? end-first : 0;
+    const auto& triangles=geometry.Primitive_Levels;
+    const auto& vertices=geometry.Vertex_Levels;
+    const auto count=geometry.Levels>1 ? triangles.size() : 0;
+    if ((!count && geometry.Levels>1 && level>geometry.Levels) || count>256 || (count && vertices.size()<count)) return false;
+    auto* declaration=model::Vertex_Declaration(static_cast<std::size_t>(geometry.Format));
+    if (!declaration || !geometry.Indices || !geometry.Vertices_Buffer) return false;
+    const auto bytes=(low+high)*16;
+    auto* storage=static_cast<std::byte*>(frames::Reserve(bytes+count*sizeof(frames::Mesh::Level)));
+    if (!storage) return false;
+    auto* table=reinterpret_cast<frames::Mesh::Level*>(storage+bytes);
+    for (unsigned i=0;i<count;++i) table[i]={vertices.First[i],triangles.First[i]};
+
+    submission::Draw bindings;
+    bindings.Begin();
+    {
+        struct Scope {
+            explicit Scope(submission::Draw& out) { submission::recording=&out; }
+            ~Scope() { submission::recording=nullptr; }
+        } scope(bindings);
+        leaf::Set_Cached_Indices_LY(geometry.Indices);
+        leaf::Set_Stream_Source_MS(0,geometry.Vertices_Buffer,0,geometry.Stride);
+        leaf::Flush_Vertex_Shader_Constants();
+    }
+    if (low) std::memcpy(storage,bindings.constants,16*low);
+    if (high) std::memcpy(storage+16*low,bindings.constants+4*first,16*high);
+    if (!bindings.change_indices) bindings.indices=static_cast<IDirect3DIndexBuffer9*>(geometry.Indices);
+    if (!bindings.change_stream) bindings.stream=static_cast<IDirect3DVertexBuffer9*>(geometry.Vertices_Buffer);
+    frames::Mesh mesh{std::move(bindings.indices),std::move(bindings.stream),{},bindings.change_indices,
+        bindings.change_stream,geometry.Stride,{geometry.Vertices,geometry.Primitives},
+        geometry.Levels,level,static_cast<unsigned>(count),table,
+        reinterpret_cast<const float*>(storage),low,first,high};
+    mesh.declaration=declaration;
+    result=frames::Check_Submission(frames::Record("DrawMesh",std::move(mesh)));
+    return true;
 }
 static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferred) {
     auto* self=static_cast<Mesh_Geometry*>(object);
@@ -172,8 +218,25 @@ static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferre
         level=_mm_cvttss_si32(_mm_set_ss(value));
         if(level<1) return 0;
     }
+    if (multiple) {
+        const auto count=self->Primitive_Levels.size();
+        if (count && (count>INT_MAX || std::min<std::uint64_t>(level,count-1)>=self->Vertex_Levels.size())) {
+            if (frames::Recording()) {
+                frames::Barrier("invalid_mesh_levels");
+                frames::Check_Submission(D3DERR_INVALIDCALL);
+            }
+            return static_cast<std::uint32_t>(D3DERR_INVALIDCALL);
+        }
+    }
     // Only Draw_Mesh_Render_Task discards the HRESULT. The ordinary
     // Draw_Mesh_Level API and HD/snapshot paths stay synchronous.
+    if (frames::Recording() && !submission::active && !submission::recording) {
+        HRESULT status;
+        if (Capture_Mesh(*self,level,status)) return static_cast<std::uint32_t>(status);
+        // Unusual level tables and shader ranges retain their ordered
+        // individual device commands when capture is still active.
+        if (frames::Recording()) ++frames::capturing->legacy_meshes;
+    }
     auto* queue=deferred ? submission::active : nullptr;
     if (queue && (*Device_Cache_Field<unsigned,0x18>()>255 || *High_Constant_End()>255 ||
         *High_Constant_Begin()<72 || *High_Constant_Begin()>*High_Constant_End())) {
@@ -214,12 +277,14 @@ REIMPL_REPLACE(0x140187b30,engine::graphics::Draw_Mesh_Level);
 namespace engine::graphics {
 std::uintptr_t Draw_Primitive_Mesh(void* mesh,unsigned mode,int alternate,int cull,int quality) {
     if(!mesh)return 0;
+    frames::Barrier("synchronous_primitive_mesh");
     detail::Primitive_Draw_Scope scope(mode,alternate,cull,quality);
     if(FAILED(scope.Status))return static_cast<std::uint32_t>(scope.Finish(scope.Status));
     return static_cast<std::uint32_t>(scope.Finish(static_cast<HRESULT>(Draw_Mesh_Level(mesh,0))));
 }
 std::uintptr_t Draw_Effect_Mesh(void* mesh,void* effect) {
     if(!mesh)return 0;if(!effect)return static_cast<std::uint32_t>(E_POINTER);
+    frames::Barrier("synchronous_effect_mesh");
     detail::Effect_Draw_Scope scope(effect);
     for(int pass=0;pass<scope.Count;++pass){
         auto result=scope.Begin_Pass(pass);if(FAILED(result))return static_cast<std::uint32_t>(result);

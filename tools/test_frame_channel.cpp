@@ -155,6 +155,12 @@ int main() {
     markers[0].broken=false;
     markers[0].immediate=true;
     assert(Drain("retry") && retired==4);
+    channel.failed=false;
+    assert(Check_Submission(S_OK)==S_OK && !channel.failed);
+    assert(Check_Submission(E_FAIL)==E_FAIL && channel.failed);
+    assert(Check_Submission(D3DERR_DEVICELOST)==D3DERR_DEVICELOST);
+    assert(Check_Submission(E_INVALIDARG)==E_INVALIDARG);
+    assert(Consume_Failure()==D3DERR_DEVICELOST && Consume_Failure()==S_OK);
     Detach();
     assert(retired==4 && !Enabled() && !awaiting);
     for (auto& marker:markers) assert(marker.refs==1);

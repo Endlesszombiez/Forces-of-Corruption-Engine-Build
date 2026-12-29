@@ -14,6 +14,7 @@ bool Ready(unsigned milliseconds) noexcept;
 long long Publication_Time() noexcept;
 bool Enabled() noexcept;
 HRESULT Consume_Failure() noexcept;
+HRESULT Check_Submission(HRESULT status) noexcept;
 void Check_Completion();
 void Tick_Begin(unsigned frame) noexcept;
 void Tick_End() noexcept;

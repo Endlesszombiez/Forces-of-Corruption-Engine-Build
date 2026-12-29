@@ -46,7 +46,7 @@ public:
     } result;
     // Instrument only successful calls, never a gap between state changes.
     long long completed[8192];
-    unsigned begins=0,ends=0;
+    unsigned begins=0,ends=0,meshes=0,legacy_meshes=0;
     bool malformed=false;
     unsigned count=0,draws=0,controls=0,frame=0,producer=0;
     std::size_t used=0;
@@ -70,7 +70,7 @@ public:
             p=next;
         }
         head=last=nullptr;
-        count=draws=begins=ends=0;
+        count=draws=begins=ends=meshes=legacy_meshes=0;
         malformed=false;
         used=0;
         result={};
@@ -99,6 +99,7 @@ public:
         last=item;
         ++count;
         draws+=draw;
+        meshes+=draw && !std::strcmp(method,"DrawMesh");
         return true;
     }
     void Execute() noexcept {

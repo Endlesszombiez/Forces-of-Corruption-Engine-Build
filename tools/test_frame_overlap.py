@@ -57,6 +57,13 @@ class FrameOverlap(unittest.TestCase):
                     log.replace('present_id=12', 'present_id=13')):
             self.assertFalse(accepted(analyze(bad, 'worker')))
 
+    def test_mesh_packets(self):
+        log = replay(2).rstrip() + ' quads=0 moved=0 meshes=88 other_meshes=1\n' + tick()
+        stats = analyze(log, 'worker')
+        self.assertTrue(accepted(stats))
+        self.assertEqual((stats['mesh_draws'], stats['other_meshes']), (88, 1))
+        self.assertFalse(accepted(analyze(log.replace('meshes=88', 'meshes=124'), 'worker')))
+
     def test_legacy_trace(self):
         log = replay(legacy=True).replace('Fork replay', 'other thread\nFork replay') + tick()
         stats = analyze(log, 'worker')

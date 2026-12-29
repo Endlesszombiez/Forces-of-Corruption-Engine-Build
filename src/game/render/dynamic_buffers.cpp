@@ -1,5 +1,5 @@
 #include "dynamic_buffers.hpp"
-#include "frame_tape.hpp"
+#include "frame_handoff.hpp"
 #include "frame_upload.hpp"
 #include "quad_snapshot.hpp"
 #include <cstring>
@@ -125,15 +125,15 @@ HRESULT End_Upload(Buffer* buffer,const char* method) noexcept {
             auto* result=&frames::capturing->result;
             // Record either owns the range or executes inline before the
             // arena is recycled. Only the native buffer survives the fill.
-            return frames::Record(method,[resource=Microsoft::WRL::ComPtr<Buffer>(buffer),
+            return frames::Check_Submission(frames::Record(method,[resource=Microsoft::WRL::ComPtr<Buffer>(buffer),
                     frozen,offset,bytes,flags,runs,count,result](IDirect3DDevice9*) noexcept -> HRESULT {
                 return Replay_Upload(resource.Get(),offset,bytes,flags,frozen,runs,count,result);
-            });
+            }));
         }
     }
     // A barrier or a full arena disarmed capture after the CPU lock.
     frames::Barrier("interrupted_dynamic_upload");
-    return Replay_Upload(buffer,offset,bytes,flags,data,staged.runs,count,nullptr);
+    return frames::Check_Submission(Replay_Upload(buffer,offset,bytes,flags,data,staged.runs,count,nullptr));
 }
 
 void Cancel_Mapping(const void* buffer) noexcept {
@@ -166,6 +166,14 @@ struct Shared_Owner {
     ~Shared_Owner(){if(Value)Destroy_Dynamic_Vertex_Buffer(Value);}
 };
 Shared_Owner& Shared(){static Shared_Owner owner;return owner;}
+}
+bool frames::Discard_Upload(const void* buffer) noexcept {
+    if(!buffer)return false;
+    auto* slot=Find_Mapping(buffer);
+    if(!slot)return false;
+    delete[] slot->data;
+    *slot={};
+    return true;
 }
 bool frames::Stage_Quads(void* output,unsigned count,float alpha,std::uint64_t epoch) noexcept {
     if(!Recording() || !output || !count)return false;
