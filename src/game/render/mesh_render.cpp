@@ -224,7 +224,8 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
         const auto& state=Transforms();
         if (mesh_world::Record_Pose(tape,mesh,*pose,state.World_Rows,state.View,state.Projection,
                                     storage,bytes+count*sizeof(*table)) ||
-            mesh_world::Record(mesh,*pose,state.World_Rows,state.View,state.Projection)) {
+            mesh_world::Record(mesh,*pose,state.World_Rows,state.View,state.Projection,
+                               reinterpret_cast<float*>(storage))) {
             result=S_OK;
             return true;
         }

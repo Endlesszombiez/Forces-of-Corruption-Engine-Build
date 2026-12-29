@@ -29,6 +29,35 @@ struct Capture {
     Object_Inputs inputs{};
     unsigned long long serial=frames::Serial();
 
+    // An ACT-only receipt from the two actual shader multiplications.
+    // Never infer a product from cache dirtiness or an effect handle.
+    struct Products {
+        unsigned available=0,controls;
+        float world[16],view[16],eye[16],projection[16],clip[16];
+        void View(const void* left,const void* right,const void* result) noexcept {
+            std::memcpy(world,left,64);
+            std::memcpy(view,right,64);
+            std::memcpy(eye,result,64);
+            controls=_mm_getcsr()&~63u;
+            available=World_View;
+        }
+        void Project(const void* left,const void* right,const void* result) noexcept {
+            available&=World_View;
+            if (!available || controls!=(_mm_getcsr()&~63u) || std::memcmp(left,eye,64)) return;
+            std::memcpy(projection,right,64);
+            std::memcpy(clip,result,64);
+            available|=Clip;
+        }
+        bool Read(const float* w,const void* v,const void* p,unsigned required,float (&out)[3][16]) const noexcept {
+            if ((required&available)!=required || !required || controls!=(_mm_getcsr()&~63u) ||
+                std::memcmp(world,w,64) || std::memcmp(view,v,64) ||
+                ((required&Clip) && std::memcmp(projection,p,64))) return false;
+            std::memcpy(out[1],eye,64);
+            if (required&Clip) std::memcpy(out[2],clip,64);
+            return true;
+        }
+    } products;
+
     Capture(const void* owner,const rigid::Pose& pose,const void* rows,float fraction) noexcept
         : task(owner),endpoints(pose),sampled(rows),alpha(fraction) {
         active=task && serial ? this : nullptr;
@@ -107,6 +136,62 @@ struct Snapshot {
         }
         if (semantics&(Clip|World_View)) math::Matrix_Multiply(out[1],out[0],view);
         if (semantics&Clip) math::Matrix_Multiply(out[2],out[1],projection);
+    }
+    // A reusable source has an explicit graphics output span. Neither the
+    // recorder nor a later sample can read it before the first CPU join.
+    struct Output {
+        float* registers=nullptr;
+        unsigned matrix=0,controls=0;
+        bool transpose=false;
+    } output;
+
+    static bool Reference(const Capture& capture,const rigid::Matrix& target,const void* view,
+                          const void* projection,float (&out)[3][16]) noexcept {
+        const unsigned products=capture.semantics&(Clip|World_View);
+        Project(target,view,projection,World,out);
+        if (!products) return false;
+        if (capture.products.Read(out[0],view,projection,products,out)) return true;
+        math::Matrix_Multiply(out[1],out[0],view);
+        if (products&Clip) math::Matrix_Multiply(out[2],out[1],projection);
+        return false;
+    }
+    // Called only after successful command placement. The offered range
+    // cannot depend on any earlier slot. Keep the other registers intact,
+    // including float3 padding and state inherited by subsequent passes.
+    void Compile_Source(frames::Tape& tape,const frames::Mesh& mesh,const Capture& capture,
+                        float* storage) noexcept {
+        if (!tape.offer || tape.source || tape.view_source || !endpoints.id ||
+            !storage || storage!=mesh.constants || mesh.low>255 || mesh.high_count>255-mesh.low ||
+            (mesh.high_count && (mesh.high_first<mesh.low || mesh.high_first>255-mesh.high_count)) ||
+            ((_mm_getcsr()^tape.controls)&~63u)) return;
+        rigid::Matrix target;
+        if (!endpoints.Interpolate(alpha,target) || std::memcmp(&target,&sampled,sizeof target)) return;
+        float reference[3][16];
+        const bool cached=Reference(capture,target,view,projection,reference);
+        for (int i=2;i>=0;--i) {
+            Binding found{};
+            if (!(semantics&(1u<<i)) || !Locate(mesh,reference[i],found) || found.ambiguous) continue;
+            for (float x:reference[i]) if (!std::isfinite(x)) return;
+            output={storage+4*found.offset,unsigned(i),tape.controls,found.transpose};
+            std::memset(output.registers,0,64);
+            ++tape.result.deferred_sources;
+            if (cached) ++tape.result.cached_sources;
+            return;
+        }
+    }
+    bool Materialize() const noexcept {
+        struct Restore {
+            unsigned saved=_mm_getcsr();
+            ~Restore() { _mm_setcsr(saved); }
+        } restore;
+        _mm_setcsr(output.controls);
+        rigid::Matrix target;
+        if (!endpoints.Interpolate(alpha,target) || std::memcmp(&target,&sampled,sizeof target)) return false;
+        float matrices[3][16];
+        Project(target,view,projection,1u<<output.matrix,matrices);
+        if (output.transpose) math::Matrix_Transpose(output.registers,matrices[output.matrix]);
+        else std::memcpy(output.registers,matrices[output.matrix],64);
+        return true;
     }
     static bool Locate_Vector(const frames::Mesh& mesh,const float* value,unsigned lanes,Binding& found) noexcept {
         if (lanes!=3 && lanes!=4) return false;
@@ -216,6 +301,18 @@ struct Draw {
 
     template<class Device> HRESULT Submit(Device* device) const noexcept {
         if (!pose) return mesh.Submit(device);
+        if (pose->output.registers && !frames::sample_result) {
+            if (!pose->Materialize()) return D3DERR_INVALIDCALL;
+            const auto hr=mesh.Submit(device);
+            if (SUCCEEDED(hr)) {
+                auto& stats=*pose->result;
+                ++stats.source_draws;
+                ++stats.world_draws;
+                if (pose->endpoints.id>>63) ++stats.tick_worlds;
+                else if (pose->endpoints.id>>62) ++stats.derived_worlds;
+            }
+            return hr;
+        }
         alignas(16) float scratch[4*255];
         Snapshot::Changes changes;
         const bool rebuilt=pose->Rebuild(mesh,scratch,frames::sample_alpha,changes);
@@ -284,7 +381,7 @@ struct Library {
 };
 
 inline bool Record(frames::Mesh& mesh,const Capture& capture,const void* rows,
-                   const void* view,const void* projection) noexcept {
+                   const void* view,const void* projection,float* storage=nullptr) noexcept {
     auto* tape=frames::capturing;
     if (!tape || capture.serial!=tape->serial) return false;
     if ((capture.semantics&Supported) && (mesh.low>=4 || mesh.high_count>=4) &&
@@ -299,8 +396,13 @@ inline bool Record(frames::Mesh& mesh,const Capture& capture,const void* rows,
             std::memcpy(pose->view,view,sizeof pose->view);
             std::memcpy(pose->projection,projection,sizeof pose->projection);
             pose->result=&tape->result;
+            if (tape->offer && (!storage || mesh.low>255 || mesh.high_count>255-mesh.low || mesh.count>256 ||
+                !tape->Last_Reservation(storage,16*(mesh.low+mesh.high_count)+mesh.count*sizeof(*mesh.table)) ||
+                (mesh.count && mesh.table!=reinterpret_cast<const frames::Mesh::Level*>(storage+4*(mesh.low+mesh.high_count)))))
+                storage=nullptr;
             Draw draw{std::move(mesh),pose};
             if (auto* stored=tape->Store("DrawMesh",std::move(draw))) {
+                pose->Compile_Source(*tape,stored->mesh,capture,storage);
                 Library::Publish(*tape,stored);
                 return true;
             }

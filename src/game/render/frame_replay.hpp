@@ -346,6 +346,10 @@ static Slot* World_Source(unsigned long long serial,float alpha) noexcept {
         Reject_World(old.revision!=resource_revision ? "resource_revision" : "invalid_source");
         return nullptr;
     }
+    if ((old.controls^t->controls)&~63u) {
+        Reject_World("fp_controls");
+        return nullptr;
+    }
     if (!Matches_Recorded_Output(slot->entry,t->device)) {
         q.available=nullptr;
         Reject_World("output_change");
@@ -546,6 +550,8 @@ void Complete(const char* reason) noexcept {
         frame_metrics::Finish();
     }
     q.inside=false;
+    if (r.deferred_sources) std::fprintf(stderr,"Fork source commands sync=%u serial=%llu outputs=%u cached=%u draws=%u\n",
+        sync,serial,r.deferred_sources,r.cached_sources,r.source_draws);
     if (r.pose_draws) std::fprintf(stderr,"Fork pose commands sync=%u serial=%llu draws=%u endpoints=%u inside=%u sourced=%u id=%llu at=%lld\n",
         sync,serial,r.pose_draws,r.pose_endpoints,endpoint_inside,authoritative,endpoint_id,endpoint_at);
     if (view_source) std::fprintf(stderr,"Fork view snapshot sync=%u source=%llu serial=%llu present_id=%u meshes=%u poses=%u moved=%u uploads=%u bytes=%u quads=%u points=%u inside=%u first=%lld status=%ld errors=%u\n",
@@ -555,6 +561,7 @@ void Complete(const char* reason) noexcept {
         sync,source,serial,present_id,r.retimed_worlds,r.retimed_quads,static_cast<long>(status),r.errors);
     if (status==S_OK && !q.failed && generation==q.generation && t.world.through && !slot.Dependent()) {
         const char* veto=t.rejected ? t.rejected : !slot.acquired ? "entry_state" :
+            r.deferred_sources!=r.source_draws ? "unwritten_registers" :
             !t.world.meshes ? "no_mesh" : t.revision!=resource_revision ? "resource_write" : nullptr;
         if (!veto) q.available=&slot;
         else std::fprintf(stderr,"Fork scene miss sync=%u serial=%llu reason=%s\n",sync,serial,veto);

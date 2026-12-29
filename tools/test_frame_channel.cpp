@@ -116,6 +116,9 @@ static void Check_Resample() {
     ++b.frame;
     assert(FAILED(b.Resample(a,.5f)));
     --b.frame;
+    b.controls^=_MM_FLUSH_ZERO_MASK;
+    assert(FAILED(b.Resample(a,.75f)) && calls==1);
+    b.controls=a.controls;
     assert(b.Resample(a,.75f)==S_OK && calls==2 && owner_calls==3);
     assert(a.result.world_draws==1 && b.result.world_draws==1 && b.result.samples==1);
     assert(b.Resample(a,1)==D3DERR_DEVICELOST && b.result.samples==1);

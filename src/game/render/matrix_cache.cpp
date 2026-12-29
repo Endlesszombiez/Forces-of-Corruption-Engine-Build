@@ -4,6 +4,7 @@
 #include "game/leaf/leaf_fu/leaf_api_fu.hpp"
 #include "game/leaf/leaf_ll/leaf_api_ll.hpp"
 #include "mesh_packet.hpp"
+#include "mesh_world.hpp"
 namespace {
 using namespace engine::graphics::shader_jobs;
 void Shader_Inverse(void* output, float* determinant, const void* matrix) noexcept {
@@ -13,6 +14,14 @@ void Shader_Inverse(void* output, float* determinant, const void* matrix) noexce
 void Shader_Product(void* output, const void* left, const void* right) noexcept {
     auto serial=[&]() noexcept { engine::math::Matrix_Multiply(output,left,right); };
     if (!scene || !active || !scene->Resolve({Op::Product,left,right},output,serial)) serial();
+    if (auto* capture=engine::graphics::mesh_world::active;
+        capture && capture->serial==engine::graphics::frames::Serial()) {
+        auto& transforms=engine::graphics::Transforms();
+        if (left==transforms.World_Upload && right==transforms.View)
+            capture->products.View(left,right,output);
+        else if (left==transforms.Matrices[3] && right==transforms.Projection)
+            capture->products.Project(left,right,output);
+    }
 }
 }
 namespace leaf {

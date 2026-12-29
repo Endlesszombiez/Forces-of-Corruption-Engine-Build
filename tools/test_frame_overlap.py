@@ -35,14 +35,17 @@ class FrameOverlap(unittest.TestCase):
         from analyze_pose_commands import verify
         log = (replay(2).rstrip() + ' quads=30 moved=16 meshes=5 other_meshes=0 adopted=500 billboards=10'
                ' worlds=4 rejected_worlds=0 tick_worlds=1 optional=128 derived_worlds=1\n' + tick() +
+               'Fork source commands sync=123 serial=2 outputs=2 cached=1 draws=2\n'
                'Fork pose commands sync=123 serial=2 draws=4 endpoints=3 inside=2 sourced=1 id=4611686018427387906 at=388\n'
                'Fork visibility sync=123 source=0 serial=2 tree=0 entries=112 visible=24 worker=20 checked=1 moved=1 endpoint=1\n'
                'Fork mesh lifetime sync=123 serial=2 generation=4 id=12 producer=123 consumer=456 ordinal=100 '
                'draw=410 tick=124 start=360 end=600 destroyed=400 issue=601 retired=900 after=1\n')
-        self.assertEqual(verify(log), dict(draws=4, endpoints=3, inside=2, sourced=1, checked_packets=1,
+        self.assertEqual(verify(log), dict(materialized=2, certified=1, draws=4, endpoints=3,
+                                           inside=2, sourced=1, checked_packets=1,
                                            presented_packets=1, lifetimes=1, after=1))
         self.assertEqual(verify(log.replace('status=0', 'status=141953144'))['presented_packets'], 0)
-        for old, new in [('at=388', 'at=350'), ('id=4611686018427387906', 'id=7'),
+        for old, new in [('outputs=2', 'outputs=3'), ('cached=1', 'cached=3'),
+                         ('at=388', 'at=350'), ('id=4611686018427387906', 'id=7'),
                          ('sourced=1', 'sourced=3'), ('destroyed=400', 'destroyed=500'),
                          ('issue=601', 'issue=550'), ('after=1', 'after=0'), ('ordinal=100', 'ordinal=123'),
                          ('consumer=456', 'consumer=123'), ('generation=4 id', 'generation=3 id')]:

@@ -2,6 +2,7 @@
 import re
 from analyze_frame_overlap import FRAME, TICK
 
+SOURCE = re.compile(r'Fork source commands sync=(\d+) serial=(\d+) outputs=(\d+) cached=(\d+) draws=(\d+)')
 POSE = re.compile(r'Fork pose commands sync=(\d+) serial=(\d+) draws=(\d+) endpoints=(\d+) '
                   r'inside=(\d+) sourced=(\d+) id=(\d+) at=(\d+)')
 LIFE = re.compile(r'Fork mesh lifetime sync=(\d+) serial=(\d+) generation=(\d+) id=(\d+) '
@@ -12,6 +13,7 @@ CHECKED = re.compile(r'Fork visibility sync=(\d+) source=0 serial=(\d+) tree=0 e
 
 
 def verify(log):
+    sources = {}
     frames, ticks, poses, deaths, checked = {}, {}, {}, {}, set()
 
     def check(condition, detail):
@@ -28,6 +30,10 @@ def verify(log):
             ticks.setdefault(sync, []).append((begin, end))
         elif match := CHECKED.match(line):
             checked.add(tuple(map(int, match.groups())))
+        elif line.startswith('Fork source commands '):
+            match = SOURCE.fullmatch(line)
+            check(match and int(match[2]) not in sources, line)
+            sources[int(match[2])] = tuple(map(int, match.groups()))
         elif line.startswith(('Fork pose commands ', 'Fork mesh lifetime ')):
             record, pattern = (poses, POSE) if line.startswith('Fork pose') else (deaths, LIFE)
             match = pattern.fullmatch(line)
@@ -58,6 +64,13 @@ def verify(log):
         concurrent += inside
         sourced += paid
 
+    materialized = certified = 0
+    for sync, serial, count, cached, draws in sources.values():
+        f = frame(sync, serial)
+        check(0 < count == draws <= int(f[29]) and cached <= count, serial)
+        materialized += draws
+        certified += cached
+
     after = 0
     for sync, serial, gen, token, owner, worker, ordinal, draw, tick, start, end, death, issue, retired, late in deaths.values():
         f = frame(sync, serial)
@@ -66,5 +79,6 @@ def verify(log):
               and tick == sync + 1 and (start, end) in ticks.get(tick, [])
               and int(f[7]) < start < death < end <= issue < retired and late == (draw > death), serial)
         after += late
-    return dict(draws=total, endpoints=endpoints, inside=concurrent, sourced=sourced,
+    return dict(materialized=materialized, certified=certified, draws=total, endpoints=endpoints,
+                inside=concurrent, sourced=sourced,
                 checked_packets=matched, presented_packets=visible, lifetimes=len(deaths), after=after)

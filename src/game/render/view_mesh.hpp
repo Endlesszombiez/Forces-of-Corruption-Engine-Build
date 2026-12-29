@@ -45,12 +45,22 @@ struct View_Draw {
         else if (!base.endpoints.Interpolate(capture.alpha,target)) return;
         if (std::memcmp(rows,&target,sizeof target)) return;
         float old[3][16],next[3][16];
-        base.Matrices(base.sampled,old);
-        Snapshot current=base;
-        std::memcpy(current.view,view,64);
-        current.Matrices(target,next);
+        // The first view's register output is sealed before a translated
+        // tape can be pinned. Use that exact matrix for its matching
+        // semantic, including the original upload orientation.
+        const auto& output_span=base.output;
+        const auto* packed=output_span.registers;
+        if (packed && output_span.matrix) {
+            if (output_span.transpose) math::Matrix_Transpose(old[output_span.matrix],packed);
+            else std::memcpy(old[output_span.matrix],packed,64);
+        } else base.Matrices(base.sampled,old);
+        Snapshot::Reference(capture,target,view,projection,next);
+        float camera_view[16];
+        std::memcpy(camera_view,view,64);
         for (unsigned i=2;i>0;--i) {
             if (!(base.semantics & capture.semantics & (1u<<i))) continue;
+            if (packed && output_span.matrix && i!=output_span.matrix)
+                base.Matrices(base.sampled,old);
             Snapshot::Binding from{},to{};
             if (!Snapshot::Locate(source->mesh,old[i],from) || from.ambiguous ||
                 !Snapshot::Locate(fresh,next[i],to) || to.ambiguous ||
@@ -59,7 +69,7 @@ struct View_Draw {
             for (unsigned k=0;k<16;++k) {
                 if (!std::isfinite(old[i][k]) || !std::isfinite(next[i][k])) return;
                 changed|=old[i][k]!=next[i][k];
-                if (k>=12 && k<15) translated|=current.view[k]!=base.view[k];
+                if (k>=12 && k<15) translated|=camera_view[k]!=base.view[k];
                 if (k<12 && k%4==3) moved|=target.row[k]!=base.sampled.row[k];
             }
             camera=Camera::Intern(*output,view,capture.alpha);

@@ -42,7 +42,8 @@ inline thread_local Display_Updates display_updates;
 
 // One immutable packet owns all command closures and variable length inputs.
 // Only the owner constructs/destroys a tape. The consumer may touch the
-// command values, retained D3D references and its own timing result only.
+// command values, retained D3D references and declared output spans. A
+// first-view register output becomes read-only at the worker join.
 inline thread_local unsigned long long resource_revision=0;
 inline thread_local float sample_alpha=-1.f;
 
@@ -78,6 +79,7 @@ public:
         unsigned shared_uploads=0,shared_bytes=0,shared_quads=0;
         unsigned view_meshes=0,view_poses=0,view_moved=0;
         unsigned pose_draws=0,pose_endpoints=0;
+        unsigned deferred_sources=0,cached_sources=0,source_draws=0;
         unsigned long long endpoint_id=0;
         unsigned world_draws=0,world_rejected=0,tick_worlds=0,derived_worlds=0;
     } result;
@@ -288,6 +290,7 @@ inline HRESULT Tape::Resample(const Tape& previous,float alpha) noexcept {
     const auto& range=previous.world;
     if (sample_result || !range.before || !range.through || !range.draws ||
         previous.device!=device || previous.generation!=generation || previous.frame!=frame ||
+        ((previous.controls^controls)&~63u) ||
         !(range.alpha>=0 && alpha>range.alpha && alpha<=1)) return D3DERR_INVALIDCALL;
     sampling=this;
     sample_result=&result;

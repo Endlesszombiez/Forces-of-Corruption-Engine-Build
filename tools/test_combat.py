@@ -428,6 +428,7 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
             from analyze_pose_commands import verify as verify_commands
             receipts = verify_commands(gameplay)
             print('Fresh pose commands', receipts, flush=True)
+            require(receipts['materialized'] and receipts['certified'], f'No graphics-built source registers in {log}')
             require(receipts['checked_packets'], f'No concurrent tick-derived endpoint on a verified list in {log}')
         replay_stats = analyze(gameplay, frame_replay)
         print('Frame replay', replay_stats, flush=True)

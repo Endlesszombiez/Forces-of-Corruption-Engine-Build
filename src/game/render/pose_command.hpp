@@ -85,7 +85,7 @@ inline Pose_Draw* Record_Pose(frames::Tape& tape,frames::Mesh& mesh,const Captur
     else if (!capture.endpoints.Interpolate(capture.alpha,target)) return nullptr;
     if (std::memcmp(rows,&target,sizeof target) || std::memcmp(capture.sampled,&target,sizeof target)) return nullptr;
     float reference[3][16];
-    Snapshot::Project(target,view,projection,supported,reference);
+    Snapshot::Reference(capture,target,view,projection,reference);
     for (int i=2;i>=0;--i) {
         Snapshot::Binding binding{};
         if (!(supported&(1u<<i)) || !Snapshot::Locate(mesh,reference[i],binding) || binding.ambiguous) continue;

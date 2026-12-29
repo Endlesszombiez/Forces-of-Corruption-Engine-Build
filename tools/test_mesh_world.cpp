@@ -412,6 +412,114 @@ void View_Cases() {
     CHECK(!std::memcmp(out,expected,sizeof out));
 }
 
+void Source_Cases() {
+    for (unsigned variant=0;variant<8;++variant) {
+        Tape tape;
+        CHECK(tape.Init(variant==7 ? 192 : 4096));
+        tape.serial=45;
+        tape.controls=_mm_getcsr();
+        tape.offer=true;
+        gfx::frames::capturing=&tape;
+        gfx::rigid::Pose pair{};
+        pair.id=(1ull<<63)|5;
+        pair.previous={{1,0,0,2,0,1,0,4,0,0,1,6}};
+        pair.current={{1,0,0,6,0,1,0,8,0,0,1,10}};
+        Matrix rows{};
+        CHECK(pair.Interpolate(.25f,rows));
+        mw::Capture capture(&pair,pair,&rows,.25f);
+        capture.semantics=mw::Clip;
+        float view[16],projection[16],reference[3][16],expected[48]{},next[48]{};
+        engine::math::Matrix_Translation(view,-8,3,6);
+        engine::math::Matrix_Perspective_Fov_RH(projection,1.1f,1.65f,1,1000);
+        mw::Snapshot::Project(rows,view,projection,mw::Clip,reference);
+        const bool transposed=variant%2;
+        auto encode=[&](float* target) {
+            if (transposed) engine::math::Matrix_Transpose(target+32,reference[2]);
+            else std::memcpy(target+32,reference[2],64);
+        };
+        encode(expected);
+        auto& input=capture.products;
+        input.View(reference[0],view,reference[1]);
+        input.Project(reference[1],projection,reference[2]);
+        switch (variant) {
+        case 1: input.world[12]+=1; break;
+        case 2: input.view[12]+=1; break;
+        case 3: input.projection[5]+=1; break;
+        case 4: input.View(reference[0],view,reference[1]); break;
+        case 5: input.controls^=_MM_FLUSH_ZERO_MASK; break;
+        case 6: input.Project(reference[0],projection,reference[2]); break;
+        }
+        mw::Snapshot::Project(pair.current,view,projection,mw::Clip,reference);
+        encode(next);
+        if (variant==6) std::memcpy(expected,expected+32,64); // two possible bindings
+        auto* packed=static_cast<float*>(tape.Space(192));
+        std::memcpy(packed,expected,192);
+        Mesh mesh{};
+        mesh.constants=packed;
+        mesh.low=8; mesh.high_first=247; mesh.high_count=4;
+        const auto accepted=mw::Record(mesh,capture,&rows,view,projection,packed);
+        CHECK(accepted==(variant!=7));
+        gfx::frames::capturing=nullptr;
+        if (variant>=6) {
+            CHECK(!tape.result.deferred_sources && !std::memcmp(packed,expected,192));
+            continue;
+        }
+        CHECK(tape.result.deferred_sources==1 && tape.result.cached_sources==unsigned(variant==0));
+        auto* draw=static_cast<mw::Library*>(tape.mesh_index)->Find(mesh,&capture);
+        CHECK(draw && draw->pose->output.registers==packed+32);
+        float blank[16]{};
+        CHECK(!std::memcmp(packed+32,blank,64));
+        std::memset(packed+32,0xcc,64);
+        std::memset(view,0x55,64);
+        std::memset(projection,0x55,64);
+        rows={}; pair={}; input.available=0;
+        tape.offer=false;
+        const auto controls=_mm_getcsr();
+        _mm_setcsr(controls^_MM_ROUND_DOWN);
+        Sample_Device first{draw->mesh,expected,S_OK,S_OK};
+        CHECK(draw->Submit(&first)==S_OK);
+        CHECK((_mm_getcsr()&~63u)==((controls^_MM_ROUND_DOWN)&~63u));
+        _mm_setcsr(controls);
+        CHECK(tape.result.source_draws==1 && tape.result.tick_worlds==1);
+        CHECK(!std::memcmp(packed,expected,192));
+        Tape::Result destination{};
+        gfx::frames::sample_result=&destination;
+        gfx::frames::sample_alpha=1.f;
+        Sample_Device second{draw->mesh,next,S_OK,S_OK};
+        CHECK(draw->Submit(&second)==S_OK);
+        gfx::frames::sample_result=nullptr;
+        gfx::frames::sample_alpha=-1.f;
+        second.Verify(expected);
+        CHECK(destination.retimed_worlds==1 && !destination.source_draws);
+        CHECK(tape.result.source_draws==1 && !std::memcmp(packed,expected,192));
+        Tape target;
+        mw::View_Draw translated{draw,&target,nullptr};
+        float expanded[48];
+        translated.Expand(expanded);
+        CHECK(!std::memcmp(expanded,expected,192));
+        target.controls=tape.controls;
+        target.serial=tape.serial+1;
+        gfx::frames::capturing=&target;
+        const auto& source=*draw->pose;
+        mw::Capture endpoint(&source,source.endpoints,&source.endpoints.current,1.f);
+        endpoint.semantics=mw::Clip;
+        engine::math::Matrix_Translation(view,-12,3,6);
+        mw::Snapshot::Project(source.endpoints.current,view,source.projection,mw::Clip,reference);
+        endpoint.products.View(reference[0],view,reference[1]);
+        endpoint.products.Project(reference[1],source.projection,reference[2]);
+        encode(next);
+        Mesh fresh=draw->mesh;
+        fresh.constants=next;
+        translated.Compile(fresh,endpoint,&source.endpoints.current,view,source.projection);
+        CHECK(translated.camera && translated.moving && translated.offset==8);
+        CHECK(!translated.Pack(next,expanded));
+        Sample_Device third{fresh,next,S_OK,S_OK};
+        CHECK(translated.Submit(&third)==S_OK);
+        CHECK(!std::memcmp(packed,expected,192) && tape.result.source_draws==1);
+        gfx::frames::capturing=nullptr;
+    }
+}
+
 void Compact_Cases() {
     for (float alpha:{.25f,1.f}) for (bool transpose:{true,false})
     for (unsigned semantic:{mw::World,mw::World_View,mw::Clip})
@@ -552,6 +660,7 @@ int main() {
     Cases();
     Retime_Cases();
     View_Cases();
+    Source_Cases();
     Compact_Cases();
     Entire_Upload();
     Storage();
