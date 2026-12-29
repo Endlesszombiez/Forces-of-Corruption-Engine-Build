@@ -187,6 +187,13 @@ int main() {
     const auto until=GetTickCount64()+2000;
     while (!ticks.lease->Poll() && GetTickCount64()<until) Sleep(1);
     assert(ticks.lease->Poll());
+    target.offer=false;
+    target.source=&source;
+    {
+        Collection blocked(f.get(),&target,&f->owner,&dynamic,&target,4,9,2);
+        assert(!current);
+    }
+    target.source=nullptr;
     for (auto key:{3,4,5}) {
         Collection scope(f.get(),&target,&f->owner,&dynamic,&target,key,9,2);
         assert(bool(current)==(key==4));
@@ -198,6 +205,7 @@ int main() {
     {
         Collection scope(f.get(),&target,&f->owner,&dynamic,&target,4,9,2);
         assert(current && scope.Bind(f.get(),&target,&a,f->owner));
+        assert(!target.offer && !target.world.before && !target.count && !target.view_source);
         ticks.Reset();
         assert(!scope.Bind(f.get(),&target,&b,dynamic));
     }

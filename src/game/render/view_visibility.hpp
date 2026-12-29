@@ -118,8 +118,8 @@ struct Tree {
 
     struct Selection { unsigned count=0,reused=0,updated=0,branches=0; bool moved=false; };
     // A lazy pose refresh often changes just a few boxes after publication.
-    // Reuse a decision only with the same input mask, planes and numeric
-    // operands. A changed node may expose a subtree the worker never visited.
+    // Reuse decisions only with matching masks, identical bounds and
+    // exact or certified planes. A changed node may expose a subtree the worker never visited.
     // Never read an entry result unless its parent was actually partial.
     bool Select(const Cull_Query_Owner& owner,const void* planes,Cull_Query_Entry** selected,
                 Selection& out) const noexcept {
@@ -290,7 +290,7 @@ struct Collection {
         current=nullptr;
         if (!tape || tape!=frames::capturing || !fixed || !dynamic) return;
         if (tape->view_open && tape->view_source) current=this;
-        else if (tape->offer && ticks.Matches(scene,generation,tape->frame) &&
+        else if (!tape->source && !tape->view_source && ticks.Matches(scene,generation,tape->frame) &&
                  ticks.membership==revision && ticks.birth==created) {
             tick=true;
             publication=ticks.sequence;
@@ -311,7 +311,8 @@ struct Collection {
         const Snapshot* packet=nullptr;
         const auto* from=destination->view_source;
         if (tick) {
-            if (!destination->offer || publication!=ticks.sequence || !ticks.lease) return miss("expired");
+            if (destination->source || destination->view_source || publication!=ticks.sequence ||
+                !ticks.lease) return miss("expired");
             const auto* ready=ticks.lease->Poll();
             if (!ready) return miss("late");
             if ((ready->controls^_mm_getcsr())&~63u) return miss("controls");
@@ -355,10 +356,10 @@ struct Collection {
             selected[i]->Query_Next=owner.Results;
             owner.Results=selected[i];
         }
-        std::fprintf(stderr,"Fork visibility sync=%u source=%llu serial=%llu tree=%u entries=%u visible=%u worker=%u start=%lld end=%lld checked=%u reused=%u branches=%u updated=%u moved=%u\n",
+        std::fprintf(stderr,"Fork visibility sync=%u source=%llu serial=%llu tree=%u entries=%u visible=%u worker=%u start=%lld end=%lld checked=%u reused=%u branches=%u updated=%u moved=%u endpoint=%u\n",
                      destination->frame,tick ? 0ull : from->serial,destination->serial,index,tree.count,count,
                      packet->thread,packet->start,packet->end,unsigned(ticks.verify),
-                     selected_stats.reused,selected_stats.branches,selected_stats.updated,unsigned(selected_stats.moved));
+                     selected_stats.reused,selected_stats.branches,selected_stats.updated,unsigned(selected_stats.moved),unsigned(tick && !destination->offer));
         return true;
     }
 };

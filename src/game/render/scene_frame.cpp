@@ -112,6 +112,9 @@ struct World_Key {
 thread_local World_Key published{};
 struct World_Sample {
  frames::Tape* packet=nullptr;
+ // This scope may consume a paid CPU publication without offering a new
+ // range for replay. Keep the two admissions independent at alpha one.
+ frames::Tape* collection=nullptr;
  World_Key key{};
  ~World_Sample() {
   if (packet && packet==frames::capturing) packet->view_open=false;
@@ -176,7 +179,7 @@ struct World_Sample {
               frames::Translated_View(published.view,key.view)) {
     if (frames::Pin_View(published.serial,rigid::fraction)) {
      rigid::active->Bind_Translated_View();
-     packet=tape;
+     collection=packet=tape;
      packet->scene_view=lasers::View::Copy(key.view);
      packet->view_identity=key.translated_track;
      packet->view_epoch=key.generation;
@@ -187,7 +190,10 @@ struct World_Sample {
             key.time!=published.time ? "time_change" : (key.count!=published.count || key.membership!=published.membership) ? "membership_change" :
             std::memcmp(key.light,published.light,sizeof key.light) ? "light_change" : "scene_change");
   }
-  if (frames::Open_World(rigid::fraction)) packet=tape;
+  if (frames::Open_World(rigid::fraction)) collection=packet=tape;
+  else if (rigid::fraction==1.f && tape==frames::capturing && !tape->world.before &&
+           !tape->source && !tape->view_source && tape->begins==1 && !tape->ends)
+   collection=tape;
   return false;
  }
  void Close(const Scene& scene,const Simple_Scene_Members& members) noexcept {
@@ -272,7 +278,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  if(members.Submit){
   {
    Draw_Profile::Span collect(Draw_Profile::Collect);
-   visibility::Collection visibility_scope(p,&context,members.Static_Tree,members.Dynamic_Tree,sample.packet,
+   visibility::Collection visibility_scope(p,&context,members.Static_Tree,members.Dynamic_Tree,sample.collection,
        rigid::epoch,sample.key.membership,sample.key.birth);
    Slot<void(*)(void*,void*)>(p,8)(p,&context);Accumulate_Queued_Task_Bounds(&context,bounds.Center);
   }
