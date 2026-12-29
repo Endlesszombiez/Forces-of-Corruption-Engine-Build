@@ -1,5 +1,6 @@
 #pragma once
 #include "game/threading/snapshot_work.hpp"
+#include "laser_snapshot.hpp"
 #include <chrono>
 #include <DirectXMath.h>
 #include <cmath>
@@ -21,6 +22,7 @@ struct Matrix {
 struct Pose {
     Id id;
     Matrix previous, current;
+    unsigned laser=0;
     bool Interpolate(float alpha, Matrix& out) const noexcept {
         if (!(alpha >= 0 && alpha < 1)) return false;
         bool turning=false;
@@ -107,7 +109,16 @@ public:
 struct Packet {
     static constexpr unsigned limit = 8192;
     struct Output { Matrix world; bool changed; };
-    struct Buffer { Pose poses[limit]; Output output[limit]; };
+    static constexpr unsigned laser_limit=2048;
+    struct Buffer {
+        Pose poses[limit];
+        Output output[limit];
+        lasers::Shape shapes[laser_limit];
+        lasers::Geometry vertices[laser_limit];
+        bool built[laser_limit];
+    };
+    unsigned laser_count=0;
+    lasers::View view{};
     std::unique_ptr<Buffer> data;
     Id epoch = 0;
     unsigned tick = 0, count = 0, changed = 0;
@@ -118,7 +129,7 @@ struct Packet {
         epoch=generation;
         tick=frame;
         alpha=fraction;
-        count=0;
+        count=laser_count=0;
         return data!=nullptr;
     }
     void Prepare() noexcept {
@@ -128,6 +139,11 @@ struct Packet {
             auto& result=data->output[i];
             result.changed=data->poses[i].Interpolate(alpha,result.world);
             changed+=result.changed;
+            if (auto slot=data->poses[i].laser) {
+                --slot;
+                data->built[slot]=result.changed &&
+                    data->vertices[slot].Build(data->shapes[slot],view,result.world.row);
+            }
         }
         end=Clock::now();
     }

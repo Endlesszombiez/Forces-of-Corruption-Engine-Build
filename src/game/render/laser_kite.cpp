@@ -1,4 +1,5 @@
 #include "laser_kite.hpp"
+#include "rigid_scene.hpp"
 #include "asset_manager_state.hpp"
 #include "color_conversion.hpp"
 #include "primitive_buffers.hpp"
@@ -59,7 +60,9 @@ void Laser_Kite::Set_Color(const float* color){std::uint8_t r,g,b,a;Float_Color_
 void Laser_Kite::Queue(void* context){if(!Refresh_Renderable_Parent_Flag(this)&&!(Flags[0]&0xd)&&(static_cast<Render_Task_Context*>(context)->Mask&0x100))Queue_Laser_Kite_Unfiltered(this,context);}
 void Generate_Laser_Kite(Laser_Kite& kite,const Camera_Geometry& camera){
  constexpr float square[][3]={{-1,-1,0},{-1,1,0},{1,1,0},{1,-1,0}};std::memcpy(kite.Vertices,square,sizeof square);
- const auto* matrix=static_cast<const float*>(kite.Get_Transform());float a[3],b[3];Point(matrix,kite.Start,a);Point(matrix,kite.End,b);
+ const auto* current=static_cast<const float*>(kite.Get_Transform());
+ auto generate=[&](const float* matrix){
+ float a[3],b[3];Point(matrix,kite.Start,a);Point(matrix,kite.End,b);
  if(kite.Length==0)return;
  float projectedA[3],projectedB[3];leaf::Project_Position_CB(const_cast<Camera_Geometry*>(&camera),a,projectedA);leaf::Project_Position_CB(const_cast<Camera_Geometry*>(&camera),b,projectedB);
  float nearA[3],nearB[3],nearSide[3];leaf::Camera_Point_On_Near_Plane_BY(&camera,projectedB,nearB);leaf::Camera_Point_On_Near_Plane_BY(&camera,projectedA,nearA);
@@ -71,11 +74,17 @@ void Generate_Laser_Kite(Laser_Kite& kite,const Camera_Geometry& camera){
  const float depth=(((a[0]+b[0])*view[8]+(a[1]+b[1])*view[9]+(a[2]+b[2])*view[10])*.5f+view[11]+camera.Near)/(camera.Far-camera.Near);
  const float scale=(1.0f-depth*Laser_Kite_Attenuation())*kite.Width,negative=-scale;
  for(int i=0;i<3;++i){const float center=matrix[i*4+3];kite.Vertices[0][i]=perpendicular[i]*scale+center;kite.Vertices[1][i]=scale*direction[i]*ratio+center;kite.Vertices[2][i]=perpendicular[i]*negative+center;kite.Vertices[3][i]=negative*direction[i]+center;}
+ };
+ if(rigid::active && rigid::laser_mode)
+  rigid::active->Draw_Laser(kite,true,Laser_Kite_Attenuation(),camera,current,generate);
+ else generate(current);
 }
 void Write_Laser_Kite(const Laser_Kite& kite,Laser_Vertex*& vertex){
  for(int i=0;i<4;++i){std::memcpy(vertex[i].Position,kite.Vertices[i],12);vertex[i].Color=kite.Color;vertex[i].UV[0]=State().UV[i][0]+kite.UV[0];vertex[i].UV[1]=State().UV[i][1]+kite.UV[1];}vertex+=4;
 }
 void Queue_Laser_Kite_Unfiltered(void* object,void* context){
+ if(rigid::active && rigid::laser_mode)
+  rigid::active->Capture_Laser(context,*static_cast<Laser_Kite*>(object),true,Laser_Kite_Attenuation());
  auto& s=State();if(s.Items.First==s.Items.Last){
   std::unique_ptr<Kite_Task,void(*)(Kite_Task*)> task(static_cast<Kite_Task*>(foundation::Allocate(sizeof(Kite_Task))),[](Kite_Task* p){Delete_Render_Task_88(p,1);});
   Construct_Base_Render_Task(task.get(),context,nullptr,nullptr,task->Sort);task->Base.VTable=const_cast<void**>(task_table);task->Vertex=-1;task->Sort[0]=task->Sort[1]=task->Sort[2]=0;task->Sort[3]=task->Sort[4]=task->Sort[5]=.5f;

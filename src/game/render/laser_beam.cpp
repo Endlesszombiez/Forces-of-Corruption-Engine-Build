@@ -1,4 +1,5 @@
 #include "laser_beam.hpp"
+#include "rigid_scene.hpp"
 #include "asset_manager_state.hpp"
 #include "primitive_buffers.hpp"
 #include "render_task.hpp"
@@ -69,7 +70,9 @@ void Laser_Beam::Reserved_9(void* context){
  Set_Slot_Object_Flags(0,Texture,0,0);leaf::Bump_Slot_B_Then_Tail_14017fc70(0,1,0,0);
 }
 void Generate_Laser_Beam(Laser_Beam& beam,const Camera_Geometry& camera){
- const auto* matrix=static_cast<const float*>(beam.Get_Transform());float a[3],b[3];Point(matrix,beam.Start,a);Point(matrix,beam.End,b);
+ const auto* current=static_cast<const float*>(beam.Get_Transform());
+ auto generate=[&](const float* matrix){
+ float a[3],b[3];Point(matrix,beam.Start,a);Point(matrix,beam.End,b);
  float projectedA[3],projectedB[3];leaf::Project_Position_CB(const_cast<Camera_Geometry*>(&camera),b,projectedB);leaf::Project_Position_CB(const_cast<Camera_Geometry*>(&camera),a,projectedA);
  float nearA[3],nearB[3],nearSide[3];leaf::Camera_Point_On_Near_Plane_BY(&camera,projectedA,nearA);leaf::Camera_Point_On_Near_Plane_BY(&camera,projectedB,nearB);
  const float side[]={-(projectedB[1]-projectedA[1])+projectedA[0],(projectedB[0]-projectedA[0])+projectedA[1]};leaf::Camera_Point_On_Near_Plane_BY(&camera,side,nearSide);
@@ -77,12 +80,18 @@ void Generate_Laser_Beam(Laser_Beam& beam,const Camera_Geometry& camera){
  const float depth=(((b[0]+a[0])*camera.Inverse[8]+(b[1]+a[1])*camera.Inverse[9]+(b[2]+a[2])*camera.Inverse[10])*.5f+camera.Inverse[11]+camera.Near)/(camera.Far-camera.Near);
  const float factor=1.0f-depth*Laser_Beam_Attenuation();
  for(int i=0;i<3;++i){const float along=direction[i]*beam.Width*factor,across=perpendicular[i]*beam.Width*factor;beam.Vertices[0][i]=a[i]-along;beam.Vertices[1][i]=a[i]+across;beam.Vertices[2][i]=a[i]-across;beam.Vertices[3][i]=b[i]+across;beam.Vertices[4][i]=b[i]-across;beam.Vertices[5][i]=b[i]+along;}
+ };
+ if(rigid::active && rigid::laser_mode)
+  rigid::active->Draw_Laser(beam,false,Laser_Beam_Attenuation(),camera,current,generate);
+ else generate(current);
 }
 void Write_Laser_Beam(const Laser_Beam& beam,Laser_Vertex*& vertex,std::uint16_t*& index,std::uint16_t first){
  for(int i=0;i<6;++i){std::memcpy(vertex[i].Position,beam.Vertices[i],12);vertex[i].Color=0xffffffff;vertex[i].UV[0]=State().AtlasUV[i][0]+beam.UV[0];vertex[i].UV[1]=State().AtlasUV[i][1]+beam.UV[1];}
  for(int i=0;i<12;++i)index[i]=static_cast<std::uint16_t>(first+indices[i]);vertex+=6;index+=12;
 }
 void Queue_Laser_Beam_Unfiltered(void* object,void* context){
+ if(rigid::active && rigid::laser_mode)
+  rigid::active->Capture_Laser(context,*static_cast<Laser_Beam*>(object),false,Laser_Beam_Attenuation());
  auto& s=State();if(s.Items.First==s.Items.Last){
   std::unique_ptr<Beam_Task,void(*)(Beam_Task*)> task(static_cast<Beam_Task*>(foundation::Allocate(sizeof(Beam_Task))),[](Beam_Task* p){Delete_Render_Task_88(p,1);});
   Construct_Base_Render_Task(task.get(),context,nullptr,nullptr,task->Sort);task->Base.VTable=const_cast<void**>(task_table);task->Vertex=task->Index=-1;task->Sort[0]=task->Sort[1]=task->Sort[2]=0;task->Sort[3]=task->Sort[4]=task->Sort[5]=.5f;

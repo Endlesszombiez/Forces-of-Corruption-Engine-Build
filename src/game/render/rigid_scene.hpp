@@ -29,6 +29,7 @@ inline thread_local unsigned sequence=0;
 class Scene;
 inline thread_local Scene* active=nullptr;
 inline thread_local bool in_world=false;
+inline thread_local unsigned laser_mode=0;
 class World {
     bool previous=in_world;
 public:
@@ -48,11 +49,13 @@ inline void Reset() noexcept {
 // ACT supplies a single time for all passes. End the history at every
 // unsupported mode, discontinuity or load. No camera or simulation writes.
 class Frame {
+    unsigned old_lasers=laser_mode;
     float old_fraction=fraction;
     unsigned old_tick=tick;
     Id initial=epoch;
 public:
-    Frame(bool enabled, const void* mode, unsigned frame, float alpha) noexcept {
+    Frame(bool enabled, const void* mode, unsigned frame, float alpha,unsigned lasers=0) noexcept {
+        laser_mode=lasers;
         fraction=-1;
         if (!enabled) return;
         auto key=reinterpret_cast<std::uintptr_t>(mode);
@@ -66,6 +69,7 @@ public:
     ~Frame() {
         fraction=initial==epoch ? old_fraction : -1;
         tick=old_tick;
+        laser_mode=old_lasers;
     }
 };
 
@@ -82,6 +86,7 @@ class Scene {
     bool submitted=false;
     bool cut_this_tick=true;
     unsigned draws=0, matched=0, owner_draws=0;
+    unsigned queued_lasers=0, laser_draws=0, laser_used=0, laser_checked=0;
     static unsigned Birth(const void* address) noexcept {
         return address ? motion::generations[motion::Index(address)].load(std::memory_order_relaxed) : 0;
     }
@@ -102,6 +107,9 @@ public:
     Scene(const Scene&)=delete;
     ~Scene() {
         active=outer;
+        if (queued_lasers || laser_draws)
+            std::fprintf(stderr,"Fork lasers sync=%u queued=%u draws=%u prepared=%u checked=%u fallback=%u\n",
+                tick,queued_lasers,laser_draws,laser_used,laser_checked,laser_draws-laser_used);
         if (!captured && !rejected) return;
         auto ns=[](Clock::duration t) {
             return static_cast<long long>(std::chrono::duration_cast<std::chrono::nanoseconds>(t).count());
@@ -147,13 +155,27 @@ public:
         input->data->poses[e.index]={e.id,e.from,e.to};
         captured=input->count;
     }
-    void Submit(const void* owner,const float* camera) noexcept {
+    // Queue() has already refreshed the parent. Copy the current matrix
+    // without executing another virtual callback. Recheck at geometry fill.
+    template<class Laser>
+    void Capture_Laser(const void* owner,Laser& object,bool kite,float attenuation) noexcept {
+        if (!laser_mode || owner!=context || generation!=epoch) return;
+        ++queued_lasers;
+        if (!input || input->laser_count==Packet::laser_limit) return;
+        const auto before=input->count;
+        Capture(owner,&object,object.Transform);
+        if (!input || input->count==before) return;
+        input->data->shapes[input->laser_count]=lasers::Shape::Copy(object,kite,attenuation);
+        input->data->poses[before].laser=++input->laser_count;
+    }
+    void Submit(const void* owner,const Camera_Geometry& camera) noexcept {
         if (!input || owner!=context || generation!=epoch) return;
         auto* pending=input;
         input=nullptr;
         const auto birth=Birth(reinterpret_cast<const void*>(scene+0x38));
-        if (history->views.Cut(scene,birth,tick,camera)) { ++rejected; return; }
+        if (history->views.Cut(scene,birth,tick,camera.Transform)) { ++rejected; return; }
         cut_this_tick=false;
+        if (pending->laser_count) pending->view=lasers::View::Copy(camera);
         if (pending->count && pending->alpha<1) {
             published=pending;
             submitted=lease.Submit();
@@ -163,6 +185,30 @@ public:
     void Sample_Effect(const void* system,const void* record,float* position) noexcept {
         if (generation==epoch && effects::active)
             effects::active->Sample(scene,system,record,position,fraction,cut_this_tick);
+    }
+    template<class Laser,class Generate>
+    void Draw_Laser(Laser& object,bool kite,float attenuation,const Camera_Geometry& camera,
+                    const float* current,Generate generate) noexcept {
+        ++laser_draws;
+        Matrix sampled;
+        if (!Sample(current,&sampled)) return generate(current);
+        const auto& entry=history->entries[motion::Index(current)];
+        const auto slot=published->data->poses[entry.index].laser;
+        if (!ready || !slot || !ready->data->built[slot-1] ||
+            !(ready->data->shapes[slot-1]==lasers::Shape::Copy(object,kite,attenuation)) ||
+            !(ready->view==lasers::View::Copy(camera))) return generate(sampled.row);
+        const auto& geometry=ready->data->vertices[slot-1];
+        if (laser_mode==2) {
+            generate(sampled.row);
+            if (std::memcmp(geometry.xyz,object.Vertices,sizeof object.Vertices)) {
+                std::fprintf(stderr,"Fork laser mismatch sync=%u kite=%u slot=%u\n",tick,unsigned(kite),slot);
+                std::abort();
+            }
+            ++laser_checked;
+        } else {
+            std::memcpy(object.Vertices,geometry.xyz,sizeof object.Vertices);
+        }
+        ++laser_used;
     }
     bool Sample(const void* matrix,void* out) noexcept {
         if (!published || generation!=epoch || !matrix ||

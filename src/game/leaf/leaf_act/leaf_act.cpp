@@ -1265,6 +1265,8 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                     const bool rigid_frames = fixed_step &&
                         engine::development::Environment("EAW_FORK_RIGID_FRAMES") == "1" &&
                         engine::development::Environment("EAW_FORK_WORKERS") != "0";
+                    const auto lasers=rigid_frames ? engine::development::Environment("EAW_FORK_LASER_FRAMES") : "";
+                    const unsigned laser_mode=lasers=="verify" ? 2u : lasers=="1" ? 1u : 0u;
                     const bool effect_frames=rigid_frames &&
                         engine::development::Environment("EAW_FORK_EFFECT_FRAMES")=="1";
                     std::unique_ptr<engine::simulation::Registry_Work> registry;
@@ -1554,7 +1556,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 }
                                 engine::graphics::rigid::Frame poses(rigid_frames,
                                     share_wait && clock.Rate() && local==Current_Mode_ACT() ? local : nullptr,
-                                    current_frame,alpha);
+                                    current_frame,alpha,laser_mode);
                                 engine::graphics::effects::Frame centers(
                                     effect_frames && engine::graphics::rigid::fraction>=0,
                                     engine::graphics::rigid::epoch,current_frame);

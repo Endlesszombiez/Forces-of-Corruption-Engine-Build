@@ -72,6 +72,23 @@ def move(proc, report, x, y):
         time.sleep(.2)
 
 
+def laser_coverage(log, setting, first=0, last=2**32):
+    keys = ('queued', 'draws', 'prepared', 'checked', 'fallback')
+    totals = dict.fromkeys(keys, 0)
+    for match in re.finditer(r'Fork lasers sync=(\d+) queued=(\d+) draws=(\d+) prepared=(\d+) '
+                             r'checked=(\d+) fallback=(\d+)', log):
+        tick, *values = map(int, match.groups())
+        if first <= tick <= last:
+            for key, value in zip(keys, values):
+                totals[key] += value
+    require('Fork laser mismatch' not in log, 'Projectile geometry mismatch')
+    require(totals['fallback'] + totals['prepared'] == totals['draws'], 'Incomplete laser accounting')
+    if setting == 'verify':
+        require(totals['checked'] == totals['prepared'], 'Unchecked projectile geometry')
+    print('Laser geometry', totals, flush=True)
+    return totals
+
+
 def threat_coverage(log, setting, first=0, last=2**32):
     keys = ('queries', 'cells', 'items', 'hits', 'checked', 'ns')
     totals = dict.fromkeys(keys, 0)
@@ -104,7 +121,7 @@ def index_coverage(log, setting, first=0, last=2**32):
     return totals
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None):
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False):
     case = "space" if kind == "space" else "battle"
     label = f"{mod}-{kind}" + ("-bounty" if bounty else "")
     if overlay:
@@ -119,6 +136,9 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
     env = {k: v for k, v in os.environ.items() if not k.startswith(("EAW_FORK_", "EAW_DEV_", "DXVK_"))}
     env.update(LOCALAPPDATA=str(folder), EAW_DEV_BACKGROUND="1", EAW_FORK_MOUSE_INPUT="1",
                EAW_FORK_MENU_INPUT=case, EAW_FORK_COMBAT="1", EAW_FORK_CAPTURE_FRAME="600")
+    if laser_frames:
+        require(rigid_frames, "Laser geometry requires rigid frames")
+        env['EAW_FORK_LASER_FRAMES'] = laser_frames
     if effect_frames:
         require(rigid_frames, "Effect frames require rigid frames")
         env["EAW_FORK_EFFECT_FRAMES"] = "1"
@@ -172,7 +192,7 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
                 if not frames or int(frames[-1]) < (360 if rigid_frames else 90):
                     continue
                 frame = int(frames[-1])
-                if not accelerated:
+                if not accelerated and not follow_combat:
                     click(proc, report, 168 if mod in MODS else 46, 510)
                     accelerated = True
                 if mod in MODS and kind == "space" and not ordered and frame >= 450 and "Combat units selected" not in play:
@@ -188,6 +208,10 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
                     else:
                         target = (156, 561) if kind == "space" else (142, 678)
                     move(proc, report, *target)
+                    if follow_combat:
+                        # Center the view with a regular minimap click. Keep
+                        # normal speed so combat runs on the draw timeline.
+                        click(proc, report, *target)
                     moved = True
                     start_move = frame
                 if mod in MODS and moved and start_move and frame >= start_move + 450:
@@ -224,6 +248,10 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
         index_coverage(gameplay, type_index)
     if draw_clock:
         require('Fork draw clock sync=' in gameplay, f'No scheduled draws in {log}')
+    if laser_frames:
+        lasers = laser_coverage(gameplay, laser_frames)
+        if follow_combat:
+            require(lasers['prepared'], f'No worker projectile geometry consumed in {log}')
     if effect_frames:
         play = report.partition("Skirmish battle ready:")[2]
         rows = re.findall(r"Fork effect history sync=\d+ draws=(\d+) matched=(\d+) changed=(\d+)", play)

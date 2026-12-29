@@ -171,6 +171,8 @@ def main():
     parser.add_argument('game', type=Path)
     parser.add_argument('--fixed-step', action='store_true')
     parser.add_argument('--rigid-frames', action='store_true')
+    parser.add_argument('--laser-frames', choices=('1', 'verify'))
+    parser.add_argument('--follow-combat', action='store_true')
     parser.add_argument('--effect-frames', action='store_true')
     parser.add_argument('--d3d9', action='store_true')
     parser.add_argument('--threat-terms', choices=('1', 'verify', 'reference', 'profile'))
@@ -201,6 +203,8 @@ def main():
                            rigid_frames=args.rigid_frames and kind == 'space', particle_stream=args.particle_stream,
                            aim=args.aim, type_index=args.type_index, threat_terms=args.threat_terms,
                            draw_clock=args.draw_clock and kind == 'space',
+                           follow_combat=args.follow_combat and kind == 'space',
+                           laser_frames=args.laser_frames if kind == 'space' else None,
                            effect_frames=args.effect_frames and kind == 'space', overlay=overlay)
         if args.only in (None, 'campaign'):
             saved = campaign(exe, sha, fixed_step=args.fixed_step, type_index=args.type_index, threat_terms=args.threat_terms)

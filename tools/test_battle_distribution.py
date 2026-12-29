@@ -11,7 +11,7 @@ import tempfile
 import time
 
 from analyze_battle_frames import analyze, impact_summary
-from test_combat import index_coverage, threat_coverage
+from test_combat import index_coverage, threat_coverage, laser_coverage
 from test_story_rewards import click, close_fixture, fixture_window
 from test_vulkan import checked_package, require, stage_install
 
@@ -114,7 +114,7 @@ def play(exe, folder, args, workers, warm):
     if args.draw_clock:
         require(args.fixed_step and not args.reference_pacing and not args.fast, 'Use normal fixed step pacing')
         env['EAW_FORK_DRAW_CLOCK'] = '1'
-    for name in ('threat_terms', 'type_index', 'aim', 'threat_cells', 'collision_walk', 'placement_region', 'particle_slots', 'particle_stream'):
+    for name in ('laser_frames', 'threat_terms', 'type_index', 'aim', 'threat_cells', 'collision_walk', 'placement_region', 'particle_slots', 'particle_stream'):
         value = getattr(args, name, None)
         if value is not None:
             env['EAW_FORK_' + name.upper()] = value
@@ -212,6 +212,9 @@ def play(exe, folder, args, workers, warm):
     if args.rigid_frames:
         require(stats.get('rigid', {}).get('worker_draws', 0) > 0,
                 f'No worker poses consumed inside measured interval in {log}')
+    if args.laser_frames:
+        stats['lasers'] = laser_coverage(raw, args.laser_frames, 500, args.stop)
+        require(stats['lasers']['prepared'], f'No worker laser geometry consumed in {log}')
     if args.effect_frames:
         require(stats.get('effect_history', {}).get('changed'), 'No effect samples consumed in interval')
     if args.threat_terms and args.threat_terms != '1':
@@ -307,6 +310,7 @@ def main():
     parser.add_argument('--async-depth', choices=('1', 'verify'), help='Private scene depth packet experiment')
     parser.add_argument('--particle-stream', choices=('1', 'verify', 'profile', 'reference'))
     parser.add_argument('--cpu', action='store_true', help='Sample private process and window-thread CPU and memory')
+    parser.add_argument('--laser-frames', choices=('1', 'verify'))
     parser.add_argument('--effect-frames', action='store_true')
     parser.add_argument('--threat-terms', choices=('1', 'verify', 'reference', 'profile'))
     parser.add_argument('--type-index', choices=('verify', '1'))
@@ -324,6 +328,7 @@ def main():
                         help='Diagnostic rigid motion only, requires normal speed and pixel checks')
     parser.add_argument('--timeout', type=int, default=240)
     args = parser.parse_args()
+    require(not args.laser_frames or args.rigid_frames, "Laser geometry requires rigid frames")
     require(not args.effect_frames or args.rigid_frames, 'Effect frames require rigid frames')
     require(not args.rigid_frames or (args.fixed_step and not args.motion_probe and
             not args.fast and not args.reference_pacing and 0 not in args.workers),
@@ -345,7 +350,7 @@ def main():
             print(folder, sha, flush=True)
             (folder / 'case.json').write_text(json.dumps(dict(exe=sha, overrides=files, orders=digest(args.orders),
                 count=args.count, workers=workers, d3d9=args.d3d9, fast=args.fast, cap=args.cap, probe=args.probe,
-                warm=bool(warm), effect_frames=args.effect_frames, fixed_step=args.fixed_step, rigid_frames=args.rigid_frames, motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
+                warm=bool(warm), laser_frames=args.laser_frames, effect_frames=args.effect_frames, fixed_step=args.fixed_step, rigid_frames=args.rigid_frames, motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
                 async_depth=args.async_depth, shader_packets=args.shader_packets, mesh_submit=args.mesh_submit,
                 threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
                 aim=args.aim, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
