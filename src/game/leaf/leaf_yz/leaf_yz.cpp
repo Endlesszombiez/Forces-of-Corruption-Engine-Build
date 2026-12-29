@@ -1,3 +1,4 @@
+#include "game/simulation/work_profile.hpp"
 #include "game/render/effect_census.hpp"
 #include "game/leaf/leaf_aa/leaf_api_aa.hpp"
 #include "game/leaf/leaf_rz/leaf_api_rz.hpp"
@@ -773,6 +774,7 @@ void Open_Income_Summary_YZ(void* self,std::uintptr_t pass_rdx,std::uintptr_t pa
 REIMPL_REPLACE(0x14010f5a0,leaf::Open_Income_Summary_YZ);
 
 void Resume_Script_Threads_YZ(void* self) {
+    engine::simulation::Work_Profile::Span scope(engine::simulation::Work_Profile::Scripts);
     auto* s=static_cast<Script_YZ*>(self);
     // All indirect calls here use the LuaVar addref/release slots (0/1),
     // or slot 4 at 140247c87, signature from call site: rcx only, rax type chain.

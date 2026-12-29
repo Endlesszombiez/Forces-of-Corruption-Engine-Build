@@ -147,12 +147,16 @@ def analyze(log, start, stop):
     clocks = []
     streams = []
     centers = []
-    populations, effects = [], []
+    populations, effects, costs = [], [], []
     for line in log.splitlines():
         # The outer ACT render timer surrounds camera, particle and GUI
         # updates as well as the ACQ draw and present. Pair it only with
         # the preceding completed frame, even on repeated sync numbers.
-        if line.startswith(('Fork population sync=', 'Fork active effects sync=')):
+        if line.startswith('Fork work sync='):
+            row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
+            if start <= row['sync'] <= stop:
+                costs.append(row)
+        elif line.startswith(('Fork population sync=', 'Fork active effects sync=')):
             row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
             if start <= row['sync'] <= stop:
                 (populations if line.startswith('Fork population') else effects).append(row)
@@ -220,6 +224,8 @@ def analyze(log, start, stop):
                   sync_changes=sum(a['sync'] != b['sync'] for a, b in zip(ok, ok[1:])))
     report.update(tails(gaps))
     report['hitches_ms'] = hitches
+    if costs:
+        report['inclusive_work_ns_and_calls'] = workload(costs)
     if populations:
         report['population'] = workload(populations)
     if effects:

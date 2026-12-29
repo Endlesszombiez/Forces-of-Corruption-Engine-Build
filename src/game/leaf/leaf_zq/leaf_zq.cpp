@@ -1,3 +1,4 @@
+#include "game/simulation/work_profile.hpp"
 #include "game/application/battle_scoring_trace.hpp"
 #include "game/modes/land_search.hpp"
 #include "game/modes/formation_scratch.hpp"
@@ -312,10 +313,11 @@ void Service_Tasks_ZQ(void* self) {
   auto* mode=*engine::modes::Manager_Field<Frame_ZQ*,0x38>();
   if((mode?mode->Frame:0)>=owner->Deadline) {
    owner->Deadline=static_cast<std::int32_t>(static_cast<std::uint32_t>(mode?mode->Frame:0)+90);
+   engine::simulation::Work_Profile::Span scope(engine::simulation::Work_Profile::Paths);
    Build_Execution_Paths_NI(owner->Execution);
   }
  }
- if(owner->Store) Service_Free_Store_ZB(owner->Store);
+ if(owner->Store) { engine::simulation::Work_Profile::Span scope(engine::simulation::Work_Profile::Store); Service_Free_Store_ZB(owner->Store); }
  auto* list=owner->List;auto* sentinel=&list->Sentinel;auto* node=sentinel->Next;
  while(node!=sentinel) {
   auto* task=node->Member?reinterpret_cast<Service_Task_ZQ*>(static_cast<std::uint8_t*>(node->Member)-0x40):nullptr;

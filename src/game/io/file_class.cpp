@@ -1,5 +1,6 @@
 #include "game/application/development_session.hpp"
 #include "game/io/file_class.hpp"
+#include "game/simulation/work_profile.hpp"
 #include "game/io/script_probe_scope.hpp"
 #include "game/io/archive_manager.hpp"
 #include "game/foundation/dynamic_array_stage.hpp"
@@ -196,6 +197,7 @@ void FileClass::Reset(){
 bool FileClass::Open(int access,bool archive_only){return Open_Name(Filename.c_str(),access,archive_only,false);}
 bool FileClass::Open_Name(const char* name,int access,bool archive_only,bool append){return name && Open_String(std::string(name),access,archive_only,append);}
 bool FileClass::Open_String(const std::string& name,int access,bool archive_only,bool append){
+    engine::simulation::Work_Profile::Span scope(engine::simulation::Work_Profile::Opens);
     if(name.empty()||static_cast<unsigned>(access)>1||Is_Open()||Access!=FILE_ACCESS_CLOSED)return false;
     std::string requested(name),resolved(name);
     if(!archive_only){
@@ -236,6 +238,7 @@ bool FileClass::Close(){
     return ok;
 }
 int FileClass::Read(void* output,std::uint32_t bytes){
+    engine::simulation::Work_Profile::Span scope(engine::simulation::Work_Profile::Reads);
     if(Access!=FILE_ACCESS_READ || (!output&&bytes)||bytes>INT_MAX||!Is_Open())return -1;
     auto* out=static_cast<std::uint8_t*>(output);std::uint32_t copied=0;
     const int unit=Unicode?2:1;const auto consumed=LinePos*unit;

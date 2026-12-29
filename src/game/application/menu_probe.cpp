@@ -1247,9 +1247,9 @@ void Probe_Menu_Input() {
         }
         if (engine::development::Environment("EAW_FORK_FOLLOW_COMBAT")=="1") {
             auto* bindings=player_profile::Global().KeySettings.Storage();
-            Require_Menu(bindings->Vector && bindings->ActiveCount>0x4e,"Missing cinematic binding");
-            const auto key=bindings->Vector[0x4e].Keycode;
-            Require_Menu(key && leaf::Find_Key_Binding_BZ(bindings,key)==0x4e,"Cinematic key conflict");
+            Require_Menu(bindings->Vector && bindings->ActiveCount>0x4d,"Missing tether binding");
+            const auto key=bindings->Vector[0x4d].Keycode;
+            Require_Menu(key && key<256 && leaf::Find_Key_Binding_BZ(bindings,key)==0x4d,"Tether key conflict");
             std::fprintf(stderr,"Fork combat camera binding=%u\n",unsigned(key));
         }
         std::fprintf(stderr, "Combat units selected\n");

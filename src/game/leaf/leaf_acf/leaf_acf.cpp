@@ -17,6 +17,7 @@
 #include "game/players/registry_access.hpp"
 #include "game/events/ev_d/object_lookup_access.hpp"
 #include "core/hook.hpp"
+#include "game/simulation/work_profile.hpp"
 #include "game/leaf/leaf_acf/leaf_api_acf.hpp"
 #include "game/collision/collision_common.hpp"
 #include "game/core/debug.hpp"
@@ -270,10 +271,10 @@ void AIGoalSystemClass_Update_ACF(void* self) {
         --goals->Delay;
         return;
     }
-    Generate_Instantiated_Goals_UA(self);
+    { engine::simulation::Work_Profile::Span scope(engine::simulation::Work_Profile::Generate); Generate_Instantiated_Goals_UA(self); }
     if (goals->Complete == 0) return;
     Recompute_Planner_Budgets_QT(goals->Planner_Budgets);
-    Select_All_Goal_Categories_ACE(self, goals->Proposals);
+    { engine::simulation::Work_Profile::Span scope(engine::simulation::Work_Profile::Select); Select_All_Goal_Categories_ACE(self, goals->Proposals); }
     const float evaluations = static_cast<float>(goals->Evaluations);
     goals->Complete = 0;
     const float denominator = static_cast<float>(*engine::simulation::Synchronizer_Field<std::int32_t,0x20>()) * 5.0f; // 0x140803520

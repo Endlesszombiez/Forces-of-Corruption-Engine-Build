@@ -1,3 +1,4 @@
+#include "game/simulation/work_profile.hpp"
 #include "game/ui/battle_load.hpp"
 #include "game/io/verbose_log.hpp"
 #include <chrono>
@@ -1144,7 +1145,9 @@ std::uintptr_t Refresh_Player_Selection_TI(void* self) {
         // Signature from 0x1405f5cc8/5d58: slot 2, RCX, trailing arguments unused.
         auto result=(*reinterpret_cast<std::uintptr_t(***)(void*,std::uintptr_t,std::uintptr_t,std::uintptr_t)>(control))[2](control,0,0,0);
         if(trace) {
-            const auto us=duration_cast<microseconds>(steady_clock::now()-start).count();
+            const auto elapsed=steady_clock::now()-start;
+            engine::simulation::Work_Profile::Add(index,elapsed);
+            const auto us=duration_cast<microseconds>(elapsed).count();
             static constexpr const char* names[]{"perception","goals","planning","execution","learning","templates"};
             if(us>=1000) engine::verbose::Log("AI service","system=%s elapsed_us=%lld",names[index],us);
         }

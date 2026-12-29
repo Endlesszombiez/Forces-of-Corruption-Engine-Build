@@ -50,6 +50,15 @@ class BattleFrames(unittest.TestCase):
         with self.assertRaises(ValueError):
             analyze(log + 'Fork fixed step sync=501 hz=30 credit=1\n', 500, 501)
 
+    def test_work_profile(self):
+        a = 'Fork work sync=20 goals=500 goals_calls=10 select=300 select_calls=1\n'
+        b = 'Fork work sync=21 goals=200 goals_calls=1 select=0 select_calls=0\n'
+        report = analyze(a + present(1, 20, 0, 0) + b + present(2, 21, 35, 0), 20, 21)
+        work = report['inclusive_work_ns_and_calls']
+        self.assertEqual(work['goals']['mean'], 350)
+        self.assertEqual(work['select']['mean'], 150)
+        self.assertEqual(work['goals_calls']['peak_sync'], 20)
+
     def test_population(self):
         a = 'Fork population sync=20 combatants=13 projectiles=50 fighter_mask=4\n'
         b = 'Fork population sync=21 combatants=12 projectiles=80 fighter_mask=4\n'

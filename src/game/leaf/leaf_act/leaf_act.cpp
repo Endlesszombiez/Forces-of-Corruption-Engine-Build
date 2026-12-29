@@ -119,6 +119,7 @@
 #include "game/render/particle_stream.hpp"
 #include "game/simulation/type_index.hpp"
 #include "game/simulation/population.hpp"
+#include "game/simulation/work_profile.hpp"
 #include "game/render/effect_census.hpp"
 #include "game/timing/presentation_wait.hpp"
 #include "game/timing/draw_clock.hpp"
@@ -1264,6 +1265,8 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                     U32 last_advance=0,last_render_cost=0;U8 previously_advanced=0;
                     const bool fixed_step = engine::development::Background() &&
                         engine::development::Environment("EAW_FORK_FIXED_STEP") == "1";
+                    const bool work_profile=measure_scale && engine::development::Background() &&
+                        engine::development::Environment("EAW_FORK_WORK_PROFILE")=="1";
                     const bool census=measure_scale && engine::development::Environment("EAW_FORK_POPULATION")=="1";
                     const bool rigid_frames = fixed_step &&
                         engine::development::Environment("EAW_FORK_RIGID_FRAMES") == "1" &&
@@ -1451,6 +1454,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                         frame+1u,clock.Rate(),clock.Credit(),*engine::modes::Manager_Field<I32,0x1c>());
                                 engine::simulation::Sample_Simulation_Frame(engine::simulation::Synchronizer_Field<void,0x0>(),now);
                                 const U32 new_frame=*engine::simulation::Synchronizer_Field<U32,0x0>();
+                                engine::simulation::Work_Profile costs(work_profile,new_frame);
                                 engine::simulation::Registry_Phase phase(registry.get(),new_frame);
                                 Process_Frame_Events_SK(events::Scheduled_Field<void,0x0>(),static_cast<I32>(new_frame));
                                 if(static_cast<I32>(new_frame)%100==0)Release_AI_Diagnostic_ACT();

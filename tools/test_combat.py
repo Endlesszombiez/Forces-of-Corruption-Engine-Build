@@ -211,10 +211,10 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
                         target = (156, 561) if kind == "space" else (142, 678)
                     move(proc, report, *target)
                     if follow_combat:
-                        # Read the active profile's own cinematic binding.
+                        # Read the active profile's own tether binding.
                         # Keep normal speed throughout combat.
                         match = re.search(r'Fork combat camera binding=(\d+)', play)
-                        require(match, 'No native cinematic binding')
+                        require(match, 'No native tether binding')
                         win, window = fixture_window(proc, report)
                         key = int(match[1])
                         require(win.PostMessageW(window, 0x100, key, 1), 'Camera key down failed')
