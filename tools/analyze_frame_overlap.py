@@ -11,7 +11,7 @@ FRAME = re.compile(
     r'Fork replay sync=(\d+) serial=(\d+) mode=(inline|worker) draws=(\d+) commands=(\d+) bytes=(\d+) '
     r'queued=(\d+) start=(\d+) first_draw=(\d+) last_draw=(\d+) end=(\d+) wait=(\d+) '
     r'status=(-?\d+) errors=(\d+) producer=(\d+) consumer=(\d+) inside=(\d+) sample=(\d+) cpu=(\d+)'
-    r'(?: generation=(\d+) baseline=(\d+) present_id=(\d+))?')
+    r'(?: generation=(\d+) baseline=(\d+) present_id=(\d+)(?: quads=(\d+) moved=(\d+))?)?')
 PRESENT = re.compile(r'Fork present id=(\d+) sync=(\d+) status=(-?\d+) at=(\d+) draw=(\d+) present=(\d+) after=(\d+) rgb=(\d+)')
 REGION = re.compile(r'Fork region id=(\d+) tiles=(\d+) changed=(\d+) area=(\d+)')
 MOTION = re.compile(r'Fork object motion id=(\d+) tracked=(\d+) moved=(\d+) nearby=(\d+) lost=(\d+)')
@@ -116,7 +116,11 @@ def analyze(log, mode):
             (sync, serial, kind, draws, commands, size, queued, start, first, last,
              end, wait, status, faults, producer, consumer, inside, sample, cpu) = (
                 value if i == 2 else int(value) for i, value in enumerate(match.groups()[:19]))
-            generation, baseline, pid = (int(v) if v is not None else None for v in match.groups()[19:])
+            generation, baseline, pid = (int(v) if v is not None else None for v in match.groups()[19:22])
+            quads, interpolated = (int(v or 0) for v in match.groups()[22:])
+            if interpolated > quads or quads * 96 > size:
+                problems.append(f'line {number} serial={serial} invalid geometry coverage')
+                continue
             modes[kind] += 1
             errors += faults
             if status and (not present or not present['present_status']):
@@ -151,7 +155,7 @@ def analyze(log, mode):
                                queued=queued, start=start, first_draw=first, last_draw=last, end=end,
                                wait=wait, producer=producer, consumer=consumer, mode=kind,
                                inside=inside, sample=sample, cpu=cpu, generation=generation, baseline=baseline,
-                               exact_id=pid is not None, **present))
+                               exact_id=pid is not None, quads=quads, interpolated=interpolated, **present))
         elif line.startswith('Fork tick interval'):
             match = TICK.fullmatch(line)
             if match and int(match[1]) <= 0xffffffff and 0 < int(match[2]) <= int(match[3]):
@@ -218,6 +222,9 @@ def analyze(log, mode):
                 failed_presents=failed, errors=errors, issues=len(problems), first_issues=problems[:5],
                 total_draws=sum(f['draws'] for f in frames), peak_bytes=max((f['bytes'] for f in frames), default=0),
                 exact_matches=sum(f['exact_id'] for f in frames),
+                expanded_quads=sum(f['quads'] for f in frames),
+                interpolated_quads=sum(f['interpolated'] for f in frames),
+                overlap_with_interpolated_quads=sum(f['interpolated'] > 0 for f in overlaps),
                 legacy_matches=sum(not f['exact_id'] for f in frames),
                 baseline_ns=summary([f['baseline'] for f in frames if f['baseline'] is not None]),
                 age_at_present_ns=summary([f['at'] - f['queued'] for f in frames]),

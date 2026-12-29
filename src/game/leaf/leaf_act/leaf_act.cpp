@@ -1593,11 +1593,19 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 // effects, GUI and fog still advance on the ordinary owners.
                                 // Return to the whole ACT pump, including input and SL, so
                                 // neither a queued command nor a pause is bypassed.
-                                if (recover_steps && regular && schedule && current_frame==frame+1u &&
+                                const bool replay_pacing=regular && schedule && engine::graphics::frames::Enabled();
+                                if (regular && schedule && (recover_steps || replay_pacing) &&
+                                    (current_frame==frame+1u || (replay_pacing && current_frame==frame && clock.Delay())) &&
                                     engine::application::Current().UI_Ready && Device_Is_Ready_ACQ() &&
                                     local==Local_Space_Battle_ACT() && !local->Tactical_Paused &&
                                     !*engine::video::Field<void*,0x140b30690>()) {
-                                    const U32 ready=Loading_Time_ACT();
+                                    U32 ready=Loading_Time_ACT();
+                                    if (replay_pacing) {
+                                        while (const auto wait=draws.Step_Wait(ready,now,clock.Delay())) {
+                                            engine::timing::Sleep_Frame(wait);
+                                            ready=Loading_Time_ACT();
+                                        }
+                                    }
                                     if (draws.Yield_To_Step(ready,now,clock.Delay())) {
                                         Update_Current_Mode_LY(engine::modes::Manager_Field<void,0x0>());
                                         engine::simulation::Add_Render_Cost(engine::simulation::Synchronizer_Field<void,0x0>(),
@@ -1656,9 +1664,15 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 if (measure_scale) std::fprintf(stderr,
                                     "Fork draw clock sync=%u cap=%d rest=%u carry=%u\n",current_frame,cap,rest,unsigned(carry_draws));
                                 if (engine::graphics::frames::awaiting && rest) {
-                                    engine::graphics::frames::Service_Idle(rest);
-                                    engine::graphics::frames::Check_Completion();
+                                    // A wake can race the deadline. Leave the packet
+                                    // pending for the next pump if the budget expired.
+                                    const bool ready=engine::graphics::frames::Ready(rest);
                                     rest=draws.Rest(Loading_Time_ACT(),now,clock.Delay());
+                                    if (ready && rest) {
+                                        engine::graphics::frames::Complete("ready");
+                                        engine::graphics::frames::Check_Completion();
+                                        rest=draws.Rest(Loading_Time_ACT(),now,clock.Delay());
+                                    }
                                 }
                                 if (rest) engine::timing::Sleep_Frame(rest);
                             }

@@ -10,7 +10,7 @@ void Arm(bool eligible,unsigned frame) noexcept;
 void Begin() noexcept;
 bool Seal() noexcept;
 bool Drain(const char* reason) noexcept;
-void Service_Idle(unsigned milliseconds) noexcept;
+bool Ready(unsigned milliseconds) noexcept;
 long long Publication_Time() noexcept;
 bool Enabled() noexcept;
 HRESULT Consume_Failure() noexcept;

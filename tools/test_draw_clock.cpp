@@ -71,6 +71,34 @@ int main() {
     assert(clock.Delay(800)==9);
     clock.Begin(809,true);
     assert(clock.Delay(809)==16);
+    // The next fixed step can become due inside a pre-draw sleep.
+    // A late consumer wake must not spend the same idle budget twice.
+    clock.Bind(6,60);
+    clock.Begin(0xfffffff8u);
+    assert(clock.Step_Wait(0xfffffffbu,0xfffffff8u,10)==7);
+    assert(clock.Step_Wait(0xfffffffbu,0xfffffff8u,17)==0);
+    assert(clock.Step_Wait(0xfffffffbu,0xfffffff8u,18)==0);
+    assert(clock.Rest(1,0xfffffff8u,10)==1);
+    assert(!clock.Rest(2,0xfffffff8u,10));
+    assert(!clock.Step_Wait(2,0xfffffff8u,10));
+    assert(clock.Yield_To_Step(2,0xfffffff8u,10));
+    assert(clock.Step_Wait(2,2,3)==3);
+    assert(clock.Yield_To_Step(5,2,3));
+    assert(!clock.Step_Wait(5,5,1));
+    assert(!clock.Yield_To_Step(6,5,1));
+    assert(!clock.Yield_To_Step(9,5,1));
+    clock.Begin(9);
+    assert(clock.Step_Wait(9,9,1)==1);
+
+    // A long update exhausts the half-period carry. Snapping to the
+    // nearest grid point would replace the 9 ms recovery with 24 ms.
+    clock.Bind(8,60);
+    clock.Begin(26,true);
+    clock.Begin(53,true);
+    assert(clock.Delay(53)==9);
+    clock.Align(34,30,20,7000000);
+    assert(clock.Delay(53)==9);
+
     // Start on each possible phase, including timer rollover. A stable
     // 2 ms producer finishes on a fixed-step deadline every second draw.
     for (unsigned offset=0;offset<33;++offset) {

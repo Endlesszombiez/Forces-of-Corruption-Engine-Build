@@ -204,9 +204,9 @@ public:
             if (!submitted) ++rejected;
         }
     }
-    void Sample_Effect(const void* system,const void* record,float* position) noexcept {
+    void Sample_Effect(const void* system,const void* record,float* position,effects::Quad* quad=nullptr) noexcept {
         if (generation==epoch && effects::active)
-            effects::active->Sample(scene,system,record,position,fraction,cut_this_tick);
+            effects::active->Sample(scene,system,record,position,fraction,cut_this_tick,quad);
     }
     template<class Laser,class Generate>
     void Draw_Laser(Laser& object,bool kite,float attenuation,const Camera_Geometry& camera,

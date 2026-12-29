@@ -328,7 +328,7 @@ def play(exe, folder, args, workers, warm):
     if args.laser_frames:
         stats['lasers'] = laser_coverage(raw, args.laser_frames, 500, args.stop)
         require(stats['lasers']['prepared'], f'No worker laser geometry consumed in {log}')
-    if args.effect_frames:
+    if args.effect_frames and not args.frame_replay:
         require(stats.get('effect_history', {}).get('changed'), 'No effect samples consumed in interval')
     if args.threat_terms and args.threat_terms != '1':
         terms = threat_coverage(raw, args.threat_terms, 500, args.stop)
@@ -389,6 +389,9 @@ def play(exe, folder, args, workers, warm):
         stats['draw_clock'] = dict(slots=len(waits), requested_rest_ms=sum(waits))
     if args.frame_replay:
         stats['frame_replay'] = replay_summary(raw, args.frame_replay, 500, args.stop)
+        if args.effect_frames:
+            require(stats.get('effect_history', {}).get('matched') and stats['frame_replay']['interpolated_quads'],
+                    'No consumer effect motion in measured interval')
     if args.aim == 'verify':
         arcs = re.findall(r'Fork firing arcs classified=(\d+) exact=(\d+) reused=(\d+) mismatch=0', raw)
         require(arcs and int(arcs[-1][0]), 'No firing arc classifications checked')

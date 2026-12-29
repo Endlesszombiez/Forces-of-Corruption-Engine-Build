@@ -1,5 +1,6 @@
 #include "game/behaviors/locomotor_runtime.hpp"
 #include "game/render/rigid_scene.hpp"
+#include "game/render/frame_upload.hpp"
 #include "game/leaf/leaf_aa/leaf_api_aa.hpp"
 #include "game/foundation/dynamic_vector_storage.hpp"
 #include "game/ai/selection_cache.hpp"
@@ -979,6 +980,11 @@ void Emit_Particle_Vertices_SP(void* object,void* camera,void* output,std::uint8
  const float scale=1.0f/static_cast<float>(columns);
  const bool encode_direction=self->Config->Kind==11 && Check_Global_Kind_SG(11);
  const bool quad=self->Config->Vertices==4;
+ // Freeze a sorted run only in a tracked, unexposed 24-byte CPU mapping.
+ // Other callers and unusual vertex formats retain their direct fill.
+ namespace gfx=engine::graphics;
+ const bool stage=quad && gfx::effects::active && gfx::rigid::active &&
+     gfx::frames::Stage_Quads(output,count,gfx::rigid::fraction,gfx::rigid::epoch);
  for(std::uint32_t i=1;i<=count;++i) {
   auto* array=self->Particles;const auto index=self->First[i-1].Index;auto* particle=array+index;
   if(i<self->Count)Prefetch_If_Enabled_RX(&array[i].Prefetch);
@@ -1002,15 +1008,28 @@ void Emit_Particle_Vertices_SP(void* object,void* camera,void* output,std::uint8
    position[1]=((x*matrix[4]+y*matrix[5])+z*matrix[6])+matrix[7];
    position[2]=((x*matrix[8]+y*matrix[9])+z*matrix[10])+matrix[11];
   } else std::memcpy(position,self->Config->Alternate?particle->Alternate:particle->Position,sizeof(position));
-  // Keep callbacks, sorting and phase updates authoritative. Change only
-  // the local center used to expand the current draw's corners.
+  // Keep callbacks, sorting and phase updates authoritative. No emitter,
+  // camera, particle or history address is sent to the consumer.
+  gfx::effects::Quad frozen;
+  if (stage) {
+      frozen.identity=0;
+      frozen.previous=frozen.current={{position[0],position[1],position[2]}};
+  }
   if (engine::graphics::effects::active && engine::graphics::rigid::active &&
       !self->Config->Alternate && !self->Config->Transform)
-      engine::graphics::rigid::active->Sample_Effect(self,particle,position);
+      engine::graphics::rigid::active->Sample_Effect(self,particle,position,stage ? &frozen : nullptr);
   const float u=static_cast<float>(render.Column)*scale,v=static_cast<float>(render.Row)*scale;
   auto color=render.Color;
   if(encode_direction) {auto offset=static_cast<std::int32_t>(self->Particles[index].PhaseLevel)*3;auto* colors=engine::graphics::Particle_Color_Table<std::uint8_t>()+offset;color=(color&0xff000000u)|(static_cast<std::uint32_t>(colors[0])<<16)|(static_cast<std::uint32_t>(colors[1])<<8)|colors[2];}
   const auto vertices=quad?4u:3u;budget-=vertices;if(static_cast<std::int32_t>(budget)<0)return;
+  if (stage) {
+      frozen.color=color;
+      frozen.u=u; frozen.v=v; frozen.scale=scale;
+      std::memcpy(frozen.corners,render.Corners,sizeof frozen.corners);
+      std::memcpy(out,&frozen,sizeof frozen);
+      out+=4;
+      continue;
+  }
   for(std::uint32_t j=0;j<vertices;++j) {for(int k=0;k<3;++k)out[j].Position[k]=position[k]+render.Corners[j][k];out[j].Color=color;}
   if(quad) {out[0].U=u;out[1].U=u;out[2].U=u+scale;out[3].U=u+scale;out[0].V=v+scale;out[1].V=v;out[2].V=v;out[3].V=v+scale;}
   else {out[0].U=scale* engine::graphics::Particle_Triangle_UVs()[0]+u;out[0].V=v;out[1].U=u+scale;out[2].U=u;out[1].V=v+scale;out[2].V=v+scale;}

@@ -1,6 +1,7 @@
 #include "dynamic_buffers.hpp"
 #include "frame_tape.hpp"
 #include "frame_upload.hpp"
+#include "quad_snapshot.hpp"
 #include <cstring>
 #include <cstdio>
 #include <memory>
@@ -36,6 +37,9 @@ struct Mapping {
     std::byte* data;
 };
 thread_local Mapping mappings[8]{};
+// Staging survives a recording barrier during a native fill. Range offsets
+// are relative to this mapping and have no meaning on another buffer.
+thread_local effects::Ranges ranges[std::size(mappings)];
 Mapping* Find_Mapping(const void* buffer) noexcept {
     for(auto& item:mappings)if(item.buffer==buffer)return &item;
     return nullptr;
@@ -53,6 +57,7 @@ HRESULT Map_Upload(Buffer* buffer,UINT offset,UINT bytes,DWORD flags,void** outp
     if(frames::Recording() && bytes && bytes<=65535u*36u){
         if(auto* slot=Find_Mapping(nullptr)){
             if(auto* data=new(std::nothrow) std::byte[bytes]){
+                ranges[slot-mappings].count=0;
                 *slot={buffer,offset,bytes,flags,data};
                 *output=data;
                 return S_OK;
@@ -64,12 +69,21 @@ HRESULT Map_Upload(Buffer* buffer,UINT offset,UINT bytes,DWORD flags,void** outp
 }
 
 template<class Buffer>
-HRESULT Replay_Upload(Buffer* buffer,UINT offset,UINT bytes,DWORD flags,const void* source) noexcept {
+HRESULT Replay_Upload(Buffer* buffer,UINT offset,UINT bytes,DWORD flags,const void* source,
+                      const effects::Run* runs,unsigned count,frames::Tape::Result* result) noexcept {
     void* target=nullptr;
     const auto status=buffer->Lock(offset,bytes,&target,flags);
     if(FAILED(status))return status;
-    if(target)std::memcpy(target,source,bytes);
+    effects::Expanded expanded;
+    if(target) {
+        if(count)expanded=effects::Expand(target,source,bytes,runs,count);
+        else std::memcpy(target,source,bytes);
+    }
     const auto unlocked=buffer->Unlock();
+    if(result && SUCCEEDED(unlocked)) {
+        result->quads+=expanded.quads;
+        result->interpolated+=expanded.moved;
+    }
     return target?unlocked:D3DERR_INVALIDCALL;
 }
 
@@ -96,23 +110,30 @@ HRESULT End_Upload(Buffer* buffer,const char* method) noexcept {
     }
     const auto offset=slot->offset,bytes=slot->bytes;
     const auto flags=slot->flags;
+    const auto& staged=ranges[slot-mappings];
+    const auto count=staged.count;
+    const auto metadata=count*sizeof(effects::Run);
     auto* data=slot->data;
     *slot={};
     std::unique_ptr<std::byte[]> scratch(data);
     if(frames::Recording()){
-        if(auto* frozen=frames::Reserve(bytes)){
+        if(auto* storage=frames::Reserve(metadata+bytes)){
+            auto* runs=static_cast<effects::Run*>(storage);
+            if(metadata)std::memcpy(runs,staged.runs,metadata);
+            auto* frozen=static_cast<std::byte*>(storage)+metadata;
             std::memcpy(frozen,data,bytes);
+            auto* result=&frames::capturing->result;
             // Record either owns the range or executes inline before the
             // arena is recycled. Only the native buffer survives the fill.
             return frames::Record(method,[resource=Microsoft::WRL::ComPtr<Buffer>(buffer),
-                    frozen,offset,bytes,flags](IDirect3DDevice9*) noexcept -> HRESULT {
-                return Replay_Upload(resource.Get(),offset,bytes,flags,frozen);
+                    frozen,offset,bytes,flags,runs,count,result](IDirect3DDevice9*) noexcept -> HRESULT {
+                return Replay_Upload(resource.Get(),offset,bytes,flags,frozen,runs,count,result);
             });
         }
     }
     // A barrier or a full arena disarmed capture after the CPU lock.
     frames::Barrier("interrupted_dynamic_upload");
-    return Replay_Upload(buffer,offset,bytes,flags,data);
+    return Replay_Upload(buffer,offset,bytes,flags,data,staged.runs,count,nullptr);
 }
 
 void Cancel_Mapping(const void* buffer) noexcept {
@@ -145,6 +166,17 @@ struct Shared_Owner {
     ~Shared_Owner(){if(Value)Destroy_Dynamic_Vertex_Buffer(Value);}
 };
 Shared_Owner& Shared(){static Shared_Owner owner;return owner;}
+}
+bool frames::Stage_Quads(void* output,unsigned count,float alpha,std::uint64_t epoch) noexcept {
+    if(!Recording() || !output || !count)return false;
+    const auto address=reinterpret_cast<std::uintptr_t>(output);
+    for(auto& item:mappings) {
+        if(!item.data)continue;
+        const auto base=reinterpret_cast<std::uintptr_t>(item.data);
+        if(address<base || address-base>=item.bytes)continue;
+        return ranges[&item-mappings].Add(static_cast<unsigned>(address-base),count,item.bytes,alpha,epoch);
+    }
+    return false;
 }
 bool frames::Has_Open_Uploads() noexcept {
     for(const auto& item:mappings)if(item.buffer)return true;

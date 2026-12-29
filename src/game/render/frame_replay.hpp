@@ -193,10 +193,10 @@ void Begin() noexcept {
 long long Publication_Time() noexcept {
     return awaiting ? channel.current->tape.queued : 0;
 }
-void Service_Idle(unsigned milliseconds) noexcept {
+bool Ready(unsigned milliseconds) noexcept {
     // Only spend time that ACT would have slept. If a tick is due, SL
     // retains control and the packet continues independently.
-    if (awaiting && channel.consumer.Ready(milliseconds)) Complete("ready");
+    return awaiting && channel.consumer.Ready(milliseconds);
 }
 bool Seal() noexcept {
     auto& q=channel;
@@ -294,9 +294,9 @@ void Complete(const char* reason) noexcept {
         frame_metrics::Finish();
     }
     q.inside=false;
-    std::fprintf(stderr,"Fork replay sync=%u serial=%llu mode=%s draws=%u commands=%u bytes=%zu queued=%lld start=%lld first_draw=%lld last_draw=%lld end=%lld wait=%lld status=%ld errors=%u producer=%u consumer=%u inside=%u sample=%lld cpu=%llu generation=%llu baseline=%lld present_id=%u\n",
+    std::fprintf(stderr,"Fork replay sync=%u serial=%llu mode=%s draws=%u commands=%u bytes=%zu queued=%lld start=%lld first_draw=%lld last_draw=%lld end=%lld wait=%lld status=%ld errors=%u producer=%u consumer=%u inside=%u sample=%lld cpu=%llu generation=%llu baseline=%lld present_id=%u quads=%u moved=%u\n",
         sync,serial,q.worker ? "worker" : "inline",draws,commands,bytes,queued,r.start,r.first,r.final,r.end,
-        waited,static_cast<long>(status),r.errors,producer,r.thread,inside,sample,r.cycles,generation,baseline,present_id);
+        waited,static_cast<long>(status),r.errors,producer,r.thread,inside,sample,r.cycles,generation,baseline,present_id,r.quads,r.interpolated);
     if (r.errors) std::fprintf(stderr,"Fork replay failure sync=%u status=%ld\n",sync,r.failure);
 }
 void Tick_Begin(unsigned frame) noexcept {

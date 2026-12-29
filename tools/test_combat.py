@@ -351,7 +351,10 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
     if effect_frames:
         play = report.partition("Skirmish battle ready:")[2]
         rows = re.findall(r"Fork effect history sync=\d+ draws=(\d+) matched=(\d+) changed=(\d+)", play)
-        require(rows and sum(int(row[2]) for row in rows), f"No effect history used in {log}")
+        if frame_replay:
+            require(rows and replay_stats['interpolated_quads'], f"No consumer effect motion in {log}")
+        else:
+            require(rows and sum(int(row[2]) for row in rows), f"No effect history used in {log}")
         print("Effect draws, matches and changes", list(map(sum, zip(*(map(int, row) for row in rows)))), flush=True)
     if particle_stream:
         play = report.partition("Skirmish battle ready:")[2]

@@ -64,15 +64,17 @@ public:
         active=this;
     }
     Frame(const Frame&)=delete;
-    void Sample(std::uintptr_t scene,const void* system,const void* record,float* position,float alpha,bool cut) noexcept {
+    void Sample(std::uintptr_t scene,const void* system,const void* record,float* position,float alpha,bool cut,Quad* quad=nullptr) noexcept {
         ++draws;
         const auto birth=births[Identity::Index(record)].load(std::memory_order_relaxed);
         const auto token=stream->ids.Get(record,scene,system,birth);
         if (input) input->Append(token,{{position[0],position[1],position[2]}});
+        if (quad) quad->identity=token;
         if (!cut && previous && token) {
             if (const auto* p=previous->Find(token)) {
                 ++matches;
-                changed+=p->Blend(position,alpha);
+                if (quad) quad->previous=*p;
+                else changed+=p->Blend(position,alpha);
             }
         }
     }

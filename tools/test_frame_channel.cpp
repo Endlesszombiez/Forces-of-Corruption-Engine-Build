@@ -89,7 +89,8 @@ int main() {
             assert(Readback()==S_OK && awaiting && presents==1);
             Barrier("nested_api");
             assert(awaiting && presents==1);
-            Service_Idle(2000);
+            assert(Ready(2000) && awaiting && presents==1);
+            Complete("ready");
             assert(!awaiting && presents==2 && progress.load()==2);
         }
         Tick_Begin(i+1);
@@ -97,7 +98,7 @@ int main() {
             const auto deadline=GetTickCount64()+2000;
             while (!started.load() && GetTickCount64()<deadline) Sleep(1);
             assert(started.load() && progress.load()==0);
-            Service_Idle(1);
+            assert(!Ready(1));
             assert(awaiting && !presents);
             release.store(true);
         }
@@ -148,7 +149,8 @@ int main() {
     keep.reset();
     Record("EndScene",ok);
     assert(Seal());
-    Service_Idle(2000);
+    assert(Ready(2000));
+    Complete("ready");
     assert(channel.failed && !Drain("failed_marker") && retired==3);
     markers[0].broken=false;
     markers[0].immediate=true;

@@ -1,5 +1,6 @@
 #pragma once
 #include "game/threading/snapshot_work.hpp"
+#include "quad_snapshot.hpp"
 #include <chrono>
 #include <cstring>
 #include <cmath>
@@ -7,22 +8,7 @@
 #include <memory>
 
 namespace engine::graphics::effects {
-using Id=std::uint64_t;
 using Clock=std::chrono::steady_clock;
-struct Point {
-    float xyz[3];
-    bool operator==(const Point&) const = default;
-    bool Blend(float* current,float fraction) const noexcept {
-        if (!(fraction>=0 && fraction<1)) return false;
-        const auto dx=current[0]-xyz[0],dy=current[1]-xyz[1],dz=current[2]-xyz[2];
-        const auto d=dx*dx+dy*dy+dz*dz;
-        if (!(d>0 && d<=4096)) return false;
-        current[0]=xyz[0]+dx*fraction;
-        current[1]=xyz[1]+dy*fraction;
-        current[2]=xyz[2]+dz*fraction;
-        return true;
-    }
-};
 
 // Immutable center samples in draw order. Build the ID index after the
 // producer leaves the scene. Successive draws of the same tick may use

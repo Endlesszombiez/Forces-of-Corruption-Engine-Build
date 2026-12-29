@@ -36,6 +36,14 @@ public:
         ++deferred;
         return true;
     }
+    // Split a pre-draw sleep only when the next tick comes first and
+    // the pump can still yield. A tie belongs to the already due draw.
+    std::uint32_t Step_Wait(std::uint32_t now,std::uint32_t sample,std::uint32_t step_delay) const noexcept {
+        const auto elapsed=now-sample;
+        if (deferred>=2 || elapsed>=step_delay) return 0;
+        const auto wait=step_delay-elapsed;
+        return wait<Delay(now) ? wait : 0;
+    }
     void Begin(std::uint32_t now, bool carry=false) noexcept {
         if (!Active()) return;
         deferred=0;
@@ -64,7 +72,9 @@ public:
         const auto lead=(capture_ns*rate+500000)/1000000;
         const auto phase=(1000-credit)*(rate/hz);
         const auto spent=std::uint64_t(stamp-sample)*rate;
-        if (spent>=phase+500) return;
+        // Do not round a half-period recovery forward to the following
+        // grid point. A long update would then suppress every second draw.
+        if (remaining==500 || spent>=phase+500) return;
         // The nearest phase-aligned deadline lies half to one and a half
         // periods ahead. Round up to milliseconds only in Delay().
         remaining=500u+static_cast<unsigned>((phase+2500-(spent%1000)-lead)%1000);

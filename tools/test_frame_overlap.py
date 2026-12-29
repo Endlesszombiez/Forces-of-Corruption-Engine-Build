@@ -47,6 +47,16 @@ class FrameOverlap(unittest.TestCase):
         self.assertEqual(stats['region_and_motion_extras'], 0)
         self.assertIsNone(stats['motion_example'])
 
+    def test_consumer_geometry(self):
+        log = replay(2).rstrip() + ' quads=30 moved=16\n' + tick()
+        stats = analyze(log, 'worker')
+        self.assertTrue(accepted(stats))
+        self.assertEqual((stats['expanded_quads'], stats['interpolated_quads']), (30, 16))
+        self.assertEqual(stats['overlap_with_interpolated_quads'], 1)
+        for bad in (log.replace('moved=16', 'moved=31'), log.replace('quads=30', 'quads=130'),
+                    log.replace('present_id=12', 'present_id=13')):
+            self.assertFalse(accepted(analyze(bad, 'worker')))
+
     def test_legacy_trace(self):
         log = replay(legacy=True).replace('Fork replay', 'other thread\nFork replay') + tick()
         stats = analyze(log, 'worker')
