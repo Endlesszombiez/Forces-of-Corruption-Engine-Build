@@ -1,0 +1,127 @@
+// Exercise the actual packet channel without a device, window or game.
+// Sentinel device identity is never dereferenced. A controlled event query
+// makes GPU completion independent of worker completion.
+#include "game/render/frame_replay.hpp"
+#include <cassert>
+#include <atomic>
+#include <cstdio>
+#include <thread>
+
+void engine::application::Trace_Fork_Campaign_Loop(const char*,bool) {}
+namespace engine::graphics {
+static unsigned presents=0;
+static const auto owner=GetCurrentThreadId();
+HRESULT Advance_Render_Frame_Time() {
+    assert(GetCurrentThreadId()==owner);
+    const auto fault=frames::Consume_Failure();
+    if (FAILED(fault)) return fault;
+    ++presents;
+    return S_OK;
+}
+void frame_metrics::Finish() noexcept {}
+bool frames::Has_Open_Uploads() noexcept { return false; }
+}
+using namespace engine::graphics;
+using namespace engine::graphics::frames;
+struct Marker final:IDirect3DQuery9 {
+    ULONG refs=1;
+    bool ready=true;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID,void**) override { return E_NOINTERFACE; }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+    ULONG STDMETHODCALLTYPE Release() override { return --refs; }
+    HRESULT STDMETHODCALLTYPE GetDevice(IDirect3DDevice9**) override { return E_NOTIMPL; }
+    D3DQUERYTYPE STDMETHODCALLTYPE GetType() override { return D3DQUERYTYPE_EVENT; }
+    DWORD STDMETHODCALLTYPE GetDataSize() override { return sizeof(BOOL); }
+    HRESULT STDMETHODCALLTYPE Issue(DWORD) override { ready=false; return S_OK; }
+    HRESULT STDMETHODCALLTYPE GetData(void*,DWORD,DWORD) override { return ready ? S_OK : S_FALSE; }
+};
+struct Lifetime {
+    unsigned& retired;
+    ~Lifetime() { assert(GetCurrentThreadId()==owner); ++retired; }
+};
+int main() {
+    Marker markers[3];
+    auto* identity=reinterpret_cast<IDirect3DDevice9*>(&markers[0]);
+    channel.real=identity;
+    channel.owner=owner;
+    channel.worker=true;
+    auto ok=[](IDirect3DDevice9*) noexcept { return S_OK; };
+    for (unsigned i=0;i<3;++i) {
+        channel.slots[i].done=&markers[i];
+        assert(channel.slots[i].tape.Init(4096));
+    }
+    unsigned retired=0;
+    std::atomic<unsigned> progress{0};
+    std::atomic<bool> release{false},started{false};
+    for (unsigned i=1;i<=3;++i) {
+        Arm(true,i);
+        Begin();
+        assert(Recording());
+        Record("BeginScene",ok);
+        unsigned input=i;
+        auto* copy=static_cast<unsigned*>(Copy(&input,sizeof input));
+        assert(copy);
+        auto held=std::shared_ptr<Lifetime>(new Lifetime{retired});
+        Record("DrawPrimitive",[held,copy,i,identity,&progress,&release,&started](IDirect3DDevice9* d) noexcept -> HRESULT {
+            assert(d==identity && *copy==i && GetCurrentThreadId()!=owner);
+            if (i==1) {
+                started.store(true);
+                while (!release.load()) Sleep(1);
+                Sleep(10);
+            }
+            progress.store(i);
+            return S_OK;
+        });
+        Record("EndScene",ok);
+        held.reset();
+        input=42;
+        assert(Seal() && awaiting && !Recording());
+        if (i==2) {
+            std::thread other([] { Drain("rejected"); });
+            other.join();
+            assert(awaiting && channel.current);
+            Sleep(25);
+        }
+        Tick_Begin(i+1);
+        if (i==1) {
+            const auto deadline=GetTickCount64()+2000;
+            while (!started.load() && GetTickCount64()<deadline) Sleep(1);
+            assert(started.load() && progress.load()==0);
+            release.store(true);
+        }
+        if (i==3) Sleep(25);
+        Tick_End();
+        assert(progress.load()==i && !retired && presents==i);
+    }
+    Arm(true,4);
+    Begin();
+    assert(!Recording() && !retired);
+    markers[0].ready=true;
+    Arm(true,5);
+    Begin();
+    assert(Recording() && retired==1);
+    unsigned executed=0;
+    Record("DrawPrimitive",[&](IDirect3DDevice9*) noexcept { ++executed; return S_OK; });
+    assert(!Reserve(5000) && !Recording() && executed==1 && !Seal());
+    for (auto& marker:markers) marker.ready=true;
+    Arm(true,6);
+    Begin();
+    Record("DrawPrimitive",ok);
+    assert(!Seal() && !awaiting);
+    markers[0].ready=true;
+    Arm(true,7);
+    Begin();
+    bool closed=false;
+    Record("BeginScene",ok);
+    Record("Upload",[](IDirect3DDevice9*) noexcept { return E_FAIL; });
+    Record("DrawPrimitive",[&](IDirect3DDevice9*) noexcept { ++executed; return S_OK; });
+    Record("EndScene",[&](IDirect3DDevice9*) noexcept { closed=true; return S_OK; });
+    assert(Seal());
+    Barrier("failure");
+    assert(channel.failed && closed && executed==1 && presents==3 && Consume_Failure()==S_OK);
+    markers[0].ready=true;
+    Detach();
+    assert(retired==3 && !Enabled() && !awaiting);
+    for (auto& marker:markers) assert(marker.refs==1);
+    std::puts("Delayed producer and consumer, ordered retirement, saturation, capacity fallback and drain passed");
+}

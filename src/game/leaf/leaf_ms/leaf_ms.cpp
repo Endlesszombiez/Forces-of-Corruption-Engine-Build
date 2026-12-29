@@ -23,6 +23,7 @@ namespace leaf_ds {void AIPerceptionSystemClass_Clear_Entries(void*);}
 #include "game/leaf/leaf_jz/leaf_api_jz.hpp"
 #include "game/io/file_class.hpp"
 #include <d3d9.h>
+#include "game/render/frame_tape.hpp"
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -232,6 +233,8 @@ REIMPL_REPLACE(0x140177a30, leaf::Set_Render_State_MS);
 
 std::uint32_t Lock_Texture_Level_Zero_MS(void* self, void** out, const RECT* rectangle) {
     auto* texture = static_cast<Texture2D*>(self);
+    // Radar and minimap updates can modify a texture held by a submitted frame.
+    engine::graphics::frames::Barrier("texture_write");
     // IDirect3DTexture9 slot 19: LockRect, established by 14018d9f0.
     if (texture->Native->LockRect(0, &texture->Rectangle, rectangle, 0) == 0) {
         texture->Locked = 1;

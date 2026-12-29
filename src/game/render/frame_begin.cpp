@@ -1,3 +1,4 @@
+#include "game/render/frame_handoff.hpp"
 #include "frame_begin.hpp"
 #include "render_features.hpp"
 #include "render_target.hpp"
@@ -34,6 +35,7 @@ bool Begin_Render_Frame(void* target,void* depth,std::uint8_t clear,std::uint8_t
     if(target)static_cast<alD3dRenderTarget*>(target)->Bind(0,face);
     if(depth)static_cast<alD3dDepthBuffer*>(depth)->Bind();
     const auto flags=static_cast<DWORD>(clear|(color?D3DCLEAR_ZBUFFER:0)|(stencil?D3DCLEAR_STENCIL:0));
+    frames::Begin();
     const auto cleared=device->Clear(0,nullptr,flags,Render_Features().Clear_Color,1.0f,0);
     if(FAILED(cleared)){OutputDebugStringA(Diagnostic_Name(cleared));OutputDebugStringA("\n");}
     // Preserve recovered behavior: Clear/BeginScene errors do not bypass global

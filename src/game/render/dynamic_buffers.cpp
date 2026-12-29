@@ -1,4 +1,10 @@
 #include "dynamic_buffers.hpp"
+#include "frame_tape.hpp"
+#include "frame_upload.hpp"
+#include <cstring>
+#include <memory>
+#include <new>
+#include <wrl/client.h>
 #include "diagnostic_names.hpp"
 #include "render_statistics.hpp"
 #include "device.hpp"
@@ -18,6 +24,91 @@ void* Construct_Vertex(void* storage,std::uint32_t format,std::uint32_t bytes) {
     const auto status=Device()?Device()->CreateVertexBuffer(bytes,D3DUSAGE_DYNAMIC|D3DUSAGE_WRITEONLY,format,D3DPOOL_DEFAULT,&state->Buffer,nullptr):D3DERR_INVALIDCALL;
     state->Capacity=0xffff;Report(status);return state;
 }
+// Keep caller-visible writes separate from the tape until Unlock. Several
+// streams can be mapped together (VB24, VB36, IB16), and an unrelated
+// callback may have to flush and retire the tape during a fill. A staged
+// range owns no D3D lock and never crosses a thread boundary.
+struct Mapping {
+    const void* buffer;
+    UINT offset, bytes;
+    DWORD flags;
+    std::byte* data;
+};
+thread_local Mapping mappings[8]{};
+Mapping* Find_Mapping(const void* buffer) noexcept {
+    for(auto& item:mappings)if(item.buffer==buffer)return &item;
+    return nullptr;
+}
+
+template<class Buffer>
+HRESULT Map_Upload(Buffer* buffer,UINT offset,UINT bytes,DWORD flags,void** output) noexcept {
+    if(!buffer)return D3DERR_INVALIDCALL;
+    if(Find_Mapping(buffer)){
+        frames::Barrier("nested_dynamic_lock");
+        return D3DERR_INVALIDCALL;
+    }
+    // Zero means through the end of the buffer, not an empty tape upload.
+    // Large special-purpose buffers use the same synchronous path.
+    if(frames::Recording() && bytes && bytes<=65535u*36u){
+        if(auto* slot=Find_Mapping(nullptr)){
+            if(auto* data=new(std::nothrow) std::byte[bytes]){
+                *slot={buffer,offset,bytes,flags,data};
+                *output=data;
+                return S_OK;
+            }
+        }
+        frames::Barrier("dynamic_scratch_full");
+    } else frames::Barrier("direct_dynamic_lock");
+    return buffer->Lock(offset,bytes,output,flags);
+}
+
+template<class Buffer>
+HRESULT Replay_Upload(Buffer* buffer,UINT offset,UINT bytes,DWORD flags,const void* source) noexcept {
+    void* target=nullptr;
+    const auto status=buffer->Lock(offset,bytes,&target,flags);
+    if(FAILED(status))return status;
+    if(target)std::memcpy(target,source,bytes);
+    const auto unlocked=buffer->Unlock();
+    return target?unlocked:D3DERR_INVALIDCALL;
+}
+
+template<class Buffer>
+HRESULT End_Upload(Buffer* buffer,const char* method) noexcept {
+    if(!buffer)return D3DERR_INVALIDCALL;
+    auto* slot=Find_Mapping(buffer);
+    if(!slot){
+        frames::Barrier("direct_dynamic_unlock");
+        return buffer->Unlock();
+    }
+    const auto offset=slot->offset,bytes=slot->bytes;
+    const auto flags=slot->flags;
+    auto* data=slot->data;
+    *slot={};
+    std::unique_ptr<std::byte[]> scratch(data);
+    if(frames::Recording()){
+        if(auto* frozen=frames::Reserve(bytes)){
+            std::memcpy(frozen,data,bytes);
+            // Record either owns the range or executes inline before the
+            // arena is recycled. Only the native buffer survives the fill.
+            return frames::Record(method,[resource=Microsoft::WRL::ComPtr<Buffer>(buffer),
+                    frozen,offset,bytes,flags](IDirect3DDevice9*) noexcept -> HRESULT {
+                return Replay_Upload(resource.Get(),offset,bytes,flags,frozen);
+            });
+        }
+    }
+    // A barrier or a full arena disarmed capture after the CPU lock.
+    frames::Barrier("interrupted_dynamic_upload");
+    return Replay_Upload(buffer,offset,bytes,flags,data);
+}
+
+void Cancel_Mapping(const void* buffer) noexcept {
+    if(auto* slot=Find_Mapping(buffer)){
+        frames::Barrier("release_during_dynamic_lock");
+        delete[] slot->data;
+        *slot={};
+    }
+}
+
 template<class State> void* Lock(State& state,std::int32_t count,std::uint32_t stride,unsigned statistic) {
     auto& stats=Statistics();stats.Samples[stats.Index].Values[statistic]+=1.0f;
     if(state.Pending>0){state.Position=Add(state.Position,state.Pending);state.Pending=0;}
@@ -26,7 +117,8 @@ template<class State> void* Lock(State& state,std::int32_t count,std::uint32_t s
     if(count<0 || state.Capacity<=0 || count>state.Capacity)return nullptr;
     const bool discard=state.Discard || state.Position<0 || state.Position>=state.Capacity || std::int64_t(state.Position)+count>=state.Capacity;
     const auto position=discard?0:state.Position;void* result=nullptr;
-    const auto status=state.Buffer?state.Buffer->Lock(std::uint32_t(position)*stride,std::uint32_t(count)*stride,&result,discard?D3DLOCK_DISCARD:D3DLOCK_NOOVERWRITE):D3DERR_INVALIDCALL;
+    const auto status=Map_Upload(state.Buffer,std::uint32_t(position)*stride,std::uint32_t(count)*stride,
+                                 discard?D3DLOCK_DISCARD:D3DLOCK_NOOVERWRITE,&result);
     // The original returned an uninitialized output and advanced Pending even
     // when Lock failed. Return null and publish a range only after a real lock.
     if(FAILED(status))return nullptr;
@@ -40,6 +132,10 @@ struct Shared_Owner {
 };
 Shared_Owner& Shared(){static Shared_Owner owner;return owner;}
 }
+bool frames::Has_Open_Uploads() noexcept {
+    for(const auto& item:mappings)if(item.buffer)return true;
+    return false;
+}
 void* Construct_Dynamic_Index_Buffer(void* storage) {
     auto* state=static_cast<Dynamic_Index_Buffer*>(storage);
     state->Buffer=nullptr;state->Capacity=0;state->Position=0;state->Pending=0;state->Discard=0;
@@ -52,15 +148,21 @@ void* Lock_Dynamic_Vertex_24(void* storage,std::int32_t count){return Lock(*stat
 void* Lock_Dynamic_Vertex_32(void* storage,std::int32_t count){return Lock(*static_cast<Dynamic_Vertex_Buffer*>(storage),count,32,3);}
 void* Lock_Dynamic_Vertex_36(void* storage,std::int32_t count){return Lock(*static_cast<Dynamic_Vertex_Buffer*>(storage),count,36,3);}
 void* Lock_Dynamic_Index_Buffer(void* storage,std::int32_t count){return Lock(*static_cast<Dynamic_Index_Buffer*>(storage),count,2,4);}
-HRESULT Unlock_Dynamic_Vertex_Buffer(void* storage) noexcept {auto* b=static_cast<Dynamic_Vertex_Buffer*>(storage)->Buffer;return b?b->Unlock():D3DERR_INVALIDCALL;}
-HRESULT Unlock_Dynamic_Index_Buffer(void* storage) noexcept {auto* b=static_cast<Dynamic_Index_Buffer*>(storage)->Buffer;return b?b->Unlock():D3DERR_INVALIDCALL;}
+HRESULT Unlock_Dynamic_Vertex_Buffer(void* storage) noexcept {
+    return End_Upload(static_cast<Dynamic_Vertex_Buffer*>(storage)->Buffer,"UploadVertexBuffer");
+}
+HRESULT Unlock_Dynamic_Index_Buffer(void* storage) noexcept {
+    return End_Upload(static_cast<Dynamic_Index_Buffer*>(storage)->Buffer,"UploadIndexBuffer");
+}
 std::uintptr_t Unlock_Dynamic_Index_Entry(void* storage,std::uintptr_t,std::uintptr_t,std::uintptr_t) noexcept {return static_cast<std::uint32_t>(Unlock_Dynamic_Index_Buffer(storage));}
 std::uint32_t Release_Dynamic_Index_Storage(void* storage) noexcept {
     auto*& b=static_cast<Dynamic_Index_Buffer*>(storage)->Buffer;if(!b)return 0;
+    Cancel_Mapping(b);
     auto count=b->Release();b=nullptr;return count;
 }
 std::uint32_t Release_Dynamic_Vertex_Storage(void* storage) noexcept {
     auto*& b=static_cast<Dynamic_Vertex_Buffer*>(storage)->Buffer;if(!b)return 0;
+    Cancel_Mapping(b);
     auto count=b->Release();b=nullptr;return count;
 }
 bool Recreate_Dynamic_Index_Buffer(void* storage,std::int32_t count) {

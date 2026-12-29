@@ -1,5 +1,6 @@
 #include "game/io/verbose_log.hpp"
 #include "mesh_submission.hpp"
+#include "frame_replay.hpp"
 #include "rigid_scene.hpp"
 #include "game/render/device_cache.hpp"
 #include "game/ui/enhancements.hpp"
@@ -163,6 +164,15 @@ HRESULT Create_Device(UINT adapter,D3DDEVTYPE type,HWND focus,DWORD flags,D3DPRE
         } catch (...) {}
         if (submission::mode!=submission::Mode::Off) flags|=D3DCREATE_MULTITHREADED;
     }
+    bool replay=false,worker=false;
+    if (!vulkan && development::Background() && parameters->Windowed && !HD_Units_Active()) {
+        try {
+            const auto option=development::Environment("EAW_FORK_FRAME_REPLAY");
+            worker=option=="worker";
+            replay=worker || option=="inline";
+        } catch (...) {}
+        if (replay) flags|=D3DCREATE_MULTITHREADED;
+    }
     IDirect3DDevice9* created=nullptr;
     auto selected=*parameters;
     Choose_Samples(adapter,type,selected);
@@ -178,13 +188,14 @@ HRESULT Create_Device(UINT adapter,D3DDEVTYPE type,HWND focus,DWORD flags,D3DPRE
     if(engine::development::Current().Enabled)std::fprintf(stderr,"Development D3D CreateDevice: status=0x%08x adapter=%u type=%u focus=%p flags=0x%08x window=%p size=%ux%u windowed=%d format=%u depth=%u multisample=%u quality=%u swap=%u\n",static_cast<unsigned>(status),adapter,static_cast<unsigned>(type),static_cast<void*>(focus),flags,static_cast<void*>(parameters->hDeviceWindow),parameters->BackBufferWidth,parameters->BackBufferHeight,parameters->Windowed,static_cast<unsigned>(parameters->BackBufferFormat),static_cast<unsigned>(parameters->AutoDepthStencilFormat),static_cast<unsigned>(parameters->MultiSampleType),parameters->MultiSampleQuality,static_cast<unsigned>(parameters->SwapEffect));
     verbose::Log("graphics", "create status=0x%08x size=%ux%u windowed=%d", unsigned(status),
                  parameters->BackBufferWidth, parameters->BackBufferHeight, parameters->Windowed);
-    if(SUCCEEDED(status)) { device=created; Reset_Device_Cache(); Bind_Render_Thread(); }
+    if(SUCCEEDED(status)) { device=replay ? frames::Attach(created,worker) : created; Reset_Device_Cache(); Bind_Render_Thread(); }
     else if(created) created->Release();
     return status;
 }
 HRESULT Reset_Device(D3DPRESENT_PARAMETERS* parameters) noexcept {
     if(!device || !parameters) return D3DERR_INVALIDCALL;
     if(engine::development::Background() && (!parameters->Windowed || IsWindowVisible(parameters->hDeviceWindow))) return D3DERR_INVALIDCALL;
+    frames::Drain("reset");
     submission::Stop();
     rigid::Reset();
     shader_jobs::Reset();
@@ -208,6 +219,7 @@ HRESULT Reset_Device(D3DPRESENT_PARAMETERS* parameters) noexcept {
     return result;
 }
 ULONG Release_Device() noexcept {
+    frames::Detach();
     submission::Stop();
     submission::mode=submission::Mode::Off;
     Finish_Texture_Cache_Writes();

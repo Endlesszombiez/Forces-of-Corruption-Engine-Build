@@ -1,3 +1,4 @@
+#include "game/render/frame_handoff.hpp"
 #include "device_shutdown.hpp"
 #include "game/application/development_session.hpp"
 #include "effect_object.hpp"
@@ -27,6 +28,7 @@ void Require_Shutdown(std::FILE* report) {
     if(Device()&&!Is_Render_Thread())throw std::logic_error("Renderer shutdown requires the render thread");
 }
 void Prepare_Shutdown() {
+    frames::Drain("shutdown");
     const auto status=Prepare_Window_Reset();
     if(FAILED(status))throw std::system_error(static_cast<int>(status),std::system_category(),"Renderer shutdown windows");
 }

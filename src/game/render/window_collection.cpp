@@ -1,3 +1,4 @@
+#include "game/render/frame_handoff.hpp"
 #include "game/render/window_collection.hpp"
 #include "game/render/window_state.hpp"
 #include "game/render/render_target_state.hpp"
@@ -101,6 +102,7 @@ std::int32_t Present_Render_Window(){
     return chain?chain->Present(nullptr,nullptr,nullptr,nullptr,0):D3DERR_INVALIDCALL;
 }
 std::int32_t Prepare_Window_Reset(){
+    frames::Drain("window_reset");
     try {
         auto& live=Live();auto& pending=Pending(); // Allocate both owners before changing GPU state.
         const auto selection=Current()?Current()->Window:Main_Key();

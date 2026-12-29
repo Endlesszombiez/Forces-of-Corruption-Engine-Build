@@ -184,6 +184,8 @@ def main():
     parser.add_argument('--threat-terms', choices=('1', 'verify', 'reference', 'profile'))
     parser.add_argument('--type-index', choices=('verify', '1'))
     parser.add_argument('--draw-clock', action='store_true')
+    parser.add_argument('--frame-replay', choices=('inline', 'worker'),
+                        help='Check full-frame replay in normal-speed D3D9 space combat')
     parser.add_argument('--draw-carry', action='store_true')
     parser.add_argument('--catch-up', action='store_true')
     parser.add_argument('--authored-mips', choices=('1', 'verify'))
@@ -196,6 +198,9 @@ def main():
     parser.add_argument('--only', choices=('archive', 'space', 'campaign', 'land'))
     parser.add_argument('--cross-load', nargs=3, metavar=('PREVIOUS_BUILD', 'OLD_WRITER', 'NEW_WRITER'))
     args = parser.parse_args()
+    if args.frame_replay and not (args.d3d9 and args.fixed_step and args.draw_clock
+                                  and args.only in (None, 'space') and not args.cross_load):
+        parser.error('--frame-replay requires --d3d9 --fixed-step --draw-clock and a space battle')
     idle()
     package, sha = archive()
     if args.cross_load:
@@ -214,6 +219,7 @@ def main():
                     battle(exe, BUILD, sha, args.skirmish, kind, vulkan=not args.d3d9, fixed_step=args.fixed_step,
                            rigid_frames=args.rigid_frames and kind == 'space', particle_stream=args.particle_stream,
                            aim=args.aim, type_index=args.type_index, threat_terms=args.threat_terms,
+                           frame_replay=args.frame_replay if kind == 'space' else None,
                            draw_carry=args.draw_carry and kind == 'space',
                            draw_clock=args.draw_clock and kind == 'space', catch_up=args.catch_up and kind == 'space',
                            pose_bank=args.pose_bank, authored_mips=args.authored_mips, rays=args.rays, projection=args.projection, bindings=args.bindings, camera_frames=args.camera_frames and kind == 'space',

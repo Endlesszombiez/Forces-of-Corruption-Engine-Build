@@ -1,3 +1,4 @@
+#include "game/render/frame_handoff.hpp"
 #include "game/io/verbose_log.hpp"
 #include "game/render/shader_packet.hpp"
 #include "game/ai/decision_trace.hpp"
@@ -1492,7 +1493,10 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 if(engine::application::space_trace::hardpoints)
                                     engine::application::space_trace::Observe_Player_Trees(Current_Mode_ACT(),"refreshed");
                                 const auto cull_done=scale_stamp();
-                                Update_Active_Mode_AAY(engine::modes::Manager_Field<void,0x0>(),new_frame);
+                                {
+                                    engine::graphics::frames::Step replay_step(new_frame);
+                                    Update_Active_Mode_AAY(engine::modes::Manager_Field<void,0x0>(),new_frame);
+                                }
                                 const auto mode_done=scale_stamp();
                                 if(!engine::ui::Dialog_Activity().Battle_Load)Update_Tracked_Models_RU(static_cast<float>(*engine::simulation::Synchronizer_Field<U32,0x0>())/static_cast<float>(*engine::simulation::Synchronizer_Field<I32,0x20>()));
                                 const auto models_done=scale_stamp();
@@ -1548,6 +1552,8 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                             }
                         }
                         if(render&&(engine::application::Current().Windowed||engine::application::Current().Active)) {
+                            engine::graphics::frames::Barrier("next_draw");
+                            engine::graphics::frames::Check_Completion();
                             const U32 render_now=Loading_Time_ACT();const U32 current_frame=*engine::simulation::Synchronizer_Field<U32,0x0>();
                             if(engine::ui::Dialog_Activity().Battle_Load)Update_Tracked_Models_RU(static_cast<float>(render_now-engine::ui::Dialog_Activity().Battle_Load_Started)/1000.0f);
                             float delta=(static_cast<float>(current_frame)-static_cast<float>(static_cast<I32>(frame)))*static_cast<float>(*engine::simulation::Synchronizer_Field<I32,0x20>())/1000.0f;
@@ -1622,8 +1628,11 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 engine::graphics::effects::Frame centers(
                                     effect_frames && engine::graphics::rigid::fraction>=0,
                                     engine::graphics::rigid::epoch,current_frame);
+                                const bool capture_scene=regular && schedule && local==Local_Space_Battle_ACT() &&
+                                    !local->Tactical_Paused && !*engine::video::Field<void*,0x140b30690>() &&
+                                    !engine::ui::Splash_Control().Create_After_Frame;
                                 Render_Loop_Frame_ACQ(static_cast<U8>(regular && delta!=0.0f), midpoint,
-                                                      share_wait ? &presentation : nullptr,draws.Active());
+                                                      share_wait ? &presentation : nullptr,draws.Active(),capture_scene);
                                 const bool completed = engine::graphics::Completed_Render_Frames() == before + 1u;
                                 if (battle && completed) pacing.Completed(battle, current_frame, step, render_now, Loading_Time_ACT());
                                 if (time_work) {
@@ -1640,10 +1649,16 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 const auto rest=draws.Rest(Loading_Time_ACT(),now,clock.Delay());
                                 if (measure_scale) std::fprintf(stderr,
                                     "Fork draw clock sync=%u cap=%d rest=%u carry=%u\n",current_frame,cap,rest,unsigned(carry_draws));
+                                // If the next wakeup is a draw rather than a tick, let the
+                                // graphics consumer run now. Otherwise hand off at admission.
+                                if (engine::graphics::frames::awaiting && Loading_Time_ACT()-now+rest<clock.Delay())
+                                    engine::graphics::frames::Dispatch();
                                 if (rest) engine::timing::Sleep_Frame(rest);
                             }
                         }
                     }while(!engine::application::Current().Quit);
+                    engine::graphics::frames::Drain("quit");
+                    engine::graphics::frames::Check_Completion();
                     engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::QuitLoopEnded);
                     // Complete the live game before CRT-owned player/resource registries
                     // disappear. AI cancellation still needs their indexed player lookup.

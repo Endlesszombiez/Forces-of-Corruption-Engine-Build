@@ -32,6 +32,7 @@
 #include "game/statics/tiny_templates.hpp"
 #include <windows.h>
 #include <d3d9.h>
+#include "game/render/frame_tape.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -287,6 +288,7 @@ REIMPL_REPLACE(0x14013be90,leaf::alEmitter_Clone_MX);
 std::uint32_t Copy_Bink_To_Backbuffer_MX(void* movie) {
     if(!movie) return 0;
     IDirect3DSurface9* surface;
+    engine::graphics::frames::Barrier("texture_write");
     // Device slot 18 GetBackBuffer; surface slots 12 GetDesc, 13 LockRect, 14 UnlockRect.
     auto result=(*engine::graphics::Device_Field<IDirect3DDevice9*>())->GetBackBuffer(0,0,D3DBACKBUFFER_TYPE_MONO,&surface);
     if(!surface) return static_cast<std::uint32_t>(result);

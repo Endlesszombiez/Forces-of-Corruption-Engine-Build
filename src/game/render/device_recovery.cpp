@@ -1,3 +1,4 @@
+#include "game/render/frame_handoff.hpp"
 #include "game/application/development_session.hpp"
 #include "device_recovery.hpp"
 #include "game/application/background_cursor.hpp"
@@ -24,6 +25,7 @@
 namespace engine::graphics {
 HRESULT Reset_Render_Device(Effect_Reset_Policy policy) {
  if(!policy||!Device()||!Is_Render_Thread()||!Windows().Current)return D3DERR_INVALIDCALL;
+ frames::Drain("reset_resources");
  auto device=[] {return *engine::graphics::Device_Field<IDirect3DDevice9*>();};
  auto window=[] {return *engine::graphics::Window_Main_Field<HWND,0x0>();};
  if((*engine::graphics::Display_Field<std::uint8_t,0x97>())){(*engine::graphics::Display_Field<std::uint8_t,0x97>())=0;leaf::Destroy_Primitive_Renderer_Resources_OX();leaf::Check_All_D3d_Resources_MM();engine::graphics::Clear_Render_References();}

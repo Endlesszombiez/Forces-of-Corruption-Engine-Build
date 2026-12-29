@@ -1,3 +1,4 @@
+#include "game/render/frame_handoff.hpp"
 #include "game/application/development_session.hpp"
 #include "game/application/demo_timer.hpp"
 #include "game/render/shader_packet.hpp"
@@ -244,7 +245,7 @@ void Render_Frame_ACQ(std::uint8_t allow_capture) {
     Render_Loop_Frame_ACQ(allow_capture, false);
 }
 
-void Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::timing::Presentation_Wait* wait, bool scheduled) {
+void Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::timing::Presentation_Wait* wait, bool scheduled, bool capture_scene) {
     engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::RenderEntered);
     // rule 15: every return has only a residual call/temporary rax.
     if (!engine::application::Current().UI_Ready) return;
@@ -257,6 +258,7 @@ void Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::ti
     void* movie = engine::video::Field<void,0x140b306dd>();
     if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>() && Device_Is_Ready_ACQ()) Update_Current_Mode_LY(modes);
     engine::graphics::Set_Frame_Clear_Color(engine::graphics::Global_Color_Data(engine::graphics::Global_Color::Frame_Clear));
+    engine::graphics::frames::Capture recording(capture_scene,*engine::simulation::Synchronizer_Field<std::uint32_t,0>());
     if (!leaf::Begin_Render_Frame_ZO(nullptr,nullptr,1,1,1,0)) return;
     engine::graphics::shader_jobs::Frame shader_frame(*engine::simulation::Synchronizer_Field<std::uint32_t,0x0>());
     engine::graphics::frame_metrics::Begin(*engine::simulation::Synchronizer_Field<std::uint32_t,0x0>());
@@ -346,7 +348,8 @@ void Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::ti
         Capture_Screenshot_UJ();
         engine::video::Frame_Capture().Request = 0;
     }
-    Advance_Frame_Time_AAK();
+    const bool handed_off=recording.Publish();
+    if (!handed_off) Advance_Frame_Time_AAK();
     auto delay = scheduled ? 0u : engine::timing::Frame_Pacing().Next_Delay(engine::application::Startup().FPS_Cap);
     if (wait && delay) {
         const auto requested = delay;
@@ -360,7 +363,7 @@ void Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::ti
         }
     }
     if (delay) engine::timing::Sleep_Frame(delay);
-    engine::graphics::frame_metrics::Finish();
+    if (!handed_off) engine::graphics::frame_metrics::Finish();
     engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::RenderPacingReturned);
     if (engine::ui::Splash_Control().Create_After_Frame != 1) return;
     engine::ui::Splash_Control().Create_After_Frame = 0;

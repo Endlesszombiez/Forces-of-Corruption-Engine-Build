@@ -24,6 +24,7 @@
 #include "game/lua/script/game_interfaces.hpp"
 #include <windows.h>
 #include <d3d9.h>
+#include "game/render/frame_tape.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -133,6 +134,7 @@ std::uintptr_t Copy_Bink_To_Texture_PT(void* self,void* bink) {
     auto* t=static_cast<Texture*>(self); D3DSURFACE_DESC desc;
     // IDirect3DTexture9 slots 17 GetLevelDesc, 19 LockRect, 18 GetSurfaceLevel,
     // 20 UnlockRect. Surface slot 2 is IUnknown::Release.
+    engine::graphics::frames::Barrier("texture_write");
     auto result=t->Native->GetLevelDesc(0,&desc);
     if(result!=0) return static_cast<std::uint32_t>(result);
     // The supported decoder's recovered flag5 writes four bytes per pixel.

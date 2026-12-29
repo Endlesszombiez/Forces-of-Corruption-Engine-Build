@@ -1,3 +1,4 @@
+#include "game/render/frame_handoff.hpp"
 #include "game/ai/planet_evaluator.hpp"
 #include "game/modes/victory_state.hpp"
 #include "game/modes/perception_grid.hpp"
@@ -149,6 +150,7 @@ REIMPL_REPLACE(0x14007a820,leaf::DynamicVector_Vector2_Copy_OV);
 bool alD3dTexture2D_Copy_Pixels_OV(void* self,void* destination) {
     auto* t=static_cast<Texture*>(self); D3DLOCKED_RECT locked;
     // IDirect3DTexture9 slots 19 LockRect, 17 GetLevelDesc, 20 UnlockRect.
+    engine::graphics::frames::Barrier("texture_read");
     if(t->Native->LockRect(0,&locked,nullptr,0)!=0) return false;
     auto* pixels=static_cast<std::uint8_t*>(locked.pBits);
     if(t->Native) {

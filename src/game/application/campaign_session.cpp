@@ -14,6 +14,7 @@
 #include "game/text/startup_fonts.hpp"
 #include "game/simulation/frame_synchronizer.hpp"
 #include "game/render/frame_completion.hpp"
+#include "game/render/frame_handoff.hpp"
 #include "game/audio/miles_drivers.hpp"
 #include "game/audio/lifecycle.hpp"
 #include <cstdio>
@@ -121,6 +122,7 @@ bool Start_Optional_Fork_Campaign() {
  }
  observe_state("before");
  auto render_frame=[&](unsigned index) {
+  engine::graphics::frames::Barrier("campaign_render");
   const auto before=engine::graphics::Completed_Render_Frames();leaf::Render_Frame_ACQ(0);
   if(engine::graphics::Completed_Render_Frames()!=before+1)throw std::runtime_error("Campaign render did not complete a native frame");
   std::fprintf(stderr,"Fork campaign render returned: %u\n",index);std::fflush(stderr);

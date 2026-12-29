@@ -40,6 +40,7 @@
 #include "game/render/postprocess_resources.hpp"
 #include "game/render/primitive_topology.hpp"
 #include "game/render/primitive_buffers.hpp"
+#include "game/render/dynamic_buffers.hpp"
 #include "game/net/primary_network.hpp"
 #include "game/net/packet_sender.hpp"
 #include "game/net/packet_filter.hpp"
@@ -791,12 +792,12 @@ REIMPL_REPLACE(0x14037be10,leaf::Query_Event_State_UB);
 U32 Draw_Buffer_With_State_UB(I32 topology,U32 effect,U32 pass_r8,I32 pass_r9) {
     Set_Render_Mode_OC(reinterpret_cast<void*>(static_cast<std::uintptr_t>(static_cast<U32>(topology))),effect,static_cast<I32>(pass_r8),pass_r9);
     auto saved=static_cast<std::uint8_t(*)()>(&::engine::graphics::Fog_Enable)();Set_Render_State_28_SE(0);Set_Render_State_MS(0x89,1);
-    auto* buffer=*engine::graphics::Primitive_Buffer_Field<RenderBuffer*,0x50>();void* object=buffer->Buffer;
+    auto* buffer=*engine::graphics::Primitive_Buffer_Field<RenderBuffer*,0x50>();
     // Signature from call site 0x14017ffac: rcx only; rdx is vtable scratch, return ignored.
-    Slot<void(*)(void*)>(object,12)(object);
+    engine::graphics::Unlock_Dynamic_Vertex_Buffer(buffer);
     U32 result;
     if((*engine::graphics::Primitive_Buffer_Field<Count10*,0x60>())->Count>0) {
-        Invoke_Held_Object_Slot12_SG(*engine::graphics::Primitive_Buffer_Field<void*,0x60>(),0,0,0);
+        engine::graphics::Unlock_Dynamic_Index_Buffer(*engine::graphics::Primitive_Buffer_Field<void*,0x60>());
         result=Draw_Buffer_Range_SX(*engine::graphics::Primitive_Buffer_Field<void*,0x50>(),topology,*engine::graphics::Primitive_Buffer_Field<void*,0x60>(),1);
     } else if(topology==4) {
         topology=0;buffer=*engine::graphics::Primitive_Buffer_Field<RenderBuffer*,0x50>();const I32 count=(static_cast<I32>(buffer->Count)>>2)*2;

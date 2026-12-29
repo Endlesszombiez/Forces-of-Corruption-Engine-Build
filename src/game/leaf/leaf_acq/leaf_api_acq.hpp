@@ -6,7 +6,7 @@ namespace leaf {
 bool Device_Is_Ready_ACQ(); // 0x14013ee10
 std::uint32_t Copy_Indexed_View_Vectors_ACQ(std::int32_t index, void* first, void* second, void* third, std::uint32_t* fourth); // 0x14013d8c0
 void Render_Frame_ACQ(std::uint8_t allow_capture); // 0x140060330
-void Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::timing::Presentation_Wait* wait=nullptr, bool scheduled=false);
+void Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::timing::Presentation_Wait* wait=nullptr, bool scheduled=false, bool capture_scene=false);
 void Play_Second_Logo_ACQ(); // 0x140065780
 void Play_Intro_Or_Demo_ACQ(); // 0x1400662f0
 std::uint32_t Orient_Skeleton_Bone_ACQ(void* self, std::int32_t index, void* context); // 0x140147390

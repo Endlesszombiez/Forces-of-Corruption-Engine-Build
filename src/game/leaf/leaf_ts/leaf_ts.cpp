@@ -44,6 +44,7 @@
 #include "game/render/render_features.hpp"
 #include "game/render/postprocess_resources.hpp"
 #include "game/render/primitive_buffers.hpp"
+#include "game/render/dynamic_buffers.hpp"
 #include "game/render/window_state.hpp"
 #include "game/render/device_state.hpp"
 #include "game/net/connection.hpp"
@@ -159,10 +160,10 @@ REIMPL_REPLACE(0x1401809b0,leaf::Draw_Mesh_Passes_TS);
 std::uint32_t Draw_Buffer_Passes_TS(std::int32_t topology,void* passes) {
     auto* indices=*engine::graphics::Primitive_Buffer_Field<Buffer*,0x60>();
     const auto indexed=indices->Count;
-    if(indexed>0) Invoke_Held_Object_Slot12_SG(indices,reinterpret_cast<std::uintptr_t>(passes),0,0);
+    if(indexed>0) engine::graphics::Unlock_Dynamic_Index_Buffer(indices);
     auto* buffer=*engine::graphics::Primitive_Buffer_Field<Buffer*,0x50>();
     // Signature from call site 0x1401800df: only RCX defined after optional call.
-    Slot<void(*)(void*)>(buffer->Object,12)(buffer->Object);
+    engine::graphics::Unlock_Dynamic_Vertex_Buffer(buffer);
     // Signature from call sites 0x1401800f0/118/181/196, as the mesh-pass loop above.
     auto count=Slot<std::int32_t(*)(void*,std::uint32_t,std::uint32_t)>(passes,8)(passes,0,0);
     std::uint8_t result=0;

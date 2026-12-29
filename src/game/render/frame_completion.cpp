@@ -3,6 +3,8 @@
 #include "frame_diagnostic_capture.hpp"
 #include "game/application/development_session.hpp"
 #include "frame_completion.hpp"
+#include "frame_handoff.hpp"
+#include "transform_state.hpp"
 #include "frame_metrics.hpp"
 #include "window_collection.hpp"
 #include "device.hpp"
@@ -41,6 +43,20 @@ int Initialize_Frame_Resource_On_Exit() noexcept {
 }
 HRESULT Complete_Render_Frame(){
  auto* assets=*Asset_Manager_Storage();if(!Device()||!Is_Render_Thread())return D3DERR_INVALIDCALL;if(!assets)return E_POINTER;
+ const auto fault=frames::Consume_Failure();
+ if(FAILED(fault)) {
+  // Never expose a partial replay as a successful presentation. Resolve
+  // device loss only here, after the caller has closed the entire scene.
+  if(auto recover=Recovery()) {
+   const auto status=recover();
+   verbose::Log("graphics","replay recovery fault=0x%08x reset=0x%08x",unsigned(fault),unsigned(status));
+  }
+  Reset_Device_Cache();
+  Transforms().Dirty[0]=Transforms().Dirty[1]=1;
+  Driver_Texture_Reloads(assets).Drain();
+  Clear_Deferred_Frame_Resource();
+  return fault;
+ }
  engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::PresentBegin);
  Capture_Development_Frame(Completed_Render_Frames()+1);
  submission::Report();

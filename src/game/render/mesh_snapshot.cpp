@@ -79,9 +79,7 @@ void Draw_Mesh_Snapshot(void* self,void* indices,std::uint32_t primitive_count) 
         output[5]=(n.Y*m[2][1]+n.X*m[2][0])+n.Z*m[2][2];
         output[6]=mesh->UV[i].X; output[7]=mesh->UV[i].Y;
     }
-    // D3D vertex buffer slot 12 = Unlock; the receiver is the shared
-    // vertex buffer allocated by Get_Shared_Vertex_Buffer_32.
-    static_cast<IDirect3DVertexBuffer9*>(stream->Buffer)->Unlock();
+    Unlock_Dynamic_Vertex_Buffer(stream);
     leaf::Set_Cached_Indices_LY(indices);
     leaf::Set_Global_FVF_RX(stream->Format);
     leaf::Set_Stream_Source_MS(0,stream->Buffer,0,32);
@@ -99,8 +97,7 @@ void Draw_Indexed_Mesh_Snapshot(void* self,void* indices,std::uint32_t primitive
         for(int k=0;k<3;++k) out[3+k]=(n.Y*m[4+k]+n.X*m[k])+n.Z*m[8+k];
         out[6]=mesh->UV[i].X; out[7]=mesh->UV[i].Y;
     }
-    // D3D vertex buffer slot 12 = Unlock (receiver from shared vertex buffer).
-    static_cast<IDirect3DVertexBuffer9*>(stream->Buffer)->Unlock();
+    Unlock_Dynamic_Vertex_Buffer(stream);
     leaf::Set_Cached_Indices_LY(indices); leaf::Set_Global_FVF_RX(stream->Format); leaf::Set_Stream_Source_MS(0,stream->Buffer,0,32);
     leaf::Draw_Indexed_Primitive_NA(engine::graphics::Primitive_Types[0],static_cast<std::int32_t>(stream->Position),0,stream->Pending,0,primitive_count);
     stream->Position+=stream->Pending; stream->Pending=0;

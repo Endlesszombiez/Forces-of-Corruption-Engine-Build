@@ -45,6 +45,7 @@
 #include "game/render/postprocess_resources.hpp"
 #include "game/render/primitive_topology.hpp"
 #include "game/render/primitive_buffers.hpp"
+#include "game/render/dynamic_buffers.hpp"
 #include "game/players/registry_access.hpp"
 #include "game/leaf/leaf_iy/leaf_api_iy.hpp"
 #include "game/leaf/leaf_st/leaf_api_st.hpp"
@@ -431,11 +432,11 @@ std::uint32_t Draw_Current_Buffer_TU(std::int32_t kind,std::uint32_t effect,std:
     Set_Render_State_28_SE(0); Set_Render_State_MS(0x89,0);
     auto* buffer=*engine::graphics::Primitive_Buffer_Field<Draw_Buffer_TU*,0x48>();
     // Signature from call site 0x14017fcb9: RCX buffer; RDX holds vtable scratch.
-    (*static_cast<void(***)(void*)>(buffer->Buffer))[12](buffer->Buffer);
+    engine::graphics::Unlock_Dynamic_Vertex_Buffer(buffer);
     auto* indices=*engine::graphics::Primitive_Buffer_Field<Draw_Index_Range_TU*,0x60>();
     std::uint8_t result;
     if(indices->Count>0) {
-        Invoke_Held_Object_Slot12_SG(indices,0,0,0);
+        engine::graphics::Unlock_Dynamic_Index_Buffer(indices);
         result=Draw_Vertex_Range_SY(*engine::graphics::Primitive_Buffer_Field<void*,0x48>(),kind,*engine::graphics::Primitive_Buffer_Field<void*,0x60>(),1);
     } else if(kind==4) {
         buffer=*engine::graphics::Primitive_Buffer_Field<Draw_Buffer_TU*,0x48>(); kind=0;

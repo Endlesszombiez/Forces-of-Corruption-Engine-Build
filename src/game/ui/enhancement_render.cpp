@@ -10,6 +10,7 @@
 #include "game/application/update_check.hpp"
 #include "model_viewer.hpp"
 #include "game/render/device.hpp"
+#include "game/render/frame_tape.hpp"
 #include "game/render/texture_budget.hpp"
 #include "game/render/vulkan_display.hpp"
 #include "game/render/device_cache.hpp"
@@ -383,6 +384,7 @@ bool Rasterize(ComPtr<IDirect3DTexture9>& texture, int width, int height, Paint 
     const int w=int(std::ceil(width*scale)), h=int(std::ceil(height*scale));
     D3DSURFACE_DESC desc{};
     if (texture && (FAILED(texture->GetLevelDesc(0,&desc)) || desc.Width!=UINT(w) || desc.Height!=UINT(h))) texture.Reset();
+    if (texture) graphics::frames::Barrier("texture_write");
     if (!texture && FAILED(graphics::Device()->CreateTexture(w,h,1,0,
             D3DFMT_A8R8G8B8,D3DPOOL_MANAGED,&texture,nullptr))) return false;
     D3DLOCKED_RECT pixels{};

@@ -142,7 +142,7 @@ def pose_coverage(report, mode, start=0, stop=2**32):
     return stats
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None):
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None):
     case = "space" if kind == "space" else "battle"
     label = f"{mod}-{kind}" + ("-bounty" if bounty else "")
     if overlay:
@@ -198,6 +198,11 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
     if rigid_frames:
         require(fixed_step, "Rigid frames require a fixed-step clock")
         env.update(EAW_FORK_RIGID_FRAMES="1", EAW_FORK_WORKERS="4", EAW_FORK_FRAME_METRICS="regions")
+    if frame_replay:
+        require(frame_replay in ('inline', 'worker') and not vulkan and kind == 'space' and fixed_step and draw_clock,
+                'Frame replay requires scheduled fixed-step D3D9 space combat')
+        env['EAW_FORK_FRAME_REPLAY'] = frame_replay
+        env.setdefault('EAW_FORK_FRAME_METRICS', '1')
     if fixed_step:
         env.update(EAW_FORK_FIXED_STEP="1", EAW_FORK_SCALE_TIMING="1")
     command = [exe, "WINDOWED", "SCREENWIDTH=1280", "SCREENHEIGHT=720", "FPSCAP=60"]
@@ -234,7 +239,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
                 if not frames or int(frames[-1]) < (360 if rigid_frames else 90):
                     continue
                 frame = int(frames[-1])
-                if not accelerated and not follow_combat:
+                # Frame replay is admitted only in normal-speed local space.
+                if not accelerated and not follow_combat and not frame_replay:
                     click(proc, report, 168 if mod in MODS else 46, 510)
                     accelerated = True
                 if mod in MODS and kind == "space" and not ordered and frame >= 450 and "Combat units selected" not in play:
@@ -290,6 +296,11 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
             and "[exit] result=0 steam=1" in verbose and "missing=0" in verbose
             and not any(s in verbose for s in ("[guard]", "[crash]", "sync_error=1")), log)
     gameplay = report.partition("Skirmish battle ready:")[2]
+    if frame_replay:
+        from analyze_frame_overlap import accepted, analyze
+        replay_stats = analyze(gameplay, frame_replay)
+        print('Frame replay', replay_stats, flush=True)
+        require(accepted(replay_stats), f'Replay validation failed in {log}')
     if authored_mips:
         print('Authored mips', mip_coverage(report, authored_mips))
     if rays:
