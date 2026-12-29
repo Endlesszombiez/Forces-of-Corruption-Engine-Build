@@ -272,7 +272,8 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  if(members.Submit){
   {
    Draw_Profile::Span collect(Draw_Profile::Collect);
-   visibility::Collection visibility_scope(p,&context,members.Static_Tree,members.Dynamic_Tree,sample.packet);
+   visibility::Collection visibility_scope(p,&context,members.Static_Tree,members.Dynamic_Tree,sample.packet,
+       rigid::epoch,sample.key.membership,sample.key.birth);
    Slot<void(*)(void*,void*)>(p,8)(p,&context);Accumulate_Queued_Task_Bounds(&context,bounds.Center);
   }
   if(scene.Terrain){

@@ -1,4 +1,7 @@
 #include "game/render/frame_handoff.hpp"
+#include "game/render/view_visibility.hpp"
+#include "game/render/simple_scene_membership.hpp"
+#include "game/render/game_scene.hpp"
 #include "game/io/verbose_log.hpp"
 #include "game/render/shader_packet.hpp"
 #include "game/ai/decision_trace.hpp"
@@ -1090,6 +1093,25 @@ Game_Mode_ACT* Local_Mode_ACT(I32 submode) {
     return Current_Mode_ACT();
 }
 Game_Mode_ACT* Local_Space_Battle_ACT() { return Local_Mode_ACT(2); }
+// Same native boundaries as Load_Space_Mode_ACN and Enable_Model_Cull_Trees_UR.
+// No virtual calls during publication. Only the numeric cull hierarchy and
+// endpoint frusta go to the worker. Camera motion after this tick is legal.
+void Publish_Space_Visibility_ACT(Game_Mode_ACT* mode,unsigned frame) {
+    using namespace engine::graphics;
+    if (!mode || mode->Vtable!=engine::modes::Native_Mode_Table(engine::modes::Mode_Kind::Space).data()) return;
+    void* wrapper=nullptr;
+    std::memcpy(&wrapper,reinterpret_cast<const std::byte*>(mode)+0x328,sizeof wrapper);
+    auto* layer=Live_Rts_Layer(wrapper);
+    if (!layer) return;
+    const auto& scene=*static_cast<const Scene*>(layer);
+    const auto& members=*static_cast<const Simple_Scene_Members*>(layer);
+    const auto* a=members.Static_Tree;
+    const auto* b=members.Dynamic_Tree;
+    if (!scene.Camera || !a || !b || scene.Terrain || members.Debug_Camera || !members.Submit) return;
+    visibility::ticks.Publish(layer,rigid::epoch,frame,*a,a->Count,*b,b->Count,
+                              *static_cast<const Camera_Geometry*>(scene.Camera),Membership_Revision(layer),
+                              motion::generations[motion::Index(scene.Transform)].load(std::memory_order_relaxed));
+}
 // A hover animation may outlive the entire campaign. Leave its playback
 // intact until the normal score screen has accepted the result and retires
 // the command bar. Story and event movies still defer the transition.
@@ -1295,6 +1317,8 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                         engine::development::Environment("EAW_FORK_WORKERS") != "0";
                     engine::graphics::frames::scene_reuse=rigid_frames && engine::development::Background() &&
                         engine::development::Environment("EAW_FORK_SCENE_REUSE")=="1";
+                    engine::graphics::visibility::ticks.verify=engine::graphics::frames::scene_reuse &&
+                        engine::development::Environment("EAW_FORK_TICK_CULL")=="verify";
                     const auto lasers=rigid_frames ? engine::development::Environment("EAW_FORK_LASER_FRAMES") : "";
                     const unsigned laser_mode=lasers=="verify" ? 2u : lasers=="1" ? 1u : 0u;
                     const bool camera_frames=rigid_frames &&
@@ -1500,6 +1524,8 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                     return owner && !owner->Tactical_Paused ? owner : nullptr;
                                 };
                                 auto* initial_owner=pose_owner();
+                                if (engine::graphics::frames::scene_reuse)
+                                    engine::graphics::visibility::ticks.Invalidate();
                                 engine::graphics::tick_transforms::Tick transforms(initial_owner,
                                     engine::graphics::rigid::epoch,new_frame,initial_owner ? U32(initial_owner->Frame) : 0);
                                 engine::simulation::Work_Profile costs(work_profile,new_frame);
@@ -1576,9 +1602,11 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 if(::players::Deferred_Players().ActiveCount>0)Process_Leaving_Players_ABX(1);last_advance=now;
                                 if (initial_owner) {
                                     auto* final_owner=pose_owner();
-                                    transforms.Publish(final_owner,engine::graphics::rigid::epoch,
+                                    const bool published=transforms.Publish(final_owner,engine::graphics::rigid::epoch,
                                         *engine::simulation::Synchronizer_Field<U32,0x0>(),
                                         final_owner ? U32(final_owner->Frame) : 0);
+                                    if (published && engine::graphics::frames::scene_reuse && engine::graphics::frames::Enabled())
+                                        Publish_Space_Visibility_ACT(final_owner,new_frame);
                                 }
                             }
                         }
@@ -1714,6 +1742,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                             }
                         }
                     }while(!engine::application::Current().Quit);
+                    engine::graphics::visibility::ticks.Reset();
                     engine::graphics::frames::Drain("quit");
                     engine::graphics::frames::Check_Completion();
                     engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::QuitLoopEnded);

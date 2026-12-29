@@ -213,7 +213,9 @@ def scene_reuse_coverage(log):
                 worlds=world_count, quads=quad_count, example=example)
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False):
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False):
+    if verify_visibility:
+        require(scene_reuse, 'Visibility verification requires the snapshot path')
     if release_camera:
         require(camera_frames and follow_combat and scene_reuse and rigid_frames,
                 'Camera release requires translated stock camera and scene reuse')
@@ -283,6 +285,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
         env.setdefault('EAW_FORK_FRAME_METRICS', '1')
     if scene_reuse:
         env.update(EAW_FORK_SCENE_REUSE='1', EAW_FORK_FRAME_METRICS='regions')
+        if verify_visibility:
+            env['EAW_FORK_TICK_CULL'] = 'verify'
     if fixed_step:
         env.update(EAW_FORK_FIXED_STEP="1", EAW_FORK_SCALE_TIMING="1")
     command = [exe, "WINDOWED", "SCREENWIDTH=1280", "SCREENHEIGHT=720", "FPSCAP=60"]
@@ -398,6 +402,20 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
                                    for total, retired, cancelled, peak, unresolved in retirement)
                 and 'Fork graphics shutdown: registered=0 device_refs=0' in report, f'Unverified frame retirement in {log}')
         print('Retirement', retirement, flush=True)
+        if verify_visibility:
+            checked = re.findall(r'Fork visibility sync=(\d+) source=0 serial=(\d+) tree=([01]) entries=(\d+) '
+                                 r'visible=(\d+) worker=(\d+) start=(\d+) end=(\d+) checked=1', gameplay)
+            require(checked and 'Fork visibility mismatch' not in report, f'No verified tick visibility in {log}')
+            consumed = {(int(a), int(b)): (int(c), int(d)) for a, b, c, d in re.findall(
+                r'Fork replay sync=(\d+) serial=(\d+) mode=worker .*? queued=(\d+) .*? producer=(\d+)', gameplay)}
+            for sync, serial, tree, entries, visible, worker, start, end in checked:
+                queued, producer = consumed.get((int(sync), int(serial)), (0, 0))
+                require(0 < int(start) <= int(end) <= queued and 0 < int(worker) != producer and
+                        int(visible) <= int(entries), f'Unmatched visibility work on serial {serial}')
+            require(any(row[2] == '0' and int(row[3]) > 1 and int(row[4]) for row in checked),
+                    f'No visible entries on the populated tick tree in {log}')
+            print('Verified tick visibility', len(checked), 'trees', sum(int(row[4]) for row in checked),
+                  'visible entries', flush=True)
         replay_stats = analyze(gameplay, frame_replay)
         print('Frame replay', replay_stats, flush=True)
         require(accepted(replay_stats) and replay_stats['exact_matches'] == replay_stats['presented'],

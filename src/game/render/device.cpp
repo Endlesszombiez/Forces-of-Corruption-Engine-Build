@@ -2,6 +2,7 @@
 #include "mesh_submission.hpp"
 #include "frame_replay.hpp"
 #include "rigid_scene.hpp"
+#include "view_visibility.hpp"
 #include "game/render/device_cache.hpp"
 #include "game/ui/enhancements.hpp"
 #include "game/ui/model_viewer.hpp"
@@ -32,6 +33,7 @@ void frames::End_Generation(const char* reason) {
     // event query must leave the pinned packet in quarantine.
     if (!Drain(reason)) throw std::runtime_error("Cannot retire graphics generation");
     Check_Completion();
+    visibility::ticks.Reset();
     rigid::Reset();
     Depth_Jobs().Reset();
 }
@@ -206,6 +208,7 @@ HRESULT Reset_Device(D3DPRESENT_PARAMETERS* parameters) noexcept {
     if(engine::development::Background() && (!parameters->Windowed || IsWindowVisible(parameters->hDeviceWindow))) return D3DERR_INVALIDCALL;
     if (!frames::Drain("reset")) return D3DERR_DEVICELOST;
     submission::Stop();
+    visibility::ticks.Reset();
     rigid::Reset();
     shader_jobs::Reset();
     Depth_Jobs().Reset();
@@ -232,6 +235,7 @@ ULONG Release_Device() noexcept {
     submission::Stop();
     submission::mode=submission::Mode::Off;
     Finish_Texture_Cache_Writes();
+    visibility::ticks.Reset();
     rigid::Reset();
     shader_jobs::Reset();
     Depth_Jobs().Reset();

@@ -40,6 +40,7 @@ void* Create_Simple_Game_Scene();
 void* Delete_Simple_Game_Scene(void*,std::uint32_t);
 std::uintptr_t Set_Simple_Game_Scene_Camera(void*,void*);
 void Install_Rts_Scene(void*) noexcept;
+void* Live_Rts_Layer(void*) noexcept;
 void* Delete_Rts_Scene(void*,std::uint32_t);
 void Set_Game_Scene_Ambient(void* scene,const void* words,std::int32_t index);
 void Set_Game_Scene_Light_Color(void* scene,std::int32_t column,const void* words,std::int32_t row);

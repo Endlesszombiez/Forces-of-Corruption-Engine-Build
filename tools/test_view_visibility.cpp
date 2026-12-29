@@ -63,11 +63,25 @@ void Compare() {
         Visit_Frustum(*f.nodes,&view,0,false,[&](auto e){native.push_back(e);});
         assert(native.size()==tree.accepted);
         for (unsigned i=0;i<tree.accepted;++i) assert(selected[i]==native[i]);
+        // Change parent masks, turn an outside subtree into a partial
+        // one, and independently change individual entry classifications.
+        for (unsigned k=0;k<7;++k) {
+            set(f.nodes[random()%f.size].Bounds);
+            set(f.entries[random()%(3*f.size)].Bounds);
+        }
+        if (step%2) set(f.nodes[0].Bounds);
+        Tree::Selection stats{};
+        assert(tree.Select(f.owner,&view,selected,stats));
+        native.clear();
+        Visit_Frustum(*f.nodes,&view,0,false,[&](auto e){native.push_back(e);});
+        assert(native.size()==stats.count);
+        for (unsigned i=0;i<stats.count;++i) assert(selected[i]==native[i]);
         ++f.entries[3*f.size-1].Bounds[0];
         assert(!tree.Resolve(f.owner,&view,selected)); // includes rejected nodes
         --f.entries[3*f.size-1].Bounds[0];
         ++view.Planes[5][3];
         assert(!tree.Resolve(f.owner,&view,selected));
+        assert(!tree.Select(f.owner,&view,selected,stats));
         --view.Planes[5][3];
         std::swap(f.nodes[0].Left,f.nodes[0].Right);
         assert(!tree.Resolve(f.owner,&view,selected));
@@ -135,6 +149,36 @@ int main() {
     assert(result.trees[0].Resolve(f->owner,&a,list));
     for (unsigned i=n;i;--i) { assert(head==list[i-1]); head=head->Query_Next; }
     assert(!head);
+    target.view_open=false;
+    target.view_source=nullptr;
+    target.offer=true;
+    ticks.verify=true;
+    auto publish_tick=[&](unsigned count) {
+        return ticks.Publish(f.get(),4,target.frame,f->owner,count,dynamic,0,camera,9,2);
+    };
+    assert(publish_tick(n));
+    const auto until=GetTickCount64()+2000;
+    while (!ticks.lease->Poll() && GetTickCount64()<until) Sleep(1);
+    assert(ticks.lease->Poll());
+    for (auto key:{3,4,5}) {
+        Collection scope(f.get(),&target,&f->owner,&dynamic,&target,key,9,2);
+        assert(bool(current)==(key==4));
+    }
+    for (unsigned i=0;i<2;++i) {
+        Collection scope(f.get(),&target,&f->owner,&dynamic,&target,4,9+i,3-i);
+        assert(!current);
+    }
+    {
+        Collection scope(f.get(),&target,&f->owner,&dynamic,&target,4,9,2);
+        assert(current && scope.Bind(f.get(),&target,&a,f->owner));
+        ticks.Reset();
+        assert(!scope.Bind(f.get(),&target,&b,dynamic));
+    }
+    assert(!publish_tick(n-1) && !ticks.lease);
+    assert(publish_tick(n));
+    ticks.Invalidate();
+    f.reset();
+    ticks.Reset();
     frames::capturing=nullptr;
     target.Clear();
     source.Clear();

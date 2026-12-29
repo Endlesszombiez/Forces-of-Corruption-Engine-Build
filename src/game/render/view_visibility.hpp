@@ -3,6 +3,9 @@
 #include "frustum_test.hpp"
 #include "frame_tape.hpp"
 #include <cstdio>
+#include <optional>
+#include "game/threading/snapshot_work.hpp"
+#include "frustum_walk.hpp"
 
 namespace engine::graphics::visibility {
 // Dense preorder indices, in the original traversal order including hidden
@@ -12,6 +15,7 @@ struct Tree {
     struct Node {
         float bounds[6];
         unsigned first,count,after,children;
+        unsigned char input,output,state;
     };
     struct Box { float values[6]; };
     Camera_Frustum view;
@@ -20,7 +24,8 @@ struct Tree {
     unsigned* visible;
     unsigned size,count,accepted;
 
-    bool Copy(frames::Tape& tape,const Cull_Query_Node* root,unsigned entries,const void* planes) noexcept {
+    template<class Arena>
+    bool Copy(Arena& tape,const Cull_Query_Node* root,unsigned entries,const void* planes) noexcept {
         if (!root || !planes || entries>limit) return false;
         std::memcpy(&view,planes,sizeof view);
         // A tree can retain empty leaves after removals. Count the actual
@@ -32,15 +37,16 @@ struct Tree {
                    (!p->Right || visit(visit,p->Right,depth+1));
         };
         if (!measure(measure,root,0)) return false;
-        nodes=tape.Optional<Node>(n);
-        boxes=entries ? tape.Optional<Box>(entries) : nullptr;
-        visible=entries ? tape.Optional<unsigned>(entries) : nullptr;
+        nodes=tape.template Optional<Node>(n);
+        boxes=entries ? tape.template Optional<Box>(entries) : nullptr;
+        visible=entries ? tape.template Optional<unsigned>(entries) : nullptr;
         if (!nodes || (entries && (!boxes || !visible))) return false;
         size=count=accepted=0;
         auto capture=[&](auto&& visit,const Cull_Query_Node* p)->bool {
             const auto length=p->Entries.size();
             if (length>entries-count || size==n) return false;
             auto& node=nodes[size++];
+            node.state=0;
             node.first=count;
             node.count=static_cast<unsigned>(length);
             node.children=unsigned(!!p->Left)+2*unsigned(!!p->Right);
@@ -54,19 +60,22 @@ struct Tree {
         };
         return capture(capture,root) && count==entries && size==n;
     }
-    // Graphics worker only. Skip rejected subtrees in O(1), keep the
+    // Snapshot consumer only. Skip rejected subtrees in O(1), keep the
     // ancestor plane mask and the native fully-contained shortcut.
     void Classify() noexcept {
         accepted=0;
         auto visit=[&](auto&& recurse,unsigned index,unsigned mask,bool inside)->unsigned {
-            const auto& node=nodes[index];
+            auto& node=nodes[index];
             if (!node.count && !node.children) return node.after;
+            node.input=static_cast<unsigned char>(mask);
             const auto state=inside ? 2u : Test_Frustum_Box(&view,node.bounds,&mask);
+            node.state=static_cast<unsigned char>(inside ? 0 : state);
+            node.output=static_cast<unsigned char>(mask);
             if (state==1) return node.after;
             for (unsigned i=node.first;i<node.first+node.count;++i) {
                 auto local=mask;
-                if (state==2 || Test_Frustum_Box(&view,boxes[i].values,&local)!=1)
-                    visible[accepted++]=i;
+                visible[i]=state==2 || Test_Frustum_Box(&view,boxes[i].values,&local)!=1;
+                accepted+=visible[i];
             }
             unsigned next=index+1;
             while (next<node.after) next=recurse(recurse,next,mask,state==2);
@@ -92,17 +101,78 @@ struct Tree {
                 const auto j=node.first+i;
                 auto* entry=p->Entries.First[i];
                 if (std::memcmp(boxes[j].values,entry->Bounds,sizeof(Box))) return false;
-                if (found<accepted && visible[found]==j) selected[found++]=entry;
+                if (visible[j]) selected[found++]=entry;
             }
             return (!p->Left || visit(visit,p->Left)) && (!p->Right || visit(visit,p->Right));
         };
         return match(match,owner.Root) && next==size && found==accepted;
+    }
+
+    struct Selection { unsigned count=0,reused=0,updated=0,branches=0; };
+    // A lazy pose refresh often changes just a few boxes after publication.
+    // Reuse a decision only with the same input mask, planes and numeric
+    // operands. A changed node may expose a subtree the worker never visited.
+    // Never read an entry result unless its parent was actually partial.
+    bool Select(const Cull_Query_Owner& owner,const void* planes,Cull_Query_Entry** selected,
+                Selection& out) const noexcept {
+        if (!owner.Root || !nodes || !size || !planes ||
+            std::memcmp(view.Planes,static_cast<const std::byte*>(planes)+offsetof(Camera_Frustum,Planes),
+                        sizeof view.Planes)) return false;
+        out={};
+        auto walk=[&](auto&& visit,const Cull_Query_Node* p,unsigned index,unsigned mask,bool inside)->bool {
+            if (index>=size) return false;
+            const auto& node=nodes[index];
+            if (node.children!=unsigned(!!p->Left)+2*unsigned(!!p->Right) || node.count!=p->Entries.size())
+                return false;
+            if (!node.count && !node.children) return true;
+            unsigned state=2;
+            if (!inside) {
+                if (node.state && node.input==mask && !std::memcmp(node.bounds,p->Bounds,sizeof node.bounds)) {
+                    mask=node.output;
+                    state=node.state;
+                    ++out.branches;
+                } else {
+                    state=Test_Frustum_Box(&view,p->Bounds,&mask);
+                    ++out.updated;
+                }
+            }
+            if (state==1) return true;
+            for (unsigned i=0;i<node.count;++i) {
+                auto* entry=p->Entries.First[i];
+                const auto j=node.first+i;
+                if (state!=2) {
+                    if (node.state==8 && node.output==mask &&
+                        !std::memcmp(boxes[j].values,entry->Bounds,sizeof(Box))) {
+                        ++out.reused;
+                        if (!visible[j]) continue;
+                    } else {
+                        auto local=mask;
+                        ++out.updated;
+                        if (Test_Frustum_Box(&view,entry->Bounds,&local)==1) continue;
+                    }
+                }
+                selected[out.count++]=entry;
+            }
+            unsigned child=index+1;
+            if (p->Left) {
+                if (!visit(visit,p->Left,child,mask,state==2)) return false;
+                child=nodes[child].after;
+            }
+            return !p->Right || visit(visit,p->Right,child,mask,state==2);
+        };
+        return walk(walk,owner.Root,0,0,false);
     }
 };
 struct Snapshot {
     Tree trees[2];
     unsigned thread;
     long long start,end;
+    void Prepare() noexcept {
+        thread=GetCurrentThreadId();
+        start=frames::Stamp();
+        for (auto& tree:trees) tree.Classify();
+        end=frames::Stamp();
+    }
     static bool Publish(frames::Tape& tape,const Cull_Query_Owner* a,unsigned n,
                         const Cull_Query_Owner* b,unsigned m,const Camera_Geometry& camera) noexcept {
         if (!a || !b || tape.visibility || tape.view_source || tape.source ||
@@ -114,10 +184,7 @@ struct Snapshot {
         if (!data || !data->trees[0].Copy(tape,a->Root,n,camera.Frustum) ||
             !data->trees[1].Copy(tape,b->Root,m,camera.FullFrustum) ||
             !tape.Push("ClassifyNextView",[data](IDirect3DDevice9*) noexcept {
-                data->thread=GetCurrentThreadId();
-                data->start=frames::Stamp();
-                for (auto& tree:data->trees) tree.Classify();
-                data->end=frames::Stamp();
+                data->Prepare();
                 return S_OK;
             })) {
             tape.optional_used=saved;
@@ -128,6 +195,71 @@ struct Snapshot {
     }
 };
 
+// Simulation publishes a separate CPU packet at the paid tick boundary.
+// No device, producer keys, scene addresses or borrowed storage in the job.
+struct Tick_Packet : Snapshot {
+    static constexpr unsigned capacity=1024*1024;
+    std::unique_ptr<std::byte[]> data;
+    unsigned used,controls;
+    template<class T> T* Optional(unsigned count) noexcept {
+        static_assert(std::is_trivial_v<T> && alignof(T)<=4 && sizeof(T)%4==0);
+        if (!count || count>(capacity-used)/sizeof(T)) return nullptr;
+        auto* result=::new(data.get()+used) T[count];
+        used+=unsigned(sizeof(T))*count;
+        return result;
+    }
+    bool Open(const Cull_Query_Owner& a,unsigned n,const Cull_Query_Owner& b,unsigned m,
+              const Camera_Geometry& camera) noexcept {
+        if (!data) data.reset(new(std::nothrow) std::byte[capacity]);
+        used=0;
+        controls=_mm_getcsr();
+        return data && trees[0].Copy(*this,a.Root,n,camera.Frustum) &&
+                       trees[1].Copy(*this,b.Root,m,camera.FullFrustum);
+    }
+};
+struct Publication {
+    using Queue=jobs::Snapshot_Queue<Tick_Packet,2>;
+    Queue queue;
+    std::optional<Queue::Lease> lease;
+    std::uintptr_t layer=0;
+    unsigned long long epoch=0,sequence=0;
+    unsigned sync=0,birth=0;
+    unsigned long long membership=0;
+    bool verify=false;
+
+    void Invalidate() noexcept {
+        ++sequence;
+        lease.reset();
+    }
+    void Reset() noexcept {
+        Invalidate();
+        queue.Reset();
+    }
+    bool Publish(const void* scene,unsigned long long generation,unsigned frame,
+                 const Cull_Query_Owner& a,unsigned n,const Cull_Query_Owner& b,unsigned m,
+                 const Camera_Geometry& camera,unsigned long long revision=0,unsigned created=0) noexcept {
+        ++sequence;
+        auto* packet=lease.emplace().Acquire(queue);
+        const char* error=!packet ? "busy" : !packet->Open(a,n,b,m,camera) ? "capacity" :
+                          !lease->Submit() ? "submit" : nullptr;
+        if (error) {
+            lease.reset();
+            std::fprintf(stderr,"Fork cull unavailable sync=%u reason=%s\n",frame,error);
+            return false;
+        }
+        layer=reinterpret_cast<std::uintptr_t>(scene);
+        epoch=generation;
+        sync=frame;
+        membership=revision;
+        birth=created;
+        return true;
+    }
+    bool Matches(const void* scene,unsigned long long generation,unsigned frame) const noexcept {
+        return lease && epoch==generation && sync==frame && layer==reinterpret_cast<std::uintptr_t>(scene);
+    }
+};
+inline thread_local Publication ticks;
+
 struct Collection;
 inline thread_local Collection* current=nullptr;
 struct Collection {
@@ -137,41 +269,84 @@ struct Collection {
     const void* owners[2];
     const frames::Tape* destination;
     unsigned visited=0;
+    unsigned long long publication=0;
+    bool tick=false;
     Collection(const void* layer,const void* ctx,const void* fixed,const void* dynamic,
-               const frames::Tape* tape) noexcept
+               const frames::Tape* tape,unsigned long long generation=0,
+               unsigned long long revision=0,unsigned created=0) noexcept
         : scene(layer),context(ctx),owners{fixed,dynamic},destination(tape) {
-        current=tape && tape==frames::capturing && tape->view_open && tape->view_source ? this : nullptr;
+        current=nullptr;
+        if (!tape || tape!=frames::capturing || !fixed || !dynamic) return;
+        if (tape->view_open && tape->view_source) current=this;
+        else if (tape->offer && ticks.Matches(scene,generation,tape->frame) &&
+                 ticks.membership==revision && ticks.birth==created) {
+            tick=true;
+            publication=ticks.sequence;
+            current=this;
+        }
     }
     Collection(const Collection&)=delete;
     ~Collection() { current=outer; }
 
     bool Bind(const void* layer,const void* ctx,const void* planes,Cull_Query_Owner& owner) noexcept {
         if (visited>=2 || &owner!=owners[visited] || layer!=scene || context!=ctx ||
-            destination!=frames::capturing || !destination->view_open) return false;
+            destination!=frames::capturing || (!tick && !destination->view_open)) return false;
         const auto index=visited++;
-        const auto& from=*destination->view_source;
-        const auto* packet=static_cast<const Snapshot*>(from.visibility);
         const auto miss=[&](const char* why){
             std::fprintf(stderr,"Fork visibility miss serial=%llu tree=%u reason=%s\n",destination->serial,index,why);
             return false;
         };
-        if (!packet) return miss("missing");
-        if (from.serial+1!=destination->serial || from.frame!=destination->frame ||
-            from.generation!=destination->generation || from.device!=destination->device ||
-            ((from.controls^_mm_getcsr())&~63u) || packet->thread==GetCurrentThreadId() ||
-            packet->thread!=from.result.thread || !packet->end) return miss("generation");
+        const Snapshot* packet=nullptr;
+        const auto* from=destination->view_source;
+        if (tick) {
+            if (!destination->offer || publication!=ticks.sequence || !ticks.lease) return miss("expired");
+            const auto* ready=ticks.lease->Poll();
+            if (!ready) return miss("late");
+            if ((ready->controls^_mm_getcsr())&~63u) return miss("controls");
+            packet=ready;
+        } else {
+            if (!from || !from->visibility) return miss("missing");
+            packet=static_cast<const Snapshot*>(from->visibility);
+            if (from->serial+1!=destination->serial || from->frame!=destination->frame ||
+                from->generation!=destination->generation || from->device!=destination->device ||
+                ((from->controls^_mm_getcsr())&~63u) || packet->thread!=from->result.thread) return miss("generation");
+        }
+        if (packet->thread==GetCurrentThreadId() || !packet->end) return miss("worker");
         const auto& tree=packet->trees[index];
         // Scratch is only live until linking, before any callbacks.
         static thread_local Cull_Query_Entry* selected[Tree::limit];
-        if (!tree.Resolve(owner,planes,selected)) return miss("changed");
+        if (!planes || std::memcmp(tree.view.Planes,static_cast<const std::byte*>(planes)+offsetof(Camera_Frustum,Planes),
+                                   sizeof tree.view.Planes)) return miss("planes");
+        Tree::Selection selected_stats{};
+        if (tick) {
+            if (!tree.Select(owner,planes,selected,selected_stats)) return miss("topology");
+            if (!selected_stats.reused && !selected_stats.branches) return miss("all_changed");
+        } else {
+            if (!tree.Resolve(owner,planes,selected)) return miss("changed");
+            selected_stats.count=tree.accepted;
+        }
+        const auto count=selected_stats.count;
+        if (ticks.verify) {
+            unsigned n=0;
+            bool equal=true;
+            Visit_Frustum(*owner.Root,planes,0,false,[&](Cull_Query_Entry* e) {
+                if (n>=count || selected[n]!=e) equal=false;
+                ++n;
+            });
+            if (!equal || n!=count) {
+                std::fprintf(stderr,"Fork visibility mismatch serial=%llu tree=%u\n",destination->serial,index);
+                return miss("mismatch");
+            }
+        }
         owner.Results=nullptr;
-        for (unsigned i=0;i<tree.accepted;++i) {
+        for (unsigned i=0;i<count;++i) {
             selected[i]->Query_Next=owner.Results;
             owner.Results=selected[i];
         }
-        std::fprintf(stderr,"Fork visibility sync=%u source=%llu serial=%llu tree=%u entries=%u visible=%u worker=%u start=%lld end=%lld\n",
-                     from.frame,from.serial,destination->serial,index,tree.count,tree.accepted,
-                     packet->thread,packet->start,packet->end);
+        std::fprintf(stderr,"Fork visibility sync=%u source=%llu serial=%llu tree=%u entries=%u visible=%u worker=%u start=%lld end=%lld checked=%u reused=%u branches=%u updated=%u\n",
+                     destination->frame,tick ? 0ull : from->serial,destination->serial,index,tree.count,count,
+                     packet->thread,packet->start,packet->end,unsigned(ticks.verify),
+                     selected_stats.reused,selected_stats.branches,selected_stats.updated);
         return true;
     }
 };
