@@ -123,6 +123,7 @@ struct World_Sample {
  frames::Tape* collection=nullptr;
  World_Key key{};
  Scene_Retirement retiring;
+ unsigned long long paid_sequence=0;
  bool Track(const Scene& scene,const Simple_Scene_Members& members) noexcept {
   const auto& pending=scene.Objects;
   for (auto* node=pending.Sentinel.RingNext;node!=&pending.Sentinel;node=node->RingNext) {
@@ -131,6 +132,7 @@ struct World_Sample {
    const auto* group=static_cast<const Renderable*>(member);
    if (!Native_Particle_Group(group) || group->Parent!=&scene || !retiring.Add(group)) return false;
   }
+  paid_sequence=visibility::ticks.sequence;
   return retiring.Start(pending.Count,members.Renderables.Count,key.membership);
  }
  void Check_Tasks(const Render_Task_Context& context) noexcept {
@@ -162,7 +164,12 @@ struct World_Sample {
    return;
   }
   // Only the membership change proven above may be reflected in the new
-  // key. No pre-drain cull ordinals are exposed to a translated view.
+  // key. A fresh endpoint may revalidate numeric cull results, but
+  // never resolve pre-drain ordinals against the old pointer directory.
+  if (rigid::epoch==key.generation &&
+      motion::generations[motion::Index(scene.Transform)].load(std::memory_order_relaxed)==key.birth)
+   visibility::ticks.After_Drain(&scene,key.generation,key.birth,paid_sequence,key.membership,
+                                 version,retiring.Count(),*packet);
   key.count=members.Renderables.Count;
   key.membership=version;
   published=key;

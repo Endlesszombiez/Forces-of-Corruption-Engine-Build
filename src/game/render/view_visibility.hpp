@@ -307,7 +307,33 @@ struct Publication {
     std::unique_ptr<Directory[]> local;
     std::uint64_t mutation=0;
 
+    // No pointer directory survives a drain. Only the next fresh endpoint
+    // may reuse numeric classifications from this exact paid publication.
+    // The live traversal is validated independently for each tree.
+    struct Drain {
+        unsigned long long serial=0,revision=0,generation=0;
+        std::uintptr_t device=0;
+    } drain;
+    bool After_Drain(const void* scene,unsigned long long generation,unsigned created,
+                     unsigned long long original,unsigned long long prior,
+                     unsigned long long revision,unsigned removed,const frames::Tape& from) noexcept {
+        if (!removed || revision<=prior || revision-prior!=removed || !lease ||
+            original!=sequence || membership!=prior || !Owns(scene,generation,from.frame,created) ||
+            !from.serial || from.serial+1==0 || from.rejected || from.source || from.view_source ||
+            from.offer || !from.world.through || drain.serial) return false;
+        drain={from.serial+1,revision,from.generation,reinterpret_cast<std::uintptr_t>(from.device)};
+        return true;
+    }
+    bool Consume_Drain(const frames::Tape& to,unsigned long long revision) noexcept {
+        if (!drain.serial || to.serial!=drain.serial || to.generation!=drain.generation ||
+            reinterpret_cast<std::uintptr_t>(to.device)!=drain.device || to.offer || to.world.before || to.source || to.view_source ||
+            revision!=drain.revision) return false;
+        drain={};
+        return true;
+    }
+
     void Invalidate() noexcept {
+        drain={};
         ++sequence;
         layer=0;
         lease.reset();
@@ -372,7 +398,7 @@ struct Collection {
     unsigned long long publication=0;
     unsigned long long epoch,revision;
     unsigned birth;
-    bool tick=false;
+    bool tick=false,after_drain=false;
     Collection(const void* layer,const void* ctx,const void* fixed,const void* dynamic,
                const frames::Tape* tape,unsigned long long generation=0,
                unsigned long long revision=0,unsigned created=0) noexcept
@@ -381,7 +407,8 @@ struct Collection {
         if (!tape || tape!=frames::capturing || !fixed || !dynamic) return;
         if (tape->view_open && tape->view_source) current=this;
         else if (!tape->source && !tape->view_source && ticks.Matches(scene,generation,tape->frame) &&
-                 ticks.membership==revision && ticks.birth==created) {
+                 ticks.birth==created && (ticks.membership==revision || ticks.Consume_Drain(*tape,revision))) {
+            after_drain=ticks.membership!=revision;
             tick=true;
             publication=ticks.sequence;
             current=this;
@@ -427,7 +454,7 @@ struct Collection {
         if (!planes || std::memcmp(tree.view.Planes,static_cast<const std::byte*>(planes)+offsetof(Camera_Frustum,Planes),
                                    sizeof tree.view.Planes) && (!tick || !tree.range.Contains(planes))) return miss("planes");
         Tree::Selection selected_stats{};
-        const auto* directory=tick ? (ticks.mutation==Cull_Mutation ? ticks.local.get() : nullptr) :
+        const auto* directory=tick ? (!after_drain && ticks.mutation==Cull_Mutation ? ticks.local.get() : nullptr) :
             (previous.Matches(*from,scene,epoch,revision,birth) ? previous.local.get() : nullptr);
         const bool direct=directory &&
             !std::memcmp(tree.view.Planes,static_cast<const std::byte*>(planes)+offsetof(Camera_Frustum,Planes),
@@ -443,7 +470,8 @@ struct Collection {
             selected_stats.count=tree.accepted;
         }
         const auto count=selected_stats.count;
-        if (ticks.verify) {
+        const bool check=ticks.verify || after_drain;
+        if (check) {
             unsigned n=0;
             bool equal=true;
             Visit_Frustum(*owner.Root,planes,0,false,[&](Cull_Query_Entry* e) {
@@ -457,11 +485,13 @@ struct Collection {
         }
         owner.Results=nullptr;
         callbacks.Seal(count,&owner);
+        if (after_drain) std::fprintf(stderr,"Fork visibility rebound serial=%llu tree=%u visible=%u revision=%llu\n",
+                                      destination->serial,index,count,revision);
         if (direct) std::fprintf(stderr,"Fork visibility order serial=%llu tree=%u visible=%u source=%llu\n",
                                  destination->serial,index,count,tick ? 0ull : from->serial);
         std::fprintf(stderr,"Fork visibility sync=%u source=%llu serial=%llu tree=%u entries=%u visible=%u worker=%u start=%lld end=%lld checked=%u reused=%u branches=%u updated=%u moved=%u endpoint=%u\n",
                      destination->frame,tick ? 0ull : from->serial,destination->serial,index,tree.count,count,
-                     packet->thread,packet->start,packet->end,unsigned(ticks.verify),
+                     packet->thread,packet->start,packet->end,unsigned(check),
                      selected_stats.reused,selected_stats.branches,selected_stats.updated,unsigned(selected_stats.moved),unsigned(tick && !destination->offer));
         return true;
     }

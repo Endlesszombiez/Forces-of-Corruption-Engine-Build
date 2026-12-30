@@ -344,6 +344,54 @@ int main() {
         assert(!current);
     }
     target.source=nullptr;
+    // Only a proven drain can bridge membership revisions. Keep the
+    // original paid ordinals, poison the former directory and remove a
+    // middle entry. The callback list must contain only live objects.
+    {
+        auto retired=[&](unsigned long long seq,unsigned long long revision,unsigned removed) {
+            return ticks.After_Drain(f.get(),4,2,seq,9,revision,removed,source);
+        };
+        assert(!retired(ticks.sequence-1,10,1));
+        assert(!retired(ticks.sequence,9,0));
+        assert(!retired(ticks.sequence,11,1));
+        assert(!ticks.After_Drain(f.get(),4,3,ticks.sequence,9,10,1,source));
+        assert(!ticks.After_Drain(f.get(),5,2,ticks.sequence,9,10,1,source));
+        assert(retired(ticks.sequence,10,1));
+        auto misses=[&](unsigned revision) {
+            Collection scope(f.get(),&target,&f->owner,&dynamic,&target,4,revision,2);
+            assert(!current);
+        };
+        misses(11);
+        ++target.serial;
+        misses(10);
+        --target.serial;
+        ++target.generation;
+        misses(10);
+        --target.generation;
+        target.offer=true;
+        misses(10);
+        target.offer=false;
+        auto& entries=f->nodes[0].Entries;
+        auto* removed=entries.First[1];
+        entries.First[1]=entries.First[2];
+        --entries.Last;
+        auto* directory=ticks.local[0].entries[0];
+        ticks.local[0].entries[0]=nullptr;
+        ticks.verify=false;
+        {
+            Collection scope(f.get(),&target,&f->owner,&dynamic,&target,4,10,2);
+            Cull_Dispatch live;
+            assert(current && scope.after_drain && scope.Bind(f.get(),&target,&a,f->owner,live));
+            unsigned seen=0;
+            live.Run([&](void* p){assert(p && p!=removed);++seen;return 1;});
+            assert(seen==n-1);
+        }
+        misses(10);
+        ticks.verify=true;
+        ticks.local[0].entries[0]=directory;
+        entries.First[1]=removed;
+        ++entries.Last;
+    }
     for (auto key:{3,4,5}) {
         Collection scope(f.get(),&target,&f->owner,&dynamic,&target,key,9,2);
         assert(bool(current)==(key==4));
