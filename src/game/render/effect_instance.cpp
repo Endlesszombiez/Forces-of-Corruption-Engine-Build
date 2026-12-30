@@ -131,6 +131,13 @@ bool Read_Texture(void* object,IDirect3DBaseTexture9*& resource) noexcept {
 }
 }
 
+// These two exact tables share the side-effect-free Runtime_Type slot.
+// No user implementation is queried speculatively during bucket admission.
+void* Native_Group(void* renderer) noexcept {
+    if (!proxy_type.Matches(renderer) && !instance.Matches(renderer)) return nullptr;
+    return static_cast<alD3dEffectInstance*>(renderer)->Effect;
+}
+
 bool Rigid_Material(const void* renderer,const void* asset) noexcept {
     if (!proxy_type.Matches(renderer)) return false;
     const auto& proxy=*static_cast<const Proxy*>(renderer);

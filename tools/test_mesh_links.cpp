@@ -1,0 +1,121 @@
+// Standalone Win64. Compile with memory.cpp and REIMPL_ALLOCATION_FAULT_TESTING.
+#include "game/render/mesh_links.hpp"
+#include <cstdlib>
+#include <cstdio>
+using namespace engine::graphics;
+using mesh_batch::Arena;
+#define CHECK(x) do { if (!(x)) {std::fprintf(stderr,"bucket line %d\n",__LINE__);std::abort();} } while(0)
+
+void Test() {
+    auto owner=std::make_unique<Render_Task_Context>();
+    auto ix=std::make_shared<mesh_batch::Index>();
+    float matrix[12]{};
+    auto* part=ix->Reserve(matrix,1,{0,1,0});
+    CHECK(part);
+    ix->Set(*part,{1,1},3);
+    auto& list=owner->Lists[3];
+    auto& head=list.Sentinel;
+    head.Next=head.Prev=&head;
+    mesh_batch::Free_Links pool;
+    int native=1,other=2;
+    unsigned calls=0,retired=0;
+    auto invalidate=[&](void* p) noexcept {CHECK(p==&list); ++calls;};
+    auto destroy=[&](Mesh_Render_Task* p) noexcept {
+        CHECK(!p->Base.Link && p->Base.VTable==&native);
+        p->Base.VTable=&other;
+        ++retired;
+    };
+    for (unsigned round=0;round<3;++round) {
+        Arena work;
+        work.Begin(owner.get(),7,ix);
+        if (round) foundation::testing::Fail_Allocation_After(0);
+        for (unsigned i=0;i<2048;++i) {
+            auto* row=static_cast<Mesh_Render_Task*>(Arena::Allocate(owner.get(),matrix,0,1,true,part));
+            CHECK(row);
+            row->Base.VTable=&native;
+            row->Base.Flags=i;
+            auto reused=pool.Attach(list,*row,invalidate);
+            CHECK(reused==(round!=0));
+            if (!reused) {
+                auto* n=static_cast<Render_Context_Node*>(foundation::Allocate(sizeof(Render_Context_Node)));
+                *n={head.Next,&head,{nullptr,row,&list}};
+                head.Next=n;
+                n->Next->Prev=n;
+                row->Base.Link=reinterpret_cast<std::uintptr_t>(n);
+                ++list.Count;
+            }
+            CHECK(!pool.Attach(list,*row,invalidate));
+            Arena::Track(*owner,3,row,reused);
+        }
+        CHECK(!pool.Size() && list.Count==2048);
+        auto ordered=[&]{return Arena::Ordered(owner.get(),3,Arena::Use::Seal,7,ix.get());};
+        auto b=ordered();
+        CHECK(b && b.size==2048);
+        auto* first=head.Prev;
+        auto* last=head.Next;
+        for (unsigned i=0;i<b.size;++i) {
+            CHECK(first->Links[1]==&b[i] && last->Links[1]==&b[b.size-i-1]);
+            first=first->Prev;
+            last=last->Next;
+        }
+        CHECK(first==&head && last==&head);
+        CHECK(!Arena::Ordered(owner.get(),3,Arena::Use::Seal,6,ix.get()));
+        CHECK(!Arena::Ordered(owner.get(),3,Arena::Use::Seal,7,nullptr));
+        CHECK(!Arena::Ordered(owner.get(),8,Arena::Use::Effect));
+        b[10].Base.Pending=1;
+        CHECK(!Arena::Ordered(owner.get(),3,Arena::Use::Geometry));
+        b[10].Base.Pending=0;
+        b[10].Base.Status=1;
+        CHECK(!Arena::Ordered(owner.get(),3,Arena::Use::Geometry));
+        b[10].Base.Status=0;
+        CHECK(Arena::Ordered(owner.get(),3,Arena::Use::Geometry));
+        auto* mid=reinterpret_cast<Render_Context_Node*>(b[100].Base.Link);
+        auto* next=mid->Prev;
+        auto swap_adjacent=[](Render_Context_Node* a,Render_Context_Node* b) {
+            a->Next->Prev=b;
+            b->Prev->Next=a;
+            b->Next=a->Next;
+            a->Prev=b->Prev;
+            b->Prev=a;
+            a->Next=b;
+        };
+        swap_adjacent(mid,next);
+        CHECK(!ordered());
+        swap_adjacent(next,mid);
+        CHECK(ordered());
+        mid->Links[0]=mid;
+        CHECK(!ordered());
+        mid->Links[0]=nullptr;
+        std::uintptr_t result=42;
+        b[12].Base.VTable=&other;
+        CHECK(!pool.Drain(owner.get(),3,result,invalidate,destroy));
+        CHECK(result==42 && !pool.Size() && list.Count==2048 && ordered().size==0);
+        b[12].Base.VTable=&native;
+        CHECK(ordered());
+        if (round==2) {
+            // Native callbacks can delete links before Clear_Render_Tasks.
+            CHECK(Arena::Retire(&b[100]));
+            while (head.Prev!=&head) {
+                auto* n=head.Prev;
+                head.Prev=n->Prev;
+                auto* row=static_cast<Mesh_Render_Task*>(n->Links[1]);
+                row->Base.Link=0;
+                CHECK(Arena::Retire(row));
+                foundation::Deallocate(n);
+            }
+            CHECK(!ordered());
+        } else {
+            CHECK(pool.Drain(owner.get(),3,result,invalidate,destroy));
+            CHECK(result==reinterpret_cast<std::uintptr_t>(&b[2047]));
+            CHECK(head.Next==&head && head.Prev==&head && !list.Count && list.Tag==-999);
+            CHECK(pool.Size()==2048 && !ordered());
+        }
+        foundation::testing::Disable_Allocation_Failure();
+    }
+    CHECK(calls==4098 && retired==4096);
+}
+int main() {
+    Test();
+    CHECK(!foundation::testing::Outstanding_Allocations());
+    std::puts("Verified dense queue, forward/reverse order, mutation, native early frees and bounded reuse");
+}

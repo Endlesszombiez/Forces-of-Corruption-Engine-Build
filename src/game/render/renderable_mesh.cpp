@@ -2,7 +2,9 @@
 #include "collision_children.hpp"
 #include "renderable_mesh.hpp"
 #include "mesh_render.hpp"
-#include "mesh_batch.hpp"
+#include "mesh_links.hpp"
+#include "game/modes/threat_cells.hpp"
+#include "game/simulation/type_index.hpp"
 #include "tick_attachments.hpp"
 #include "material_frame.hpp"
 #include "hierarchy_model.hpp"
@@ -32,7 +34,16 @@ void Submit(Renderable_Mesh& model,Render_Task_Context& context,alD3dMesh* mesh,
  Construct_Mesh_Task_With_Rows(task.get(),&context,&model,reinterpret_cast<std::uintptr_t>(mesh),effect,
                                &model.World_Bounds,route ? model.Transform : nullptr);
  if(counters)std::memcpy(static_cast<std::byte*>(task.get())+0x3c,context.Counters+1,16);
- leaf::Prepend_Intrusive_Membership_BS(&context.Lists[phase],task.get(),1);task.release();
+ auto& list=context.Lists[phase];
+ if(row && phase!=8 && phase!=11) {
+  const bool reused=mesh_batch::free_links.Attach(list,*static_cast<Mesh_Render_Task*>(row),[](void* owner) noexcept {
+   modes::Threat_Cells::Invalidate(owner);
+   simulation::Membership_Changed(owner);
+  });
+  if(reused || leaf::Prepend_Intrusive_Membership_BS(&list,row,1))
+   mesh_batch::Arena::Track(context,unsigned(phase),row,reused);
+ } else leaf::Prepend_Intrusive_Membership_BS(&list,task.get(),1);
+ task.release();
 }
 }
 const Renderable_Type* Mesh_Renderable_Type() noexcept{static const Renderable_Type type{0,Base_Renderable_Type()};return &type;}

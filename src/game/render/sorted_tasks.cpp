@@ -1,6 +1,8 @@
 #include "sorted_tasks.hpp"
 #include "mesh_submission.hpp"
 #include "mesh_render.hpp"
+#include "mesh_batch.hpp"
+#include "material_frame.hpp"
 #include "depth_packet.hpp"
 #include "frame_tape.hpp"
 #include "transparent_pass.hpp"
@@ -324,6 +326,30 @@ std::uint64_t Draw_Depth_Sorted_Tasks(void* self,void* list) {
     return Draw_Depth_Bucket(self,list,nullptr,0);
 }
 
+// Collection can grow the native effect arrays. Finish all eligibility
+// checks before the first append. A throwing append goes to the existing
+// all-group discard path and must never fall through to native collection.
+static bool Collect_Mesh_Bucket(void* context,void* list,unsigned phase) {
+    using Arena=mesh_batch::Arena;
+    if (!Arena::Active(context) || phase>=12 ||
+        list!=&static_cast<Render_Task_Context*>(context)->Lists[phase]) return false;
+    const auto bucket=Arena::Ordered(context,phase,Arena::Use::Effect);
+    if (!bucket) return false;
+    for (unsigned i=0;i<bucket.size;++i) {
+        if (!materials::Native_Group(bucket[i].Base.Context)) {
+            Arena::Dispatched(0);
+            return false;
+        }
+    }
+    for (unsigned i=0;i<bucket.size;++i) {
+        auto& task=bucket[i];
+        auto* instance=static_cast<alD3dEffectInstance*>(task.Base.Context);
+        Append_Effect_Task(instance->Effect,reinterpret_cast<std::uintptr_t>(&task));
+    }
+    Arena::Dispatched(bucket.size);
+    return true;
+}
+
 void Draw_Queued_Bucket(void* context,void* list,bool depth_sorted,Scene_Depth_Work& depth,unsigned pass){
  auto& bucket=*static_cast<net::MembershipListLayout*>(list);
             if(depth_sorted) Draw_Depth_Bucket(context,list,&depth,pass);
@@ -336,7 +362,7 @@ void Draw_Queued_Bucket(void* context,void* list,bool depth_sorted,Scene_Depth_W
                     auto* pending=engine::graphics::Postprocess_Pending<Queued_Render_Task*>();
                     Clear_Task_Scratch<Queued_Render_Task*> clear_scratch{pending};
                     try {
-                        for(;node!=&bucket.Sentinel;node=node->RingNext) {
+                        if (!Collect_Mesh_Bucket(context,list,pass)) for(;node!=&bucket.Sentinel;node=node->RingNext) {
                             auto* task=static_cast<Queued_Render_Task*>(node->Reserved18); auto* material=static_cast<Render_Material_YA*>(task->Material);
                             // Signature from call site 0x1401811bb: rcx material only,
                             // slot 4 returns the type descriptor compared with 140a12a70.

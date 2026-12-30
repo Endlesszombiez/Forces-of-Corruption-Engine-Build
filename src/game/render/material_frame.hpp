@@ -31,6 +31,7 @@ unsigned Publish_Tick_List(void* page,const void* renderer,unsigned& slot) noexc
 
 // ACT-only references into the sealed material arena. The graphics
 // thread sees only the resulting device state and independently pinned mesh.
+void* Native_Group(void* renderer) noexcept;
 bool Rigid_Material(const void* renderer,const void* asset) noexcept;
 struct Run {
     void* previous=nullptr;

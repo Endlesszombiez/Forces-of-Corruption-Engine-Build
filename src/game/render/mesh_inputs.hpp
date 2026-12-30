@@ -211,9 +211,16 @@ public:
         current=this;
         serial=id;
         if (layout && frames::share_assets) Acquire_Page();
+        unsigned phase=0;
         for (auto& list:context.Lists) {
-            for (auto* n=list.Sentinel.Next;n!=&list.Sentinel;n=n->Next) {
-                auto* base=static_cast<Render_Task*>(n->Links[1]);
+            const auto dense=mesh_batch::Arena::Ordered(&context,phase++,mesh_batch::Arena::Use::Seal,id,batches);
+            // The native +0 walk is newest first. Keep proxy interning,
+            // ticket allocation and skin budget admission in that order.
+            auto* n=list.Sentinel.Next;
+            unsigned left=dense.size;
+            while (dense ? left!=0 : n!=&list.Sentinel) {
+                auto* base=dense ? &dense[--left].Base : static_cast<Render_Task*>(n->Links[1]);
+                if (!dense) n=n->Next;
                 if (!base || base->VTable!=table) continue;
                 auto& task=*reinterpret_cast<Mesh_Render_Task*>(base);
                 const auto owner=reinterpret_cast<std::uintptr_t>(base->Task);

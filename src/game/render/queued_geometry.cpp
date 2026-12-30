@@ -1,4 +1,7 @@
 #include "queued_geometry.hpp"
+#include "mesh_links.hpp"
+#include "game/modes/threat_cells.hpp"
+#include "game/simulation/type_index.hpp"
 #include "primitive_buffers.hpp"
 #include "primitive_effects.hpp"
 #include "transform_state.hpp"
@@ -23,8 +26,11 @@ void Prepare_Queued_Geometry(void* context,std::uint32_t passes) {
     if(batch->size()) batch->Last=batch->First;
     std::int32_t polygons=0,lines=0,indices=0;
     std::uint32_t bit=1;
+    unsigned phase=0;
     for(auto& bucket:Queues(context)) {
-        if((passes&bit) && bucket.Sentinel.RingNext!=&bucket.Sentinel) {
+        const auto index=phase++;
+        if((passes&bit) && bucket.Sentinel.RingNext!=&bucket.Sentinel &&
+           !mesh_batch::Arena::Ordered(context,index,mesh_batch::Arena::Use::Geometry)) {
             auto* node=bucket.Sentinel.RingNext;
             while(node!=&bucket.Sentinel) {
                 auto* task=static_cast<Queued_Render_Task*>(node->Reserved18);
@@ -66,7 +72,14 @@ void Prepare_Queued_Geometry(void* context,std::uint32_t passes) {
 }
 std::uintptr_t Clear_Render_Tasks(void* context) {
  std::uintptr_t result=0;
+ unsigned phase=0;
  for(auto& list:Queues(context)) {
+  const auto index=phase++;
+  if(list.Count && !membership::Before_Unlink && mesh_batch::Arena::Active(context) &&
+     mesh_batch::free_links.Drain(context,index,result,[](void* owner) noexcept {
+      modes::Threat_Cells::Invalidate(owner);
+      simulation::Membership_Changed(owner);
+     },Install_Base_Render_Task_Table)) continue;
   while(list.Sentinel.RingNext!=&list.Sentinel) {
    void* token;
    void* task=net::Take_Membership(&list,&token);
