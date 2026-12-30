@@ -4,7 +4,7 @@
 
 namespace engine::graphics {
 // Preorder nodes and their contiguous entries. Pointers refer exclusively to
-// the freshly attached tree. They are never persisted or retained on return.
+// live objects and tree entries. No persisted pointers participate.
 struct Cull_Layout {
     struct Node {
         std::uint32_t Children, Size;
@@ -15,6 +15,10 @@ struct Cull_Layout {
     float Time;
     std::vector<Node> Nodes;
     std::vector<Cull_Query_Entry*> Entries;
+    // A null entry at Index is a captured object whose player membership
+    // must be recreated. All other tree memberships stay untouched.
+    struct Transfer { std::size_t Index; void* Object; float Bounds[6]; };
+    std::vector<Transfer> Transfers;
 };
 
 // Caller has matched live entries and checked the geometry. Allocate all

@@ -756,14 +756,32 @@ static void Trace_Player_Tree(const graphics::Cull_Tree& tree,unsigned player) n
 bool space_trace::Observing_Visibility() noexcept { return Ion_Probe(); }
 
 void space_trace::Observe_Player_Trees(const void* mode,const char* phase) noexcept {
- if(!mode||!Ion_Probe())return;
- const auto* registry=Read<const void*>(mode,0x18);
+ if(!mode)return;
+ static const bool scout=engine::development::Background() &&
+     engine::development::Environment("EAW_FORK_SCOUT_SLOT")=="load";
+ const bool boundary=std::strcmp(phase,"load_return")==0;
+ if(boundary && !scout)return;
+ if(!boundary && !Ion_Probe() && !(scout && !std::strcmp(phase,"attached")))return;
+ auto* registry=Read<void*>(mode,0x18);
  if(!registry||Read<int>(registry,0x18)!=::players::kPlayerCapacity)return;
  const auto* trees=Read<const graphics::Cull_Tree*>(registry,0xd0);
  if(!trees)return;
  std::fprintf(stderr,"Fork ion tree sample: phase=%s frame=%u sync=%u\n",phase,Read<unsigned>(mode,0x10),
               *engine::simulation::Synchronizer_Field<unsigned,0>());
  for(unsigned player=0;player<2;++player)Trace_Player_Tree(trees[player],player);
+ if(scout) {
+  for(int i=0,n=Read<int>(registry,0x68);i<n&&i<4096;++i) {
+   auto* actor=leaf::Cached_List_Element_At_Entry(registry,i);
+   if(!actor)continue;
+   auto* type=Read<void*>(actor,0x298);
+   if(!type)continue;
+   auto* capture=Read<void*>(actor,0x1e0);
+   const unsigned flags=Read<unsigned char>(actor,0x3a0);
+   std::fprintf(stderr,"Fork scout spatial: phase=%s actor=%u owner=%d type=%u flags=%u eligible=%u capture=%d\n",
+      phase,space_trace::Id(actor),Read<int>(actor,0x58),Read<unsigned>(type,0x11c),flags,
+      unsigned(Read<unsigned char>(type,(flags&0x40)?0x42:0x41)),capture?Read<int>(capture,8):-1);
+  }
+ }
 }
 
 void Observe_Space_Retreat_Campaign_Cohort(void* mode,const unsigned* ids,unsigned count){

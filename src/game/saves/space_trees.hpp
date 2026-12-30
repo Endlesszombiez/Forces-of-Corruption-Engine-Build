@@ -1,5 +1,8 @@
 #pragma once
 #include "game/chunk/chunk_types.hpp"
+#include "game/datapack/dp_a/capture_point_data_pack.hpp"
+#include "game/events/ev_d/object_lookup_access.hpp"
+#include "game/gameobject/game_object.hpp"
 #include "game/players/registry_access.hpp"
 #include "game/render/cull_layout.hpp"
 #include <cmath>
@@ -141,12 +144,26 @@ class Space_Trees {
         return header.Players != 0;
     }
 
-    bool Decode(std::size_t& offset, Layout& layout, Members& members, unsigned owner) const {
+    // Move_Object_Owner_Lists_PN adds a player membership on transfer
+    // even for capture points excluded by Restore_Object_Lists_QN. Only
+    // the player tree is affected. The live capture record must agree.
+    static void* Transferred_Point(void* registry, unsigned owner, unsigned id) {
+        if (id >= 0x3fffff) return nullptr;
+        auto* actor = static_cast<GameObjectClass*>(collision::Find_Object_By_Id(registry, id));
+        if (!actor || actor->Mode != registry || actor->Unknown50 != static_cast<int>(id) ||
+            actor->OwnerIndex != static_cast<int>(owner) || !actor->Type || (actor->Flags3A0 & 2) ||
+            !actor->CapturePointData || actor->CapturePointData->Field_08 != actor->OwnerIndex ||
+            Field<unsigned char>(actor->Type, (actor->Flags3A0 & 0x40) ? 0x42 : 0x41)) return nullptr;
+        return static_cast<CullObjectClass*>(actor);
+    }
+
+    bool Decode(std::size_t& offset, Layout& layout, Members& members, const Player& p, void* registry) const {
+        const auto owner = p.Owner;
         unsigned height = 0;
         auto visit = [&](auto& walk, unsigned depth) -> bool {
             Layout::Node node;
             if (depth > 17 || layout.Nodes.size() >= 8191 || !Get(offset, node) ||
-                node.Children > 1 || node.Size > members.size() || !Box(node.Bounds))
+                node.Children > 1 || node.Size > p.Count - layout.Entries.size() || !Box(node.Bounds))
                 return Reject("saved_node", owner, layout.Entries.size());
             if (depth > height) height = depth;
             layout.Nodes.push_back(node);
@@ -155,6 +172,16 @@ class Space_Trees {
                 if (!Get(offset, row)) return Reject("short_member", owner, layout.Entries.size());
                 auto found = members.find(row.Actor);
                 if (found == members.end()) {
+                    if (layout.Transfers.size() < p.Count - layout.Tree->Count &&
+                        Box(row.Bounds) && Fits(node.Bounds, row.Bounds)) {
+                        if (auto* point = Transferred_Point(registry, owner, row.Actor)) {
+                            Layout::Transfer transfer{layout.Entries.size(), point, {}};
+                            std::memcpy(transfer.Bounds, row.Bounds, sizeof row.Bounds);
+                            layout.Transfers.push_back(transfer);
+                            layout.Entries.push_back(nullptr);
+                            continue;
+                        }
+                    }
                     std::fprintf(stderr, "Fork space tree rejection: reason=unmatched_actor owner=%u actor=%u\n",
                                  owner, row.Actor);
                     return false;
@@ -180,7 +207,8 @@ class Space_Trees {
         };
         // A rebuild with only large objects retains the previous depth.
         if (!visit(visit, 0)) return false;
-        if (!members.empty()) return Reject("missing_members", owner, layout.Entries.size());
+        if (!members.empty() || layout.Entries.size() != p.Count)
+            return Reject("missing_members", owner, layout.Entries.size());
         if (height && height != layout.Depth) return Reject("saved_depth", owner, layout.Entries.size());
         return true;
     }
@@ -232,14 +260,17 @@ public:
         std::vector<Layout> layouts;
         for (unsigned i = 0; i < Capacity; ++i) {
             auto& tree = trees[i];
-            if (!tree.Count) continue;
             Player p;
-            if (!Get(offset, p)) return Reject("short_player", i, 0);
-            if (!Valid(p) || p.Owner != i || p.Count != tree.Count || p.Threshold != tree.Threshold) {
+            auto next = offset;
+            const bool present = Get(next, p);
+            if (!tree.Count && (!present || p.Owner > i)) continue;
+            if (!present) return Reject("short_player", i, 0);
+            offset = next;
+            if (!Valid(p) || p.Owner != i || p.Count < tree.Count || p.Threshold != tree.Threshold) {
                 std::fprintf(stderr, "Fork space tree rejection: reason=%s owner=%u saved_owner=%u "
                              "saved_count=%u live_count=%u saved_threshold=%.9g live_threshold=%.9g\n",
                              !Valid(p) ? "invalid_player" : p.Owner != i ? "owner" :
-                             p.Count != tree.Count ? "count" : "threshold",
+                             p.Count < tree.Count ? "count" : "threshold",
                              i, p.Owner, p.Count, tree.Count, p.Threshold, tree.Threshold);
                 return false;
             }
@@ -251,7 +282,7 @@ public:
             layout.Dirty = p.Dirty;
             layout.Relocations = p.Relocations;
             layout.Time = p.Time;
-            if (!Decode(offset, layout, members, i)) return false;
+            if (!Decode(offset, layout, members, p, registry)) return false;
         }
         if (offset != bytes.size() || layouts.size() != header.Players) {
             std::fprintf(stderr, "Fork space tree rejection: reason=coverage consumed=%zu bytes=%zu "
@@ -261,6 +292,11 @@ public:
         if (!graphics::Restore_Cull_Layouts(layouts)) {
             std::fprintf(stderr, "Fork space tree rejection: reason=stage_layouts\n");
             return false;
+        }
+        for (const auto& layout : layouts) {
+            if (!layout.Transfers.empty())
+                std::fprintf(stderr, "Fork space tree transfers: owner=%td captured=%zu total=%u\n",
+                             layout.Tree - trees, layout.Transfers.size(), layout.Tree->Count);
         }
         return true;
     }

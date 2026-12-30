@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 
 import test_rebuild_checkpoint as t
+from scout_tactical import verify_spatial
 from test_vulkan import require
 
 
@@ -36,10 +37,10 @@ def main():
     current, old = t.archive(), t.retained(args.previous)
     require(old[1] != current[1], 'Cross-load requires different builds')
     writer = run(args.game, current)
-    run(args.game, current, writer)
+    verify_spatial(run(args.game, current, writer))
     run(args.game, old, writer)
     previous = run(args.game, old)
-    run(args.game, current, previous)
+    verify_spatial(run(args.game, current, previous))
     require(current == t.archive() and old == t.retained(args.previous), 'Package changed during run')
 
 

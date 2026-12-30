@@ -300,7 +300,7 @@ void compare(unsigned size, unsigned shape) {
     // check the next rebuild against a tree that did not go through restore.
     const Snapshot before(batch);
     Cull_Layout layout{&batch, unsigned(batch.Depth), batch.Dirty, batch.Relocations,
-                       batch.Time, before.nodes, {}};
+                       batch.Time, before.nodes, {}, {}};
     for (unsigned id : before.ids) layout.Entries.push_back(b[id].Head);
     require(Restore_Cull_Layouts({layout}));
     require(batch.Root == second && !batch.Results);
@@ -358,6 +358,92 @@ void refresh() {
     require(Cull_Statistics().Rebuilds == count + 1);
 }
 
+void check_transfers() {
+    const auto initial = Cull_Statistics().Entries;
+    Object a{table, nullptr, {0,0,0,1,1,1}, 1}, b{table, nullptr, {0,0,0,1,1,1}, 2};
+    Object x{table, nullptr, {0,0,0,1,1,1}, 3}, y{table, nullptr, {0,0,0,1,1,1}, 4};
+    Cull_Tree first, second, other;
+    Add_Cull_Object(&first, &a);
+    Add_Cull_Object(&second, &b);
+    Add_Cull_Object(&other, &x); // An unrelated membership must survive publication and removal.
+    auto* prior = x.Head;
+    auto* left = first.Root;
+    auto* right = second.Root;
+    const Snapshot beforeFirst(first), beforeSecond(second), beforeOther(other);
+    const auto outstanding = Outstanding_Allocations();
+    const std::vector<Cull_Layout> layouts{
+        {&first, 0, 1, 7, 3.f, {{0, 3, {0,0,0,1,1,1}}}, {nullptr, a.Head, nullptr},
+         {{0, &x, {0,0,0,1,1,1}}, {2, &y, {0,0,0,1,1,1}}}},
+        {&second, 0, 0, 2, 1.f, {{0, 1, {0,0,0,1,1,1}}}, {b.Head}, {}}
+    };
+    auto unchanged = [&] {
+        require(first.Root == left && second.Root == right);
+        require(!y.Head && x.Head == prior && Cull_Statistics().Entries == initial + 3);
+        require(Outstanding_Allocations() == outstanding);
+        beforeFirst.compare(Snapshot(first));
+        beforeSecond.compare(Snapshot(second));
+        beforeOther.compare(Snapshot(other));
+    };
+    auto reject = [&](std::vector<Cull_Layout> bad) {
+        require(!Restore_Cull_Layouts(bad));
+        unchanged();
+    };
+    auto bad = layouts;
+    bad[0].Transfers[1].Object = &x;
+    reject(bad);
+    bad = layouts;
+    bad[0].Transfers[1].Object = &a;
+    reject(bad);
+    bad = layouts;
+    bad[0].Transfers[1].Index = 0;
+    reject(bad);
+    bad = layouts;
+    bad[0].Transfers[1].Bounds[0] = -0.f; // Equal numerically, distinct serialized bits.
+    reject(bad);
+    bad = layouts;
+    bad[1].Nodes[0].Size = 2;
+    reject(bad);
+
+    unsigned failures = 0;
+    for (; failures < 100; ++failures) {
+        Fail_Allocation_After(failures);
+        bool restored = false;
+        try {
+            restored = Restore_Cull_Layouts(layouts);
+        } catch (const std::bad_alloc&) {
+            // Either a propagated failure or a rejected layout must leave all three trees unchanged.
+        }
+        Disable_Allocation_Failure();
+        if (restored) break;
+        unchanged();
+    }
+    require(failures >= 4 && failures < 100);
+    require(first.Root == left && second.Root == right && first.Count == 3 && second.Count == 1);
+    require(first.Dirty == 1 && first.Relocations == 7 && first.Time == 3.f);
+    require(second.Relocations == 2 && second.Time == 1.f);
+    require(Cull_Statistics().Entries == initial + 5);
+    require(left->Entries.size() == 3 && right->Entries.size() == 1);
+    auto linked = [](Cull_Tree& tree, Object& object, unsigned index, Entry* next) {
+        auto* e = object.Head;
+        require(e && e->System == &tree && e->Object == &object && e->Object_Next == next);
+        require(e->Node == tree.Root && e->Index == index && tree.Root->Entries.First[index] == e);
+        require(!std::memcmp(e->Bounds, object.Bounds, sizeof object.Bounds));
+    };
+    linked(first, x, 0, prior);
+    linked(first, a, 1, nullptr);
+    linked(first, y, 2, nullptr);
+    linked(second, b, 0, nullptr);
+    Remove_Cull_Object(&first, &x);
+    require(x.Head == prior && first.Count == 2 && Cull_Statistics().Entries == initial + 4);
+    linked(first, y, 0, nullptr);
+    beforeOther.compare(Snapshot(other));
+    Clear_Cull_Tree(&first);
+    Clear_Cull_Tree(&second);
+    Clear_Cull_Tree(&other);
+    require(!a.Head && !b.Head && !x.Head && !y.Head && Cull_Statistics().Entries == initial);
+    std::printf("PASS cull membership transfers, %u allocation failures\n", failures);
+}
+
 unsigned rollback() {
     std::vector<Object> objects(79);
     Cull_Tree tree;
@@ -401,6 +487,7 @@ int main() {
         }
     }
     check_mutation();
+    check_transfers();
     require(staged && overflowed);
     std::printf("PASS %u staged box queries, %u overflow fallbacks\n", staged, overflowed);
     refresh();

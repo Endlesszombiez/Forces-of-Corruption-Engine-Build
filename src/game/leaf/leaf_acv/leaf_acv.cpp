@@ -698,6 +698,7 @@ static std::uint32_t Load_Slot_ACV(void* self, std::int32_t slot, const char* fo
             // it finishes, before the first normal tactical update.
             if (restore_kind == 2 && mode == loaded_mode &&
                 *engine::modes::Manager_Field<Mode_ACV*,0x38>() == loaded_mode) {
+                engine::application::space_trace::Observe_Player_Trees(mode,"load_return");
                 Rebuild_Space_Visibility_XV(mode);
                 if (visibility.Mode==mode && visibility.Snapshot.Present()) {
                     engine::saves::Space_Visibility::View view{};

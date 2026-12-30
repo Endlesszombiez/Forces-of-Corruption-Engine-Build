@@ -11,6 +11,7 @@
 #include <memory>
 #include <limits>
 #include <vector>
+#include <unordered_set>
 #include <xmmintrin.h>
 namespace engine::graphics {
 namespace {
@@ -124,9 +125,36 @@ bool Restore_Cull_Layouts(const std::vector<Cull_Layout>& layouts) {
     using Bank = std::unique_ptr<Node, decltype(&Free_Bank)>;
     std::vector<Bank> banks;
     banks.reserve(layouts.size());
+    auto release = [](Entry* e) { foundation::Deallocate(e); };
+    std::vector<std::unique_ptr<Entry, decltype(release)>> pending;
+    std::unordered_set<void*> transferred;
     for (const auto& layout : layouts) {
-        if (!layout.Tree || !layout.Tree->Root || layout.Entries.size() != layout.Tree->Count)
-            return false;
+        if (!layout.Tree || !layout.Tree->Root ||
+            layout.Entries.size() != layout.Tree->Count + layout.Transfers.size()) return false;
+        // Stage detached entries. Inserting through Add_Cull_Object here
+        // would mutate the live tree even if another owner failed later.
+        std::size_t transfer = 0;
+        auto resolve = [&](std::size_t index) -> Entry* {
+            if (auto* entry = layout.Entries[index])
+                return entry->System == layout.Tree ? entry : nullptr;
+            if (transfer == layout.Transfers.size()) return nullptr;
+            const auto& row = layout.Transfers[transfer++];
+            if (!row.Object || row.Index != index || !transferred.insert(row.Object).second) return nullptr;
+            for (auto* e = Head(row.Object); e; e = e->Object_Next)
+                if (e->System == layout.Tree) return nullptr;
+            // Same live bounds slot used by Add_Cull_Object.
+            using Bounds = const float*(*)(void*);
+            auto* box = reinterpret_cast<Bounds>((*static_cast<void***>(row.Object))[1])(row.Object);
+            if (!box || std::memcmp(box, row.Bounds, sizeof row.Bounds)) return nullptr;
+            std::unique_ptr<Entry, decltype(release)> e(
+                static_cast<Entry*>(foundation::Allocate(sizeof(Entry))), release);
+            *e = {};
+            e->System = layout.Tree;
+            e->Object = row.Object;
+            std::memcpy(e->Bounds, box, sizeof e->Bounds);
+            pending.push_back(std::move(e));
+            return pending.back().get();
+        };
         Bank root(Allocate_Bank(), Free_Bank);
         std::size_t next = 0, first = 0;
         auto build = [&](auto& visit, Node* node, unsigned depth) -> bool {
@@ -136,8 +164,11 @@ bool Restore_Cull_Layouts(const std::vector<Cull_Layout>& layouts) {
             std::memcpy(node->Bounds, record.Bounds, sizeof node->Bounds);
             // Insert_Cull_Node_Entry would expand the box and publish the
             // new node/index prematurely. Stage only the pointer vector.
-            for (unsigned i = 0; i < record.Size; ++i)
-                Append(&node->Entries, layout.Entries[first++]);
+            for (unsigned i = 0; i < record.Size; ++i) {
+                auto* entry = resolve(first++);
+                if (!entry) return false;
+                Append(&node->Entries,entry);
+            }
             if (record.Children) {
                 for (unsigned side = 0; side < 2; ++side) {
                     auto*& child = side ? node->Right : node->Left;
@@ -152,20 +183,32 @@ bool Restore_Cull_Layouts(const std::vector<Cull_Layout>& layouts) {
             }
             return true;
         };
-        if (!build(build, root.get(), 0) || next != layout.Nodes.size() || first != layout.Entries.size())
+        if (!build(build, root.get(), 0) || next != layout.Nodes.size() ||
+            first != layout.Entries.size() || transfer != layout.Transfers.size())
             return false;
         banks.push_back(std::move(root));
     }
 
     // No allocation or failure paths from here. Rebase preserves the stable
-    // root addresses. Leave object links and global entry statistics intact.
+    // root addresses. Only the staged transfers acquire new object links.
+    std::size_t transfer = 0;
     for (std::size_t i = 0; i < layouts.size(); ++i) {
         const auto& layout = layouts[i];
         auto& tree = *layout.Tree;
         Publish_Bank(tree, banks[i].release());
         std::size_t first = 0;
         for (const auto& node : layout.Nodes)
-            for (unsigned j = 0; j < node.Size; ++j) layout.Entries[first++]->Index = j;
+            for (unsigned j = 0; j < node.Size; ++j) {
+                auto* entry = layout.Entries[first++];
+                if (!entry) {
+                    entry = pending[transfer++].release();
+                    entry->Object_Next = Head(entry->Object);
+                    Head(entry->Object) = entry;
+                    ++tree.Count;
+                    ++Cull_Statistics().Entries;
+                }
+                entry->Index = j;
+            }
         tree.Results = nullptr;
         tree.Depth = static_cast<std::int32_t>(layout.Depth);
         tree.Dirty = static_cast<std::uint8_t>(layout.Dirty);

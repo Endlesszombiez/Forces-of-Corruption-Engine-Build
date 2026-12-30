@@ -90,6 +90,53 @@ def observation(writer):
     return checkpoint(writer)[0]
 
 
+def verify_spatial(reader):
+    """Re-encode the observed preorder and compare it to the actual saved FSTR payload."""
+    text = report(reader)
+    one(text, r'space trees: layout=restored')
+    start = one(text, r'ion tree sample: phase=load_return frame=\d+ sync=\d+')
+    rows = iter(re.findall(r'^Fork ion tree (.+)$', text[start.end():], re.M))
+
+    def read(pattern):
+        line = next(rows, '')
+        match = re.fullmatch(pattern, line)
+        require(match, f'Unexpected tree observation {line}')
+        return match.groups()
+
+    def box(value):
+        result = tuple(map(float, value.split(',')))
+        require(len(result) == 6 and all(map(math.isfinite, result)), 'Invalid live bounds')
+        return result
+
+    output = bytearray(struct.pack('<2I', 1, 2))
+    actors = set()
+    for owner in (0, 1):
+        count, depth, dirty, moves, threshold, time = read(
+            rf'start: player={owner} count=(\d+) depth=(\d+) dirty=([01]) moves=(\d+) threshold=(\S+) time=(\S+)')
+        output.extend(struct.pack('<5I2f', owner, int(count), int(depth), int(dirty), int(moves),
+                                  float(threshold), float(time)))
+        prior = len(actors)
+
+        def walk(path):
+            require(path < 1 << 18, 'Excessive tree depth')
+            children, size, bounds = read(rf'node: path={path} children=([01]) size=(\d+) box=(\S+)')
+            output.extend(struct.pack('<2I6f', int(children), int(size), *box(bounds)))
+            for index in range(int(size)):
+                actor, extent = read(rf'entry: path={path} index={index} actor=(\d+) owner={owner} box=(\S+)')
+                require(int(actor) not in actors, 'Duplicate spatial member')
+                actors.add(int(actor))
+                output.extend(struct.pack('<I6f', int(actor), *box(extent)))
+            return 1 if children == '0' else 1 + walk(path * 2) + walk(path * 2 + 1)
+
+        nodes = walk(1)
+        read(rf'end: player={owner} nodes={nodes} entries={count} valid=1')
+        require(len(actors) - prior == int(count), 'Lost spatial member')
+    require(next(rows, None) is None, 'Unexpected additional tree')
+    native = (reader / 'EngineFork/FoC/userdata/Save' / (TITLE + '.PetroglyphFoC64Save')).read_bytes()
+    require(native.count(struct.pack('<4sI', b'FSTR', len(output)) + output) == 1, 'Spatial snapshot mismatch')
+    print('Verified native spatial preorder', len(actors), 'actors', len(output), 'bytes', flush=True)
+
+
 def verify(writer, reader):
     require(writer != reader, 'A tactical restore needs a separate profile')
     expected, digest, units, fleet, members, left, total = checkpoint(writer)
