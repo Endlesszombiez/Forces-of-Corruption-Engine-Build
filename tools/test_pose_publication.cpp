@@ -381,6 +381,31 @@ void Attachments(Scene& scene) {
             CHECK(!Prepared(key,ordinal));
             pose.flags[1]&=~8;
         }
+        if (test==Case::Late) {
+            using Skin=poses::Publication::Skin;
+            model.Flags[0]&=~0x20;
+            Bone_Matrix copy[3]{};
+            CHECK(publication.Copy_Palette(model,copy)==Skin::Unpaid);
+            publication.Late_Static(pose.s,paid);
+            const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+            Skin status;
+            do {
+                status=publication.Copy_Palette(model,copy);
+                CHECK(std::chrono::steady_clock::now()<until);
+                if (status==Skin::Unpaid) std::this_thread::yield();
+            } while (status==Skin::Unpaid);
+            CHECK(status==Skin::Late && !std::memcmp(copy,pose.palette,sizeof copy));
+            ++pose.world[1].Row[0][3];
+            CHECK(publication.Copy_Palette(model,copy)==Skin::Changed);
+            --pose.world[1].Row[0][3];
+            ++pose.palette[1].Row[0][3];
+            CHECK(publication.Copy_Palette(model,copy)==Skin::Rows);
+            --pose.palette[1].Row[0][3];
+            CHECK(publication.Copy_Palette(model,copy)==Skin::Late);
+            publication.Revoke(&pose.s);
+            CHECK(publication.Copy_Palette(model,copy)==Skin::Unpaid);
+            model.Flags[0]|=0x20;
+        }
         if (test==Case::Reset) {
             publication.Reset();
             Reset();

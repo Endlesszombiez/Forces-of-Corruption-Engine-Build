@@ -69,6 +69,12 @@ struct Directory {
     unsigned heads[8192];
     // Direct-mapped ACT receipts. A collision simply loses eligibility.
     Id committed[8192];
+    // An evaluated static hierarchy may miss the pose queue at the first
+    // lookup. This is a hint to check completed results, never a commit.
+    Id pending[8192];
+    Id& Pending(const void* skeleton) noexcept {
+        return pending[Bucket(reinterpret_cast<std::uintptr_t>(skeleton)>>4)];
+    }
     Id& Receipt(const void* skeleton) noexcept {
         return committed[Bucket(reinterpret_cast<std::uintptr_t>(skeleton)>>4)];
     }
@@ -77,6 +83,7 @@ struct Directory {
     void Clear() noexcept {
         used=0;
         std::memset(committed,0,sizeof committed);
+        std::memset(pending,0,sizeof pending);
         std::memset(heads,0,sizeof heads);
         std::memset(rigs,0,sizeof rigs);
         std::memset(clips,0,sizeof clips);
@@ -416,11 +423,30 @@ public:
     }
     void Revoke(const void* skeleton) noexcept {
         if (sealed && (sealed_ready || input)) sealed->Revoke(skeleton);
-        if (submitted) directory->Receipt(skeleton)=0;
+        if (submitted) {
+            directory->Receipt(skeleton)=0;
+            directory->Pending(skeleton)=0;
+        }
     }
     // After both collections, before any effect dispatch. Copy directly
     // into the frame arena. Neither directory nor lease survives in a task.
-    enum class Skin { Ready, Inactive, Unpaid, Changed, Playback, Rows, Sealed };
+    // Called only on a static queue miss, after the ordinary evaluator
+    // returned. Neither world staging nor ABI callbacks are repeated.
+    void Late_Static(const Skeleton& s,const float* root) noexcept {
+        using namespace graphics::tick_transforms;
+        if (!submitted || serial!=publication_serial || !root || !Supported(s) ||
+            controls!=(_mm_getcsr() & ~63u)) return;
+        const auto id=Evaluation::Selected(root);
+        if (!id) return;
+        const auto i=directory->Find(id);
+        if (i==Batch::model_limit) return;
+        const auto& model=directory->models[i];
+        if (!model.playback.clip && model.skeleton==reinterpret_cast<std::uintptr_t>(&s) &&
+            model.constants==reinterpret_cast<std::uintptr_t>(s.Constants) &&
+            model.backing==reinterpret_cast<std::uintptr_t>(s.Matrices[1].First))
+            directory->Pending(&s)=id;
+    }
+    enum class Skin { Ready, Inactive, Unpaid, Changed, Playback, Rows, Sealed, Late };
     template<class Model>
     Skin Copy_Palette(const Model& model,void* destination) noexcept {
         using namespace graphics::tick_transforms;
@@ -432,7 +458,8 @@ public:
         const auto* root=table->Find(Key::Read(model.Transform,model.Parent));
         if (sealed_ready && root && !std::memcmp(model.Transform,root->current,48) &&
             sealed->Copy(root->id,model,destination)) return Skin::Sealed;
-        const auto id=submitted ? directory->Receipt(s) : 0;
+        const auto committed=submitted ? directory->Receipt(s) : 0;
+        const auto id=committed || !submitted ? committed : directory->Pending(s);
         if (!id) return Skin::Unpaid;
         if (!root || id!=root->id || std::memcmp(model.Transform,root->current,48)) return Skin::Changed;
         const auto i=directory->Find(id);
@@ -454,16 +481,20 @@ public:
         const auto* c=s->Constants;
         if (!rows || !batch.Matches(m.rig,unsigned(s->Count),c->Parents.First,c->Local.First,c->Inverse_Bind.First) ||
             std::memcmp(batch.World(i),root->current,48)) return Skin::Changed;
+        if (!committed && (m.playback.clip || controls!=(_mm_getcsr() & ~63u) ||
+            std::memcmp(batch.World(i),s->Matrices[0].First,s->Count*sizeof(Bone_Matrix)))) return Skin::Changed;
         const auto bytes=(s->Count-1)*sizeof(Bone_Matrix);
         const auto* live=s->Matrices[1].First;
         if (std::memcmp(&m.zero,live,sizeof m.zero) || std::memcmp(rows+1,live+1,bytes)) return Skin::Rows;
         std::memcpy(destination,&m.zero,sizeof m.zero);
         std::memcpy(static_cast<std::byte*>(destination)+sizeof m.zero,rows+1,bytes);
-        return Skin::Ready;
+        return committed ? Skin::Ready : Skin::Late;
     }
     bool Checking() const noexcept { return verify && submitted; }
     // Consume the result synchronously before any further ABI callback.
-    Result Lookup(const Skeleton& s,const float* root,const void* clip=nullptr,float time=0) noexcept {
+    Result Lookup(const Skeleton& s,const float* root,const void* clip=nullptr,float time=0,
+                  bool* deferred=nullptr) noexcept {
+        if (deferred) *deferred=false;
         if (!submitted || serial!=graphics::tick_transforms::publication_serial) return {};
         const auto id=graphics::tick_transforms::Evaluation::Selected(root);
         if (!id) return {};
@@ -481,7 +512,12 @@ public:
             if (model.playback.frame!=std::bit_cast<unsigned>(time)) { ++stats.time; return {}; }
         }
         const auto* packet=lease->Poll();
-        if (!packet) { ++stats.late; stats.waiting+=clip!=nullptr; return {}; }
+        if (!packet) {
+            ++stats.late;
+            stats.waiting+=clip!=nullptr;
+            if (deferred && !clip) *deferred=true;
+            return {};
+        }
         const auto& batch=*packet->data;
         const auto* world=batch.World(i);
         if (!world) { ++stats.invalid; return {}; }

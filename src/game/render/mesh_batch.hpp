@@ -28,6 +28,54 @@ struct Attachment {
     bool operator==(const Attachment&) const noexcept=default;
 };
 class Index {
+public:
+    // Immutable numeric orders interned at the tick boundary. Intern by
+    // contents, since one geometry entry can have several authored orders.
+    // No backing pointer, skeleton, or owner token travels with the list.
+    struct Orders {
+        static constexpr unsigned capacity=8192,limit=65536;
+        struct Order { unsigned first,count; } table[capacity]{};
+        std::int32_t values[limit];
+        unsigned used=0;
+        static unsigned Slot(const std::int32_t* list,unsigned n) noexcept {
+            unsigned key=n;
+            for (unsigned i=0;i<n;++i) key=(key^unsigned(list[i]))*16777619u;
+            return key&(capacity-1);
+        }
+        static bool Valid(const std::int32_t* list,int count,unsigned available) noexcept {
+            return list && count>0 && count<=256 && unsigned(count)<=available;
+        }
+        const std::int32_t* Find(const std::int32_t* list,int count,unsigned available) const noexcept {
+            if (!Valid(list,count,available)) return nullptr;
+            const auto start=Slot(list,count);
+            for (unsigned i=0;i<16;++i) {
+                const auto& e=table[(start+i)&(capacity-1)];
+                if (!e.count) break;
+                if (e.count==unsigned(count) && !std::memcmp(list,values+e.first,e.count*sizeof(*list)))
+                    return values+e.first;
+            }
+            return nullptr;
+        }
+        bool Capture(const std::int32_t* list,int count,unsigned available) noexcept {
+            if (!Valid(list,count,available)) return false;
+            const auto start=Slot(list,count);
+            for (unsigned i=0;i<16;++i) {
+                auto& e=table[(start+i)&(capacity-1)];
+                if (!e.count) {
+                    if (unsigned(count)>limit-used) return false;
+                    std::memcpy(values+used,list,count*sizeof(*list));
+                    e={used,unsigned(count)};
+                    used+=count;
+                    return true;
+                }
+                if (e.count==unsigned(count) && !std::memcmp(list,values+e.first,e.count*sizeof(*list)))
+                    return true;
+            }
+            return false;
+        }
+    };
+private:
+    std::unique_ptr<Orders> orders;
     struct Row {
         unsigned tag,birth;
         std::uint16_t first,count,ordinal,children;
@@ -54,6 +102,14 @@ class Index {
         return nullptr;
     }
 public:
+    bool Capture_Order(const std::int32_t* list,int count,unsigned available) noexcept {
+        if (!Orders::Valid(list,count,available)) return false;
+        if (!orders) orders.reset(new(std::nothrow) Orders);
+        return orders && orders->Capture(list,count,available);
+    }
+    const std::int32_t* Find_Order(const std::int32_t* list,int count,unsigned available) const noexcept {
+        return orders ? orders->Find(list,count,available) : nullptr;
+    }
     Part* Reserve(const void* matrix,unsigned count,Attachment link) noexcept {
         if (!matrix || !count || count>512 || count>capacity-used ||
             link.ordinal>=link.count || link.count>512) return nullptr;

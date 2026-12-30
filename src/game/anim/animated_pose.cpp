@@ -143,7 +143,8 @@ float Evaluate_Static_Skeleton(void* self, std::uintptr_t, const float* root) {
     if(!skeleton->Count) return *(graphics::Statistics_Field<float,0x24>()+graphics::Statistics().Index*12);
     auto* first = &skeleton->Matrices[0].First[0];
     root=graphics::tick_transforms::Evaluation::Select(root);
-    const auto prepared=poses::publication.Lookup(*skeleton,root);
+    bool deferred=false;
+    const auto prepared=poses::publication.Lookup(*skeleton,root,nullptr,0,&deferred);
     if (!prepared || prepared.verify) {
         for (std::size_t i = 0; i < 12; ++i) first->Row[i / 4][i % 4] = root[i];
         for (std::int32_t i = 1; i < skeleton->Count; ++i) {
@@ -169,6 +170,7 @@ float Evaluate_Static_Skeleton(void* self, std::uintptr_t, const float* root) {
         }
     }
     if (prepared) prepared.Commit(*skeleton);
+    else if (deferred) poses::publication.Late_Static(*skeleton,root);
     auto* counter=graphics::Statistics_Field<float,0x24>()+graphics::Statistics().Index*12;
     *counter+=static_cast<float>(skeleton->Count);
     return *counter;

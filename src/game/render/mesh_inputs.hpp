@@ -59,7 +59,8 @@ class Frame {
     unsigned skin_runs=0,skin_tasks=0,skin_recorded=0,skin_held=0,skin_cut=0;
     unsigned long long serial=0;
     skin_inputs::Builder builder;
-    unsigned skin_reads=0,skin_misses=0,skin_sources[7]{};
+    unsigned skin_reads=0,skin_misses=0,skin_sources[8]{};
+    unsigned orders=0,order_misses=0;
     unsigned pinned=0,uses=0,bypass=0,invalid=0,disabled=0;
     // Hold the typed owner through ACT task cleanup even if an early
     // prefix flush retires the source tape inside a native callback.
@@ -157,7 +158,10 @@ public:
                          serial,builder.tasks,builder.shared,builder.rows,builder.indices,skin_reads,skin_misses);
         if (serial && builder.tasks) std::fprintf(stderr,
             "Fork skin source serial=%llu paid=%u inactive=%u unpaid=%u changed=%u playback=%u rows=%u\n",
-            serial,skin_sources[0]+skin_sources[6],skin_sources[1],skin_sources[2],skin_sources[3],skin_sources[4],skin_sources[5]);
+            serial,skin_sources[0]+skin_sources[6]+skin_sources[7],skin_sources[1],skin_sources[2],skin_sources[3],skin_sources[4],skin_sources[5]);
+        if (serial && (orders || order_misses))
+            std::fprintf(stderr,"Fork skin orders serial=%llu published=%u missed=%u late=%u\n",
+                         serial,orders,order_misses,skin_sources[7]);
         if (serial && skin_sources[6]) std::fprintf(stderr,
             "Fork skin provenance serial=%llu computed=%u sealed=%u\n",serial,skin_sources[0],skin_sources[6]);
         if (serial) std::fprintf(stderr,"Fork geometry inputs serial=%llu pinned=%u levels=%u uses=%u bypass=%u invalid=%u disabled=%u\n",
@@ -261,6 +265,7 @@ public:
                 auto* data=static_cast<Mesh_Geometry*>(task.Mesh)->Skin_Indices;
                 const auto* indices=reinterpret_cast<const skin_inputs::Indices*>(data);
                 skin_inputs::Range palette{};
+                const int* order=nullptr;
                 if (indices->Count) {
                     const bool valid=trusted && trusted(task);
                     auto& pool=storage->pool;
@@ -271,10 +276,11 @@ public:
                     auto copy=[&](void* out) noexcept {
                         const auto reason=copy_skin ? copy_skin(task,out) : 1u;
                         ++skin_sources[reason];
-                        return !reason || reason==6;
+                        return !reason || reason==6 || reason==7;
                     };
+                    if (valid && batches) order=batches->Find_Order(indices->Values,indices->Count,indices->Capacity);
                     if (!valid || !pool ||
-                        !builder.Add(*pool,*static_cast<skin_inputs::Source*>(task.Material),*indices,palette,copy)) {
+                        !builder.Add(*pool,*static_cast<skin_inputs::Source*>(task.Material),*indices,palette,copy,order)) {
                         ++skipped;
                         ++skin_misses;
                         continue;
@@ -285,6 +291,8 @@ public:
                 local={key,reinterpret_cast<std::uintptr_t>(base),
                        mesh_lifetime::active ? mesh_lifetime::active->Observe(base->Task) : mesh_lifetime::Ticket{}};
                 if (palette.count) {
+                    if (order) ++orders;
+                    else ++order_misses;
                     local.palette=palette;
                     local.pool=storage->pool.get();
                     local.skeleton=task.Material;
@@ -300,7 +308,7 @@ public:
                     local.bypass=&bypass;
                     if constexpr (!std::is_same_v<Bind,std::nullptr_t>) bind(base->Context,hint.material);
                     if constexpr (!std::is_same_v<Capture,std::nullptr_t>) {
-                        if (ordinal<opaque::Packet::capacity && palette.paid) {
+                        if (ordinal<opaque::Packet::capacity && palette.paid && order) {
                             local.ordinal=ordinal;
                             capture->packet->Offer(ordinal,storage->pool,palette);
                         }

@@ -29,12 +29,16 @@ struct Builder {
     const void* prior_rows=nullptr;
     Range prior{};
     template<class Copy=std::nullptr_t>
-    bool Add(Pool& pool,const Source& source,const Indices& list,Range& result,Copy copy=nullptr) noexcept {
+    bool Add(Pool& pool,const Source& source,const Indices& list,Range& result,Copy copy=nullptr,
+             const std::int32_t* order=nullptr) noexcept {
         if (!source.Rows || source.Count<=0 || source.Count>256 ||
             !list.Values || list.Count<=0 || list.Count>256 ||
             unsigned(list.Count)>list.Capacity || unsigned(list.Count)>Pool::index_limit-indices) return false;
+        // Only Index::Find_Order can supply a tick catalogue order. The
+        // live list remains an ACT identity token for the original binder.
+        const auto* values=order ? order : list.Values;
         for (int i=0;i<list.Count;++i)
-            if (list.Values[i]<0 || list.Values[i]>=source.Count) return false;
+            if (values[i]<0 || values[i]>=source.Count) return false;
         // The entire builder runs once on ACT without entering callbacks.
         // Nothing is shared across collections, including on the same tick.
         const bool reuse=&source==last && prior_rows==source.Rows && prior.rows==unsigned(source.Count);
@@ -46,7 +50,7 @@ struct Builder {
             if (!result.paid) std::memcpy(pool.matrices+rows,source.Rows,n*48);
             rows+=n;
         } else { ++shared; result.paid=prior.paid; }
-        std::memcpy(pool.indices+indices,list.Values,list.Count*sizeof(std::int32_t));
+        std::memcpy(pool.indices+indices,values,list.Count*sizeof(std::int32_t));
         indices+=list.Count;
         ++tasks;
         last=&source;

@@ -94,6 +94,8 @@ void frames::Asset_Writer::Observe(const Hierarchy_Model& model) noexcept {
             ++parts;
             if (!materials::mesh_asset.Matches(part.Mesh)) { ++skipped; continue; }
             const auto& mesh=*static_cast<const alD3dMesh*>(part.Mesh);
+            if (pending.batches && mesh.Bones.Count>0)
+                pending.batches->Capture_Order(mesh.Bones.Values,mesh.Bones.Count,mesh.Bones.Capacity);
             Mesh_Geometry descriptor{};
             descriptor.Indices=mesh.Indices;
             descriptor.Vertices_Buffer=mesh.Vertex_Buffer;
