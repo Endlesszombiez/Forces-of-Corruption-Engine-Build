@@ -89,7 +89,7 @@ Upload Reference(const mw::Snapshot& p,const Matrix& rows,bool transpose) {
     return data;
 }
 
-void Projected(const mw::Draw& source,bool transpose,bool corrupt) {
+void Projected(const mw::Draw& source,bool transpose,bool corrupt,bool changed=true) {
     auto destination=std::make_unique<Tape>();
     destination->serial=52;
     destination->controls=_mm_getcsr();
@@ -98,8 +98,10 @@ void Projected(const mw::Draw& source,bool transpose,bool corrupt) {
     fresh.inputs.eye[0]+=3;
     CHECK(fresh.endpoints.Interpolate(.75f,fresh.sampled));
     auto expected=Reference(fresh,fresh.sampled,transpose);
-    expected[79]=-53.f;
-    if (fresh.inputs.light_lanes==3) expected[63]=31.f;
+    if (changed) {
+        expected[79]=-53.f;
+        if (fresh.inputs.light_lanes==3) expected[63]=31.f;
+    }
     if (corrupt) {
         // The eye still exists and is unique, but moved to another register.
         std::memcpy(expected.data()+72,expected.data()+56,16);
@@ -114,11 +116,33 @@ void Projected(const mw::Draw& source,bool transpose,bool corrupt) {
         capture.semantics=fresh.semantics;
         capture.inputs=fresh.inputs;
         CHECK(view.Capture_View(capture,&fresh.sampled,fresh.view,fresh.projection));
-        CHECK(view.native.Pack(expected.data(),delta.data())>0);
+        auto input=expected;
+        CHECK(view.Pack_Channels(input.data()) && view.compact);
+        CHECK(bool(view.statics)==changed);
+        CHECK(view.native.Pack(input.data(),delta.data())>0);
+        std::memset(input.data(),0xff,sizeof input);
+        auto* oracle=view.native.delta;
+        view.native.delta=nullptr;
+        Upload generated;
+        std::memset(generated.data(),0xff,sizeof generated);
+        CHECK(view.Reconstruct(generated.data()));
+        CHECK(bool(std::memcmp(generated.data(),expected.data(),sizeof generated))==corrupt);
+        view.native.delta=oracle;
+        if (changed) {
+            auto full=view;
+            full.compact=false;
+            full.statics=nullptr;
+            const auto prior=destination->optional_used;
+            destination->optional_used=1024*1024;
+            CHECK(!full.Pack_Channels(expected.data()) && !full.compact);
+            destination->optional_used=prior;
+        }
     }
     Device d{expected};
     CHECK(view.Submit(&d)==S_OK && d.draws==1);
     const auto& stats=destination->result;
+    CHECK(stats.compact.failed==unsigned(corrupt) && stats.compact.submitted==unsigned(!corrupt));
+    CHECK(stats.compact.moved==unsigned(!corrupt) && bool(stats.compact.first)==!corrupt);
     CHECK(stats.projected_submitted==1 && stats.projected_exact==unsigned(!corrupt));
     CHECK(stats.channels.translated==unsigned(!corrupt) && stats.channels.moved==unsigned(!corrupt));
     CHECK(stats.projected_fallback==unsigned(corrupt) && stats.projected_moved==unsigned(!corrupt));
@@ -223,12 +247,34 @@ void Run(unsigned mask,bool transpose,unsigned lanes,Fault fault=Fault::None) {
         }
     }
     CHECK(!tape->result.retimed_worlds);
+    unsigned omitted=0;
+    for (const auto& slot:pose.channels->slots) omitted+=slot.lanes;
+    CHECK(pose.channels->static_lanes+omitted==expected.size());
+    Projected(draw,transpose,false,false);
     Projected(draw,transpose,false);
     if (mask&mw::Eye) Projected(draw,transpose,true);
 }
 }
 
 int main() {
+    mw::Snapshot::Channels layout{};
+    layout.mask=mw::Clip|mw::World;
+    layout.low=8;
+    layout.high=4;
+    layout.first=251;
+    layout.slots[2]={8,4,16,false,false};
+    layout.slots[0]={0,3,12,true,false};
+    CHECK(layout.Compile() && layout.static_lanes==20 && layout.gap_count==1);
+    layout.slots[0].offset=6;
+    CHECK(!layout.Compile()); // Crosses the physical gap.
+    layout.slots[0].offset=8;
+    CHECK(!layout.Compile()); // Overlaps clip.
+    layout.slots[0].offset=0;
+    layout.slots[0].transpose=false;
+    CHECK(!layout.Compile());
+    layout.slots[0].transpose=true;
+    layout.slots[2].ambiguous=true;
+    CHECK(!layout.Compile());
     for (unsigned camera : {unsigned(mw::Clip),unsigned(mw::World_View),unsigned(mw::Clip|mw::World_View)}) {
         for (unsigned extras=0;extras<8;++extras) {
             const unsigned mask=camera | ((extras&1) ? mw::World : 0u) |

@@ -95,6 +95,39 @@ struct Snapshot {
         const float* payload=nullptr;
         unsigned low=0,first=0,high=0,mask=0;
         bool valid=false;
+        // Copy only the gaps between shader destinations. Runs are lane
+        // based because a float3 may share its last register with material data.
+        struct Gap { unsigned short start,length; };
+        Gap gaps[6]{};
+        unsigned gap_count=0,static_lanes=0;
+        bool Compile() noexcept {
+            gap_count=static_lanes=0;
+            if (!(mask&(World_View|Clip)) || (mask&~(Supported|Eye|Light)) ||
+                low>255 || high>255-low || (high && (first<72 || first<low || first>255-high))) return false;
+            auto gap=[&](unsigned start,unsigned end) {
+                if (end==start) return;
+                gaps[gap_count++]={static_cast<unsigned short>(start),static_cast<unsigned short>(end-start)};
+                static_lanes+=end-start;
+            };
+            unsigned cursor=0;
+            for (unsigned left=mask;left;) {
+                unsigned next=5;
+                for (unsigned i=0;i<5;++i)
+                    if ((left&(1u<<i)) && (next==5 || slots[i].offset<slots[next].offset)) next=i;
+                const auto& b=slots[next];
+                const unsigned end=b.offset<low ? low : low+high;
+                if (b.ambiguous || b.offset>=end || b.registers>end-b.offset || 4*b.offset<cursor) return false;
+                if (next<3) {
+                    if (b.lanes!=4*b.registers || (b.registers!=4 &&
+                        !(next==0 && b.registers==3 && b.transpose))) return false;
+                } else if (b.transpose || b.registers!=1 || (b.lanes!=4 && !(next==4 && b.lanes==3))) return false;
+                gap(cursor,4*b.offset);
+                cursor=4*b.offset+b.lanes;
+                left&=~(1u<<next);
+            }
+            gap(cursor,4*(low+high));
+            return true;
+        }
 
         bool Matches(const frames::Mesh& mesh,unsigned semantics) const noexcept {
             return valid && mask==semantics && payload==mesh.constants && low==mesh.low &&
@@ -353,6 +386,7 @@ struct Snapshot {
             layout.first=mesh.high_first;
             layout.high=mesh.high_count;
             layout.mask=semantics;
+            if (!layout.Compile()) return false;
         }
         if (changed) *changed=different;
         return true;
@@ -540,7 +574,9 @@ struct Library {
             (!a.count || !std::memcmp(a.table,b.table,a.count*sizeof(*a.table))) &&
             a.low==b.low && a.high_first==b.high_first && a.high_count==b.high_count;
     }
-    const Draw* Find(const frames::Mesh& mesh,const Capture* capture) const noexcept {
+    const Draw* Find(const frames::Mesh& mesh,const Capture* capture,
+                     const void* projection=nullptr) const noexcept {
+        const Draw* fallback=nullptr;
         const auto id=capture ? capture->endpoints.id : 0;
         const auto key=Key(mesh,id);
         for (unsigned i=0;i<8;++i) {
@@ -552,9 +588,18 @@ struct Library {
                 if (pair.id!=id || std::memcmp(&pair.previous,&capture->endpoints.previous,sizeof pair.previous) ||
                     std::memcmp(&pair.current,&capture->endpoints.current,sizeof pair.current)) continue;
             }
-            return entry;
+            // Several effect passes may use the same geometry and pose.
+            // Prefer a proven matching layout, keeping the first exact
+            // geometry match available for the ordinary delta path.
+            if (!capture || !projection) return entry;
+            if (!fallback) fallback=entry;
+            const auto& p=*entry->pose;
+            if (entry->mesh.paid && p.channels && p.channels->Matches(entry->mesh,capture->semantics) &&
+                p.endpoints.laser==capture->endpoints.laser &&
+                (!(p.semantics&Light) || p.inputs.light_lanes==capture->inputs.light_lanes) &&
+                !std::memcmp(p.projection,projection,64)) return entry;
         }
-        return nullptr;
+        return fallback;
     }
     static void Publish(frames::Tape& tape,const Draw* draw) noexcept {
         if (!tape.offer || !draw) return;

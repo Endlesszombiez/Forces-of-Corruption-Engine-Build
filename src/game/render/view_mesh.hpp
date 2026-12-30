@@ -152,6 +152,107 @@ struct Projected_View {
     rigid::Matrix expected;
     Object_Inputs inputs;
     bool observe=false;
+    // Only invariant lanes are borrowed from the pinned source. Keep a
+    // compact copy of material data if any static lane changed this view.
+    const float* statics=nullptr;
+    bool compact=false;
+
+    bool Pack_Channels(const float* fresh) noexcept {
+        const auto& p=*native.source->pose;
+        const auto* layout=p.channels;
+        if (!layout || !layout->Matches(native.source->mesh,p.semantics) || !fresh) return false;
+        const auto* prior=native.source->mesh.constants;
+        for (unsigned i=0;i<layout->gap_count;++i) {
+            const auto g=layout->gaps[i];
+            if (!std::memcmp(prior+g.start,fresh+g.start,4*g.length)) continue;
+            auto* storage=native.output->Optional<float>(layout->static_lanes);
+            if (!storage) return false;
+            statics=storage;
+            for (unsigned j=0;j<layout->gap_count;++j) {
+                const auto run=layout->gaps[j];
+                std::memcpy(storage,fresh+run.start,4*run.length);
+                storage+=run.length;
+            }
+            break;
+        }
+        compact=true;
+        return true;
+    }
+
+    // No native destination upload or delta is available to this routine.
+    // The pinned source map fixes every dynamic lane, including split
+    // uploads and the fourth light component belonging to the material.
+    bool Reconstruct(float* out,rigid::Matrix* sampled=nullptr) const noexcept {
+        const auto& p=*native.source->pose;
+        const auto* layout=p.channels;
+        if (!compact || !camera || !layout || !layout->Matches(native.source->mesh,p.semantics)) return false;
+        rigid::Matrix rows;
+        if (camera->alpha==1.f) rows=p.endpoints.current;
+        else if (!p.endpoints.Interpolate(camera->alpha,rows)) return false;
+        if (std::memcmp(&rows,&expected,sizeof rows)) return false;
+        float matrices[3][16],eye[4],light[4];
+        Snapshot::Project(rows,camera->view,p.projection,p.semantics,matrices);
+        if (p.semantics&(Eye|Light)) {
+            Snapshot vectors{};
+            vectors.inputs=inputs;
+            vectors.semantics=p.semantics;
+            if (!vectors.Object_Vectors(matrices[0],eye,light)) return false;
+        }
+        const float* values[]={matrices[0],matrices[1],matrices[2],eye,light};
+        for (unsigned i=0;i<5;++i) {
+            if (!(p.semantics&(1u<<i))) continue;
+            const auto& slot=layout->slots[i];
+            if (i<3 && slot.transpose) math::Matrix_Transpose(matrices[i],matrices[i]);
+            if (i==4 && slot.lanes!=inputs.light_lanes) return false;
+            for (unsigned j=0;j<slot.lanes;++j) if (!std::isfinite(values[i][j])) return false;
+            std::memcpy(out+4*slot.offset,values[i],4*slot.lanes);
+        }
+        auto* cursor=statics;
+        for (unsigned i=0;i<layout->gap_count;++i) {
+            const auto g=layout->gaps[i];
+            std::memcpy(out+g.start,cursor ? cursor : layout->payload+g.start,4*g.length);
+            if (cursor) cursor+=g.length;
+        }
+        if (sampled) *sampled=rows;
+        return true;
+    }
+
+    // Verify a second, independent native capture before drawing. A byte
+    // match alone is insufficient if a matrix now aliases another binding.
+    bool Verify_Channels(const float* generated,const float* oracle,const rigid::Matrix& target,
+                         bool& moved) const noexcept {
+        const auto& p=*native.source->pose;
+        const auto& base=native.source->mesh;
+        if (std::memcmp(generated,oracle,16*(base.low+base.high_count))) return false;
+        frames::Mesh fresh{};
+        fresh.low=base.low;
+        fresh.high_first=base.high_first;
+        fresh.high_count=base.high_count;
+        fresh.constants=oracle;
+        float matrices[3][16];
+        Snapshot::Project(target,camera->view,p.projection,p.semantics,matrices);
+        bool changed=false;
+        for (unsigned i=0;i<5;++i) {
+            if (!(p.semantics&(1u<<i))) continue;
+            const auto& slot=p.channels->slots[i];
+            Snapshot::Binding check{};
+            if (i<3) {
+                if (!Snapshot::Locate(fresh,matrices[i],check,i==0) || check.ambiguous) return false;
+            } else if (!Snapshot::Locate_Vector(fresh,generated+4*slot.offset,slot.lanes,check)) return false;
+            if (check.offset!=slot.offset || check.registers!=slot.registers ||
+                check.transpose!=slot.transpose || check.lanes!=slot.lanes) return false;
+            if (i==1 || i==2)
+                for (unsigned j=0;j<slot.lanes;++j)
+                    changed|=generated[4*slot.offset+j]!=base.constants[4*slot.offset+j];
+        }
+        bool translated=false,moving=false;
+        for (unsigned i=0;i<3;++i) {
+            translated|=camera->view[12+i]!=p.view[12+i];
+            moving|=target.row[4*i+3]!=p.sampled.row[4*i+3];
+        }
+        moved=translated && moving && changed;
+        return true;
+    }
 
     bool Capture_View(const Capture& capture,const void* rows,const void* view,const void* projection) noexcept {
         const auto& pose=*native.source->pose;
@@ -255,15 +356,28 @@ struct Projected_View {
     }
     template<class Device> HRESULT Submit(Device* device) const noexcept {
         alignas(16) float packed[4*255];
-        native.Expand(packed);
+        // The native delta remains an independent verification and
+        // fallback stream. Only submit the generated span on full agreement.
+        alignas(16) float generated[4*255];
         rigid::Matrix target;
+        const bool built=compact && Reconstruct(generated,&target);
+        native.Expand(packed);
         bool moved=false;
-        const bool valid=Build(packed,target,moved);
-        const auto hr=native.source->mesh.Submit_View(device,packed,native.indices,native.stream);
+        const auto& mesh=native.source->mesh;
+        const bool valid=compact ? built && Verify_Channels(generated,packed,target,moved)
+                                 : Build(packed,target,moved);
+        const auto hr=mesh.Submit_View(device,compact && valid ? generated : packed,native.indices,native.stream);
         if (FAILED(hr)) return hr;
         const auto at=moved && observe ? frames::Stamp() : 0;
         auto& stats=native.output->result;
         ++stats.projected_submitted;
+        if (compact) {
+            if (valid) {
+                ++stats.compact.submitted;
+                stats.compact.moved+=moved;
+                if (at && !stats.compact.first) stats.compact.first=at;
+            } else ++stats.compact.failed;
+        }
         ++stats.view_meshes;
         if (!valid) {
             ++stats.projected_fallback;
@@ -586,7 +700,7 @@ inline bool Share(frames::Tape& tape,frames::Mesh& mesh,const Capture* capture,
             tape.view_camera=camera;
         } else ++tape.result.mapped_unmatched;
     }
-    const auto* entry=library.Find(mesh,capture);
+    const auto* entry=library.Find(mesh,capture,frames::independent_registers && mesh.paid ? projection : nullptr);
     if (!entry) return false;
     View_Draw draw{entry,&tape,storage,{},mesh.change_indices,mesh.change_stream};
     // Stage the delta separately until Store succeeds. Failed admission
@@ -599,11 +713,20 @@ inline bool Share(frames::Tape& tape,frames::Mesh& mesh,const Capture* capture,
         tape.View_Assets()==old && tape.tick_geometry && old->tick_geometry==tape.tick_geometry) {
         Projected_View projected{draw};
         if (projected.Capture_View(*capture,rows,view,projection)) {
+            const auto* channels=entry->pose->channels;
+            const bool eligible=channels && channels->valid;
+            if (eligible) projected.Pack_Channels(storage);
             const auto n=projected.native.Pack(storage,delta);
             tape.used=before-reserved+16*n;
             if (tape.Push("DrawMesh",projected)) {
                 if (n) std::memcpy(storage,delta,16*n);
                 ++tape.result.projected_planned;
+                if (projected.compact) {
+                    auto& stats=tape.result.compact;
+                    ++stats.planned;
+                    stats.native+=16*(mesh.low+mesh.high_count);
+                    stats.static_bytes+=4*channels->static_lanes;
+                } else if (eligible) ++tape.result.compact.capacity;
                 return true;
             }
             tape.used=before;

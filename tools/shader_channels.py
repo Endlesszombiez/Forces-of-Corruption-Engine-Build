@@ -12,9 +12,20 @@ CHANNELS = schema('shader channels', 'serial ' + COUNTS)
 REASONS = 'private unsealed program semantics layout pose clip object registers capacity packed'
 MOVING = schema('moving inputs', 'serial moving ' + REASONS)
 PROJECTED = schema('projected view', 'sync source serial planned submitted exact moved fallback first')
+PACKED_COUNTS = 'planned submitted moved failed capacity native static'
+PACKED = schema('packed channels', 'serial ' + PACKED_COUNTS + ' first')
 
 
 def validate(gameplay):
+    return _audit(gameplay, check_packed=False)
+
+
+def validate_packed(gameplay):
+    """Require packed receipts for all translated alternate layouts, including unobserved draws."""
+    return _audit(gameplay, check_packed=True)
+
+
+def _audit(gameplay, check_packed):
     """Join post-ready channel receipts to paid originals and their dependent worker draws."""
     from analyze_scene_reuse import fields
     from analyze_view_snapshot import VIEW
@@ -43,6 +54,9 @@ def validate(gameplay):
         ('Fork replay ', FRAME, frames, 'serial'),
         ('Fork present ', PRESENT, presents, 'id'),
     )
+    packed = {}
+    if check_packed:
+        records += (('Fork packed channels', PACKED, packed, 'serial'),)
     previous, last = {}, None
     for line in gameplay.splitlines():
         for prefix, pattern, table, key in records:
@@ -159,4 +173,40 @@ def validate(gameplay):
                     f'Invalid retimed channels {serial}')
             totals['samples'] += 1
     require(totals['exact'] and totals['moved'], 'Missing exact source or moving translated shader channels')
+    if check_packed:
+        return _packed_totals(packed, channels, projected, frames)
+    return dict(totals)
+
+
+def _packed_totals(packed, channels, projected, frames):
+    # The audit above tied every translated draw to a paid source, the pinned
+    # arena, its graphics worker and its own Present. Require a bijection here
+    # so neither missing receipts nor a capacity-only packet can disappear.
+    destinations = {serial for serial, row in channels.items() if row['translated']}
+    require(packed.keys() == destinations, 'Missing or unexpected packed shader destination')
+    totals = Counter(views=len(packed), observed=0, presented=0)
+    for serial, row in packed.items():
+        frame, layout, translated = frames[serial], projected[serial], channels[serial]
+        count, moved = row['planned'], row['moved']
+        require(count == row['submitted'] + row['failed'] and not row['failed'] and not row['capacity']
+                and 0 < row['submitted'] == translated['translated'] and moved == translated['moved'],
+                f'Incomplete packed shader submission {serial}')
+        native, static = row['native'], row['static']
+        # A float3 light can leave its scalar W in the static payload.
+        # One full matrix is mandatory. At most three matrices and two
+        # vectors may be omitted across the two spans (255 registers total).
+        require(native % 4 == static % 4 == 0 and native <= 255 * 16 * count
+                and 16 * 4 * count <= native - static <= 56 * 4 * count,
+                f'Invalid packed shader byte counts {serial}')
+        first, projected_first = row['first'], layout['first']
+        # The first observed projected draw precedes or coincides with
+        # the first observed draw from its packed subset.
+        require((not projected_first or (layout['moved'] and frame['first_draw'] <= projected_first <= frame['last_draw']))
+                and (not first or (moved and 0 < projected_first <= first <= frame['last_draw']))
+                and (layout['moved'] != moved or projected_first == first),
+                f'Invalid packed shader timestamp {serial}')
+        totals.update({key: row[key] for key in PACKED_COUNTS.split()})
+        totals['observed'] += bool(first)
+        totals['presented'] += frame['status'] == 0
+    require(totals['planned'] and totals['moved'], 'Missing moving packed shader channels')
     return dict(totals)

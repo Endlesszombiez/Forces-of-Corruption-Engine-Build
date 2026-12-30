@@ -706,6 +706,11 @@ void Complete(const char* reason) noexcept {
         "Fork projected view sync=%u source=%llu serial=%llu planned=%u submitted=%u exact=%u moved=%u fallback=%u first=%lld\n",
         sync,view_source,serial,r.projected_planned,r.projected_submitted,r.projected_exact,r.projected_moved,
         r.projected_fallback,r.projected_at);
+    const auto& compact=r.compact;
+    if (compact.planned || compact.capacity) std::fprintf(stderr,
+        "Fork packed channels serial=%llu planned=%u submitted=%u moved=%u failed=%u capacity=%u native=%u static=%u first=%lld\n",
+        serial,compact.planned,compact.submitted,compact.moved,compact.failed,compact.capacity,
+        compact.native,compact.static_bytes,compact.first);
     const auto& layout=r.channels;
     if (layout.planned || layout.translated || layout.retimed) std::fprintf(stderr,
         "Fork shader channels serial=%llu planned=%u exact=%u fallback=%u matrices=%u eyes=%u lights=%u translated=%u moved=%u retimed=%u\n",

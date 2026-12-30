@@ -125,6 +125,10 @@ public:
             unsigned translated=0,moved=0,retimed=0;
             bool Complete() const noexcept { return planned==exact+fallback; }
         } channels;
+        struct Packed_Channels {
+            unsigned planned=0,submitted=0,moved=0,failed=0,capacity=0,native=0,static_bytes=0;
+            long long first=0;
+        } compact;
         struct Source_Resolution {
             unsigned pose=0,clip=0,object=0,registers=0,native=0,packed=0;
         } source_resolution;
