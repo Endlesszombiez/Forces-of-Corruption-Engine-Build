@@ -66,7 +66,10 @@ struct Device {
 };
 
 void Translated(const mw::Mapped_Draw& draw,bool transpose,float alpha) {
-    gfx::frames::Tape destination;
+    using Tape=gfx::frames::Tape;
+    auto owned=std::make_unique<Tape>();
+    auto& destination=*owned;
+    CHECK(destination.Init(4096));
     destination.serial=75;
     destination.controls=_mm_getcsr();
     auto pair=draw.pair;
@@ -81,38 +84,75 @@ void Translated(const mw::Mapped_Draw& draw,bool transpose,float alpha) {
     else CHECK(pair.Interpolate(alpha,camera.sampled));
     const auto target=camera.sampled;
     Mesh fresh=draw.mesh;
-    Upload expected,upload;
+    Upload expected,producer;
     Snapshot prior;
     CHECK(draw.Build(prior,expected));
     expected[16]=-21; expected[43]=-0.f;
     if (camera.inputs.light_lanes==3) expected[39]=47;
     Encode(expected,camera,transpose);
-    std::memcpy(upload,expected,sizeof upload);
+    auto* upload=static_cast<float*>(destination.Space(sizeof(Upload)));
+    CHECK(upload);
+    std::memcpy(producer,expected,sizeof producer);
+    std::memcpy(upload,producer,sizeof producer);
     fresh.constants=upload;
     mw::Capture capture(&fresh,pair,&camera.sampled,alpha);
     capture.serial=destination.serial;
     capture.grouped=capture.observe=true;
     capture.semantics=camera.semantics;
     capture.inputs=camera.inputs;
-    auto compile=[&](mw::Mapped_View& cmd) {
+    auto rows=target;
+    auto bind=[&](mw::Mapped_View& cmd) {
         cmd.source=&draw;
         cmd.output=&destination;
-        return cmd.Compile(fresh,capture,&camera.sampled,camera.view,camera.projection);
+        return cmd.Capture_View(fresh,capture,&rows,camera.view,camera.projection);
     };
     auto reject=[&] {
         mw::Mapped_View bad{};
-        CHECK(!compile(bad));
+        CHECK(!bind(bad));
     };
-    // Each dynamic span must match bit for bit, even in a register
-    // whose fourth component can independently accept a static patch.
-    for (unsigned at:{3u,12u,20u,36u,35u}) {
+    // Only the consumer verifies dynamic registers. It must submit the
+    // original bytes on mismatch and never claim a reconstructed pose.
+    auto fallback=[&] {
+        mw::Mapped_View cmd{};
+        CHECK(bind(cmd));
+        Upload native;
+        std::memcpy(native,upload,sizeof native);
+        rows=camera.sampled=target;
+        for (HRESULT status:{D3DERR_DEVICELOST,S_OK}) {
+            Device device{native,status};
+            CHECK(cmd.Submit(&device)==status && device.draws==1);
+            const auto& stats=destination.result;
+            const unsigned success=unsigned(SUCCEEDED(status));
+            CHECK(stats.view_meshes==success && stats.world_rejected==success &&
+                  stats.mapped_view_fallback==success);
+            CHECK(!stats.mapped_view_draws && !stats.mapped_view_moved &&
+                  !stats.view_poses && !stats.view_moved && !stats.world_draws &&
+                  !stats.tick_worlds && !stats.derived_worlds && !stats.independent_views &&
+                  !stats.independent_moved && !stats.independent_at && !destination.points);
+            CHECK(!std::memcmp(native,upload,sizeof native));
+        }
+        destination.result={};
+    };
+    for (unsigned at:{3u,12u,20u,36u,35u,39u}) {
+        if (at==39 && camera.inputs.light_lanes==3) continue;
         upload[at]+=1;
-        reject();
+        fallback();
         upload[at]=expected[at];
     }
-    if (camera.inputs.light_lanes==4) {
-        upload[39]+=1; reject(); upload[39]=expected[39];
-    }
+    upload[1]=-0.f; fallback(); upload[1]=expected[1];
+    rows.row[3]+=1;
+    reject();
+    camera.sampled=rows;
+    fallback();
+    fresh.constants=nullptr; reject();
+    fresh.constants=producer; reject();
+    fresh.constants=upload;
+    const auto retained=destination.used;
+    CHECK(destination.Space(16));
+    reject();
+    destination.used=retained;
+    capture.inputs.light_lanes=7-camera.inputs.light_lanes; reject(); capture.inputs=camera.inputs;
+    ++pair.laser; reject(); pair=draw.pair;
     ++pair.id; reject(); pair=draw.pair;
     pair.previous.row[3]+=1; reject(); pair=draw.pair;
     pair.current.row[7]+=1; reject(); pair=draw.pair;
@@ -126,55 +166,80 @@ void Translated(const mw::Mapped_Draw& draw,bool transpose,float alpha) {
     }
     capture.alpha=alpha;
     mw::Mapped_View cmd{};
-    CHECK(compile(cmd));
-    CHECK(!std::memcmp(upload,expected,sizeof upload));
+    CHECK(bind(cmd));
+    CHECK(!std::memcmp(upload,expected,sizeof(Upload)));
 
     // Exercise publication and rollback through the actual two-tape path.
     // The compact entry is the only candidate, so on admission failure
     // the caller must still be able to submit the original upload.
-    gfx::frames::Tape src,dst;
-    CHECK(src.Init(4096) && dst.Init(4096));
+    auto prior_tape=std::make_unique<Tape>();
+    auto& src=*prior_tape;
+    CHECK(src.Init(4096));
     src.serial=destination.serial-1;
-    dst.serial=destination.serial;
-    src.controls=dst.controls=destination.controls;
+    src.controls=destination.controls;
     src.offer=true;
     src.mesh_index=src.Optional<mw::Library>();
     auto* stored=src.Store("DrawMesh",draw);
     CHECK(stored);
     mw::Mapped_Index::Publish(src,*stored);
     src.offer=false;
-    dst.view_source=&src;
-    dst.view_open=true;
-    auto* storage=static_cast<float*>(dst.Space(sizeof upload));
-    CHECK(storage);
-    std::memcpy(storage,upload,sizeof upload);
-    fresh.constants=storage;
-    const auto share=[&] {
-        return mw::Share(dst,fresh,&capture,&camera.sampled,camera.view,camera.projection,storage,sizeof upload);
-    };
-    CHECK(!share());
-    src.result.mapped_expected=1;
-    CHECK(!share());
-    src.result.mapped_draws=1;
-    dst.optional_used=1024*1024-sizeof(mw::Mapped_View::Patch)*3;
-    const auto before=dst.optional_used;
-    CHECK(!share() && dst.optional_used==before && !dst.view_camera && !dst.count);
-    CHECK(dst.Last_Reservation(storage,sizeof upload) && !std::memcmp(storage,upload,sizeof upload));
-    dst.optional_used=0;
-    ++src.generation;
-    CHECK(!share());
-    --src.generation;
-    CHECK(share() && dst.result.mapped_view_expected==1 && dst.draws==1 && dst.meshes==1);
-    dst.Clear();
+    for (unsigned capacity:{unsigned(sizeof(Upload)),4096u}) {
+        auto next=std::make_unique<Tape>();
+        auto& dst=*next;
+        CHECK(dst.Init(capacity));
+        dst.serial=destination.serial;
+        dst.controls=destination.controls;
+        dst.view_source=&src;
+        dst.view_open=true;
+        auto* storage=static_cast<float*>(dst.Space(sizeof(Upload)));
+        CHECK(storage);
+        std::memcpy(storage,producer,sizeof producer);
+        fresh.constants=storage;
+        auto share=[&](std::size_t reserved=sizeof(Upload)) {
+            return mw::Share(dst,fresh,&capture,&camera.sampled,camera.view,camera.projection,storage,reserved);
+        };
+        auto intact=[&] {
+            CHECK(!dst.count && !dst.view_camera && !dst.result.mapped_view_expected);
+            CHECK(dst.Last_Reservation(storage,sizeof(Upload)) && !std::memcmp(storage,expected,sizeof expected));
+        };
+        src.result.mapped_expected=src.result.mapped_draws=0;
+        CHECK(!share());
+        src.result.mapped_expected=1;
+        CHECK(!share());
+        src.result.mapped_draws=1;
+        CHECK(!share(sizeof(Upload)-16));
+        fresh.constants=upload; CHECK(!share()); fresh.constants=storage;
+        ++src.generation; CHECK(!share()); --src.generation;
+        intact();
+        dst.optional_used=1024*1024;
+        CHECK(!share() && dst.optional_used==1024*1024);
+        intact();
+        dst.optional_used=0;
+        if (capacity==sizeof(Upload)) {
+            CHECK(!share() && !dst.optional_used && dst.result.mapped_capacity==1);
+            intact();
+            continue;
+        }
+        const auto used=dst.used;
+        CHECK(dst.Space(16) && !share() && dst.used==used+16 && !dst.optional_used);
+        dst.used=used;
+        intact();
+        CHECK(share() && dst.result.mapped_view_expected==1 && dst.draws==1 && dst.meshes==1);
+        CHECK(dst.used>sizeof(Upload) && !std::memcmp(storage,expected,sizeof expected));
+    }
     src.Clear();
 
     // Leave the earlier tape intact but invalidate every fresh input.
     pair={}; camera={}; fresh={}; capture.inputs={}; capture.alpha=0;
-    std::memset(upload,0xcd,sizeof upload);
+    rows={}; std::memset(producer,0xcd,sizeof producer);
     for (HRESULT status:{D3DERR_DEVICELOST,S_OK}) {
         Device device{expected,status};
         CHECK(cmd.Submit(&device)==status && device.draws==1);
         const unsigned success=unsigned(SUCCEEDED(status));
+        CHECK(!destination.result.mapped_view_fallback && !destination.result.world_rejected);
+        CHECK(destination.result.view_meshes==success && destination.result.view_poses==success &&
+              destination.result.world_draws==success && destination.result.view_moved==success);
+        CHECK(!std::memcmp(upload,expected,sizeof expected));
         CHECK(destination.result.mapped_view_draws==success);
         CHECK(destination.result.mapped_view_moved==success);
         CHECK(destination.result.independent_views==(draw.own ? success : 0));

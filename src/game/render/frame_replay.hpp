@@ -659,6 +659,9 @@ void Complete(const char* reason) noexcept {
         "Fork view templates sync=%u source=%llu serial=%llu candidates=%u unmatched=%u rejected=%u capacity=%u recorded=%u\n",
         sync,view_source,serial,r.mapped_candidates,r.mapped_unmatched,r.mapped_rejected,r.mapped_capacity,r.mapped_view_expected);
     if (view_source && r.mapped_view_expected) std::fprintf(stderr,
+        "Fork mapped resolve sync=%u source=%llu serial=%llu recorded=%u exact=%u fallback=%u\n",
+        sync,view_source,serial,r.mapped_view_expected,r.mapped_view_draws,r.mapped_view_fallback);
+    if (view_source && r.mapped_view_expected) std::fprintf(stderr,
         "Fork mapped view sync=%u source=%llu serial=%llu expected=%u submitted=%u moved=%u\n",
         sync,view_source,serial,r.mapped_view_expected,r.mapped_view_draws,r.mapped_view_moved);
     if (view_source) std::fprintf(stderr,"Fork view snapshot sync=%u source=%llu serial=%llu present_id=%u meshes=%u poses=%u moved=%u uploads=%u bytes=%u quads=%u points=%u inside=%u first=%lld status=%ld errors=%u\n",

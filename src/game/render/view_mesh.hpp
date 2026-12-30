@@ -398,125 +398,114 @@ inline bool Record_Independent(frames::Tape& tape,const frames::Mesh& mesh,const
     return false;
 }
 
-// Translated views retain their actual state operations and bind flags.
-// Validate against the fresh native upload before removing it. The worker
-// reconstructs all object lanes from the source pose and new camera, plus
-// bounded exceptions for unrelated parameters changed by this view.
+// Only the tape owns the fresh native upload. Keep it through submission
+// so a failed reconstruction needs no return trip to ACT. The first view's
+// pinned command supplies the register map, trajectory and mesh resources.
 struct Mapped_View {
     const Mapped_Draw* source=nullptr;
     frames::Tape* output=nullptr;
     const View_Draw::Camera* camera=nullptr;
     Object_Inputs inputs{};
-    struct Patch { unsigned at; float value[4]; };
-    const Patch* changes=nullptr;
-    unsigned count=0;
-    bool indices=false,stream=false,observe=false,moving=false;
+    rigid::Matrix expected{};
+    const float* native=nullptr;
+    bool indices=false,stream=false,observe=false;
 
-    bool Project(Snapshot& pose,const void* view,float alpha,const Object_Inputs& values,float* packed) const noexcept {
-        if (!source->Base(pose)) return false;
-        pose.endpoints=source->pair;
-        pose.alpha=alpha;
-        pose.inputs=values;
-        std::memcpy(pose.view,view,sizeof pose.view);
-        if (alpha==1.f) pose.sampled=source->pair.current;
-        else if (!source->pair.Interpolate(alpha,pose.sampled)) return false;
-        return source->Registers(pose,packed);
-    }
-    bool Compile(const frames::Mesh& fresh,const Capture& capture,const void* rows,
-                 const void* view,const void* projection) noexcept {
+    bool Capture_View(const frames::Mesh& fresh,const Capture& capture,const void* rows,
+                      const void* view,const void* projection) noexcept {
         if (!source || !output || !source->mesh.constants || !fresh.constants ||
             capture.serial!=output->serial || !capture.endpoints.id || fresh.count ||
             !(capture.alpha>source->alpha && capture.alpha<=1.f) ||
             !Library::Same(source->mesh,fresh) || fresh.low>255 || fresh.high_count>255-fresh.low ||
+            !output->Last_Reservation(fresh.constants,16*(fresh.low+fresh.high_count)) ||
             ((_mm_getcsr()^output->controls)&~63u)) return false;
-        Snapshot base;
-        if (!source->Base(base)) return false;
         const auto& pair=source->pair;
         const auto& other=capture.endpoints;
         if (pair.id!=other.id || pair.laser!=other.laser ||
             std::memcmp(&pair.previous,&other.previous,sizeof pair.previous) ||
             std::memcmp(&pair.current,&other.current,sizeof pair.current) ||
-            capture.semantics!=base.semantics || std::memcmp(projection,base.projection,64)) return false;
-
-        Snapshot pose;
-        alignas(16) float staged[4*255];
-        if (!Project(pose,view,capture.alpha,capture.inputs,staged) ||
-            std::memcmp(rows,&pose.sampled,sizeof pose.sampled) ||
-            std::memcmp(capture.sampled,&pose.sampled,sizeof pose.sampled)) return false;
-        Patch pending[16];
-        unsigned n=0;
-        for (unsigned i=0;i<fresh.low+fresh.high_count;++i) {
-            auto* expected=fresh.constants+4*i;
-            if (!std::memcmp(expected,staged+4*i,16)) continue;
-            if (n==16) return false;
-            auto& patch=pending[n++];
-            patch.at=i;
-            const auto physical=i<fresh.low ? i : fresh.high_first+(i-fresh.low);
-            for (unsigned lane=0;lane<4;++lane) {
-                if (source->map.Dynamic(physical,lane)) {
-                    if (std::memcmp(expected+lane,staged+4*i+lane,4)) return false;
-                    patch.value[lane]=0;
-                } else std::memcpy(patch.value+lane,expected+lane,4);
-            }
+            std::memcmp(rows,capture.sampled,sizeof expected)) return false;
+        if (const auto* own=source->own) {
+            if (source->base || !own->camera || capture.semantics!=(World|Clip|Eye|Light) ||
+                capture.inputs.light_lanes!=own->inputs.light_lanes ||
+                std::memcmp(projection,own->camera->projection,64)) return false;
+        } else {
+            const auto* base=source->base;
+            if (!base || capture.semantics!=base->semantics ||
+                capture.inputs.light_lanes!=base->inputs.light_lanes ||
+                std::memcmp(projection,base->projection,64)) return false;
         }
-
-        rigid::Matrix prior;
-        if (!pair.Interpolate(source->alpha,prior)) return false;
-        bool translated=false,moved=false;
-        for (unsigned i=0;i<3;++i) {
-            translated|=pose.view[12+i]!=base.view[12+i];
-            moved|=prior.row[4*i+3]!=pose.sampled.row[4*i+3];
-        }
-        if (translated && moved) {
-            float old[3][16],next[3][16];
-            base.Matrices(prior,old);
-            pose.Matrices(pose.sampled,next);
-            for (unsigned i=0;i<16;++i) moving|=old[2][i]!=next[2][i];
-        }
-        auto* data=n ? output->Optional<Patch>(n) : nullptr;
-        if (n && !data) return false;
         camera=View_Draw::Camera::Intern(*output,view,capture.alpha);
         if (!camera) return false;
-        if (n) std::memcpy(data,pending,n*sizeof(Patch));
-        changes=data;
-        count=n;
+        std::memcpy(&expected,rows,sizeof expected);
+        native=fresh.constants;
         inputs=capture.inputs;
         observe=capture.observe;
         indices=fresh.change_indices;
         stream=fresh.change_stream;
         return true;
     }
-    template<class Device> HRESULT Submit(Device* device) const noexcept {
-        alignas(16) float packed[4*255];
+
+    // Expand overwrites all nine dynamic registers except the scalar
+    // sharing a float3. Preserve every other byte from this view, including
+    // unrelated changes across both sides of a split constant upload.
+    bool Build(float* packed,bool& moving) const noexcept {
         Snapshot pose;
-        if (!camera || !Project(pose,camera->view,camera->alpha,inputs,packed)) return D3DERR_INVALIDCALL;
-        const auto& mesh=source->mesh;
-        for (unsigned i=0;i<count;++i) {
-            const auto& patch=changes[i];
-            const auto reg=patch.at<mesh.low ? patch.at : mesh.high_first+(patch.at-mesh.low);
-            for (unsigned lane=0;lane<4;++lane)
-                if (!source->map.Dynamic(reg,lane)) std::memcpy(packed+4*patch.at+lane,patch.value+lane,4);
+        if (!source->Base(pose)) return false;
+        const auto& pair=source->pair;
+        rigid::Matrix target;
+        if (camera->alpha==1.f) target=pair.current;
+        else if (!pair.Interpolate(camera->alpha,target)) return false;
+        if (std::memcmp(&target,&expected,sizeof target)) return false;
+        const auto bytes=16*(source->mesh.low+source->mesh.high_count);
+        std::memcpy(packed,native,bytes);
+        bool translated=false;
+        for (unsigned i=0;i<3;++i) translated|=camera->view[12+i]!=pose.view[12+i];
+        float old[3][16];
+        bool moved=false;
+        if (translated) {
+            rigid::Matrix prior;
+            if (!pair.Interpolate(source->alpha,prior)) return false;
+            for (unsigned i=0;i<3;++i) moved|=prior.row[4*i+3]!=target.row[4*i+3];
+            if (moved) pose.Matrices(prior,old);
         }
-        const auto status=mesh.Submit_View(device,packed,indices,stream);
+        pose.sampled=target;
+        pose.inputs=inputs;
+        std::memcpy(pose.view,camera->view,64);
+        if (!source->map.Expand(pose,packed) || std::memcmp(packed,native,bytes)) return false;
+        moving=moved && source->map.Clip_Changed(packed,old[2]);
+        return true;
+    }
+    template<class Device> HRESULT Submit(Device* device) const noexcept {
+        if (!camera || !native || !source || !output) return D3DERR_INVALIDCALL;
+        alignas(16) float packed[4*255];
+        bool moving=false;
+        const bool valid=Build(packed,moving);
+        const auto status=source->mesh.Submit_View(device,valid ? packed : native,indices,stream);
         if (FAILED(status)) return status;
         auto& stats=output->result;
+        ++stats.view_meshes;
+        if (!valid) {
+            ++stats.mapped_view_fallback;
+            ++stats.world_rejected;
+            return status;
+        }
         if (source->own) {
             ++stats.independent_views;
             stats.independent_moved+=moving;
         }
         ++stats.mapped_view_draws;
-        ++stats.view_meshes;
         ++stats.view_poses;
         ++stats.world_draws;
-        if (pose.endpoints.id>>63) ++stats.tick_worlds;
-        else if (pose.endpoints.id>>62) ++stats.derived_worlds;
+        const auto id=source->pair.id;
+        if (id>>63) ++stats.tick_worlds;
+        else if (id>>62) ++stats.derived_worlds;
         if (moving) {
             ++stats.mapped_view_moved;
             ++stats.view_moved;
             if (observe) {
                 const auto at=frames::Stamp();
                 if (source->own && !stats.independent_at) stats.independent_at=at;
-                output->Observe(pose.endpoints.id,pose.sampled.row,at);
+                output->Observe(id,expected.row,at);
             }
         }
         return status;
@@ -524,8 +513,8 @@ struct Mapped_View {
     HRESULT operator()(IDirect3DDevice9* device) const noexcept { return Submit(device); }
 };
 
-// Called with the last reservation still private. Reclaim its duplicate LOD
-// table and registers only if the compact command fits.
+// Called with the last reservation still private. Mapped commands keep
+// the entire upload. Ordinary delta commands can reclaim duplicate data.
 inline bool Share(frames::Tape& tape,frames::Mesh& mesh,const Capture* capture,
                   const void* rows,const void* view,const void* projection,
                   float* storage,std::size_t reserved) noexcept {
@@ -544,8 +533,7 @@ inline bool Share(frames::Tape& tape,frames::Mesh& mesh,const Capture* capture,
             const auto used=tape.used,optional=tape.optional_used;
             auto* camera=tape.view_camera;
             Mapped_View draw{command,&tape};
-            if (draw.Compile(mesh,*capture,rows,view,projection)) {
-                tape.used-=reserved;
+            if (draw.Capture_View(mesh,*capture,rows,view,projection)) {
                 if (tape.Push("DrawMesh",draw)) {
                     ++tape.result.mapped_view_expected;
                     return true;

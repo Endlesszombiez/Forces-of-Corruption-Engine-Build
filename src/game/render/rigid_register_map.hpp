@@ -83,6 +83,15 @@ public:
         return n+9==unsigned(low)+high_count;
     }
 
+    // Use the just-expanded clip span for motion evidence. Compare in
+    // matrix order even for transposed shader inputs.
+    bool Clip_Changed(const float* packed,const float (&previous)[16]) const noexcept {
+        const auto* next=packed+4*clip;
+        for (unsigned i=0;i<16;++i)
+            if (previous[i]!=next[transpose ? (i%4)*4+i/4 : i]) return true;
+        return false;
+    }
+
     // Later commits need only owned pose data and the packed constant copy.
     // Validate all derived values before changing even one register.
     bool Expand(const Snapshot& pose,float* packed) const noexcept {

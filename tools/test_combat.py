@@ -587,7 +587,8 @@ def offscreen_view_coverage(log):
     receipt = re.compile(r'Fork mapped view sync=(\d+) source=(\d+) serial=(\d+) expected=(\d+) submitted=(\d+) moved=(\d+)')
     templates = re.compile(r'Fork view templates sync=(\d+) source=(\d+) serial=(\d+) candidates=(\d+) '
                            r'unmatched=(\d+) rejected=(\d+) capacity=(\d+) recorded=(\d+)')
-    attempts = {}
+    resolution = re.compile(r'Fork mapped resolve sync=(\d+) source=(\d+) serial=(\d+) recorded=(\d+) exact=(\d+) fallback=(\d+)')
+    attempts, resolved = {}, {}
     frames, presents, storage, borrowed, views = {}, {}, {}, {}, {}
     fences, draws, receipts, samples, ticks = {}, {}, {}, {}, {}
     records = (
@@ -596,6 +597,7 @@ def offscreen_view_coverage(log):
         ('Fork view snapshot ', VIEW, views, 'serial'), ('Fork offscreen view ', dependency, fences, 'serial'),
         ('Fork mapped draws ', mapped, draws, 'serial'), ('Fork mapped view ', receipt, receipts, 'serial'),
         ('Fork view templates ', templates, attempts, 'serial'),
+        ('Fork mapped resolve ', resolution, resolved, 'serial'),
         ('Fork resample ', RESAMPLE, samples, 'serial'),
     )
     previous, last = {}, None
@@ -619,7 +621,8 @@ def offscreen_view_coverage(log):
     occluded = 141953144
     require(fences.keys() == {s for s, v in views.items() if frames.get(v['source'], {}).get('status') == occluded},
             'Missing or unexpected offscreen view fence')
-    require(receipts.keys() <= views.keys() == borrowed.keys(), 'Unmatched mapped view or borrowed geometry')
+    require(resolved.keys() == receipts.keys() <= views.keys() == borrowed.keys(),
+            'Unmatched mapped resolution, view or borrowed geometry')
     total = moved = inside = 0
     require(attempts.keys() <= views.keys()
             and {serial for serial, row in attempts.items() if row['recorded']} == receipts.keys(),
@@ -673,6 +676,10 @@ def offscreen_view_coverage(log):
         result = receipts.get(serial)
         if result:
             original = draws.get(source)
+            proof = resolved[serial]
+            require(proof['source'] == source and proof['sync'] == sync and not proof['fallback']
+                    and proof['recorded'] == attempt['recorded'] == proof['exact'] == result['submitted'],
+                    f'Incomplete worker reconstruction {serial}')
             require(original and original['sync'] == result['sync'] == sync and result['source'] == source
                     and 0 < original['expected'] == original['submitted'] <= first['draws']
                     and 0 < attempt['recorded'] == result['expected'] == result['submitted'] <= view['poses']

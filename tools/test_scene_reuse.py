@@ -183,11 +183,12 @@ class SceneReuse(unittest.TestCase):
         shared = 'Fork borrowed geometry serial=2 source=1 uploads=1 bytes=384 unique=384 quads=4\n'
         attempts = ('Fork view templates sync=123 source=1 serial=2 candidates=4 unmatched=1 rejected=0 '
                     'capacity=0 recorded=3\n')
+        proof = 'Fork mapped resolve sync=123 source=1 serial=2 recorded=3 exact=3 fallback=0\n'
         mapped = 'Fork mapped view sync=123 source=1 serial=2 expected=3 submitted=3 moved=2\n'
         log = (valid().replace('status=0', 'status=141953144')
                .replace('Fork replay sync=123 serial=1', source + 'Fork replay sync=123 serial=1')
                .replace('Fork present id=12', fence + arena + shared + 'Fork present id=12')
-               .replace('Fork view snapshot', attempts + mapped + 'Fork view snapshot'))
+               .replace('Fork view snapshot', attempts + proof + mapped + 'Fork view snapshot'))
         expected = dict(views=1, mapped=3, moved=2, overlapping_packets=1)
         self.assertEqual(offscreen_view_coverage(log), expected)
         prefix, after = log.split('Fork present id=12')
@@ -197,12 +198,14 @@ class SceneReuse(unittest.TestCase):
         outside = log.replace('inside=1 first=390', 'inside=0 first=0')
         self.assertEqual(offscreen_view_coverage(outside), dict(expected, overlapping_packets=0))
         self.assertFalse(accepted(analyze(log, 'worker')))
-        for row in (source, fence, arena, shared, attempts, mapped, tick()):
+        for row in (source, fence, arena, shared, attempts, proof, mapped, tick()):
             with self.subTest(missing=row), self.assertRaises(RuntimeError):
                 offscreen_view_coverage(log.replace(row, ''))
             with self.subTest(duplicate=row), self.assertRaises(RuntimeError):
                 offscreen_view_coverage(log + row)
         for old, new in (
+                ('exact=3', 'exact=2'), ('exact=3 fallback=0', 'exact=2 fallback=1'),
+                ('fallback=0', 'fallback=1'), ('serial=2 recorded=3', 'serial=3 recorded=3'),
                 ('unmatched=1', 'unmatched=0'), ('recorded=3', 'recorded=1'),
                 ('fence=1', 'fence=0'), ('generation=4 fence', 'generation=7 fence'),
                 ('status=141953144', 'status=0'), ('consumer=456', 'consumer=123'),
