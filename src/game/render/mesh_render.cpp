@@ -42,13 +42,19 @@
 #include <immintrin.h>
 #include <d3d9.h>
 namespace engine::graphics {
-void frames::Asset_Writer::Begin() noexcept {
+void frames::Asset_Writer::Begin(const Paid_Assets& prior,Asset_Scene scene,unsigned frame) noexcept {
     if (HD_Units_Active() || !display_updates.Closed()) return;
     const auto start=Stamp();
     pending.generation=Device_Generation();
     pending.device=Native_Device();
     pending.revision=resource_revision;
     if (!pending.generation || !pending.device) return;
+    pending.scene=scene;
+    pending.sync=frame;
+    if (pending.Inherit(prior)) {
+        elapsed=Stamp()-start;
+        return;
+    }
     try { pending.geometry=std::make_shared_for_overwrite<mesh_inputs::Geometry_Page>(); }
     catch (const std::bad_alloc&) {}
     pending.material=materials::New_Tick_Page();
@@ -60,7 +66,9 @@ void frames::Asset_Writer::Begin() noexcept {
 }
 
 void frames::Asset_Writer::Observe(const Hierarchy_Model& model) noexcept {
-    if (!pending.geometry || parts>=8192) return;
+    auto& parts=pending.parts;
+    auto& skipped=pending.skipped;
+    if (!Collecting() || parts>=8192) return;
     const auto start=Stamp();
     auto& page=*static_cast<mesh_inputs::Geometry_Page*>(pending.geometry.get());
     const auto children=tick_attachments::Count(model.Children);
@@ -95,8 +103,8 @@ void frames::Asset_Writer::Observe(const Hierarchy_Model& model) noexcept {
                 continue;
             }
             const auto count=materials::Publish_Tick_List(pending.material.get(),part.Effect);
-            lists+=count!=0;
-            values+=count;
+            pending.lists+=count!=0;
+            pending.values+=count;
         }
     }
     elapsed+=Stamp()-start;
@@ -108,7 +116,9 @@ void frames::Asset_Writer::Publish(Paid_Assets& out,unsigned long long sequence,
     const auto count=static_cast<const mesh_inputs::Geometry_Page*>(pending.geometry.get())->used;
     if (!count) return;
     std::fprintf(stderr,"Fork tick assets sequence=%llu sync=%u generation=%llu geometry=%u lists=%u values=%u parts=%u skipped=%u ns=%lld\n",
-                 sequence,frame,pending.generation,count,lists,values,parts,skipped,elapsed);
+                 sequence,frame,pending.generation,count,pending.lists,pending.values,pending.parts,pending.skipped,elapsed);
+    if (pending.age) std::fprintf(stderr,"Fork asset continuation sequence=%llu sync=%u age=%u\n",
+                                  sequence,frame,pending.age);
     out=std::move(pending);
 }
 

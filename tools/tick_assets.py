@@ -10,6 +10,7 @@ def schema(name, keys):
 
 
 ASSETS = schema('tick assets', 'sequence sync generation geometry lists values parts skipped ns')
+CARRY = schema('asset continuation', 'sequence sync age')
 LEASE = schema('tick lease', 'serial sequence sync generation')
 MATERIAL = schema('tick material', 'serial hits values misses')
 GEOMETRY = schema('tick geometry', 'serial hits distinct misses')
@@ -34,7 +35,9 @@ def coverage(log):
         play = log
     assets, leases, materials, geometry, bindings = {}, {}, {}, {}, {}
     frames, views, meshes, inputs, ticks = {}, {}, {}, {}, {}
+    continued = {}
     records = (
+        ('Fork asset continuation', CARRY, continued, 'sequence'),
         ('Fork tick interval', TICK, ticks, 'sync'),
         ('Fork tick assets', ASSETS, assets, 'sequence'),
         ('Fork tick lease', LEASE, leases, 'serial'),
@@ -60,6 +63,9 @@ def coverage(log):
                         and row['lists'] <= row['parts'] and row['lists'] <= row['values'] <= 256 * row['lists'],
                         f'Invalid publication {line}')
                 latest = identity
+            elif table is continued:
+                require(identity == latest and identity in assets and 1 <= row['age'] < 30
+                        and row['sync'] == assets[identity]['sync'], f'Invalid asset age {line}')
             elif table is ticks:
                 require(0 < row['start'] <= row['end'], f'Invalid paid interval {line}')
             elif table is leases:
@@ -72,6 +78,16 @@ def coverage(log):
             table[identity] = row
             break
 
+    # The first publication after the battle-ready marker can start
+    # partway through an asset lifetime. All later carries need a parent.
+    previous = None
+    for sequence, page in assets.items():
+        if sequence in continued and previous:
+            age = continued.get(previous['sequence'], {}).get('age', 0)
+            require(continued[sequence]['age'] == age + 1 and page['sync'] == previous['sync'] + 1
+                    and all(page[k] == previous[k] for k in ('generation', 'parts', 'skipped', 'geometry', 'lists', 'values')),
+                    f'Broken resource continuity {sequence}')
+        previous = page
     exact = set()
     differences = 0
     for serial, lease in leases.items():
@@ -129,7 +145,7 @@ def coverage(log):
         lists += materials[source]['hits'] + materials[serial]['hits']
         values += materials[source]['values'] + materials[serial]['values']
     require(pairs, 'No paid scene assets verified on both source and translated worker draws')
-    return dict(publications=len(assets), leases=len(leases), pairs=pairs, source_draws=source_draws,
+    return dict(publications=len(assets), continued=len(continued), leases=len(leases), pairs=pairs, source_draws=source_draws,
                 translated_draws=translated_draws, material_lists=lists, material_values=values,
                 binding_differences=differences, skipped=sum(p['skipped'] for p in assets.values()),
                 geometry_misses=sum(g['misses'] for g in geometry.values()),

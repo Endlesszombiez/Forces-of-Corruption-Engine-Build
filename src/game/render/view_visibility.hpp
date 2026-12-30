@@ -295,7 +295,7 @@ struct Tick_Packet : Snapshot {
     }
 };
 struct Publication {
-    frames::Paid_Assets assets;
+    frames::Paid_Assets assets,prior_assets;
     using Queue=jobs::Snapshot_Queue<Tick_Packet,2>;
     Queue queue;
     std::optional<Queue::Lease> lease;
@@ -334,7 +334,16 @@ struct Publication {
         return true;
     }
 
+    // Detach the preceding page before authoritative mutation. It can
+    // never attach directly after this point. Reset and failed ticks drop
+    // even this private reference, regardless of display leases.
+    void Advance() noexcept {
+        auto prior=std::move(assets);
+        Invalidate();
+        prior_assets=std::move(prior);
+    }
     void Invalidate() noexcept {
+        prior_assets={};
         assets={};
         drain={};
         ++sequence;

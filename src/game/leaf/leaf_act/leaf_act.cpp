@@ -1120,7 +1120,11 @@ void Publish_Space_Visibility_ACT(Game_Mode_ACT* mode,unsigned frame,engine::gra
     // packets are busy or either spatial tree exceeds the packet budget.
     if (pose_batches) engine::animation::poses::publication.Begin(frame,pose_batches==2);
     frames::Asset_Writer assets;
-    if (frames::tick_assets) assets.Begin();
+    if (frames::tick_assets)
+        assets.Begin(visibility::ticks.prior_assets,
+                     {reinterpret_cast<std::uintptr_t>(layer),rigid::epoch,Membership_Revision(layer),
+                      motion::generations[motion::Index(scene.Transform)].load(std::memory_order_relaxed)},frame);
+    const bool collect_assets=assets.Collecting();
     const auto& sentinel=members.Renderables.Sentinel;
     for (auto* node=sentinel.RingNext;node!=&sentinel;node=node->RingNext) {
         const auto* member=static_cast<const MultiLinkedListMember*>(node->Reserved18);
@@ -1132,7 +1136,7 @@ void Publish_Space_Visibility_ACT(Game_Mode_ACT* mode,unsigned frame,engine::gra
             if (pose_batches && (model.Flags[0]&0x20) && !model.Mode)
                 engine::animation::poses::publication.Capture(root,model.Skeleton,model.Transform);
             tick_attachments::Observe(model,root,transforms);
-            if (frames::tick_assets) assets.Observe(model);
+            if (collect_assets) assets.Observe(model);
         }
     }
     visibility::ticks.Publish(layer,rigid::epoch,frame,*a,a->Count,*b,b->Count,
@@ -1578,7 +1582,9 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 };
                                 auto* initial_owner=pose_owner();
                                 if (pose_batches) engine::animation::poses::publication.Invalidate();
-                                if (engine::graphics::frames::scene_reuse)
+                                if (initial_owner && engine::graphics::frames::tick_assets)
+                                    engine::graphics::visibility::ticks.Advance();
+                                else if (engine::graphics::frames::scene_reuse)
                                     engine::graphics::visibility::ticks.Invalidate();
                                 engine::graphics::tick_transforms::Tick transforms(initial_owner,
                                     engine::graphics::rigid::epoch,new_frame,initial_owner ? U32(initial_owner->Frame) : 0,parallel_transforms);
@@ -1666,6 +1672,8 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                     if (engine::graphics::frames::scene_reuse && engine::graphics::frames::Enabled() &&
                                         transforms.Accepts(final_owner,epoch,sync,after))
                                         Publish_Space_Visibility_ACT(final_owner,new_frame,transforms,pose_batches);
+                                    if (engine::graphics::frames::tick_assets)
+                                        engine::graphics::visibility::ticks.prior_assets={};
                                     if (!transforms.Publish(final_owner,epoch,sync,after)) {
                                         engine::graphics::visibility::ticks.Invalidate();
                                         engine::animation::poses::publication.Invalidate();

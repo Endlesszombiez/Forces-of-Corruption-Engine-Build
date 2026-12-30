@@ -403,7 +403,45 @@ static void Check_Translated_Views(Marker (&markers)[3]) {
     for (unsigned i=0;i<3;++i) channel.slots[i].done=&markers[i];
 }
 
+static void Check_Paid_Inheritance() {
+    Paid_Assets current;
+    current.device=reinterpret_cast<IDirect3DDevice9*>(1);
+    current.generation=4;
+    current.scene={1,2,3,4};
+    current.sync=101;
+    auto prior=current;
+    --prior.sync;
+    prior.geometry=std::make_shared<int>(1);
+    prior.material=std::make_shared<int>(2);
+    prior.parts=110;
+    auto reject=[&](auto change) {
+        auto copy=prior;
+        change(copy);
+        assert(!current.Inherit(copy) && !current.geometry && !current.material);
+    };
+    reject([](auto& x){ ++x.scene.layer; });
+    reject([](auto& x){ ++x.scene.epoch; });
+    reject([](auto& x){ ++x.scene.birth; });
+    reject([](auto& x){ ++x.scene.membership; });
+    reject([](auto& x){ ++x.generation; });
+    reject([](auto& x){ ++x.revision; });
+    reject([](auto& x){ --x.sync; });
+    reject([](auto& x){ x.device=nullptr; });
+    reject([](auto& x){ x.material.reset(); });
+    reject([](auto& x){ x.age=29; });
+    display_updates.Begin(&current);
+    assert(!current.Inherit(prior));
+    display_updates.End(&current,S_OK);
+    prior.age=28;
+    assert(current.Inherit(prior) && current.geometry==prior.geometry &&
+           current.material==prior.material && current.age==29 && current.parts==110);
+    assert(!current.Inherit(prior));
+    prior={};
+    assert(current.geometry.use_count()==1 && current.material.use_count()==1);
+}
+
 int main() {
+    Check_Paid_Inheritance();
     Marker markers[3];
     auto* identity=reinterpret_cast<IDirect3DDevice9*>(&markers[0]);
     channel.real=identity;

@@ -32,7 +32,7 @@ def trace():
 
 class TickAssets(unittest.TestCase):
     def test_one_publication_two_views(self):
-        expected = dict(publications=1, leases=2, pairs=1, source_draws=4, translated_draws=4,
+        expected = dict(publications=1, continued=0, leases=2, pairs=1, source_draws=4, translated_draws=4,
                         material_lists=6, material_values=20, binding_differences=0, skipped=1,
                         geometry_misses=2, material_misses=2, publication_ns=20000)
         self.assertEqual(coverage(trace()), expected)
@@ -43,6 +43,16 @@ class TickAssets(unittest.TestCase):
         unused = PAGE.replace('sequence=7 sync=123', 'sequence=8 sync=125')
         stats = coverage(trace().replace('applied=5', 'applied=2') + unused)
         self.assertEqual((stats['publications'], stats['pairs'], stats['publication_ns']), (2, 1, 40000))
+
+    def test_resource_continuity(self):
+        newer = PAGE.replace('sequence=7 sync=123', 'sequence=9 sync=124')
+        carry = 'Fork asset continuation sequence=9 sync=124 age=1\n'
+        self.assertEqual(coverage(trace() + newer + carry)['continued'], 1)
+        for suffix in (carry, newer + carry * 2, newer + carry.replace('age=1', 'age=30'),
+                       newer + carry.replace('age=1', 'age=2'), newer + carry.replace('sync=124', 'sync=123'),
+                       newer.replace('values=16', 'values=17') + carry, newer.replace('generation=4', 'generation=5') + carry):
+            with self.assertRaises(RuntimeError):
+                coverage(trace() + suffix)
 
     def test_missing_duplicate_malformed(self):
         for line in (PAID + PAGE + evidence(1) + evidence(2)).splitlines(keepends=True):

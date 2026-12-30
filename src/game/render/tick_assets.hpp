@@ -10,10 +10,37 @@ unsigned long long Device_Generation() noexcept;
 // The visibility owner supplies the exact scene, birth, epoch, membership
 // and paid sequence. Only these immutable payloads go onto display tapes.
 // Clearing a publication cannot retire an in-flight tape or ACT proxy.
+struct Asset_Scene {
+    std::uintptr_t layer=0;
+    unsigned long long epoch=0,membership=0;
+    unsigned birth=0;
+    bool operator==(const Asset_Scene&) const noexcept=default;
+};
+
 struct Paid_Assets {
     IDirect3DDevice9* device=nullptr;
     unsigned long long generation=0,revision=0;
     std::shared_ptr<void> geometry,material;
+    Asset_Scene scene;
+    unsigned sync=0,age=0;
+    unsigned parts=0,skipped=0,lists=0,values=0;
+    // Keep one immutable catalogue for at most one second of game time.
+    // This is never a visibility or task cache. Per-view matches still
+    // compare all live descriptor fields, so edits between ticks fall back.
+    bool Inherit(const Paid_Assets& prior) noexcept {
+        if (!scene.layer || scene!=prior.scene || !sync || sync-1!=prior.sync ||
+            !generation || generation!=prior.generation || !device || device!=prior.device ||
+            revision!=prior.revision || prior.age>=29 || !prior.geometry || !prior.material ||
+            geometry || material || !display_updates.Closed()) return false;
+        geometry=prior.geometry;
+        material=prior.material;
+        parts=prior.parts;
+        skipped=prior.skipped;
+        lists=prior.lists;
+        values=prior.values;
+        age=prior.age+1;
+        return true;
+    }
     bool Attach(Tape& t) const noexcept {
         if (!device || device!=t.device || !generation || generation!=t.generation ||
             !geometry || !material || revision!=resource_revision ||
@@ -30,10 +57,10 @@ struct Paid_Assets {
 
 class Asset_Writer {
     Paid_Assets pending;
-    unsigned parts=0,skipped=0,lists=0,values=0;
     long long elapsed=0;
 public:
-    void Begin() noexcept;
+    void Begin(const Paid_Assets& prior,Asset_Scene scene,unsigned frame) noexcept;
+    bool Collecting() const noexcept { return pending.geometry && !pending.age; }
     void Observe(const Hierarchy_Model& model) noexcept;
     void Publish(Paid_Assets& out,unsigned long long sequence,unsigned frame) noexcept;
 };
