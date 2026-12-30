@@ -18,8 +18,11 @@ GROUPS = schema('opaque groups', 'serial thread sealed offered attempts accepted
 
 PROGRAM_COUNTS = 'offered missing shape empty matched submitted states calls patches meshes'
 PROGRAM = schema('phase programs', 'serial source ' + PROGRAM_COUNTS + ' first last')
+LAYOUT_COUNTS = 'planned exact fallback capacity bound submitted failed'
+LAYOUT = schema('rigid layouts', 'serial ' + LAYOUT_COUNTS)
 SLOT_COUNTS = 'planned submitted static projected failed bytes'
 SLOTS = schema('phase slots', 'serial source ' + SLOT_COUNTS + ' first last')
+MOTION = schema('slot motion', 'serial projected_first projected_last moved moving_first moving_last')
 
 
 def validate(gameplay: str):
@@ -31,23 +34,36 @@ def validate_programs(gameplay: str):
     return _audit(gameplay, check_programs=True)
 
 
-def validate_slots(gameplay: str):
-    """Check translated draw slots independently of destination phase closure."""
-    return _audit(gameplay, check_programs=False, check_slots=True)
+def validate_slots(gameplay: str, require_projected=False, require_layouts=False):
+    """Strict coverage requires a presented moving slot during the next tick."""
+    return _audit(gameplay, check_programs=False, check_slots=True, require_projected=require_projected,
+                  require_layouts=require_layouts)
 
 
-def _audit(gameplay, check_programs, check_slots=False):
+def _subset(n, kind, parent, total, count, first, last):
+    """Each excluded endpoint needs a draw outside the subset."""
+    if not count:
+        require(first == last == 0, f'Unexpected {kind} timestamps {n}')
+    else:
+        require(0 < parent[0] <= first <= last <= parent[1]
+                and (count > 1 or first == last)
+                and (first > parent[0]) + (last < parent[1]) <= total - count,
+                f'Invalid {kind} timestamps {n}')
+    return first, last
+
+
+def _audit(gameplay, check_programs, check_slots=False, require_projected=False, require_layouts=False):
     blocks, phases, groups, leases, frames, presents, samples, storage, views = ({} for _ in range(9))
     records = (
         ('phase blocks', BLOCK, blocks), ('owned phase', PHASE, phases), ('opaque groups', GROUPS, groups),
         ('tick lease', LEASE, leases), ('replay', FRAME, frames), ('present', PRESENT, presents),
         ('resample', RESAMPLE, samples), ('frame storage', STORAGE, storage), ('view snapshot', VIEW, views),
     )
-    programs, slots, ticks = {}, {}, {}
+    programs, slots, motion, ticks, layouts = {}, {}, {}, {}, {}
     if check_slots or check_programs:
         records += (('tick interval', TICK, ticks),)
     if check_slots:
-        records += (('phase slots', SLOTS, slots),)
+        records += (('phase slots', SLOTS, slots), ('slot motion', MOTION, motion), ('rigid layouts', LAYOUT, layouts))
     if check_programs:
         records += (('phase programs', PROGRAM, programs),)
     previous, last = {}, None
@@ -119,16 +135,26 @@ def _audit(gameplay, check_programs, check_slots=False):
                 f'Unpinned translated phase source {n}')
         return view, f
 
-    def observe(result, f, row):
-        # Only observed mesh returns count, never the span between them.
+    def observe(result, f, span, prefix=''):
+        # Only distinct observed mesh returns count, never the span between them.
         tick = ticks.get(f['sync'] + 1)
+        hits = 0
         if tick and f['inside']:
-            hits = sum(tick['start'] < at < tick['end'] for at in {row['first'], row['last']})
-            result['returns_inside'] += hits
-            result['overlapping'] += bool(hits)
+            hits = sum(tick['start'] < at < tick['end'] for at in set(span))
+        result[prefix + 'returns_inside'] += hits
+        result[prefix + 'overlapping'] += bool(hits)
 
     if check_slots:
+        # Older traces have no motion records. Once present, require the
+        # complete set including static-only and occluded destinations.
+        if motion or require_projected:
+            require(motion.keys() == slots.keys(), 'Missing or unexpected slot motion')
         result = Counter(views=len(slots), presented=0, occluded=0, overlapping=0, returns_inside=0)
+        if motion:
+            for status in ('presented_', 'occluded_'):
+                for key in ('projected', 'moved', 'returns_inside', 'overlapping',
+                            'moving_returns_inside', 'moving_overlapping'):
+                    result[status + key] = 0
         for n, row in slots.items():
             src = row['source']
             require(src in originals and not blocks[src]['capacity'], f'Missing compiled slot source {n}')
@@ -149,9 +175,48 @@ def _audit(gameplay, check_programs, check_slots=False):
             require(f['first_draw'] <= row['first'] <= row['last'] <= f['last_draw']
                     and (count > 1 or row['first'] == row['last']), f'Invalid slot timestamps {n}')
             result.update({k: row[k] for k in SLOT_COUNTS.split()})
-            result['occluded' if f['status'] else 'presented'] += count
-            observe(result, f, row)
+            status = 'occluded' if f['status'] else 'presented'
+            result[status] += count
+            span = row['first'], row['last']
+            observe(result, f, span)
+            if motion or f['status']:
+                observe(result, f, span, status + '_')
+            if motion:
+                m = motion[n]
+                moved = m['moved']
+                require(moved <= min(projected, view['moved']), f'Invalid slot movement {n}')
+                projected_span = _subset(n, 'projected', span, count, projected,
+                                         m['projected_first'], m['projected_last'])
+                moving_span = _subset(n, 'moving', projected_span, projected, moved,
+                                      m['moving_first'], m['moving_last'])
+                result[status + '_projected'] += projected
+                result[status + '_moved'] += moved
+                observe(result, f, moving_span, status + '_moving_')
         require(result['presented'], 'Missing presented translated slots')
+        if layouts or require_layouts:
+            for n, row in layouts.items():
+                f = worker(n)
+                planned, bound = row['planned'], row['bound']
+                require((planned or bound) and not (planned and bound) and not row['capacity']
+                        and planned == row['exact'] + row['fallback'] and planned <= f['meshes']
+                        and bound == row['submitted'] and not row['failed']
+                        and leases.get(n) and leases[n]['sequence']
+                        and all(leases[n][k] == f[k] for k in ('generation', 'sync')),
+                        f'Incomplete rigid layout {n}')
+                if planned:
+                    require(n not in samples and n not in views and n not in slots, f'Dependent source {n}')
+                else:
+                    slot = slots.get(n)
+                    require(slot and bound <= slot['projected']
+                            and bound <= layouts.get(slot['source'], {}).get('exact', 0),
+                            f'Unproven rigid draw slot {n}')
+                    if not f['status']:
+                        result['layout_presented'] += bound
+                result.update({'layout_' + k: row[k] for k in LAYOUT_COUNTS.split()})
+            require(result['layout_presented'], 'Missing presented rigid layout')
+        if require_projected:
+            require(result['presented_projected'] and result['presented_moving_returns_inside'],
+                    'Missing presented moving projected slot during the next tick')
         return dict(result)
 
     # Require the receipt even if every block on the second display went missing.
@@ -208,7 +273,7 @@ def _audit(gameplay, check_programs, check_slots=False):
                 and 0 < phase['first'] <= row['first'] <= row['last'] <= phase['last']
                 and (row['meshes'] > 1 or row['first'] == row['last']), f'Invalid program execution {n}')
         result['occluded' if f['status'] else 'presented'] += matched
-        observe(result, f, row)
+        observe(result, f, (row['first'], row['last']))
     require(result['matched'] and result['calls'] and result['patches'] and result['presented'],
             'Missing presented programs, source calls or destination patches')
     return dict(result)

@@ -101,8 +101,32 @@ public:
         } programs;
         struct Slots {
             unsigned planned=0,submitted=0,fixed=0,projected=0,failed=0,bytes=0;
-            long long first=0,last=0;
+            long long first=0,last=0,projected_first=0,projected_last=0,moving_first=0,moving_last=0;
+            unsigned moved=0;
+            bool pending=false,projection=false,motion=false;
+            void Complete(long long at) noexcept {
+                ++submitted;
+                fixed+=!projection;
+                projected+=projection;
+                moved+=motion;
+                if (!first) first=at;
+                last=at;
+                if (projection) {
+                    if (!projected_first) projected_first=at;
+                    projected_last=at;
+                }
+                if (motion) {
+                    if (!moving_first) moving_first=at;
+                    moving_last=at;
+                }
+                pending=false;
+            }
         } slots;
+        struct Rigid_Layouts {
+            unsigned planned=0,exact=0,fallback=0,capacity=0;
+            unsigned bound=0,submitted=0,failed=0;
+            bool Complete() const noexcept { return planned==exact+fallback && bound==submitted+failed; }
+        } rigid_layouts;
         struct Opaque {
             unsigned thread=0,sealed=0,offered=0,attempts=0,accepted=0,groups=0,tasks=0,sorted=0;
             unsigned busy=0,unsupported=0,late=0,invalid=0,changed=0,capacity=0,local=0,closed=0;
@@ -430,6 +454,12 @@ public:
     }
     void Note_Draw(HRESULT hr) noexcept {
         result.final=Stamp();
+        // Attribute the same successful return to every observer. A tick
+        // boundary can occur even between two consecutive clock reads.
+        if (result.slots.pending) {
+            if (SUCCEEDED(hr)) result.slots.Complete(result.final);
+            else result.slots.pending=false;
+        }
         if (SUCCEEDED(hr) && result.samples<sizeof(completed)/sizeof(*completed)) {
             endpoint_ids[result.samples]=result.endpoint_id;
             completed[result.samples++]=result.final;

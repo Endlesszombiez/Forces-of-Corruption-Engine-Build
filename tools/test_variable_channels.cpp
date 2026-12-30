@@ -58,6 +58,7 @@ struct Shim {
     void** vptr=slots;
     void* slots[119]{};
     Device* device=nullptr;
+    UINT vertices=0,triangles=0;
     Shim() {
         slots[104]=reinterpret_cast<void*>(&Indices);
         slots[100]=reinterpret_cast<void*>(&Stream);
@@ -72,6 +73,8 @@ struct Shim {
         return d->device->SetVertexShaderConstantF(first,data,count);
     }
     static HRESULT STDMETHODCALLTYPE Draw(Shim* d,D3DPRIMITIVETYPE mode,INT a,UINT b,UINT c,UINT e,UINT f) {
+        d->vertices=c;
+        d->triangles=f;
         return d->device->DrawIndexedPrimitive(mode,a,b,c,e,f);
     }
 };
@@ -311,6 +314,142 @@ void Slots(const mw::Draw& draw,bool fixed) {
     gfx::frames::independent_registers=independent;
 }
 
+// Publish a real ordered child and library entry. Both upload spans and
+// the trailing LOD table live in the source tape, not the caller's mesh.
+void Shared_Slots(const mw::Draw& draw,bool fixed,bool ordinary=false) {
+    const bool share=std::exchange(gfx::frames::share_assets,true);
+    const bool independent=std::exchange(gfx::frames::independent_registers,true);
+    using Levels=std::array<Mesh::Level,2>;
+    constexpr Levels levels{{{15,5},{57,19}}};
+    constexpr auto bytes=sizeof(Upload)+sizeof(Levels);
+    auto reserve=[&](Tape& tape,const Upload& data,const Levels& lods) {
+        auto mesh=draw.mesh;
+        auto* storage=static_cast<float*>(tape.Space(bytes));
+        CHECK(storage);
+        std::memcpy(storage,data.data(),sizeof data);
+        auto* table=reinterpret_cast<Mesh::Level*>(storage+data.size());
+        std::memcpy(table,lods.data(),sizeof lods);
+        mesh.constants=storage;
+        mesh.table=table;
+        mesh.levels=2;
+        mesh.count=2;
+        mesh.selected=1;
+        return mesh;
+    };
+    Shim shim;
+    auto src=std::make_unique<Tape>();
+    CHECK(src->Init(4096));
+    src->serial=71;
+    src->controls=_mm_getcsr();
+    src->device=reinterpret_cast<IDirect3DDevice9*>(&shim);
+    src->tick_geometry=std::make_shared<int>(1);
+    src->tick_material=std::make_shared<int>(2);
+    const auto& pose=*draw.pose;
+    const auto original=Reference(pose,pose.sampled,false);
+    const mw::Draw* stored=nullptr;
+    gfx::frames::capturing=src.get();
+    CHECK(src->Push("BeginScene",[](IDirect3DDevice9*) noexcept {return S_OK;}));
+    src->Start_World(pose.alpha);
+    {
+        Tape::Phase phase(src.get(),1,5);
+        auto mesh=reserve(*src,original,levels);
+        if (fixed) {
+            stored=src->Store("DrawMesh",mw::Draw{std::move(mesh),nullptr});
+            mw::Library::Publish(*src,stored);
+        } else {
+            mw::Capture capture(&pose,pose.endpoints,&pose.sampled,pose.alpha);
+            capture.grouped=true;
+            capture.channels=!ordinary;
+            capture.semantics=pose.semantics;
+            capture.inputs=pose.inputs;
+            CHECK(mw::Record(mesh,capture,&pose.sampled,pose.view,pose.projection,const_cast<float*>(mesh.constants)));
+            stored=capture.placed;
+        }
+        CHECK(stored && src->mesh_index && phase.Close());
+    }
+    src->Close_World();
+    gfx::frames::capturing=nullptr;
+    Device initial{original};
+    shim.device=&initial;
+    src->Execute();
+    CHECK(initial.draws==1 && !src->result.errors && src->result.blocks.submitted==1);
+    CHECK(shim.vertices==57 && shim.triangles==19);
+    if (ordinary) {
+        CHECK(!fixed && !stored->pose->channels && !stored->pose->output.registers);
+        CHECK(stored->pose->rigid_layout && stored->pose->rigid_layout->valid);
+        CHECK(src->result.rigid_layouts.exact==1 && src->result.rigid_layouts.Complete());
+        CHECK(!src->result.channels.planned && !src->result.deferred_sources);
+    } else if (!fixed) CHECK(stored->pose->channels && stored->pose->channels->valid);
+
+    enum Variant { Equal, Changed, Tight, DifferentLevel };
+    for (int variant=Equal;variant<=DifferentLevel;++variant) {
+        auto dst=std::make_unique<Tape>();
+        // No room for a slot after its complete 320-byte upload. An
+        // ordinary delta and its closure still fit after reclaiming it.
+        CHECK(dst->Init(variant==Tight ? bytes : 4096));
+        dst->serial=src->serial+1;
+        dst->controls=src->controls;
+        dst->device=src->device;
+        dst->tick_geometry=src->tick_geometry;
+        dst->tick_material=src->tick_material;
+        dst->view_open=true;
+        dst->view_source=src.get();
+        dst->begins=1;
+        auto next=pose;
+        next.view[12]-=3;
+        CHECK(next.endpoints.Interpolate(.75f,next.sampled));
+        auto expected=fixed ? original : Reference(next,next.sampled,false);
+        if (variant!=Equal) expected.back()=-53.f;
+        auto lods=levels;
+        if (variant==DifferentLevel) lods[1]={69,23};
+        gfx::frames::capturing=dst.get();
+        Tape::Phase phase(dst.get(),1,5);
+        CHECK(Tape::Phase::World_Draw(*dst)==stored);
+        auto mesh=reserve(*dst,expected,lods);
+        mw::Capture capture(&next,next.endpoints,&next.sampled,.75f);
+        capture.semantics=next.semantics;
+        capture.inputs=next.inputs;
+        capture.grouped=capture.observe=true;
+        const bool accepted=mw::Share(*dst,mesh,fixed ? nullptr : &capture,&next.sampled,
+                                      next.view,next.projection,const_cast<float*>(mesh.constants),bytes);
+        CHECK(accepted==(variant!=DifferentLevel));
+        if (!accepted) {
+            CHECK(dst->used==bytes && !dst->optional_used && !dst->draws);
+            CHECK(!std::memcmp(mesh.constants,expected.data(),sizeof expected));
+            CHECK(!std::memcmp(mesh.table,lods.data(),sizeof lods));
+            CHECK(dst->Push("DrawMesh",mw::Draw{mesh,nullptr}));
+        }
+        const bool typed=variant==Equal || variant==Changed;
+        CHECK(dst->result.slots.planned==unsigned(typed) && dst->draws==1 && dst->meshes==1);
+        CHECK(dst->result.slots.bytes==((typed && (!fixed || variant==Changed)) ? sizeof original : 0));
+        if (variant==Tight) CHECK(dst->used<=bytes && !dst->malformed);
+        CHECK(phase.Close());
+        dst->view_open=false;
+        gfx::frames::capturing=nullptr;
+        Device device{expected};
+        shim.device=&device;
+        shim.vertices=shim.triangles=0;
+        dst->Execute();
+        const auto& r=dst->result;
+        CHECK(device.draws==1 && r.samples==1 && !r.errors && r.blocks.submitted==1);
+        CHECK(shim.vertices==UINT(lods[1].vertices) && shim.triangles==UINT(lods[1].triangles));
+        CHECK(r.view_meshes==unsigned(accepted) && !r.slots.failed && r.slots.submitted==unsigned(typed));
+        CHECK(r.slots.fixed==unsigned(typed && fixed) && r.slots.projected==unsigned(typed && !fixed));
+        CHECK(r.slots.first==r.slots.last && r.slots.first==(typed ? dst->completed[0] : 0));
+        const auto projected_at=typed && !fixed ? dst->completed[0] : 0;
+        CHECK(!r.slots.pending && r.slots.moved==unsigned(typed && !fixed));
+        CHECK(r.rigid_layouts.bound==unsigned(typed && ordinary) && r.rigid_layouts.Complete());
+        CHECK(!r.rigid_layouts.failed && (ordinary ? !r.compact.planned : !r.rigid_layouts.submitted));
+        CHECK(r.slots.projected_first==projected_at && r.slots.projected_last==projected_at);
+        CHECK(r.slots.moving_first==projected_at && r.slots.moving_last==projected_at);
+        CHECK(!std::memcmp(stored->mesh.constants,original.data(),sizeof original));
+        CHECK(!std::memcmp(stored->mesh.table,levels.data(),sizeof levels));
+        CHECK(src->result.samples==1 && !src->result.slots.submitted);
+    }
+    gfx::frames::share_assets=share;
+    gfx::frames::independent_registers=independent;
+}
+
 enum class Fault { None, Absent, Duplicate, Overlap, Gap, Ambiguous, Fixed };
 void Run(unsigned mask,bool transpose,unsigned lanes,Fault fault=Fault::None) {
     auto tape=std::make_unique<Tape>();
@@ -417,6 +556,9 @@ void Run(unsigned mask,bool transpose,unsigned lanes,Fault fault=Fault::None) {
         Admission(*tape,draw);
         Slots(draw,false);
         Slots(draw,true);
+        Shared_Slots(draw,false);
+        Shared_Slots(draw,false,true);
+        Shared_Slots(draw,true);
     }
     Projected(draw,transpose,false,false);
     Projected(draw,transpose,false);

@@ -135,6 +135,11 @@ struct Snapshot {
         }
     };
     Channels* channels=nullptr;
+    // Ordinary paid rigid meshes have their own compiler output, separate
+    // from the moving alternate-layout gate. ACT never reads this output
+    // until the source submission has completed on the graphics worker.
+    Channels* rigid_layout=nullptr;
+    const Channels* Layout() const noexcept { return channels ? channels : rigid_layout; }
     struct Changes {
         Binding written[5];
         rigid::Matrix target;
@@ -259,6 +264,20 @@ struct Snapshot {
             (channels=tape.Optional<Channels>())) {
             ++tape.result.channels.planned;
             return;
+        }
+        // Hand the full ABI upload to graphics. Avoid ACT interpolation,
+        // matrix lookup, inverse lighting, constant patching and neighbor
+        // template selection on this branch. A failed proof can submit
+        // the untouched native spans once, with no dependency on ACT.
+        if (frames::independent_registers && capture.grouped && !capture.channels &&
+            mesh.paid && tape.tick_geometry && tape.tick_material && tape.Publishing_Assets() &&
+            (semantics&(Clip|World_View)) && !(semantics&~(Supported|Eye|Light)) &&
+            (!mesh.high_count || mesh.high_first>=72)) {
+            if ((rigid_layout=tape.Optional<Channels>())) {
+                ++tape.result.rigid_layouts.planned;
+                return;
+            }
+            ++tape.result.rigid_layouts.capacity;
         }
         rigid::Matrix target;
         if (!endpoints.Interpolate(alpha,target) || std::memcmp(&target,&sampled,sizeof target)) return;
@@ -408,7 +427,7 @@ struct Snapshot {
                 if (!Object_Vectors(world,old_eye,old_light)) return;
                 if ((semantics&Eye) && !Locate_Vector(mesh,old_eye,4,bindings[3])) return;
                 if ((semantics&Light) && !Locate_Vector(mesh,old_light,inputs.light_lanes,bindings[4])) return;
-            } else if (!channels || !channels->valid) return;
+            } else if (!Layout() || !Layout()->valid) return;
         }
         float* next[]={matrices[0],matrices[1],matrices[2],eye,light};
         bool moved=false;
@@ -446,13 +465,13 @@ struct Snapshot {
         if (alpha>=1) rows=endpoints.current;
         else if (!endpoints.Interpolate(alpha,rows)) return false;
         if (std::memcmp(rows.row,sampled.row,sizeof rows.row)) return false;
-        if (channels && channels->Matches(mesh,semantics)) {
+        if (const auto* layout=Layout(); layout && layout->Matches(mesh,semantics)) {
             // This packet was proved by its first draw. Only the later
             // sample varies. Keep the original W and all static registers.
             std::memcpy(scratch,mesh.constants,16*(mesh.low+mesh.high_count));
             if (alpha<requested && requested<=1.f) {
                 Binding slots[5];
-                std::memcpy(slots,channels->slots,sizeof slots);
+                std::memcpy(slots,layout->slots,sizeof slots);
                 Retime(mesh,scratch,slots,nullptr,requested,changes);
             }
             return true;
@@ -514,15 +533,14 @@ struct Draw {
         }
         alignas(16) float scratch[4*255];
         Snapshot::Changes changes;
-        const bool compile=pose->channels && !frames::sample_result;
+        auto* compile=frames::sample_result ? nullptr : pose->channels ? pose->channels : pose->rigid_layout;
         bool rebuilt;
         if (compile) {
-            auto& output=*pose->channels;
-            output={};
-            rigid::Matrix rows;
-            rebuilt=pose->endpoints.Interpolate(pose->alpha,rows) &&
-                !std::memcmp(&rows,&pose->sampled,sizeof rows) &&
-                pose->Resolve(mesh,rows,pose->view,pose->inputs,output,scratch);
+            *compile={};
+            rigid::Matrix rows=pose->endpoints.current;
+            const bool sampled=pose->alpha==1.f || pose->endpoints.Interpolate(pose->alpha,rows);
+            rebuilt=sampled && !std::memcmp(&rows,&pose->sampled,sizeof rows) &&
+                pose->Resolve(mesh,rows,pose->view,pose->inputs,*compile,scratch);
         } else rebuilt=pose->Rebuild(mesh,scratch,frames::sample_alpha,changes);
         auto& stats=frames::Results(*pose->result);
         if (!rebuilt) ++stats.world_rejected;
@@ -530,7 +548,11 @@ struct Draw {
         const auto at=changes.count && pose->observe && SUCCEEDED(hr) ? frames::Stamp() : 0;
         if (changes.count) hr=changes.Restore(device,mesh,hr);
         if (at && SUCCEEDED(hr)) frames::Observe_Retimed(pose->endpoints.id,changes.target.row,at);
-        if (compile && SUCCEEDED(hr)) {
+        if (compile && pose->rigid_layout && SUCCEEDED(hr)) {
+            compile->valid=rebuilt;
+            stats.rigid_layouts.exact+=rebuilt;
+            stats.rigid_layouts.fallback+=!rebuilt;
+        } else if (compile && SUCCEEDED(hr)) {
             if (rebuilt) {
                 pose->channels->valid=true;
                 ++stats.channels.exact;

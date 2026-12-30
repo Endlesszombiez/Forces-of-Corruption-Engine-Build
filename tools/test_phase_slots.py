@@ -15,6 +15,19 @@ STATIC = ('Fork phase slots serial=2 source=1 planned=1 submitted=1 static=1 pro
           'failed=0 bytes=0 first=380 last=380\n')
 
 
+MOTION = ('Fork slot motion serial=2 projected_first=374 projected_last=439 moved=1 '
+          'moving_first=439 moving_last=439\n')
+STILL = ('Fork slot motion serial=2 projected_first=0 projected_last=0 moved=0 '
+         'moving_first=0 moving_last=0\n')
+STRICT = VALID + MOTION
+
+
+def hidden_pair(log):
+    hidden = log.replace('status=0', 'status=141953144').replace(tick(), '').replace(tick(1, 6, 123), '')
+    return (hidden.replace('serial=1 ', 'serial=5 ').replace('serial=2 ', 'serial=6 ')
+            .replace('source=1 ', 'source=5 ').replace('id=11 ', 'id=15 ').replace('id=12 ', 'id=16 '))
+
+
 class PhaseSlots(unittest.TestCase):
     def reject(self, changes):
         for old, new in changes:
@@ -55,12 +68,64 @@ class PhaseSlots(unittest.TestCase):
         hidden = VALID.replace('status=0', 'status=141953144')
         with self.assertRaises(RuntimeError):
             validate_slots(hidden)
-        hidden = hidden.replace(tick(), '').replace(tick(1, 6, 123), '')
-        hidden = (hidden.replace('serial=1 ', 'serial=5 ').replace('serial=2 ', 'serial=6 ')
-                  .replace('source=1 ', 'source=5 ').replace('id=11 ', 'id=15 ').replace('id=12 ', 'id=16 '))
-        totals = validate_slots(PAIR + STATIC + hidden)
+        totals = validate_slots(PAIR + STATIC + hidden_pair(VALID))
         self.assertEqual((totals['presented'], totals['occluded'], totals['static'], totals['projected']),
                          (1, 3, 2, 2))
+
+    def test_rigid_layout(self):
+        a = 'Fork rigid layouts serial=1 planned=3 exact=2 fallback=1 capacity=0 bound=0 submitted=0 failed=0\n'
+        b = 'Fork rigid layouts serial=2 planned=0 exact=0 fallback=0 capacity=0 bound=2 submitted=2 failed=0\n'
+        totals = validate_slots(STRICT + a + b, require_projected=True, require_layouts=True)
+        self.assertEqual((totals['layout_exact'], totals['layout_fallback'], totals['layout_presented']), (2, 1, 2))
+        for extra in ('', a, b, a + b + a, a + b + b, a.replace('exact=2', 'exact=1') + b,
+                      a.replace('exact=2 fallback=1', 'exact=1 fallback=2') + b,
+                      a + b.replace('submitted=2', 'submitted=1'), a + b.replace('failed=0', 'failed=1'),
+                      a.replace('capacity=0', 'capacity=1') + b, a + b.replace('serial=2', 'serial=7')):
+            with self.subTest(extra=extra), self.assertRaises(RuntimeError):
+                validate_slots(STRICT + extra, require_layouts=True)
+
+    def test_strict_motion(self):
+        totals = validate_slots(STRICT + hidden_pair(STRICT), require_projected=True)
+        for status in ('presented', 'occluded'):
+            self.assertEqual(totals[status + '_projected'], 2)
+            self.assertEqual(totals[status + '_moved'], 1)
+            self.assertEqual(totals[status + '_returns_inside'], 2)
+            self.assertEqual(totals[status + '_overlapping'], 1)
+            self.assertEqual(totals[status + '_moving_returns_inside'], 1)
+            self.assertEqual(totals[status + '_moving_overlapping'], 1)
+        partial = STRICT.replace(SECOND + PROGRAM, '') + hidden_pair(PAIR + STATIC + STILL)
+        self.assertEqual(validate_slots(partial, require_projected=True)['occluded_moved'], 0)
+        both = STRICT.replace('moved=1 moving_first=439', 'moved=2 moving_first=374')
+        self.assertEqual(validate_slots(both, require_projected=True)['presented_moving_returns_inside'], 2)
+
+    def test_motion_requires_real_presented_overlap(self):
+        quiet = STRICT.replace('moved=1 moving_first=439 moving_last=439', 'moved=0 moving_first=0 moving_last=0')
+        static = PAIR + STATIC + STILL
+        for log in (VALID, static, quiet, quiet + hidden_pair(STRICT), static + hidden_pair(STRICT),
+                    STRICT.replace(tick(), ''), STRICT.replace(tick(), tick(360, 439)),
+                    STRICT.replace(tick(), tick(439, 510)), STRICT.replace(tick(), tick(sync=125)),
+                    STRICT.replace('inside=2 sample=380', 'inside=0 sample=0')):
+            with self.subTest(log=log[-170:]), self.assertRaises(RuntimeError):
+                validate_slots(log, require_projected=True)
+        totals = validate_slots(quiet + hidden_pair(STRICT))
+        self.assertEqual((totals['presented_moving_returns_inside'], totals['occluded_moving_returns_inside']), (0, 1))
+
+    def test_motion_bijection_and_bounds(self):
+        for row in ('', MOTION * 2, MOTION.rstrip() + ' extra=0\n', MOTION.replace('serial=2', 'serial=3')):
+            with self.subTest(row=row), self.assertRaises(RuntimeError):
+                validate_slots(VALID + row, require_projected=True)
+        for old, new in (('projected_first=374', 'projected_first=373'), ('projected_last=439', 'projected_last=440'),
+                         ('projected_first=374', 'projected_first=0'), ('moving_first=439', 'moving_first=373'),
+                         ('moving_last=439', 'moving_last=440'), ('moving_first=439', 'moving_first=410'),
+                         ('moving_last=439', 'moving_last=0'), ('moved=1', 'moved=3'), ('moved=1', 'moved=0'),
+                         ('moved=1', 'moved=2'), ('projected_last=439', 'projected_last=438')):
+            with self.subTest(old=old, new=new), self.assertRaises(RuntimeError):
+                validate_slots(VALID + MOTION.replace(old, new))
+        for invalid in (PAIR + STATIC, PAIR + STATIC + STILL.replace('projected_first=0', 'projected_first=380'),
+                        PAIR + STATIC + STILL.replace('moving_last=0', 'moving_last=380'),
+                        STRICT.replace('poses=3 moved=2', 'poses=3 moved=0')):
+            with self.subTest(log=invalid[-170:]), self.assertRaises(RuntimeError):
+                validate_slots(STRICT + hidden_pair(invalid), require_projected=True)
 
     def test_records(self):
         for row in (SLOTS, RECORD, STORAGE, FIRST, tick()):

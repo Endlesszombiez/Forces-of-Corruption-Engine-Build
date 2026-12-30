@@ -166,7 +166,7 @@ struct Projected_View {
 
     bool Pack_Channels(const float* fresh) noexcept {
         const auto& p=*native.source->pose;
-        const auto* layout=p.channels;
+        const auto* layout=p.Layout();
         if (!layout || !layout->Matches(native.source->mesh,p.semantics) || !fresh) return false;
         const auto* prior=native.source->mesh.constants;
         for (unsigned i=0;i<layout->gap_count;++i) {
@@ -191,7 +191,7 @@ struct Projected_View {
     // uploads and the fourth light component belonging to the material.
     bool Reconstruct(float* out,rigid::Matrix* sampled=nullptr) const noexcept {
         const auto& p=*native.source->pose;
-        const auto* layout=p.channels;
+        const auto* layout=p.Layout();
         if (!compact || !camera || !layout || !layout->Matches(native.source->mesh,p.semantics)) return false;
         rigid::Matrix rows;
         if (camera->alpha==1.f) rows=p.endpoints.current;
@@ -241,7 +241,7 @@ struct Projected_View {
         bool changed=false;
         for (unsigned i=0;i<5;++i) {
             if (!(p.semantics&(1u<<i))) continue;
-            const auto& slot=p.channels->slots[i];
+            const auto& slot=p.Layout()->slots[i];
             Snapshot::Binding check{};
             if (i<3) {
                 if (!Snapshot::Locate(fresh,matrices[i],check,i==0) || check.ambiguous) return false;
@@ -384,7 +384,10 @@ struct Projected_View {
         const auto at=moved && observe ? frames::Stamp() : 0;
         auto& stats=native.output->result;
         ++stats.projected_submitted;
-        if (compact) {
+        if (compact && native.source->pose->rigid_layout) {
+            stats.rigid_layouts.submitted+=valid;
+            stats.rigid_layouts.failed+=!valid;
+        } else if (compact) {
             if (valid) {
                 ++stats.compact.submitted;
                 stats.compact.moved+=moved;
@@ -691,14 +694,12 @@ struct Slot_Draw {
     const float* oracle;
     bool indices,stream;
 
-    void Returned(bool projected,bool failed) const noexcept {
+    void Returned(bool projected,bool failed,bool moving=false) const noexcept {
         auto& s=output->result.slots;
-        ++s.submitted;
-        s.fixed+=!projected;
-        s.projected+=projected;
+        s.pending=true;
+        s.projection=projected;
+        s.motion=moving;
         s.failed+=failed;
-        s.last=frames::Stamp();
-        if (!s.first) s.first=s.last;
     }
     template<class Device> HRESULT Submit(Device* device) const noexcept {
         const auto hr=source->mesh.Submit_View(device,oracle,indices,stream);
@@ -720,9 +721,11 @@ struct Slot_View {
     template<class Device> HRESULT Submit(Device* device) const noexcept {
         Projected_View sample{{slot.source,slot.output,nullptr,{},slot.indices,slot.stream},
                               camera,expected,inputs,observe,statics,true};
-        const auto failures=slot.output->result.compact.failed;
+        const auto& result=slot.output->result;
+        const auto failures=result.projected_fallback;
+        const auto moved=result.projected_moved;
         const auto hr=sample.Submit(device,slot.oracle);
-        if (SUCCEEDED(hr)) slot.Returned(true,slot.output->result.compact.failed!=failures);
+        if (SUCCEEDED(hr)) slot.Returned(true,result.projected_fallback!=failures,result.projected_moved!=moved);
         return hr;
     }
     HRESULT operator()(IDirect3DDevice9* device) const noexcept { return Submit(device); }
@@ -754,7 +757,7 @@ inline bool Bind_Slot(frames::Tape& tape,const frames::Mesh& mesh,const Capture*
         }
     } else {
         const auto& pose=*entry->pose;
-        const auto* layout=pose.channels;
+        const auto* layout=pose.Layout();
         const auto& pair=pose.endpoints;
         if (!layout || !layout->Matches(entry->mesh,capture->semantics) ||
             pair.id!=capture->endpoints.id ||
@@ -773,10 +776,13 @@ inline bool Bind_Slot(frames::Tape& tape,const frames::Mesh& mesh,const Capture*
             return false;
         }
         ++tape.result.projected_planned;
-        auto& stats=tape.result.compact;
-        ++stats.planned;
-        stats.native+=bytes;
-        stats.static_bytes+=4*layout->static_lanes;
+        if (pose.rigid_layout) ++tape.result.rigid_layouts.bound;
+        else {
+            auto& stats=tape.result.compact;
+            ++stats.planned;
+            stats.native+=bytes;
+            stats.static_bytes+=4*layout->static_lanes;
+        }
     }
     ++tape.result.slots.planned;
     tape.result.slots.bytes+=retained;

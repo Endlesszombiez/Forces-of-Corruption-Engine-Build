@@ -56,6 +56,63 @@ void Check_Draw(mw::Draw& draw,bool rebuilt,HRESULT hr=S_OK) {
     CHECK(stats.tick_worlds==unsigned(rebuilt && SUCCEEDED(hr) && (draw.pose->endpoints.id>>63)));
 }
 
+void Worker_Layout() {
+    const auto old_share=std::exchange(gfx::frames::share_assets,true);
+    const auto old_independent=std::exchange(gfx::frames::independent_registers,true);
+    for (unsigned i=0;i<6;++i) {
+        Tape tape;
+        CHECK(tape.Init(4096));
+        tape.serial=71;
+        tape.controls=_mm_getcsr();
+        tape.tick_material=std::make_shared<unsigned>(5);
+        tape.tick_geometry=std::make_shared<unsigned>(6);
+        tape.Start_World(.25f);
+        mw::Snapshot pose{};
+        pose.result=&tape.result;
+        pose.endpoints.id=3;
+        pose.endpoints.previous={{1,0,0,2,0,1,0,4,0,0,1,6}};
+        pose.endpoints.current={{1,0,0,6,0,1,0,8,0,0,1,10}};
+        pose.alpha=.25f;
+        CHECK(pose.endpoints.Interpolate(pose.alpha,pose.sampled));
+        pose.semantics=mw::Clip;
+        engine::math::Matrix_Translation(pose.view,-8,3,6);
+        engine::math::Matrix_Perspective_Fov_RH(pose.projection,1.1f,1.65f,1,1000);
+        float matrices[3][16];
+        pose.Matrices(pose.sampled,matrices);
+        auto* data=static_cast<float*>(tape.Space(192));
+        std::memset(data,0,192);
+        std::memcpy(data+32,matrices[2],64);
+        if (i==1) std::memcpy(data,matrices[2],64); // ambiguous
+        if (i==2) ++pose.sampled.row[3]; // stale
+        if (i==3) tape.optional_used=1024*1024;
+        if (i==4) tape.tick_material.reset();
+        mw::Draw draw{{},&pose};
+        auto& mesh=draw.mesh;
+        mesh.low=8; mesh.high_first=247; mesh.high_count=4;
+        mesh.constants=data;
+        mesh.paid=true;
+        mw::Capture capture(&pose,pose.endpoints,&pose.sampled,.25f);
+        capture.grouped=true;
+        capture.semantics=pose.semantics;
+        pose.Compile_Source(tape,mesh,capture,data);
+        auto& s=tape.result.rigid_layouts;
+        if (i==3 || i==4) {
+            CHECK(!pose.rigid_layout && !s.planned && s.capacity==unsigned(i==3));
+            CHECK(pose.output.registers==data+32);
+            continue;
+        }
+        CHECK(pose.rigid_layout && !pose.rigid_layout->valid && !pose.output.registers && s.planned==1);
+        CHECK(!s.Complete() && !std::memcmp(data+32,matrices[2],64));
+        Device device{&mesh,i==0 || i==5,0,i==5 ? HRESULT(D3DERR_DEVICELOST) : HRESULT(S_OK)};
+        CHECK(draw.Submit(&device)==device.status && device.calls==4);
+        CHECK(pose.rigid_layout->valid==(i==0) && s.exact==unsigned(i==0));
+        CHECK(s.fallback==unsigned(i==1 || i==2) && s.Complete()==(i!=5));
+        CHECK(!std::memcmp(data+32,matrices[2],64));
+    }
+    gfx::frames::share_assets=old_share;
+    gfx::frames::independent_registers=old_independent;
+}
+
 void Cases() {
     Tape::Result result{};
     mw::Snapshot pose{};
@@ -733,6 +790,7 @@ void Storage() {
 }
 int main() {
     Cases();
+    Worker_Layout();
     Retime_Cases();
     View_Cases();
     Source_Cases();

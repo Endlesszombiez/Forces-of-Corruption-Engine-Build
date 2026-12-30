@@ -405,7 +405,7 @@ static bool Offscreen_Candidate(const Slot& slot,HRESULT status) noexcept {
         t.world.before && t.world.through && !t.rejected && display_updates.Closed() &&
         t.revision==resource_revision && t.generation==channel.generation && t.device==channel.real &&
         t.result.deferred_sources==t.result.source_draws && t.result.object_outputs==t.result.object_draws &&
-        t.result.channels.Complete() && t.result.independent_expected==t.result.independent_draws &&
+        t.result.channels.Complete() && t.result.rigid_layouts.Complete() && t.result.independent_expected==t.result.independent_draws &&
         t.result.mapped_expected==t.result.mapped_draws;
 }
 static Slot* World_Source(unsigned long long serial,float alpha,bool translated) noexcept {
@@ -657,6 +657,13 @@ void Complete(const char* reason) noexcept {
     if (slots.planned) std::fprintf(stderr,
         "Fork phase slots serial=%llu source=%llu planned=%u submitted=%u static=%u projected=%u failed=%u bytes=%u first=%lld last=%lld\n",
         serial,view_source,slots.planned,slots.submitted,slots.fixed,slots.projected,slots.failed,slots.bytes,slots.first,slots.last);
+    if (slots.planned) std::fprintf(stderr,
+        "Fork slot motion serial=%llu projected_first=%lld projected_last=%lld moved=%u moving_first=%lld moving_last=%lld\n",
+        serial,slots.projected_first,slots.projected_last,slots.moved,slots.moving_first,slots.moving_last);
+    const auto& layouts=r.rigid_layouts;
+    if (layouts.planned || layouts.bound || layouts.capacity) std::fprintf(stderr,
+        "Fork rigid layouts serial=%llu planned=%u exact=%u fallback=%u capacity=%u bound=%u submitted=%u failed=%u\n",
+        serial,layouts.planned,layouts.exact,layouts.fallback,layouts.capacity,layouts.bound,layouts.submitted,layouts.failed);
     const auto& programs=r.programs;
     if (programs.offered) std::fprintf(stderr,
         "Fork phase programs serial=%llu source=%llu offered=%u missing=%u shape=%u empty=%u matched=%u submitted=%u states=%u calls=%u patches=%u meshes=%u first=%lld last=%lld\n",
@@ -772,7 +779,7 @@ void Complete(const char* reason) noexcept {
     } else if (status==S_OK && !q.failed && generation==q.generation && t.world.through && !slot.Dependent()) {
         const char* veto=t.rejected ? t.rejected : !slot.acquired ? "entry_state" :
             (r.deferred_sources!=r.source_draws || r.object_outputs!=r.object_draws || r.mapped_draws!=r.mapped_expected ||
-             !r.channels.Complete() || r.independent_expected!=r.independent_draws) ? "unwritten_registers" :
+             !r.channels.Complete() || !r.rigid_layouts.Complete() || r.independent_expected!=r.independent_draws) ? "unwritten_registers" :
             !t.world.meshes ? "no_mesh" : t.revision!=resource_revision ? "resource_write" : nullptr;
         if (!veto) q.available=&slot;
         else std::fprintf(stderr,"Fork scene miss sync=%u serial=%llu reason=%s\n",sync,serial,veto);
