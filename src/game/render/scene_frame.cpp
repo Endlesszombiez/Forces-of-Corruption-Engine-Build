@@ -4,6 +4,7 @@
 #include "primitive_buffers.hpp"
 #include "primitive_effects.hpp"
 #include "postprocess_resources.hpp"
+#include "postprocess_pending.hpp"
 #include "scene_frame.hpp"
 #include "scene_retirement.hpp"
 #include "particle_owner_dispatch.hpp"
@@ -418,6 +419,33 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  }
  context.QueueB[context.QueueB_Count]=nullptr;--context.QueueB_Count;sample.Drain(scene,members);
 }
+}
+// A repeat never consults an old scene pointer. Compare the primary
+// extraction with the live ACT layer before handing off just the numeric
+// interpolation fraction and a pinned command range.
+bool frames::Sample_Tactical_Body(void* layer) noexcept {
+ auto* t=capturing;
+ if (!t || !layer || !published.serial || published.sync!=t->frame || published.serial+1!=t->serial)
+  return false;
+ const auto& scene=*static_cast<const Scene*>(layer);
+ const auto& members=*static_cast<const Simple_Scene_Members*>(layer);
+ const auto& k=published;
+ const auto reject=[](const char* why) { Reject_World(why); return false; };
+ if (k.mode!=rigid::mode_key || k.generation!=rigid::epoch || k.scene!=reinterpret_cast<std::uintptr_t>(layer) ||
+     k.birth!=motion::Scene_Birth(scene.Transform) || k.membership!=Membership_Revision(layer) ||
+     k.count!=members.Renderables.Count || scene.Time!=k.time || scene.Objects.Count ||
+     scene.Terrain || !members.Submit || members.Debug_Camera || unsigned(members.Fit_Camera)!=(k.flags>>31))
+  return reject("body_scene");
+ if (!scene.Camera || std::memcmp(scene.Camera,&k.view,sizeof k.view)) return reject("body_camera");
+ if (Postprocess().Mode || Pending_Postprocess_Mode() || Primitive_Render_Queue().First!=Primitive_Render_Queue().Last)
+  return reject("body_pending");
+ if (!members.Light || std::memcmp(&reinterpret_cast<const Light_Context*>(members.Light)->Ambient,k.light,sizeof k.light) ||
+     std::memcmp(&scene.Defaults,&k.defaults,sizeof k.defaults) || std::memcmp(&Render_Features(),&k.features,sizeof k.features) ||
+     std::memcmp(scene.Background,k.fog,sizeof k.fog)) return reject("body_settings");
+ if (!Reuse_Body(k.serial,rigid::fraction)) return false;
+ published={};
+ Reset_Primitive_Buffer_Ranges();
+ return true;
 }
 // Start before the device baseline, clear, sky and scene callbacks. The
 // source has completed on graphics. The camera is a prediction only.

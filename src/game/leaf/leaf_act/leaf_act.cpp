@@ -1199,6 +1199,20 @@ void Release_AI_Diagnostic_ACT() {
 }
 }
 namespace leaf {
+// Resolve only on ACT, after the pre-render mode callback. Never follow a
+// pointer saved in a prior snapshot, even if the mode appears unchanged.
+void* Tactical_Layer_ACT() {
+    using namespace engine::graphics;
+    auto* mode=Local_Space_Battle_ACT();
+    if (!mode || reinterpret_cast<std::uintptr_t>(mode)!=rigid::mode_key ||
+        mode->Vtable!=engine::modes::Native_Mode_Table(engine::modes::Mode_Kind::Space).data() ||
+        mode->Tactical_Paused || *engine::simulation::Synchronizer_Field<U8,0x37>() ||
+        *engine::simulation::Synchronizer_Field<U8,0xb0b5>() || engine::ui::Splash_Control().Create_After_Frame ||
+        *engine::video::Field<void*,0x140b30690>()) return nullptr;
+    void* wrapper=nullptr;
+    std::memcpy(&wrapper,reinterpret_cast<const std::byte*>(mode)+0x328,sizeof wrapper);
+    return Live_Rts_Layer(wrapper);
+}
 // Owner-only qualification. A mode can be replaced during input, story,
 // or pre-render callbacks, including a load reusing the same address.
 bool Can_Draw_Galaxy_ACT(const void* sampled,unsigned long long generation) {
@@ -1376,6 +1390,8 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                         engine::development::Environment("EAW_FORK_TICK_ASSETS")=="1";
                     engine::graphics::frames::independent_registers=engine::graphics::frames::share_assets &&
                         engine::development::Environment("EAW_FORK_INDEPENDENT_REGISTERS")=="1";
+                    engine::graphics::frames::body_frames=engine::graphics::frames::independent_registers &&
+                        engine::graphics::frames::tick_assets && engine::development::Environment("EAW_FORK_BODY_FRAMES")=="1";
                     engine::graphics::frames::offscreen_worlds=engine::graphics::frames::scene_reuse &&
                         engine::development::Environment("EAW_FORK_OFFSCREEN_WORLDS")=="1";
                     engine::graphics::frames::offscreen_views=engine::graphics::frames::offscreen_worlds &&

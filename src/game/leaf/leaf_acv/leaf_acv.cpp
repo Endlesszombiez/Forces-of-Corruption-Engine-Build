@@ -1586,6 +1586,10 @@ bool Handle_Key_Down_ACV(std::int32_t key, std::uint32_t state) {
 REIMPL_REPLACE(0x140061fe0, Handle_Key_Down_ACV);
 
 std::intptr_t Main_Window_Procedure_ACV(void* window, std::uint32_t message, std::uint64_t wparam, std::int64_t lparam) {
+    if ((message>=WM_KEYFIRST && message<=WM_KEYLAST) || (message>=WM_MOUSEFIRST && message<=WM_MOUSELAST) ||
+        message==WM_INPUT || message==WM_ACTIVATE || message==WM_CAPTURECHANGED || message==WM_KILLFOCUS ||
+        message==WM_SETFOCUS || message==WM_COMMAND || message==WM_CLOSE)
+        ++engine::graphics::frames::input_revision;
     if(message==WM_NULL)engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::NullBeforeIME);
     if(message==WM_CLOSE)engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::CloseBeforeIME);
     if(message==WM_KEYDOWN&&wparam==VK_ESCAPE)engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::EscapeBeforeIME);

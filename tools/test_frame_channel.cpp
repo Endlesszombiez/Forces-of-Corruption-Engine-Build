@@ -150,6 +150,72 @@ static void Check_Resample() {
     channel.Release(source);
 }
 
+static void Check_Body() {
+    auto& source=channel.slots[0];
+    auto& target=channel.slots[1];
+    auto& a=source.tape;
+    auto& b=target.tape;
+    a.frame=b.frame=71;
+    a.serial=11;
+    b.serial=12;
+    a.device=b.device=channel.real;
+    a.generation=b.generation=channel.generation;
+    a.controls=b.controls=_mm_getcsr();
+    unsigned writes=0;
+    auto cache=[&](IDirect3DDevice9*) noexcept { ++writes; return S_OK; };
+    auto ok=[](IDirect3DDevice9*) noexcept { return S_OK; };
+    auto draw=[&](IDirect3DDevice9*) noexcept {
+        auto& stats=Results(a.result);
+        const bool retimed=sample_result && stats.quads==1;
+        assert(sample_alpha==(retimed ? .6f : -1.f));
+        ++stats.quads;
+        return S_OK;
+    };
+    assert(a.Push("BeginScene",ok));
+    a.Start_Body(input_revision);
+    assert(a.Push("DrawSky",draw));
+    assert(a.Primary("SaveSceneEntry",cache));
+    a.Start_World(.2f);
+    assert(a.Push("DrawMesh",draw));
+    a.Close_World();
+    assert(a.Primary("ClassifyNextView",cache));
+    assert(a.Push("DrawHUD",draw));
+    a.Close_Body();
+    assert(a.Push("EndScene",ok));
+    a.Execute();
+    assert(writes==2 && a.result.samples==3 && a.body.prefix==1 && a.body.suffix==1);
+    auto rejected=[&] { assert(b.Resample(a,.6f,true)==D3DERR_INVALIDCALL && !b.result.samples); };
+    ++b.serial;
+    rejected();
+    --b.serial;
+    a.body.veto="upload_order";
+    rejected();
+    a.body.veto=nullptr;
+    ++b.generation;
+    rejected();
+    --b.generation;
+    scene_reuse=body_frames=true;
+    b.begins=1;
+    channel.current=&target;
+    channel.available=&source;
+    source.acquired=source.body_acquired=true;
+    capturing=&b;
+    for (auto* revision:{&input_revision,&body_revision,&display_updates.version,&resource_revision}) {
+        ++*revision;
+        assert(!Reuse_Body(a.serial,.6f) && !target.Dependent() && channel.available==&source);
+        --*revision;
+    }
+    scene_reuse=body_frames=false;
+    capturing=nullptr;
+    channel.current=nullptr;
+    std::thread consumer([&] { assert(b.Resample(a,.6f,true)==S_OK); });
+    consumer.join();
+    assert(writes==2 && a.result.quads==3 && b.result.quads==3 && b.result.samples==3);
+    channel.Release(target);
+    channel.Release(source);
+    assert(!source.body_acquired && !a.body.range.before && !a.body.uploads);
+}
+
 static void Check_Offscreen(Marker& marker) {
     auto& source=channel.slots[0];
     auto& destination=channel.slots[1];
@@ -530,6 +596,38 @@ int main() {
     channel.available=&channel.slots[2];
     Begin();
     assert(!channel.available);
+    {
+        Display_Publication writer,primary,second;
+        auto* radar=&markers[0];
+        auto* grid=&markers[1];
+        auto refs=radar->refs;
+        {
+            Display_Writer write(radar,Display_Layer::Minimap);
+            assert(Display_Writer::Kind(radar)==Display_Layer::Minimap);
+            assert(Display_Writer::Kind(grid)==Display_Layer::Unknown);
+            writer.Add(radar,Display_Writer::Kind(radar));
+        }
+        assert(Display_Writer::Kind(radar)==Display_Layer::Unknown);
+        writer.Add(grid,Display_Layer::Grid);
+        primary.Publish(writer,2,7);
+        assert(!writer.count && radar->refs==refs+1);
+        writer.Add(radar,Display_Layer::Minimap);
+        second.Publish(writer,3,7);
+        assert(!second.Check(primary,3,7) && radar->refs==refs+2);
+        assert(second.Check(primary,4,7) && second.Check(primary,3,8));
+        writer.Add(grid,Display_Layer::Minimap);
+        second.Publish(writer,3,7);
+        assert(second.Check(primary,3,7) && radar->refs==refs+1);
+        writer.Add(radar,Display_Layer::Unknown);
+        second.Publish(writer,3,7);
+        assert(second.Check(primary,3,7));
+        for(unsigned i=0;i<17;++i) writer.Add(grid,Display_Layer::Grid);
+        assert(writer.invalid && writer.count==16);
+        writer={};
+        second={};
+        primary={};
+        assert(radar->refs==refs && grid->refs==refs);
+    }
     Display_Updates changes;
     changes.Begin(&markers[0]);
     changes.Begin(&markers[1]);
@@ -541,6 +639,7 @@ int main() {
     changes.End(&markers[0],E_FAIL);
     assert(!changes.Closed() && changes.version==2);
     Check_Resample();
+    Check_Body();
     Check_Offscreen(markers[0]);
     Check_Translated_Views(markers);
     Check_Display_Admission(markers);

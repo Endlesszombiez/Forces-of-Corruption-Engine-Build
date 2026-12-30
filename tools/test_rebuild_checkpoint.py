@@ -361,6 +361,8 @@ def main():
     parser.add_argument('--transparent-pass', choices=TRANSPARENT_MODES)
     parser.add_argument('--rigid-runs', action='store_true')
     parser.add_argument('--independent-registers', action='store_true')
+    parser.add_argument('--body-frames', action='store_true',
+                        help='Verify complete frame resampling and concurrent mesh motion in stock space combat')
     parser.add_argument('--share-assets', action='store_true')
     parser.add_argument('--tick-assets', action='store_true')
     parser.add_argument('--offscreen-views', action='store_true',
@@ -385,6 +387,8 @@ def main():
     args = parser.parse_args()
     if args.continue_campaign and (args.only != 'campaign' or args.cross_load or args.skirmish != 'base'):
         parser.error('--continue-campaign requires --only campaign on stock FoC')
+    if args.body_frames and not (args.independent_registers and args.dxvk_replay and args.tick_assets):
+        parser.error('--body-frames requires --independent-registers --dxvk-replay --tick-assets')
     if args.tick_assets and not args.share_assets:
         parser.error('--tick-assets requires --share-assets')
     if args.independent_registers and not (args.share_assets and args.rigid_runs):
@@ -442,7 +446,7 @@ def main():
                            transparent_pass=args.transparent_pass if kind == 'space' else None,
                            verify_visibility=args.verify_visibility and kind == 'space',
                            release_camera=args.release_camera and kind == 'space',
-                           station_upgrade=args.station_upgrade,
+                           station_upgrade=args.station_upgrade, body_frames=args.body_frames,
                            wait_for_contact=args.wait_for_contact and kind == 'space',
                            draw_carry=args.draw_carry and kind == 'space',
                            draw_clock=args.draw_clock and kind == 'space', catch_up=args.catch_up and kind == 'space',

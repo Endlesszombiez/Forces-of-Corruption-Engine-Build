@@ -1,5 +1,6 @@
 #pragma once
 #include <d3d9.h>
+#include "display_publication.hpp"
 #include "motion_check.hpp"
 #include "pass_bindings.hpp"
 #include "vertex_registers.hpp"
@@ -43,12 +44,13 @@ struct Display_Updates {
     bool Closed() const noexcept { return !failed && !pending; }
 };
 inline thread_local Display_Updates display_updates;
+inline thread_local bool body_frames=false;
 
 // One immutable packet owns all command closures and variable length inputs.
 // Only the owner constructs/destroys a tape. The consumer may touch the
 // command values, retained D3D references and declared output spans. A
 // first-view register output becomes read-only at the worker join.
-inline thread_local unsigned long long resource_revision=0;
+inline thread_local unsigned long long resource_revision=0,body_revision=0;
 inline thread_local bool share_assets=false,independent_registers=false;
 inline thread_local float sample_alpha=-1.f;
 
@@ -60,7 +62,7 @@ class Tape {
         void (*destroy)(Command*) noexcept;
         bool draw,begin,end,cleanup;
         bool track_vertex=false,sorted_state=false;
-        bool phase_start:1=false,phase_end:1=false,world_draw:1=false;
+        bool phase_start:1=false,phase_end:1=false,world_draw:1=false,primary_only:1=false;
     };
     template<class F> struct Item : Command {
         F action;
@@ -208,6 +210,39 @@ public:
         float alpha=0;
         Pass_Totals packed;
     } world;
+    // An additional presentation covers everything between BeginScene and
+    // EndScene. Only the primary execution creates caches and entry states.
+    struct Body {
+        Range range{};
+        Display_Publication display;
+        unsigned long long resources=0,buffers=0,input=0;
+        unsigned uploads=0,prefix=0,suffix=0;
+        bool open=false,sampled=false,applied=false;
+        const char* veto=nullptr;
+    } body;
+    void Start_Body(unsigned long long input) noexcept {
+        transparent=nullptr;
+        body.open=true;
+        body.range.before=last;
+        body.range.count=count;
+        body.resources=resource_revision;
+        body.buffers=body_revision;
+        body.input=input;
+    }
+    void Close_Body() noexcept {
+        if (!body.open) return;
+        transparent=nullptr;
+        body.open=false;
+        auto& range=body.range;
+        range.through=last;
+        range.count=count-range.count;
+        range.draws=draws;
+        range.meshes=meshes;
+        range.other=legacy_meshes;
+        range.packed=packed;
+        range.alpha=world.alpha;
+        body.suffix=draws-body.prefix-world.draws;
+    }
     bool offer=false,uploaded=false;
     const char* rejected=nullptr;
     Tape* source=nullptr;
@@ -271,6 +306,7 @@ public:
     }
     void Start_World(float alpha) noexcept {
         transparent=nullptr;
+        if (body.open) body.prefix=draws;
         world={last,nullptr,draws,meshes,legacy_meshes,count,alpha};
         world.packed=packed;
         offer=true;
@@ -400,6 +436,7 @@ public:
         head=last=transparent=nullptr;
         count=draws=begins=ends=meshes=legacy_meshes=0;
         world={};
+        body={};
         packed={};
         offer=uploaded=false;
         source=view_source=nullptr;
@@ -466,6 +503,11 @@ public:
     template<class Fn> bool Push(const char* method,Fn&& fn) noexcept {
         return Store(method,std::forward<Fn>(fn))!=nullptr;
     }
+    template<class Fn> bool Primary(const char* method,Fn&& fn) noexcept {
+        if (!Push(method,std::forward<Fn>(fn))) return false;
+        last->primary_only=true;
+        return true;
+    }
     void Observe(unsigned long long id,const float* rows,long long at) noexcept {
         if (points<2048) receipts[points++]={id,at,{rows[3],rows[7],rows[11]}};
     }
@@ -483,7 +525,7 @@ public:
         }
         result.endpoint_id=0;
     }
-    HRESULT Resample(const Tape& previous,float alpha) noexcept;
+    HRESULT Resample(const Tape& previous,float alpha,bool whole=false) noexcept;
     // A nested device submission owns its receipts even if the caller
     // is replaying a range into a different destination.
     struct Sample_Scope {
@@ -637,11 +679,15 @@ inline Tape::Sample_Scope::~Sample_Scope() {
 inline Tape::Result& Results(Tape::Result& original) noexcept {
     return sample_result ? *sample_result : original;
 }
-inline HRESULT Tape::Resample(const Tape& previous,float alpha) noexcept {
+inline HRESULT Tape::Resample(const Tape& previous,float alpha,bool whole) noexcept {
     // Retimed draws can issue direct register restores outside Submit_View.
     // Keep the entire resample, including failure cleanup, untracked.
     Invalidate_Vertex();
-    const auto& range=previous.world;
+    const auto& range=whole ? previous.body.range : previous.world;
+    if (whole && (previous.body.open || previous.body.veto || previous.body.sampled ||
+        previous.source || previous.view_source || previous.serial+1!=serial ||
+        !previous.world.through || !previous.world.draws || !previous.body.suffix ||
+        range.draws!=previous.draws || range.draws!=previous.result.samples)) return D3DERR_INVALIDCALL;
     if (sample_result || !range.before || !range.through || !range.draws ||
         previous.device!=device || previous.generation!=generation || previous.frame!=frame ||
         ((previous.controls^controls)&~63u) ||
@@ -655,10 +701,17 @@ inline HRESULT Tape::Resample(const Tape& previous,float alpha) noexcept {
     Pass_Bindings inline_phase;
     sampling=this;
     sample_result=&result;
-    sample_alpha=alpha;
+    // The sky and HUD use their captured clocks. Attribute all receipts
+    // to this display, but retime only the enclosed tactical world.
+    sample_alpha=whole ? -1.f : alpha;
     HRESULT hr=D3DERR_INVALIDCALL;
     for (auto* c=range.before->next;c;c=c->next) {
         if (c->begin || c->end) { hr=D3DERR_INVALIDCALL; break; }
+        if (whole && c==previous.world.before->next) sample_alpha=alpha;
+        if (c->primary_only) {
+            if (c==range.through) { hr=S_OK; break; }
+            continue;
+        }
         if (c->draw && !result.first) result.first=Stamp();
         if (c->phase_start) inline_phase.Begin(result.sampled_phase);
         hr=c->run(*this,c,device);
@@ -672,6 +725,7 @@ inline HRESULT Tape::Resample(const Tape& previous,float alpha) noexcept {
             if (c->phase_end && SUCCEEDED(hr)) ++result.sampled_phase.ended;
             Pass_Bindings::active=nullptr;
         }
+        if (whole && c==previous.world.through) sample_alpha=-1.f;
         if (FAILED(hr) || c==range.through) break;
         hr=D3DERR_INVALIDCALL;
     }

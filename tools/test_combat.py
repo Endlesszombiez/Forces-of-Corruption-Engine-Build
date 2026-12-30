@@ -899,7 +899,10 @@ def station_evidence(play, loops):
     return None
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_replay=False, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False, transparent_pass=None, wait_for_contact=False, rigid_runs=False, offscreen_worlds=False, offscreen_views=False, share_assets=False, independent_registers=False, tick_assets=False, station_upgrade=False):
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_replay=False, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False, transparent_pass=None, wait_for_contact=False, rigid_runs=False, offscreen_worlds=False, offscreen_views=False, share_assets=False, independent_registers=False, tick_assets=False, station_upgrade=False, body_frames=False):
+    if body_frames:
+        require(independent_registers and dxvk_replay and tick_assets and share_assets and rigid_runs,
+                'Body frames require independent registers, DXVK replay, paid shared assets and rigid runs')
     require(not wait_for_contact or release_camera, 'Contact check requires camera release')
     require(not offscreen_views or (offscreen_worlds and release_camera),
             'Offscreen views require offscreen worlds and camera release')
@@ -992,6 +995,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_rep
                 env['EAW_FORK_TICK_ASSETS'] = '1'
             if independent_registers:
                 env['EAW_FORK_INDEPENDENT_REGISTERS'] = '1'
+                if body_frames:
+                    env['EAW_FORK_BODY_FRAMES'] = '1'
         if offscreen_worlds:
             env['EAW_FORK_OFFSCREEN_WORLDS'] = '1'
             if offscreen_views:
@@ -1147,6 +1152,9 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_rep
                 from phase_blocks import validate as validate_blocks, validate_programs, validate_slots, validate_order
                 print('Opaque phase blocks', validate_blocks(gameplay), flush=True)
                 print('Opaque section order', validate_order(gameplay), flush=True)
+                if body_frames:
+                    from body_frames import validate as validate_body
+                    print('Resampled frame bodies', validate_body(gameplay), flush=True)
                 if verify_visibility:
                     from camera_orders import validate as validate_camera
                     print('Worker camera orders', validate_camera(gameplay), flush=True)

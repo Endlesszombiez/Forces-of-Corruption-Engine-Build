@@ -9,4 +9,6 @@ void End_Generation(const char* reason);
 bool Ready_For_Load() noexcept;
 bool Before_Display_Change() noexcept;
 void Invalidate_Window_Output() noexcept;
+// Window owner only. Even input consumed by IME invalidates a retained HUD.
+inline thread_local unsigned long long input_revision=0;
 }

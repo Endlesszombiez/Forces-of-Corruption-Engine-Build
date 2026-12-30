@@ -18,6 +18,9 @@ bool Enabled() noexcept;
 // Only scheduled local space frames may publish or sample a world range.
 // The owner checks scene identity and effective camera before calling Reuse.
 inline thread_local bool scene_reuse=false;
+void Open_Body() noexcept;
+bool Reuse_Body(unsigned long long serial,float alpha) noexcept;
+bool Sample_Tactical_Body(void* layer) noexcept;
 // Private verification of a completed offscreen world. Never changes
 // Present status or eligibility for displayed-frame or motion evidence.
 inline thread_local bool offscreen_worlds=false,offscreen_views=false;

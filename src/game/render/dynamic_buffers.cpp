@@ -21,9 +21,14 @@ void Report(HRESULT status) noexcept {
     if(FAILED(status)){OutputDebugStringA(Diagnostic_Name(status));OutputDebugStringA("\n");}
 }
 thread_local frames::Upload_Sequence upload_sequence;
+// A sky-layer write can establish a stream for the rest of the body.
+// It must never authorize an append when sampling just the world.
+thread_local frames::Upload_Sequence body_uploads;
 void Created_Buffer(const void* buffer) noexcept {
     if(buffer && frames::Recording() && frames::capturing->offer)
         upload_sequence.Created(frames::Serial(),buffer);
+    if(buffer && frames::Recording() && frames::capturing->body.open)
+        body_uploads.Created(frames::Serial(),buffer);
 }
 void* Construct_Vertex(void* storage,std::uint32_t format,std::uint32_t bytes) {
     auto* state=static_cast<Dynamic_Vertex_Buffer*>(storage);
@@ -72,6 +77,7 @@ HRESULT Map_Upload(Buffer* buffer,UINT offset,UINT bytes,DWORD flags,void** outp
         }
         frames::Barrier("dynamic_scratch_full");
     } else frames::Barrier("direct_dynamic_lock");
+    ++frames::body_revision;
     return buffer->Lock(offset,bytes,output,flags);
 }
 
@@ -80,6 +86,7 @@ HRESULT Record_Upload(const char* method,const void* frozen,unsigned bytes,effec
                       unsigned styles,Command&& command) noexcept {
     auto* tape=frames::capturing;
     const auto hr=frames::Record(method,std::forward<Command>(command));
+    if (!tape || frames::capturing!=tape) ++frames::body_revision;
     // Record can flush and execute inline. In that case an adopted payload
     // dies with the closure and must never enter the index.
     if (SUCCEEDED(hr) && tape && frames::capturing==tape)
@@ -106,6 +113,7 @@ HRESULT End_Upload(Buffer* buffer,const char* method) noexcept {
             std::fputc('\n',stderr);
         }
         frames::Barrier("direct_dynamic_unlock");
+        ++frames::body_revision;
         return buffer->Unlock();
     }
     const auto offset=slot->offset,bytes=slot->bytes;
@@ -118,6 +126,17 @@ HRESULT End_Upload(Buffer* buffer,const char* method) noexcept {
                 ? upload_sequence.Commit(tape->serial,buffer,offset,bytes,flags==D3DLOCK_DISCARD) : Action::Reject;
             if(action==Action::Reject) tape->Reject_Reuse("upload_order");
             else if(action==Action::Discard) flags=D3DLOCK_DISCARD;
+        }
+        if(tape->body.open) {
+            using Action=frames::Upload_Sequence::Action;
+            const auto action=(flags==D3DLOCK_DISCARD || flags==D3DLOCK_NOOVERWRITE)
+                ? body_uploads.Commit(tape->serial,buffer,offset,bytes,flags==D3DLOCK_DISCARD) : Action::Reject;
+            if(action==Action::Reject) {
+                if(!tape->body.veto) tape->body.veto="upload_order";
+            } else {
+                if(action==Action::Discard) flags=D3DLOCK_DISCARD;
+                ++tape->body.uploads;
+            }
         }
     }
     const auto* staged=ranges[slot-mappings].get();
@@ -167,6 +186,7 @@ HRESULT End_Upload(Buffer* buffer,const char* method) noexcept {
     }
     // A barrier or a full arena disarmed capture after the CPU lock.
     frames::Barrier("interrupted_dynamic_upload");
+    ++frames::body_revision;
     return frames::Check_Submission(frames::view_upload::Replay(buffer,offset,bytes,flags,data,staged ? staged->View() : effects::Batch{},nullptr));
 }
 

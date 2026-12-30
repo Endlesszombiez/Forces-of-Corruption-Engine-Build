@@ -1,3 +1,4 @@
+#include "game/render/display_publication.hpp"
 #include "game/application/space_restore_trace.hpp"
 #include "game/ai/build_task.hpp"
 #include "game/ai/perception_selectors.hpp"
@@ -137,7 +138,13 @@ REIMPL_REPLACE(0x14072de10,leaf::Evaluate_Active_Ability_Ratio_WM);
 bool Begin_Minimap_Update_WM(void* self,std::uint8_t clear) {
  auto* s=static_cast<Minimap_WM*>(self);if((s->Second.Last-s->Second.First)/0x54!=0)s->Second.Last=s->Second.First;if((s->First.Last-s->First.First)/0x54!=0)s->First.Last=s->First.First;
  using Thread=U32(*)();if((*reimpl::at<Thread>(reimpl::Import::KERNEL32_GetCurrentThreadId))()==*engine::threading::Main_Id_Field<U32>()&&*engine::graphics::Render_Pass_Active_Field<std::uint8_t>())return false;
- if(!Ensure_Minimap_Textures_VU(s,s->Width,s->Height,0))return false;s->Lock=nullptr;Lock_2D_Texture_NA(s->Texture,nullptr,reinterpret_cast<void**>(&s->Lock));if(!s->Lock)return false;
+ if(!Ensure_Minimap_Textures_VU(s,s->Width,s->Height,0))return false;
+ s->Lock=nullptr;
+ {
+  engine::graphics::frames::Display_Writer write(s->Texture,engine::graphics::frames::Display_Layer::Minimap);
+  Lock_2D_Texture_NA(s->Texture,nullptr,reinterpret_cast<void**>(&s->Lock));
+ }
+ if(!s->Lock)return false;
  if(clear){U32 bytes=static_cast<U32>(s->Height)*static_cast<U32>(s->Width)*4u;std::memset(s->Lock->Bits,0,static_cast<std::size_t>(static_cast<std::int64_t>(static_cast<I32>(bytes))));}return true;
 }
 REIMPL_REPLACE(0x14026a6b0,leaf::Begin_Minimap_Update_WM);

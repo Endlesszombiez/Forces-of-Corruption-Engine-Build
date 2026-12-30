@@ -1,3 +1,4 @@
+#include "game/render/display_publication.hpp"
 #include "game/render/fog_resources.hpp"
 #include "game/render/terrain_overlay.hpp"
 #include "game/render/render_references.hpp"
@@ -616,7 +617,10 @@ void Blur_And_Flush_Grid(Fow_Grid_Object* self, std::int32_t stride, std::uintpt
         table = self->Table_f90;
     }
 
-    leaf::Lock_2D_Texture_NA(self->Handle_360, nullptr, nullptr);
+    {
+        engine::graphics::frames::Display_Writer write(self->Handle_360,engine::graphics::frames::Display_Layer::Fog);
+        leaf::Lock_2D_Texture_NA(self->Handle_360, nullptr, nullptr);
+    }
 
     std::int32_t row = region->Top_08;
     if (row < region->Bottom_0c) {

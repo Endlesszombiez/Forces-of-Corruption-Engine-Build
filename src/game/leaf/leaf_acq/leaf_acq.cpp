@@ -1,4 +1,7 @@
 #include "game/render/frame_handoff.hpp"
+#include "game/render/frame_upload.hpp"
+#include "game/render/primitive_buffers.hpp"
+#include "game/render/postprocess_pending.hpp"
 #include "game/application/development_session.hpp"
 #include "game/application/demo_timer.hpp"
 #include "game/render/shader_packet.hpp"
@@ -265,71 +268,92 @@ void Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::ti
     engine::graphics::shader_jobs::Frame shader_frame(*engine::simulation::Synchronizer_Field<std::uint32_t,0x0>());
     engine::graphics::frame_metrics::Begin(*engine::simulation::Synchronizer_Field<std::uint32_t,0x0>());
     engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::RenderFrameBegun);
-    if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) {
-        engine::graphics::Draw_Profile profile(*engine::simulation::Synchronizer_Field<std::uint32_t,0>());
-        engine::graphics::Draw_Profile::Span active_mode(engine::graphics::Draw_Profile::Mode);
-        static const bool probe = engine::development::Background() &&
-            engine::development::Environment("EAW_FORK_MOTION_PROBE") == "1";
-        if (probe) {
-            const auto sync = *engine::simulation::Synchronizer_Field<std::uint32_t,0>();
-            const auto age = engine::timing::Clock_Ticks() - engine::timing::Clock_Origin() -
-                *engine::simulation::Synchronizer_Field<std::uint32_t,0x50>();
-            engine::graphics::motion::Scene scope(wait != nullptr, sync, age,
-                *engine::simulation::Synchronizer_Field<std::uint32_t,0x18>());
-            Render_Active_Mode_LZ(modes, elapsed);
-            if (auto* scene = engine::graphics::motion::active)
-                std::fprintf(stderr, "Fork motion sync=%u alpha=%g draws=%u\n", sync, scene->alpha, scene->draws);
-        } else {
-            engine::graphics::rigid::World world;
-            Render_Active_Mode_LZ(modes, elapsed);
+    // The ordinary owner pump, mode update, GUI clock and BeginScene still
+    // happen every time. A further same-tick display may sample the completed
+    // UI and sky with its world instead of rerunning extraction callbacks.
+    namespace frames=engine::graphics::frames;
+    auto* layer=frames::body_frames && frames::capturing && dispatch.Record && !dispatch.Galaxy &&
+        scheduled && !midpoint && should_draw() && engine::graphics::rigid::fraction>=0 &&
+        !engine::ui::enhancements::Is_Open() && !engine::graphics::Pending_Postprocess_Mode() &&
+        !frames::Has_Open_Uploads() ? Tactical_Layer_ACT() : nullptr;
+    const bool sampled=layer && !allow_capture && frames::Sample_Tactical_Body(layer);
+    if (layer && !sampled && engine::graphics::rigid::fraction<1) {
+        frames::Open_Body();
+        if (frames::capturing && frames::capturing->body.open) engine::graphics::Reset_Primitive_Buffer_Ranges();
+    }
+    if (!sampled) {
+        if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) {
+            engine::graphics::Draw_Profile profile(*engine::simulation::Synchronizer_Field<std::uint32_t,0>());
+            engine::graphics::Draw_Profile::Span active_mode(engine::graphics::Draw_Profile::Mode);
+            static const bool probe = engine::development::Background() &&
+                engine::development::Environment("EAW_FORK_MOTION_PROBE") == "1";
+            if (probe) {
+                const auto sync = *engine::simulation::Synchronizer_Field<std::uint32_t,0>();
+                const auto age = engine::timing::Clock_Ticks() - engine::timing::Clock_Origin() -
+                    *engine::simulation::Synchronizer_Field<std::uint32_t,0x50>();
+                engine::graphics::motion::Scene scope(wait != nullptr, sync, age,
+                    *engine::simulation::Synchronizer_Field<std::uint32_t,0x18>());
+                Render_Active_Mode_LZ(modes, elapsed);
+                if (auto* scene = engine::graphics::motion::active)
+                    std::fprintf(stderr, "Fork motion sync=%u alpha=%g draws=%u\n", sync, scene->alpha, scene->draws);
+            } else {
+                engine::graphics::rigid::World world;
+                Render_Active_Mode_LZ(modes, elapsed);
+            }
         }
-    }
-    if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) {
-        Forward_Flags_Tail_Entry(0, 1, 0, nullptr, nullptr);
-        Update_Planet_Control_Alpha_AAH(bar);
-        Reset_Mode_Overlays_ZR(bar);
-        Update_Tactical_Panel_Rows_ZZ(bar);
-        CommandBarClass_Update_Font_Size_OJ(bar);
-        Draw_Target_Marker_SZ(bar);
-        Layout_Panel_Components_ZF(bar);
-        Refresh_Selection_Components_SV(bar, 0, 0, 0); // rule 9: don't-care forward registers
-        Render_Campaign_UI_ABA(bar);
-        Render_Queued_Layers_TK(bar, 0, 1);
-    }
-    if (should_draw()) Update_Interface_Entries_UA(bar, 1);
-    if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) {
-        Render_Command_Bar_Scene_LZ(bar);
-        Render_Preview_If_Active_QP(bar);
-    }
-    if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) Render_Secondary_Scenes_NY();
-    if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) {
-        Render_Queued_Layers_TK(bar, 2, 4);
-        leaf_fg::Draw_Idle_Group(bar);
-        Render_Queued_Layers_TK(bar, 5, 6);
-    }
-    if (should_draw()) {
-        Render_Identity_Object_TZ(bar, 0, 0, 0); // rule 9
-        Render_Queued_Layers_TK(bar, 7, 8);
-    }
-    if (should_draw()) Update_Interface_Entries_UA(bar, 0);
-    engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::RenderMovieStageBegin);
-    if (!engine::video::Frame_Capture().Continuous) Update_Movie_Frame_YE(movie);
-    engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::RenderMovieStageReturned);
-    if (should_draw()) Render_Queued_Layers_TK(bar, 9, 10);
-    if (should_draw()) Draw_All_Group_Members_UB(engine::ui::Primary_UI_Scene<void*>());
-    if (should_draw()) Render_Queued_Layers_TK(bar, 11, 12);
-    if (!engine::video::Frame_Capture().Continuous) {
-        Update_Global_Movie_WE();
-        if (!engine::video::Frame_Capture().Continuous && Read_Global_Object_D0_Flag()) Update_Loading_Drawables_NW();
-    }
-    if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) Render_Primary_Scenes_NY();
-    Update_Text_Draw_XP(engine::console::Get());
-    Draw_All_Group_Members_UB(engine::ui::Overlay_UI_Scene<void*>());
-    engine::ui::enhancements::Draw();
-    if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) Update_Active_Cursor_QW(engine::input::Get_Cursor_Manager(), elapsed);
-    if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) {
-        Update_Postprocess_And_Clear_UQ(0.025f); // checked 0.025f
-        Draw_Enabled_Render_TY(modes);
+        if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) {
+            Forward_Flags_Tail_Entry(0, 1, 0, nullptr, nullptr);
+            Update_Planet_Control_Alpha_AAH(bar);
+            Reset_Mode_Overlays_ZR(bar);
+            Update_Tactical_Panel_Rows_ZZ(bar);
+            CommandBarClass_Update_Font_Size_OJ(bar);
+            Draw_Target_Marker_SZ(bar);
+            Layout_Panel_Components_ZF(bar);
+            Refresh_Selection_Components_SV(bar, 0, 0, 0); // rule 9: don't-care forward registers
+            Render_Campaign_UI_ABA(bar);
+            Render_Queued_Layers_TK(bar, 0, 1);
+        }
+        if (should_draw()) Update_Interface_Entries_UA(bar, 1);
+        if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) {
+            Render_Command_Bar_Scene_LZ(bar);
+            Render_Preview_If_Active_QP(bar);
+        }
+        if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) Render_Secondary_Scenes_NY();
+        if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) {
+            Render_Queued_Layers_TK(bar, 2, 4);
+            leaf_fg::Draw_Idle_Group(bar);
+            Render_Queued_Layers_TK(bar, 5, 6);
+        }
+        if (should_draw()) {
+            Render_Identity_Object_TZ(bar, 0, 0, 0); // rule 9
+            Render_Queued_Layers_TK(bar, 7, 8);
+        }
+        if (should_draw()) Update_Interface_Entries_UA(bar, 0);
+        engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::RenderMovieStageBegin);
+        if (!engine::video::Frame_Capture().Continuous) Update_Movie_Frame_YE(movie);
+        engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::RenderMovieStageReturned);
+        if (should_draw()) Render_Queued_Layers_TK(bar, 9, 10);
+        if (should_draw()) Draw_All_Group_Members_UB(engine::ui::Primary_UI_Scene<void*>());
+        if (should_draw()) Render_Queued_Layers_TK(bar, 11, 12);
+        if (!engine::video::Frame_Capture().Continuous) {
+            Update_Global_Movie_WE();
+            if (!engine::video::Frame_Capture().Continuous && Read_Global_Object_D0_Flag()) Update_Loading_Drawables_NW();
+        }
+        if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) Render_Primary_Scenes_NY();
+        Update_Text_Draw_XP(engine::console::Get());
+        Draw_All_Group_Members_UB(engine::ui::Overlay_UI_Scene<void*>());
+        engine::ui::enhancements::Draw();
+        if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) Update_Active_Cursor_QW(engine::input::Get_Cursor_Manager(), elapsed);
+        if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>()) {
+            Update_Postprocess_And_Clear_UQ(0.025f); // checked 0.025f
+            Draw_Enabled_Render_TY(modes);
+        }
+        if (auto* tape=frames::capturing; tape && tape->body.open) {
+            if (!layer || layer!=Tactical_Layer_ACT() || engine::graphics::Pending_Postprocess_Mode() ||
+                engine::ui::enhancements::Is_Open() || frames::Has_Open_Uploads())
+                tape->body.veto="body_transition";
+            tape->Close_Body();
+        }
     }
     End_Scene_Forward_RW();
     engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::RenderEndSceneReturned);

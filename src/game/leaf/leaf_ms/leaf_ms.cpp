@@ -237,7 +237,11 @@ std::uint32_t Lock_Texture_Level_Zero_MS(void* self, void** out, const RECT* rec
     engine::graphics::frames::Barrier("display_texture_update");
     // IDirect3DTexture9 slot 19: LockRect, established by 14018d9f0.
     if (texture->Native->LockRect(0, &texture->Rectangle, rectangle, 0) == 0) {
-        engine::graphics::frames::display_updates.Begin(texture->Native);
+        namespace frames=engine::graphics::frames;
+        frames::display_updates.Begin(texture->Native);
+        if (frames::body_frames && frames::Native_Device())
+            frames::pending_display.Add(texture->Native,rectangle ? frames::Display_Layer::Unknown :
+                frames::Display_Writer::Kind(self));
         texture->Locked = 1;
         if (out) *out = &texture->Rectangle;
     }

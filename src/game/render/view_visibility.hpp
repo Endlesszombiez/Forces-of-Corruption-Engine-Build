@@ -362,7 +362,7 @@ struct Snapshot {
         // resample must never write the first display's visibility results.
         if (!data || !data->trees[0].Copy(tape,a->Root,n,camera.Frustum,local ? local[0].Begin(*a) : nullptr) ||
             !data->trees[1].Copy(tape,b->Root,m,camera.FullFrustum,local ? local[1].Begin(*b) : nullptr) ||
-            !tape.Push("ClassifyNextView",[data](IDirect3DDevice9*) noexcept {
+            !tape.Primary("ClassifyNextView",[data](IDirect3DDevice9*) noexcept {
                 data->Prepare(true);
                 return S_OK;
             })) {

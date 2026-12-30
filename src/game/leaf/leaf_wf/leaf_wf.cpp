@@ -1,3 +1,4 @@
+#include "game/render/display_publication.hpp"
 #include "game/ui/story_summary.hpp"
 #include "game/ai/literal_index.hpp"
 #include <iterator>
@@ -185,7 +186,10 @@ void Paint_Minimap_Rows_WF(Minimap* self,std::int32_t rows) {
     if(self->Grid->Height==0 || std::isnan(self->Grid->Height) || self->Grid->Width==0 || std::isnan(self->Grid->Width)) return;
     const int buffer=self->Buffer==0?1:0;
     LockedPixels* locked;
-    leaf::Lock_2D_Texture_NA(self->Textures[buffer],nullptr,reinterpret_cast<void**>(&locked));
+    {
+        engine::graphics::frames::Display_Writer write(self->Textures[buffer],engine::graphics::frames::Display_Layer::Grid);
+        leaf::Lock_2D_Texture_NA(self->Textures[buffer],nullptr,reinterpret_cast<void**>(&locked));
+    }
     if(self->Row==0) {
         const auto bytes=static_cast<std::int32_t>(static_cast<std::uint32_t>(self->Width)*static_cast<std::uint32_t>(self->Height)*4);
         std::memset(locked->Pixels,0,static_cast<std::size_t>(static_cast<std::int64_t>(bytes)));
@@ -206,7 +210,11 @@ void Paint_Minimap_Rows_WF(Minimap* self,std::int32_t rows) {
         }
     }
     leaf::Unlock_2D_Texture_MG(self->Textures[buffer]); self->Row=limit;
-    if(limit==self->Height) { self->Row=0; self->Buffer=self->Buffer==0; }
+    if(limit==self->Height) {
+        self->Row=0;
+        self->Buffer=self->Buffer==0;
+        ++engine::graphics::frames::grid_selection;
+    }
 }
 // HardPointClass and its data/owner: fields directly evidenced by 381dc0/384850.
 struct AccuracyOverride { std::uint8_t Pad[0x14]; float Spread; };

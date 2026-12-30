@@ -2,7 +2,8 @@
 #include "mesh_world.hpp"
 
 namespace engine::graphics::mesh_world {
-// A fresh one-use draw has no prior view or reference upload to restore.
+// A pose outside the retimed world keeps its captured alpha on body replay.
+// Each successful submission belongs to its own destination tape.
 // Capture a camera once per run and omit the sampled object and the final
 // matrix from each packet. D3D effects on ACT still supply the ABI reference
 // when choosing the register span. Only the graphics owner fills the hole.
@@ -50,11 +51,12 @@ struct Pose_Draw {
         if (!Expand(upload)) return D3DERR_INVALIDCALL;
         const auto status=mesh.Submit(device,upload);
         if (SUCCEEDED(status)) {
-            Record_World_Draw(*result,id);
-            ++result->pose_draws;
+            auto& stats=frames::Results(*result);
+            Record_World_Draw(stats,id);
+            ++stats.pose_draws;
             if (alpha==1.f) {
-                ++result->pose_endpoints;
-                result->endpoint_id=id;
+                ++stats.pose_endpoints;
+                stats.endpoint_id=id;
             }
         }
         return status;
