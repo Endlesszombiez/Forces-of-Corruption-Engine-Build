@@ -107,6 +107,7 @@ namespace leaf { void Get_Transform_Translation_Entry(void*,float*); }
 #include "game/leaf/leaf_aq/leaf_api_aq.hpp"
 #include <vector>
 #include <string>
+#include <charconv>
 #include <limits>
 #include "campaign_commands.hpp"
 #include "game/modes/victory_state.hpp"
@@ -7253,6 +7254,68 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
  const bool defend_reader=tactical_restore&&Defend_Restore::Enabled();
  const wchar_t* save_title=escort_slot?L"ForkEscort":defend_reader?L"Defend1":land_clock?L"ArmTest":mixed_slot?L"ForkMixed":turbo_slot?L"ForkTurbo":gunship_slot?L"ForkGunship":slice_slot?L"ForkResearch":aftermath?L"ForkAftermath":aura&&tactical_cycle?L"ForkAura":heart_slot?L"ForkHeart":built_slot?L"ForkBuilt":mine_slot?L"ForkMine":clean_slot?L"ForkClean":removal_slot?L"ForkRemoval":relief_slot?L"ForkRelief":income_slot?L"ForkIncome":vergesso_slot?L"ForkVergesso":outpost_slot?L"ForkOutpost":haven_slot?L"ForkHaven":refuge_slot?L"ForkRefuge":siege_slot?L"ForkSiege":byss_slot?L"ForkByss":patrol_slot?L"ForkPatrol":frigate_slot?L"ForkFrigate":station_slot?L"ForkStation":upgrade_slot?L"ForkUpgrade":wing_slot?L"ForkWing":rebel_slot?L"ForkOrder":hoth_slot?L"ForkHoth":return_slot?L"ForkReturn":paid_slot?L"ForkTransit":reward_slot?L"ForkBothawui":survivors?L"ForkSurvivors":reunion_slot?L"ForkReunion":shore_slot?L"ForkShore":split_slot?L"ForkAway":embarked?L"ForkEmbarked":home_probe?home_titles[home_count]:daysix_slot?L"ForkDaySix":flight_slot?L"ForkFlight":corellia_slot?L"ForkCorellia":cruiser_slot?L"ForkCruiser":shipyard_slot?L"ForkShipyard":cancel_slot?L"ForkCancel":queue_slot?L"ForkQueue":recruit_slot?L"ForkRecruit":sale_slot?L"ForkSale":merged_slot?L"ForkMerged":garrison_slot?L"ForkGarrison":arrival_slot?L"ForkArrival":postbattle?L"ForkPostbattle":tactical_cycle?L"ForkTacticalProbe":construction_cycle?L"ForkCaptured":orbit_cycle?L"ForkOrbitProbe":victory_cycle?L"ForkLandVictoryProbe":land_cycle?L"ForkLandProbe":(battle_cycle||battle_restore)?L"ForkBattleProbe":(frontier_cycle||frontier_restore)?L"ForkFrontierProbe":conquest_cycle?L"ForkConquestProbe":L"ForkCampaignProbe";
  const char* save_name=escort_slot?"ForkEscort":defend_reader?"Defend1":land_clock?"ArmTest":mixed_slot?"ForkMixed":turbo_slot?"ForkTurbo":gunship_slot?"ForkGunship":slice_slot?"ForkResearch":aftermath?"ForkAftermath":aura&&tactical_cycle?"ForkAura":heart_slot?"ForkHeart":built_slot?"ForkBuilt":mine_slot?"ForkMine":clean_slot?"ForkClean":removal_slot?"ForkRemoval":relief_slot?"ForkRelief":income_slot?"ForkIncome":vergesso_slot?"ForkVergesso":outpost_slot?"ForkOutpost":haven_slot?"ForkHaven":refuge_slot?"ForkRefuge":siege_slot?"ForkSiege":byss_slot?"ForkByss":patrol_slot?"ForkPatrol":frigate_slot?"ForkFrigate":station_slot?"ForkStation":upgrade_slot?"ForkUpgrade":wing_slot?"ForkWing":rebel_slot?"ForkOrder":hoth_slot?"ForkHoth":return_slot?"ForkReturn":paid_slot?"ForkTransit":reward_slot?"ForkBothawui":survivors?"ForkSurvivors":reunion_slot?"ForkReunion":shore_slot?"ForkShore":split_slot?"ForkAway":embarked?"ForkEmbarked":home_probe?home_names[home_count]:daysix_slot?"ForkDaySix":flight_slot?"ForkFlight":corellia_slot?"ForkCorellia":cruiser_slot?"ForkCruiser":shipyard_slot?"ForkShipyard":cancel_slot?"ForkCancel":queue_slot?"ForkQueue":recruit_slot?"ForkRecruit":sale_slot?"ForkSale":merged_slot?"ForkMerged":garrison_slot?"ForkGarrison":arrival_slot?"ForkArrival":postbattle?"ForkPostbattle":tactical_cycle?"ForkTacticalProbe":construction_cycle?"ForkCaptured":orbit_cycle?"ForkOrbitProbe":victory_cycle?"ForkLandVictoryProbe":land_cycle?"ForkLandProbe":(battle_cycle||battle_restore)?"ForkBattleProbe":(frontier_cycle||frontier_restore)?"ForkFrontierProbe":conquest_cycle?"ForkConquestProbe":"ForkCampaignProbe";
+ // A cold reader has no in-process record of the writer's first fleet drag.
+ // The supplied planet is a requested UI destination, never a game-state edit.
+ static const auto continuation=engine::development::Environment("EAW_FORK_CAMPAIGN_CONTINUATION");
+ static const unsigned campaign_return=[] {
+  const auto text=engine::development::Environment("EAW_FORK_CAMPAIGN_RETURN");
+  if(text.empty()&&continuation.empty())return 0x3fffffu;
+  unsigned value=0;
+  const auto last=text.data()+text.size();
+  const auto parsed=std::from_chars(text.data(),last,value);
+  if(parsed.ec!=std::errc{}||parsed.ptr!=last||value>=0x3fffffu||
+     (!continuation.empty()&&continuation!="save"&&continuation!="load"))
+   throw std::runtime_error("Invalid campaign continuation request");
+  return value;
+ }();
+ // The actual outbound fleet drag can visit a legally reachable planet
+ // controlled by another faction. Preserve both planets' observed ownership.
+ auto continuation_route=[](void* registry,unsigned home,unsigned away){
+  const auto local=leaf::Current_Pointer_Field_4C(players::Primary_Field<void>());
+  auto describe=[&](unsigned id){
+   auto* planet=collision::Find_Object_By_Id(registry,id);
+   if(!planet||Read<unsigned char>(planet,0x335)==0xff||(Read<unsigned char>(planet,0x3a0)&2))
+    throw std::runtime_error("Missing continuation planet");
+   auto* controller=leaf::Get_Cached_Owner_Value_KR(planet);
+   const int owner=Read<int>(planet,0x58);
+   if(!controller||(id==home&&owner!=local))
+    throw std::runtime_error("Invalid continuation control or home owner");
+   return std::to_string(id)+","+std::to_string(owner)+","+std::to_string(Read<int>(controller,4));
+  };
+  return describe(home)+"/"+describe(away);
+ };
+ static bool continuation_saving=false;
+ const bool returning_fleet=campaign_return!=0x3fffffu;
+ if(returning_fleet){
+  const auto& session=engine::development::Current();
+  if(!session.Installed||!session.ID.starts_with("check-")||!Current().Windowed||Base_Title()||
+     !restore_existing||!load_game||write_game!=(continuation=="save")||!engine::story::Background_Story_Updates()||
+     std::strcmp(save_name,"ForkCampaignProbe")||postbattle||ground_save||tactical_cycle||Split_Save_Requested()||
+     engine::development::Environment("EAW_FORK_CAMPAIGN")!="SANDBOX_ORIGIN_EMPIRE"||
+     engine::development::Environment("EAW_FORK_DRAG_FLEET")=="1"||
+     !engine::development::Environment("EAW_FORK_HYPER_JUMP").empty())
+   throw std::runtime_error("Campaign return requires an isolated FoC Origin reader");
+  if(continuation_saving||continuation=="load"){
+   save_title=L"ForkContinuation";
+   save_name="ForkContinuation";
+  }
+  if(continuation_saving&&stage==7)return;
+  if(stage==20&&continuation=="save"){
+   auto* mode=*engine::modes::Manager_Field<void*,0x38>();
+   if(!mode||*static_cast<void***>(mode)!=engine::modes::Native_Mode_Table(engine::modes::Mode_Kind::Galactic).data()||
+      observed_save_load!=1||!post_drag.arrived||post_drag.units!=post_expected||post_drag.target_id!=campaign_return)
+    throw std::runtime_error("Campaign return did not finish before continuation");
+   const auto frame=Read<unsigned>(mode,0x10);
+   if(frame<restored_frame)throw std::runtime_error("Campaign frame regressed after return");
+   if(frame-restored_frame<300||!Current().Input_Enabled||engine::ui::Has_Dialogs(engine::ui::Primary_GUI_Field<void,0>()))return;
+   if(std::filesystem::exists(session.Root/"userdata"/"Save"/"ForkContinuation.PetroglyphFoC64Save")||
+      std::filesystem::exists(session.Root/"continuation-probe-state.bin"))
+    throw std::runtime_error("Continuation requires a new private slot");
+   continuation_saving=true;
+   stage=0;at_render=renders;observed_save_write=-1;
+   return;
+  }
+ }
  if(built_reader&&stage==18){
   if(saved_units.size()!=4)throw std::runtime_error("Missing completed mine snapshot");
   Probe_Mine_Sale(*engine::modes::Manager_Field<void*,0x38>(),updates,renders,saved_units.back().Id);
@@ -8657,7 +8720,7 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
   return;
  }
  if(stage!=7&&stage!=25&&stage!=26&&stage!=27&&stage!=28&&stage&&renders>at_render+300){std::fprintf(stderr,"Fork load timeout state: active=%u id=%d confirmation=%u deferred=%u deferred_id=%d deferred_ready=%u\n",unsigned(engine::saves::Load_Dialog().Active),engine::saves::Load_Dialog().Dialog,unsigned(engine::saves::Load_Dialog().Confirmation),unsigned(engine::ui::Deferred_Dialog().Active),engine::ui::Deferred_Dialog().Id,unsigned(engine::ui::Deferred_Dialog_Ready()));auto* options=static_cast<engine::ui::Dialog*>(engine::ui::Find_Visible_Dialog_By_Id(gui,engine::ui::Ingame_Options().Dialog));std::fprintf(stderr,"Fork save dialog timeout: stage=%u save_active=%u save_id=%d options_id=%d options_active=%u options_present=%u fade=%.3f enabled=%u dialogs=%llu\n",stage,unsigned(engine::saves::Save_Dialog().Active),engine::saves::Save_Dialog().Dialog,engine::ui::Ingame_Options().Dialog,unsigned(engine::ui::Dialog_Input_Activity().Game_Options),unsigned(options!=nullptr),options?options->Fade:-1.f,options?unsigned(options->Enabled):0,Read<unsigned long long>(gui,0x98));std::fflush(stderr);throw std::runtime_error("Save dialog UI did not complete its next transition");}
- if(stage==0&&(!tactical_cycle||tactical_restore)&&restore_existing&&(!construction_cycle||construction_reader)&&(!orbit_cycle||orbit_restore)&&!frontier_cycle&&!battle_cycle&&(!land_cycle||land_restore)&&(!victory_cycle||victory_restore)){
+ if(stage==0&&!continuation_saving&&(!tactical_cycle||tactical_restore)&&restore_existing&&(!construction_cycle||construction_reader)&&(!orbit_cycle||orbit_restore)&&!frontier_cycle&&!battle_cycle&&(!land_cycle||land_restore)&&(!victory_cycle||victory_restore)){
   if((!base_reader&&!map_reader&&updates<1250)||engine::ui::Has_Dialogs(gui))return;
   // The jump fixture lost every ship, so it has no surviving movement snapshot.
   // Use the ordinary Load dialog and verify the pending hero in the restored world.
@@ -8797,6 +8860,31 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
    myrkr_landing_frame=0;
    std::fprintf(stderr,"Fork save state snapshot: mode_frame=%u credits=%.2f units=%llu\n",saved_frame,saved_credits,static_cast<unsigned long long>(saved_units.size()));
    std::fflush(stderr);
+  }else if(continuation_saving){
+   // Re-resolve every durable ID at the actual Save click. The original
+   // snapshot stays on disk and no borrowed object survives the dialog.
+   auto* mode=mode_now();
+   auto* registry=mode?Read<void*>(mode,0x18):nullptr;
+   auto* player=leaf_c::Current_Pointer(::players::Primary_Field<leaf_c::PointerList>());
+   if(!player||!registry||saved_units.size()!=post_expected.size()||saved_units.empty())
+    throw std::runtime_error("Missing continuation cohort");
+   saved_frame=Read<unsigned>(mode,0x10);
+   if(saved_frame<restored_frame||saved_frame-restored_frame<300)
+    throw std::runtime_error("Continuation saved too early");
+   saved_credits=Read<float>(player,0x70);
+   for(auto& ship:saved_units){
+    auto* unit=collision::Find_Object_By_Id(registry,ship.Id);
+    auto* type=unit?Read<void*>(unit,0x298):nullptr;
+    const auto planet=planet_of(unit);
+    if(!type||(Read<unsigned char>(unit,0x3a0)&2)||Read<unsigned>(type,0x11c)!=ship.Type||
+       Read<int>(unit,0x58)!=ship.Owner||planet!=campaign_return)
+     throw std::runtime_error("Continuation fleet changed before save");
+    ship.Planet=planet;
+   }
+   const auto route=continuation_route(registry,campaign_return,post_drag.origin_id);
+   std::fprintf(stderr,"Fork continuation planets: saved=%s\n",route.c_str());
+   std::fprintf(stderr,"Fork save state snapshot: mode_frame=%u credits=%.2f units=%llu\n",saved_frame,saved_credits,static_cast<unsigned long long>(saved_units.size()));
+   std::fflush(stderr);
   }else if(load_game){saved_frame=Read<unsigned>(mode_now(),0x10);auto* player=leaf_c::Current_Pointer(::players::Primary_Field<leaf_c::PointerList>());saved_credits=Read<float>(player,0x70);auto* registry=Read<void*>(mode_now(),0x18);saved_units.clear();auto tracked=Split_Save_Requested()?std::vector<unsigned>{split_save.Moved,split_save.Retained}:(battle_cycle||land_cycle)?battle_survivors:frontier_cycle?frontier_ships:Drag_Probe_Units();if(conquest_cycle&&!frontier_cycle&&!battle_cycle)tracked.push_back(produced_result.Id);std::sort(tracked.begin(),tracked.end());tracked.erase(std::unique(tracked.begin(),tracked.end()),tracked.end());for(auto id:tracked){auto* unit=collision::Find_Object_By_Id(registry,id);if(!unit)throw std::runtime_error("Save snapshot lost a tracked ship");saved_units.push_back({id,Read<unsigned>(Read<void*>(unit,0x298),0x11c),planet_of(unit),Read<int>(unit,0x58)});}if(saved_units.size()!=((battle_cycle||land_cycle)?battle_survivors.size():Campaign_Ship_Count(conquest_cycle,frontier_cycle)))throw std::runtime_error("Load probe tracked ship count differs from actual journey");std::fprintf(stderr,"Fork save state snapshot: mode_frame=%u credits=%.2f units=%llu\n",saved_frame,saved_credits,static_cast<unsigned long long>(saved_units.size()));std::fflush(stderr);}
   if(Save_Pathfinder_Requested())Check_Cross_Pathfinder_Return(Read<void*>(mode_now(),0x18),saved_units.at(0).Planet,updates,"saved");
   if(Split_Save_Requested()){
@@ -8827,7 +8915,8 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
   for(int i=0;i<records;++i){game_stl::WString title;float bounds[4]{};leaf::Copy_Indexed_Name_And_Bounds_UA(&engine::saves::Metadata(),&title,i,bounds);found|=title.Size==std::wcslen(save_title)&&std::wcscmp(title.c_str(),save_title)==0;game_stl::Tidy(&title);}
   if(!found)throw std::runtime_error("Written save was not recovered by native metadata enumeration");
   if(base_writer||(load_game&&!tactical_cycle)){
-   const auto snapshot=engine::development::Current().Root/(escort_slot?"escort-probe-state.bin":yavin_return?"yavin-return-probe-state.bin":gunship_slot?"gunship-probe-state.bin":slice_slot?"research-probe-state.bin":aftermath?"aftermath-probe-state.bin":heart_slot?"heart-probe-state.bin":built_slot?"built-probe-state.bin":mine_slot?"mine-probe-state.bin":clean_slot?"clean-probe-state.bin":removal_slot?"removal-probe-state.bin":relief_slot?"relief-probe-state.bin":income_slot?"income-probe-state.bin":vergesso_slot?"vergesso-probe-state.bin":outpost_slot?"outpost-probe-state.bin":refuge_slot?"refuge-probe-state.bin":byss_slot?"byss-probe-state.bin":patrol_slot?"patrol-probe-state.bin":frigate_slot?"frigate-probe-state.bin":station_slot?"station-probe-state.bin":upgrade_slot?"upgrade-probe-state.bin":wing_slot?"wing-probe-state.bin":rebel_slot?"order-probe-state.bin":hoth_slot?"hoth-probe-state.bin":return_slot?"return-probe-state.bin":paid_slot?"transit-probe-state.bin":reward_slot?"bothawui-probe-state.bin":daysix_slot?"daysix-probe-state.bin":flight_slot?"flight-probe-state.bin":corellia_slot?"corellia-probe-state.bin":cruiser_slot?"cruiser-probe-state.bin":shipyard_slot?"shipyard-probe-state.bin":cancel_slot?"cancel-probe-state.bin":queue_slot?"queue-probe-state.bin":recruit_slot?"recruit-probe-state.bin":sale_slot?"sold-probe-state.bin":merged_slot?"merged-probe-state.bin":garrison_slot?"garrison-probe-state.bin":arrival_slot?"arrival-probe-state.bin":construction_cycle?"captured-save-probe-state.bin":orbit_cycle?"orbit-save-probe-state.bin":victory_cycle?"land-victory-save-probe-state.bin":land_cycle?"land-save-probe-state.bin":battle_cycle?"battle-save-probe-state.bin":frontier_cycle?"frontier-save-probe-state.bin":"save-probe-state.bin");FILE* raw=nullptr;
+   const auto snapshot=engine::development::Current().Root/(continuation_saving?"continuation-probe-state.bin":
+       escort_slot?"escort-probe-state.bin":yavin_return?"yavin-return-probe-state.bin":gunship_slot?"gunship-probe-state.bin":slice_slot?"research-probe-state.bin":aftermath?"aftermath-probe-state.bin":heart_slot?"heart-probe-state.bin":built_slot?"built-probe-state.bin":mine_slot?"mine-probe-state.bin":clean_slot?"clean-probe-state.bin":removal_slot?"removal-probe-state.bin":relief_slot?"relief-probe-state.bin":income_slot?"income-probe-state.bin":vergesso_slot?"vergesso-probe-state.bin":outpost_slot?"outpost-probe-state.bin":refuge_slot?"refuge-probe-state.bin":byss_slot?"byss-probe-state.bin":patrol_slot?"patrol-probe-state.bin":frigate_slot?"frigate-probe-state.bin":station_slot?"station-probe-state.bin":upgrade_slot?"upgrade-probe-state.bin":wing_slot?"wing-probe-state.bin":rebel_slot?"order-probe-state.bin":hoth_slot?"hoth-probe-state.bin":return_slot?"return-probe-state.bin":paid_slot?"transit-probe-state.bin":reward_slot?"bothawui-probe-state.bin":daysix_slot?"daysix-probe-state.bin":flight_slot?"flight-probe-state.bin":corellia_slot?"corellia-probe-state.bin":cruiser_slot?"cruiser-probe-state.bin":shipyard_slot?"shipyard-probe-state.bin":cancel_slot?"cancel-probe-state.bin":queue_slot?"queue-probe-state.bin":recruit_slot?"recruit-probe-state.bin":sale_slot?"sold-probe-state.bin":merged_slot?"merged-probe-state.bin":garrison_slot?"garrison-probe-state.bin":arrival_slot?"arrival-probe-state.bin":construction_cycle?"captured-save-probe-state.bin":orbit_cycle?"orbit-save-probe-state.bin":victory_cycle?"land-victory-save-probe-state.bin":land_cycle?"land-save-probe-state.bin":battle_cycle?"battle-save-probe-state.bin":frontier_cycle?"frontier-save-probe-state.bin":"save-probe-state.bin");FILE* raw=nullptr;
    if(_wfopen_s(&raw,snapshot.c_str(),L"wb")||!raw)throw std::runtime_error("Cannot retain save state evidence");
    std::unique_ptr<FILE,decltype(&std::fclose)> file(raw,std::fclose);const Snapshot_Header header{0x46534e31,saved_frame,saved_credits,static_cast<unsigned>(saved_units.size())};
    static_assert(sizeof(Saved_Unit)==16);
@@ -8850,6 +8939,11 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
   if(Transport_Checkpoint_Enabled())std::fprintf(stderr,"Fork transport checkpoint finished: natural_result=0\n");
  }
  if(stage==6&&updates>=resumed+2){stage=7;std::fprintf(stderr,"Fork save dialog complete: ui_open=1 populated_list=1 escape_close=1 resumed=1 update=%u\n",updates);std::fflush(stderr);}
+ if(continuation_saving&&stage==7){
+  std::fprintf(stderr,"Fork continuation save complete: restored_frame=%u saved_frame=%u planet=%u units=%llu update=%u\n",
+               restored_frame,saved_frame,campaign_return,static_cast<unsigned long long>(saved_units.size()),updates);
+  std::fflush(stderr);return;
+ }
  // Deliberately change live membership through the UI before loading.
  // A stale row left over from before load cannot satisfy the split check.
  if(stage==7&&gunship_written){
@@ -9064,6 +9158,12 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
   if(ground_save&&!land_cycle){Verify_Ground_Save();std::fprintf(stderr,"Fork ground load restored: root=%u planet=%u records=%llu\n",ground_saved.Root,ground_saved.Planet,static_cast<unsigned long long>(ground_records.size()));std::fflush(stderr);}
   if(frontier_cycle||frontier_restore){Verify_Frontier_Save();std::fprintf(stderr,"Fork frontier load restored: planet=%u selectable=%llu ships=%llu\n",ground_saved.Planet,static_cast<unsigned long long>(frontier_records.size()),static_cast<unsigned long long>(saved_units.size()));std::fflush(stderr);}
   if(battle_cycle||battle_restore){Verify_Battle_Units();Verify_Frontier_Save();std::fprintf(stderr,"Fork battle load restored: survivors=%llu destroyed=%llu selectable=%llu update=%u\n",static_cast<unsigned long long>(battle_survivors.size()),static_cast<unsigned long long>(battle_destroyed.size()),static_cast<unsigned long long>(frontier_records.size()),updates);std::fflush(stderr);}
+  if(continuation=="load"){
+   const auto route=continuation_route(registry,saved_units.at(0).Planet,campaign_return);
+   if(route!=engine::development::Environment("EAW_FORK_CAMPAIGN_CONTROL"))
+    throw std::runtime_error("Loaded campaign planet control differs from saved state");
+   std::fprintf(stderr,"Fork continuation planets: restored=%s\n",route.c_str());
+  }
   std::fprintf(stderr,"Fork load state restored: saved_frame=%u restored_frame=%u credits=%.2f units=%llu\n",saved_frame,restored_frame,saved_credits,static_cast<unsigned long long>(saved_units.size()));std::fflush(stderr);stage=18;at_render=renders;return;
  }
  if(stage==18&&!engine::ui::Has_Dialogs(gui)){
@@ -9263,6 +9363,22 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
   // Once queued, travel advances on simulation updates, independently of render rate.
   if(updates>post_started+300||(!post_drag.queued&&renders>at_render+1800))throw std::runtime_error("Restored fleet UI journey did not complete within ordinary simulation");
   unsigned destination=land_restore?0x3fffff:(battle_cycle||battle_restore)?ground_saved.Planet:Initial_Fleet_Drag().origin_id;
+  if(returning_fleet){
+   destination=campaign_return;
+   auto* registry=Read<void*>(mode_now(),0x18);
+   auto* planet=collision::Find_Object_By_Id(registry,destination);
+   const int owner=leaf::Current_Pointer_Field_4C(players::Primary_Field<void>());
+   if(!planet||Read<unsigned char>(planet,0x335)==0xff||saved_units.empty()||
+      (continuation!="load"&&Read<int>(planet,0x58)!=owner))
+    throw std::runtime_error("Missing campaign return destination or home ownership");
+   if(continuation=="load"&&!post_drag.attempted&&
+      continuation_route(registry,saved_units.front().Planet,destination)!=
+      engine::development::Environment("EAW_FORK_CAMPAIGN_CONTROL"))
+    throw std::runtime_error("Continuation route changed before departure");
+   for(const auto& ship:saved_units)
+    if(ship.Owner!=owner||ship.Planet!=saved_units.front().Planet||ship.Planet==destination)
+     throw std::runtime_error("Campaign return requires one local fleet on a different planet");
+  }
   if(land_restore){
    if(!route_target.empty())destination=std::stoul(route_target);
   }
@@ -9440,6 +9556,9 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
    else stage=20;
    return;
   }
+  if(returning_fleet&&post_drag.arrived&&(!post_drag.queued||!post_drag.departed||post_drag.units!=post_expected||
+     post_drag.origin_id!=saved_units.front().Planet||post_drag.target_id!=campaign_return))
+   throw std::runtime_error("Campaign return did not move the restored fleet");
   if(!post_drag.arrived)return;
   auto* registry=Read<void*>(mode_now(),0x18);for(auto saved:saved_units){auto* unit=collision::Find_Object_By_Id(registry,saved.Id);if(!unit||Read<unsigned>(Read<void*>(unit,0x298),0x11c)!=saved.Type||Read<int>(unit,0x58)!=saved.Owner||planet_of(unit)!=post_drag.target_id)throw std::runtime_error("Restored ship state differs after UI return travel");}
   static const bool followup=engine::development::Environment("EAW_FORK_LAND_ENCOUNTER")=="1";

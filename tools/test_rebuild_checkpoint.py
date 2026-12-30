@@ -55,7 +55,9 @@ def archive():
     return target / package.name, sha
 
 
-def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_terms=None, bindings=False, projection=None):
+def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_terms=None, bindings=False,
+             projection=None, leg=None):
+    require(not leg or saved, 'A continuation requires a private writer')
     idle()
     role = 'read' if saved else 'write'
     profile = Path(tempfile.mkdtemp(dir=BUILD, prefix=f'check-campaign-{role}-'))
@@ -65,7 +67,8 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
     (root / 'enhancements.ini').write_text('Enabled=1\nVerboseLogging=1\n')
     if saved:
         shutil.copytree(saved / 'EngineFork/FoC/userdata', root / 'userdata')
-        shutil.copyfile(saved / 'EngineFork/FoC/save-probe-state.bin', root / 'save-probe-state.bin')
+        snapshot = leg.snapshot if leg else 'save-probe-state.bin'
+        shutil.copyfile(saved / 'EngineFork/FoC' / snapshot, root / 'save-probe-state.bin')
     env = {k: v for k, v in os.environ.items() if not k.startswith(('EAW_FORK_', 'EAW_DEV_', 'DXVK_'))}
     env.update(LOCALAPPDATA=str(profile), EAW_DEV_BACKGROUND='1', EAW_FORK_CAMPAIGN='SANDBOX_ORIGIN_EMPIRE',
                EAW_FORK_CLICK_PLANETS='1', EAW_FORK_STORY_UPDATES='1', EAW_FORK_CAMPAIGN_FRAMES='0',
@@ -83,6 +86,8 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
         env.update(EAW_FORK_FIXED_STEP='1', EAW_FORK_SCALE_TIMING='1')
     if saved:
         env.update(EAW_FORK_RESTORE_EXISTING='1')
+        if leg:
+            leg.configure(env, saved)
     else:
         env.update(EAW_FORK_DRAG_FLEET='1', EAW_FORK_SAVE_GAME='1')
     info = subprocess.STARTUPINFO()
@@ -101,7 +106,10 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
                 report = log.read_text(errors='replace')
                 if 'probe failed' in report or 'UNRESOLVED' in report:
                     break
-                if saved:
+                if leg:
+                    if not leg.finished(report):
+                        continue
+                elif saved:
                     tail = report.partition('Fork load state restored:')[2]
                     frames = re.findall(r'stage=UpdateReturned .*?mode_frame=(\d+)', tail)
                     if not frames or int(frames[-1]) < int(frames[0]) + 20:
@@ -135,6 +143,8 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
         require(match and 0 <= int(match[2]) - int(match[1]) <= 5, log)
         frames = re.findall(r'stage=UpdateReturned .*?mode_frame=(\d+)', report[match.end():])
         require(frames and int(frames[-1]) >= int(match[2]) + 20, log)
+        if leg:
+            leg.verify(saved / 'EngineFork/FoC', root, report)
         print('PASS campaign reload', match[2], 'to', frames[-1], flush=True)
     else:
         require('Fork save file verified: native_result=1 metadata_match=1' in report and
@@ -204,7 +214,11 @@ def main():
     parser.add_argument('--skirmish', choices=('base', *MODS), default='base')
     parser.add_argument('--only', choices=('archive', 'space', 'campaign', 'land'))
     parser.add_argument('--cross-load', nargs=3, metavar=('PREVIOUS_BUILD', 'OLD_WRITER', 'NEW_WRITER'))
+    parser.add_argument('--continue-campaign', action='store_true',
+                        help='Return the saved fleet, save again and travel in a third process')
     args = parser.parse_args()
+    if args.continue_campaign and (args.only != 'campaign' or args.cross_load or args.skirmish != 'base'):
+        parser.error('--continue-campaign requires --only campaign on stock FoC')
     if args.transparent_pass and not args.scene_reuse:
         parser.error('--transparent-pass requires --scene-reuse')
     if args.verify_visibility and not args.scene_reuse:
@@ -246,8 +260,15 @@ def main():
                            laser_frames=args.laser_frames if kind == 'space' else None,
                            effect_frames=args.effect_frames and kind == 'space', overlay=overlay)
         if args.only in (None, 'campaign'):
-            saved = campaign(exe, sha, projection=args.projection, bindings=args.bindings, fixed_step=args.fixed_step, type_index=args.type_index, threat_terms=args.threat_terms)
-            campaign(exe, sha, saved, projection=args.projection, bindings=args.bindings, fixed_step=args.fixed_step, type_index=args.type_index, threat_terms=args.threat_terms)
+            options = dict(projection=args.projection, bindings=args.bindings, fixed_step=args.fixed_step,
+                           type_index=args.type_index, threat_terms=args.threat_terms)
+            saved = campaign(exe, sha, **options)
+            if args.continue_campaign:
+                from campaign_continuation import outbound
+                for leg in outbound(saved):
+                    saved = campaign(exe, sha, saved, leg=leg, **options)
+            else:
+                campaign(exe, sha, saved, **options)
 
 
 if __name__ == '__main__':
