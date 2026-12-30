@@ -266,5 +266,49 @@ int main() {
         assert(value && value->previous[3]==(n%2 ? value->current[3] : value->current[3]-1));
     }
     Reset();
+    // Scheduling must never decide whether an animation cut occurs.
+    // With the same root, slot and bone alternate ready and late poses.
+    auto playback_step=[&](unsigned sync,Id clip,Id generation,bool ready,bool paired) {
+        Tick tick(&mode,9,sync,sync-1);
+        model.transform[3]=float(sync);
+        tick.Write(model.transform,parent);
+        const auto root=tick.Root(model.transform,parent);
+        assert(tick.Publish(&mode,9,sync,sync));
+        Render scope(&mode,9,sync);
+        Playback playback{clip,generation,sync};
+        Evaluation eval(model.transform,parent,playback);
+        assert(Evaluation::Select(model.transform)!=model.transform);
+        child.transform[3]=float(30+sync);
+        auto key=Key::Read(child.transform,&model);
+        key.root=root;
+        key.bone=1;
+        if (ready) assert(Evaluation::Stage(key,2,child.transform,playback));
+        eval.Bind(child.transform,&model,1,child.transform,2);
+        const auto* result=ready ? Prepared(key,2) : Evaluated(key);
+        assert(result && result->previous[3]==float(30+sync-unsigned(paired)));
+        assert((result->id>>60)==(ready ? 11u : 8u));
+        if (sync==15) {
+            // A second late evaluation of the same slot in this tick
+            // replaces the paired row, now with a different clip.
+            Evaluation changed(model.transform,parent,Playback{clip+1,generation,sync});
+            assert(Evaluation::Select(model.transform)!=model.transform);
+            child.transform[3]=80;
+            changed.Bind(child.transform,&model,1,child.transform,2);
+            const auto* replaced=Evaluated(key);
+            assert(replaced && replaced->previous[3]==80 && replaced->current[3]==80);
+        }
+    };
+    playback_step(5,1,1,true,false);
+    playback_step(6,1,1,false,true);
+    playback_step(7,1,1,true,true);
+    playback_step(8,2,1,false,false);
+    playback_step(9,3,1,true,false);
+    playback_step(10,3,2,false,false);
+    playback_step(11,3,3,true,false);
+    playback_step(12,3,4,true,false);
+    playback_step(13,3,4,false,true);
+    playback_step(14,3,5,false,false);
+    playback_step(15,3,5,false,true);
+    Reset();
     std::puts("Verified tick publication, collisions, identity, reuse, wrap, invalidation, cancellation and saturation");
 }

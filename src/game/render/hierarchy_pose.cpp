@@ -1,5 +1,6 @@
 #include "game/render/hierarchy_pose.hpp"
 #include "tick_transforms.hpp"
+#include "game/anim/pose_session.hpp"
 #include "game/anim/animated_pose.hpp"
 #include "game/anim/skeleton.hpp"
 #include "game/render/renderable_mesh_type.hpp"
@@ -51,7 +52,14 @@ void Update_Hierarchy_Pose(void* self,std::uintptr_t pass_rdx,std::uintptr_t pas
     // The old scene-owner lookup supplied only a discarded evaluator argument.
     // Its traversal has no pose effect; all three evaluators use owned state.
     constexpr std::uintptr_t unused=0;
-    tick_transforms::Evaluation publication(object->Root.Values,object->Parent);
+    // The late path needs the same clip identity even if no batch was
+    // submitted. A clip switch or reload always cuts interpolation.
+    tick_transforms::Playback playback{};
+    if (tick_transforms::rendering && object->Mode==1) {
+        playback={tick_transforms::Token(reinterpret_cast<std::uintptr_t>(object->ClipA)),
+            animation::Pose_Session::Generation(),std::bit_cast<unsigned>(object->FrameA)};
+    }
+    tick_transforms::Evaluation publication(object->Root.Values,object->Parent,playback);
     switch(object->Mode) {
     case 0: animation::Evaluate_Static_Skeleton(object->Skeleton,unused,object->Root.Values);break;
     case 1: animation::Evaluate_Animated_Skeleton(object->Skeleton,unused,&object->Root,object->ClipA,object->FrameA);break;

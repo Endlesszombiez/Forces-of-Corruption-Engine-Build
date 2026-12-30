@@ -206,17 +206,21 @@ struct Journal {
     Table late[2];
     static constexpr unsigned invalid_slot=~1u;
     unsigned late_slot[2][Table::limit];
+    Playback late_playback[2][Table::limit];
     // Legacy endpoints bridge a late worker only for the same attachment.
-    const Table* Previous(const Key& key,unsigned slot) const noexcept {
+    const Table* Previous(const Key& key,unsigned slot,Playback playback) const noexcept {
         if (prior_children) {
             const auto& p=*prior_children;
             const auto i=p.rows.Index(key.matrix);
-            if (i!=Table::limit && p.bound[i] && p.ordinal[i]==slot && p.rows.keys[i]==key)
+            if (i!=Table::limit && p.bound[i] && p.ordinal[i]==slot && p.rows.keys[i]==key &&
+                p.playback[i].Same_Clip(playback))
                 return &p.rows;
         }
         if (!last) return nullptr;
         const auto i=last->Index(key.matrix);
-        return i!=Table::limit && late_slot[last==late+1][i]==slot && last->keys[i]==key ? last : nullptr;
+        const unsigned bank=last==late+1;
+        return i!=Table::limit && late_slot[bank][i]==slot && last->keys[i]==key &&
+            late_playback[bank][i].Same_Clip(playback) ? last : nullptr;
     }
     std::unique_ptr<Prepared_Children> children[2];
     Prepared_Children* prepared=nullptr;
@@ -541,6 +545,7 @@ inline thread_local Evaluation* evaluation=nullptr;
 class Evaluation {
     inline static thread_local Id sequence=0;
     const Id serial=++sequence;
+    const Playback source_clip;
     Evaluation* outer=evaluation;
     Render* frame=rendering;
     const float* rows;
@@ -549,7 +554,8 @@ class Evaluation {
     Id root=0;
     bool continuous=false;
 public:
-    Evaluation(const float* matrix,const void* parent) noexcept : rows(matrix),owner(parent) {
+    Evaluation(const float* matrix,const void* parent,Playback clip={}) noexcept :
+        source_clip(clip),rows(matrix),owner(parent) {
         if (frame) key=Key::Read(rows,parent);
         evaluation=frame ? this : nullptr;
     }
@@ -583,14 +589,11 @@ public:
     static bool Stage(const Key& child,unsigned ordinal,const float* world,Playback playback={}) noexcept {
         const auto* e=evaluation;
         if (!e || e->frame!=rendering || !rendering || !rendering->Current() ||
-            !child.root || child.root!=e->root || child.parent_birth!=e->key.birth ||
+            playback!=e->source_clip || !child.root || child.root!=e->root || child.parent_birth!=e->key.birth ||
             child.parent!=Token(reinterpret_cast<std::uintptr_t>(e->rows)-0x38)) return false;
         auto* out=journal->Output_Children();
         if (!out) return false;
-        const auto* prior=e->continuous ? journal->Previous(child,ordinal) : nullptr;
-        if (prior && journal->prior_children && prior==&journal->prior_children->rows &&
-            !journal->prior_children->playback[prior->Index(child.matrix)].Same_Clip(playback))
-            prior=nullptr;
+        const auto* prior=e->continuous ? journal->Previous(child,ordinal,playback) : nullptr;
         // Multiple evaluations may observe this same immutable product.
         // Never overwrite an earlier row with a different binding.
         const auto i=out->rows.Index(child.matrix);
@@ -640,10 +643,14 @@ public:
         // Child rows are world-space. A parent cut also cuts children,
         // even with an unchanged parent identity and attachment bone.
         auto& j=*journal;
-        const auto* prior=continuous ? j.Previous(k,ordinal) : nullptr;
-        if (const auto* v=j.evaluated->Write(k,computed,prior,next_id,false,!continuous)) {
+        const auto* prior=continuous ? j.Previous(k,ordinal,source_clip) : nullptr;
+        // A second evaluation can replace a paired row in the same tick.
+        // Revoke its old endpoint when the new clip has no matching history.
+        if (const auto* v=j.evaluated->Write(k,computed,prior,next_id,false,!prior)) {
             const auto i=v-j.evaluated->values;
-            j.late_slot[j.evaluated==j.late+1][i]=conflict ? Journal::invalid_slot : ordinal;
+            const unsigned bank=j.evaluated==j.late+1;
+            j.late_slot[bank][i]=conflict ? Journal::invalid_slot : ordinal;
+            j.late_playback[bank][i]=source_clip;
             j.evaluated->values[i].id&=~(prepared_tag|clip_tag);
         }
         ++frame->children;

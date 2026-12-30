@@ -439,7 +439,9 @@ void Attachments(Scene& scene) {
             publication.Publish();
         }
         Render render(&scene.mode,scene.epoch,sync);
-        Evaluation eval(model.Transform,scene.layer);
+        Playback playback{Token(reinterpret_cast<std::uintptr_t>(&clip)),Pose_Session::Generation(),
+            std::bit_cast<unsigned>(model.FrameA)};
+        Evaluation eval(model.Transform,scene.layer,playback);
         const auto* root=Evaluation::Select(model.Transform);
         CHECK(!publication.Lookup(pose.s,root));
         CHECK(!publication.Lookup(pose.s,root,&clip,.5f));
@@ -469,8 +471,6 @@ void Attachments(Scene& scene) {
         key.bone=bone;
         const auto* value=Prepared(key,ordinal);
         CHECK(value && (value->id>>60)==11 && value->previous[3]==164);
-        Playback playback{Token(reinterpret_cast<std::uintptr_t>(&clip)),Pose_Session::Generation(),
-            std::bit_cast<unsigned>(model.FrameA)};
         CHECK(Matches_Playback(key.matrix,playback));
         ++playback.frame;
         CHECK(!Matches_Playback(key.matrix,playback));
