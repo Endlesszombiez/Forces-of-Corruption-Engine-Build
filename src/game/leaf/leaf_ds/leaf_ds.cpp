@@ -1,3 +1,4 @@
+#include "game/ai/player_restore.hpp"
 #include "core/hook.hpp"
 #include "game/foundation/identity_map.hpp"
 #include "game/leaf/leaf_api.hpp"
@@ -170,12 +171,14 @@ REIMPL_REPLACE(0x1404dc410, leaf_ds::AIPerceptionSystemClass_New_Diagnostics_Nod
 void AIPerceptionSystemClass_Clear_Entries(void* self) {
     auto* owner = static_cast<PerceptionFields*>(self);
     foundation::IdentityMap* map = &owner->Entries;
-    for (foundation::IdentityNode* node = map->sentinel->next; node != map->sentinel; node = node->next) {
-        void* object = reinterpret_cast<void*>(node->value);
-        if (object != nullptr) {
-            using ScalarDelete = void* (*)(void*, std::uint32_t);
-            Vtable_Slot<ScalarDelete>(object, 0)(object, 1);
-        }
+    const auto destroy=[](void* object) {
+        using ScalarDelete = void* (*)(void*, std::uint32_t);
+        Vtable_Slot<ScalarDelete>(object, 0)(object, 1);
+    };
+    // Until fixups, map values are file IDs, including aliases or missing IDs.
+    if (!engine::ai::Player_Restore::Retire_System(self,destroy)) {
+        for (auto* node=map->sentinel->next; node!=map->sentinel; node=node->next)
+            if (node->value) destroy(reinterpret_cast<void*>(node->value));
     }
     foundation::clear_identity_map(map);
 }

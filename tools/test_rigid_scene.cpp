@@ -83,12 +83,13 @@ struct Fixture {
         rigid::Scene scene;
         Matrix visual{};
         bool translated;
-        Display(Fixture& fixture,unsigned tick,float alpha,bool bind,bool observe=true)
+        Display(Fixture& fixture,unsigned tick,float alpha,bool bind,bool observe=true,bool replace=false)
             : f(fixture),frame(true,&f.mode,tick,alpha,0,true),scene(f.context.get(),&f.layer) {
             CHECK(rigid::active==&scene);
             const auto original=f.camera;
             translated=observe && scene.Visual_Camera(f.camera,visual);
             if (bind) scene.Bind_Endpoint();
+            if (replace) motion::Created(f.layer.Transform);
             scene.Capture(f.context.get(),&*f.child,f.child->Transform);
             scene.Capture(f.context.get(),&*f.child,f.child->Transform);
             auto view=f.camera;
@@ -164,9 +165,16 @@ void Scene_Collisions() {
         CHECK(frame.translated && frame.visual==At(6));
         frame.Expect(12);
     }
-    motion::Created(f.layer.Transform);
+    // A callback replaces the scene after observing the camera, before
+    // capturing any object. All captured objects belong to the new birth.
+    f.Set(12,24);
+    {
+        Fixture::Display replaced(f,13,.5f,false,true,true);
+        CHECK(replaced.translated && !replaced.scene.Main_Pass());
+        replaced.Reject();
+    }
     CHECK(motion::Scene_Birth(f.layer.Transform)!=version);
-    Fixture::Display(f,12,1,true).Reject();
+    Fixture::Display(f,13,1,true).Reject();
     auto map=std::make_unique<motion::Scene_Births>();
     unsigned filled=0;
     for (std::uintptr_t i=16;filled<=map->probes;i+=16) {

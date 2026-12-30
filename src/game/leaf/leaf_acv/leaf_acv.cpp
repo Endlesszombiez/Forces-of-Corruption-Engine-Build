@@ -75,6 +75,15 @@
 #include "game/timing/clock.hpp"
 #include "game/players/registry_access.hpp"
 #include "game/players/required_players.hpp"
+#include "game/players/registry.hpp"
+#include "game/ai/player_restore.hpp"
+#include "game/lua/script/closure_fixups.hpp"
+#include "game/leaf/leaf_wd/leaf_api_wd.hpp"
+#include "game/ai/perception_lifetime.hpp"
+#include "game/foundation/story_flags.hpp"
+#include "game/foundation/reference_fixups.hpp"
+#include "game/foundation/reference_identity_maps.hpp"
+#include "game/foundation/completion_callbacks.hpp"
 #include "game/leaf/leaf_a/float4_access.hpp"
 #include "leaf_api_acv.hpp"
 #include "core/hook.hpp"
@@ -496,6 +505,34 @@ std::uint32_t Load_Player_List_ACV(void* self, void* input, std::uint8_t flags) 
 }
 REIMPL_REPLACE(0x140294e30, Load_Player_List_ACV);
 
+// Capture the teardown boundary before a menu background can construct
+// another player registry. Do not access any object from the old campaign.
+static void Observe_Failed_Player_Load(bool retired) {
+    if (!engine::development::Background() ||
+        engine::development::Environment("EAW_FORK_LOAD_RETRY")!="late_player") return;
+    const auto* primary=::players::Primary_Field<::players::Registry>();
+    const bool empty=!::players::Primary_Count() && !primary->Indexed.Count() &&
+        !primary->Current && !::players::Required_Players();
+    const bool cleared=!*engine::modes::Manager_Field<void*,0x38>() &&
+        !*engine::modes::Manager_Field<int,0x50>() && *engine::modes::Manager_Field<int,0x1c>()==-1;
+    const bool closed=!foundation::load_flag() && !engine::saves::Metadata().AutoSave &&
+        !engine::saves::Load_Dialog().Active && !engine::ui::Ingame_Options().Audio_Paused;
+    const auto& travel=engine::ai::Galactic_Perception_Shared();
+    const auto& closures=engine::lua::Closure_Fixups();
+    bool drained=retired && closures.First==closures.Last && !Pending_Lua_Map_Count_WD() &&
+        !::story::Get().Count && !travel.Users &&
+        travel.Active.First==travel.Active.Last && travel.Inactive.First==travel.Inactive.Last;
+    for (const bool alternate:{false,true}) {
+        const auto* live=foundation::peek_reference_identity_map(false,alternate);
+        const auto& callbacks=foundation::completion_callbacks(alternate);
+        drained &= (!live || !live->count) && callbacks.First==callbacks.Last &&
+            !foundation::reference_fixup_queue(alternate).ActiveCount &&
+            !foundation::reference_notification_queue(alternate).ActiveCount;
+    }
+    std::fprintf(stderr,"Fork late teardown: sequence=%llu players_empty=%u modes_empty=%u closed=%u drained=%u\n",
+        engine::timing::load_sequence,unsigned(empty),unsigned(cleared),unsigned(closed),unsigned(drained));
+    std::fflush(stderr);
+}
 static std::uint32_t Load_Slot_ACV(void* self, std::int32_t slot, const char* forced, const char* base, bool from_dialog) {
     auto* manager = static_cast<Save_Manager_ACV*>(self);
     engine::verbose::Log("load", "begin slot=%d dialog=%d", slot, from_dialog);
@@ -543,6 +580,7 @@ static std::uint32_t Load_Slot_ACV(void* self, std::int32_t slot, const char* fo
     // Copy the selection first, then fence even an empty mode stack. A
     // quarantined GPU marker or completion exception must fail before we
     // close the dialog, install the load flag or discard reference fixups.
+    engine::ai::Player_Restore restore;
     const auto metadata_version=record ? record->Value : layout.Version;
     engine::graphics::frames::End_Generation("mode_clear");
     if (!engine::graphics::frames::Ready_For_Load()) return reject();
@@ -592,10 +630,13 @@ static std::uint32_t Load_Slot_ACV(void* self, std::int32_t slot, const char* fo
                 Reset_Players_And_Colors_AAP(::players::Primary_Field<void>(), 0);
                 // The player loader can discard a partially loaded player.
                 // Its registered destinations must never reach fixup dispatch.
-                players_ready=Load_Player_List_ACV(::players::Primary_Field<void>(), &reader, 0)!=0;
-                if (!players_ready) {
-                    engine::verbose::Log("load","player restore failed");
-                    success=0;
+                {
+                    engine::ai::Player_Restore::Scope capture(restore);
+                    players_ready=Load_Player_List_ACV(::players::Primary_Field<void>(), &reader, 0)!=0;
+                    if (!players_ready) {
+                        engine::verbose::Log("load","player restore failed");
+                        success=0;
+                    }
                 }
                 break;
             case 1003: Load_Listener_Maps_TU(statics::Signal_Generator(), &reader); break;
@@ -606,22 +647,34 @@ static std::uint32_t Load_Slot_ACV(void* self, std::int32_t slot, const char* fo
             if (!success) break;
         }
         memory.RAMFileClass::Close();
+        bool fixed=false;
         auto fail_restore=[&] {
             manager->AutoSave=0;
+            engine::lua::Destroy_Closure_Fixups();
             foundation::reset_reference_fixups();
             foundation::set_load_flag(0);
-            if (!players_ready) {
-                // Player restoration precedes mode construction. The old
-                // campaign is gone and the candidate list may be partial.
-                Reset_Players_And_Colors_AAP(::players::Primary_Field<void>(), 0);
+            if (!fixed && !*engine::modes::Manager_Field<void*,0x38>() &&
+                !*engine::modes::Manager_Field<int,0x50>()) {
+                // No new mode has claimed the players. Release the partial
+                // list under the same ownership records as the failed player.
+                if (players_ready) Clear_Drained_Modes_WP(engine::modes::Manager_Field<void,0x0>());
+                {
+                    engine::ai::Player_Restore::Scope discard(restore);
+                    Reset_Players_And_Colors_AAP(::players::Primary_Field<void>(), 0);
+                }
+                if (!restore.Drained()) engine::verbose::Log("load","pending AI after rollback");
                 ::players::Required_Players()=nullptr;
                 Clear_Global_Identity_Map_KI();
+                engine::verbose::Log("load","discarded partial players remaining=%d",::players::Primary_Count());
                 if (from_dialog) {
                     Clear_Link_SB(engine::ui::HUD_Field<void,0x0>());
                     engine::ui::Close_All_Dialogs(engine::ui::Primary_GUI_Field<void,0>());
+                    // The options dialog left audio paused for the loader.
+                    // There is no paused campaign to return to after teardown.
+                    if (engine::ui::Ingame_Options().Audio_Paused==1) Resume_Global_Sound_State();
+                    Observe_Failed_Player_Load(restore.Drained());
                     Show_Main_Menu_AAY();
                 }
-                engine::verbose::Log("load","discarded partial players remaining=%d",::players::Primary_Count());
             } else {
                 Reset_Pause_State_After_Load();
             }
@@ -634,6 +687,7 @@ static std::uint32_t Load_Slot_ACV(void* self, std::int32_t slot, const char* fo
             engine::saves::Space_Owner_Fixups fixups(success && current && Mode_Kind_ACV(current) == 2);
             engine::verbose::Log("load","reference fixups begin");
             Complete_Reference_Fixups_PH();
+            fixed=true;
             engine::verbose::Log("load","reference fixups complete");
         }
         Reset_Mode_Visibility_ABD(engine::modes::Manager_Field<void,0x0>());

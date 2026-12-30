@@ -175,19 +175,23 @@ std::uint32_t Load_Planet_Targets_VK(void* self,void* input) {
             void* memory=game_stl::Game_New(0x38); if(!memory) return 0;
             void* target=reimpl::original<void*(*)(void*,std::uintptr_t)>(0x140665470)(memory,reinterpret_cast<std::uintptr_t>(self));
             if(!target) return 0;
+            // Retain the wrapper through load and insertion, including failures.
+            Slot_VK<void(*)(void*)>(target,0)(target);
+            struct Pending_Target {
+                void* Value;
+                ~Pending_Target(){ Slot_VK<void(*)(void*)>(Value,1)(Value); }
+            } pending{target};
             // signature from call site 1404e29f4: rcx=target, rdx=reader;
             // r8 only contains the vtable used for this call. AL is tested.
             if(!Slot_VK<bool(*)(void*,void*)>(target,12)(target,input)) return 0;
             // signature from call sites 1404e2a07/22: rcx=target; other
             // volatile registers are undefined or vtable scratch. Result ignored.
-            Slot_VK<void(*)(void*)>(target,0)(target);
             void* value=target;
             if(owner->Targets.Last!=owner->Targets.End) {
                 *owner->Targets.Last=target;
                 Slot_VK<void(*)(void*)>(target,0)(target); ++owner->Targets.Last;
             } else Insert_Reference_SV(&owner->Targets,owner->Targets.Last,&value);
-            // signature from call site 1404e2a45: rcx=target; result ignored.
-            Slot_VK<void(*)(void*)>(target,1)(target); break;
+            break;
         }
         case 0x20001: success &= static_cast<std::uint8_t>(Load_Named_Value_Maps_UN(input)); break;
         case 0x20006:

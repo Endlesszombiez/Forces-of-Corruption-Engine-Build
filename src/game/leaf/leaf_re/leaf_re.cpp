@@ -269,6 +269,15 @@ void AIPlanningSystem_Initialize_Objects_RE(void* self) {
     p->Initialized=1;
 }
 REIMPL_REPLACE(0x1406bb1a0,leaf::AIPlanningSystem_Initialize_Objects_RE);
+// Signal listeners are attached only after fixup. An unresolved ID in
+// either target slot would look like a live subscription during rollback.
+static std::uint8_t Read_Evaluator_Target_RE(ChunkReaderClass* reader,std::uint64_t& target) {
+    std::uint64_t saved=0;
+    target=0;
+    if (!reader->Read(&saved,sizeof saved,nullptr)) return 0;
+    if (saved) foundation::enqueue_reference_fixup(reinterpret_cast<std::uint64_t>(&target),saved,0,0);
+    return 1;
+}
 std::uint32_t ObjectPerceptualEvaluator_Load_RE(void* self,void* input) {
     auto* p=static_cast<ObjectEvaluator*>(self); auto* reader=static_cast<ChunkReaderClass*>(input);
     if(reader->Cur_Chunk_Id()!=0x10000) return Load_Perceptual_Evaluator_QT(self,input)&0xffffff01U;
@@ -276,8 +285,7 @@ std::uint32_t ObjectPerceptualEvaluator_Load_RE(void* self,void* input) {
     while(reader->Open_Micro_Chunk()) {
         switch(reader->Cur_Micro_Chunk_Id()) {
         case 0:
-            ok &= static_cast<std::uint8_t>(reader->Read(&p->Object,8,nullptr));
-            if(p->Object) foundation::enqueue_reference_fixup(reinterpret_cast<std::uint64_t>(&p->Object),p->Object,0,0);
+            ok &= Read_Evaluator_Target_RE(reader,p->Object);
             break;
         case 1: {
             std::uint64_t saved=0; ok &= static_cast<std::uint8_t>(reader->Read(&saved,8,nullptr));
@@ -303,8 +311,7 @@ std::uint32_t LocationPerceptualEvaluator_Load_RE(void* self,void* input) {
             foundation::register_saved_identity(saved,self?reinterpret_cast<std::uint64_t>(p->Identity):0); break;
         }
         case 1:
-            ok &= static_cast<std::uint8_t>(reader->Read(&p->Object,8,nullptr));
-            if(p->Object) foundation::enqueue_reference_fixup(reinterpret_cast<std::uint64_t>(&p->Object),p->Object,0,0);
+            ok &= Read_Evaluator_Target_RE(reader,p->Object);
             break;
         case 2: reader->Read(p->Location,0x10,nullptr); break; // Result intentionally ignored.
         case 3: ok &= static_cast<std::uint8_t>(reader->Read(&p->X,4,nullptr)); ok &= static_cast<std::uint8_t>(reader->Read(&p->Y,4,nullptr)); ok &= static_cast<std::uint8_t>(reader->Read(&p->Z,4,nullptr)); break;

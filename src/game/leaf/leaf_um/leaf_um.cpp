@@ -1,3 +1,4 @@
+#include "game/ai/player_restore.hpp"
 #include "game/gameobject/aim_query.hpp"
 #include "game/render/hierarchy_model.hpp"
 #include "game/application/space_restore_trace.hpp"
@@ -1914,6 +1915,7 @@ static_assert(offsetof(Goal_State_UM, State1A8) == 0x1a8);
 }
 namespace leaf {
 std::uint32_t Load_Goal_State_UM(void* self, void* input) {
+    engine::ai::Player_Restore::Loading_Plan(self);
     auto* state = static_cast<Goal_State_UM*>(self);
     bool has_plan_inputs = false;
     state->Environment = -1;

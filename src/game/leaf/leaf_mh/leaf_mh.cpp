@@ -1,3 +1,4 @@
+#include "game/ai/player_restore.hpp"
 #include "game/ui/gameplay_options.hpp"
 #include "game/leaf/leaf_ka/leaf_api_ka.hpp"
 #include "game/ai/perception_lifetime.hpp"
@@ -781,6 +782,7 @@ void* AIGoalTargetPerceptionNodeClass_Delete_MH(void* object, U32 flags) {
 REIMPL_REPLACE(0x1404db090, leaf::AIGoalTargetPerceptionNodeClass_Delete_MH);
 
 UP GalacticPerceptionSystemClass_Clear_MH(void* object) {
+    const bool pending=engine::ai::Player_Restore::Pending(object);
     leaf_ds::AIPerceptionSystemClass_Clear_Entries(object);
     auto* self = static_cast<GalacticPerception*>(object);
     RefCountClass** end = self->Locations.Last;
@@ -794,6 +796,8 @@ UP GalacticPerceptionSystemClass_Clear_MH(void* object) {
         entry = self->Locations.First;
     }
     self->Locations.Last = entry;
+    // Only the post-fixup callback acquires shared travel weights on load.
+    if (pending) return 0;
     auto& users = engine::ai::Galactic_Perception_Shared().Users;
     users = static_cast<I32>(static_cast<U32>(users) - 1);
     if (users > 0) return static_cast<U32>(users);

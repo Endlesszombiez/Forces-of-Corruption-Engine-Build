@@ -100,6 +100,7 @@ class Scene {
     unsigned used=0, late=0, rejected=0, captured=0;
     bool submitted=false,display_endpoint=false;
     bool cut_this_tick=true,view_observed=false,translated=false;
+    unsigned observed_birth=0;
     unsigned draws=0, matched=0, owner_draws=0;
     unsigned qualified=0,clean=0,lazy=0,unbound=0;
     unsigned sourced=0, derived=0, revised=0, absent=0, endpoints_used=0, tick_samples=0;
@@ -231,6 +232,7 @@ public:
         const auto birth=motion::Scene_Birth(reinterpret_cast<const void*>(scene+0x38));
         auto& views=history->views;
         view_observed=true;
+        observed_birth=birth;
         cut_this_tick=views.Cut(scene,birth,tick,source.Transform,source.Projection);
         // QP reapplies the custom clip plane to both reconstructed frusta.
         translated=!source.Orthographic && views.Translate(fraction,result);
@@ -250,6 +252,13 @@ public:
         auto* pending=input;
         input=nullptr;
         const auto birth=motion::Scene_Birth(reinterpret_cast<const void*>(scene+0x38));
+        if (view_observed && birth!=observed_birth) {
+            // A collection callback replaced the scene. The next real
+            // camera read must start a new history under the new birth.
+            ++rejected;
+            std::fprintf(stderr,"Fork camera rejected sync=%u reason=scene_replaced\n",tick);
+            return;
+        }
         const bool cut=view_observed ? cut_this_tick : history->views.Cut(scene,birth,tick,camera.Transform);
         if (laser_mode || camera_frames) {
             const auto* t=camera.Transform;

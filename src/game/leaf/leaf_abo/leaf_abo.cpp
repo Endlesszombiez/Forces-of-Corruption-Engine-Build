@@ -252,6 +252,11 @@ std::uint32_t Load_Script_Tables_ABO(void* self, void* input) {
                 }
                 reader->Close_Micro_Chunk();
             }
+            if (objectCount<0 || typeCount<0 || objectScriptCount<0 || typeScriptCount<0 || extraCount<0 ||
+                objectSlot || typeSlot || objectScriptSlot || typeScriptSlot || extraSlot) {
+                success=0;
+                break;
+            }
             Resize_References_ABO(&tables->Object_References, static_cast<std::uint64_t>(static_cast<std::int64_t>(objectCount)));
             Resize_References_ABO(&tables->Type_References, static_cast<std::uint64_t>(static_cast<std::int64_t>(typeCount)));
             Resize_Scripts_ABO(&tables->Object_Scripts, static_cast<std::uint64_t>(static_cast<std::int64_t>(objectScriptCount)));
@@ -263,6 +268,7 @@ std::uint32_t Load_Script_Tables_ABO(void* self, void* input) {
             auto* vector = id == 0x50001 ? &tables->Object_Scripts : id == 0x50002 ? &tables->Type_Scripts : &tables->Extra_Type_Scripts;
             auto& index = id == 0x50001 ? objectScriptIndex : id == 0x50002 ? typeScriptIndex : extraIndex;
             auto& slot = id == 0x50001 ? objectScriptSlot : id == 0x50002 ? typeScriptSlot : extraSlot;
+            if (slot>=vector->size()) { success=0; break; }
             game_stl::String name;
             name.Pointer = nullptr;
             game_stl::Construct_Empty(&name);
@@ -283,6 +289,7 @@ std::uint32_t Load_Script_Tables_ABO(void* self, void* input) {
             auto* vector = type ? &tables->Type_References : &tables->Object_References;
             auto& index = type ? typeIndex : objectIndex;
             auto& slot = type ? typeSlot : objectSlot;
+            if (slot>=vector->size()) { success=0; break; }
             game_stl::String name;
             name.Pointer = nullptr;
             game_stl::Construct_Empty(&name);

@@ -474,8 +474,10 @@ std::uint32_t TacticalUnitAITargetLocationClass_Load_MJ(void* self, void* input)
                         target->Object->Release();
                         target->Object = nullptr;
                     }
-                    const auto read = static_cast<std::uint8_t>(reader->Read(&target->Object, 8, nullptr)) & 1;
-                    if (target->Object) Add_Unique_Reference_Notification_BV(reinterpret_cast<std::uint64_t>(&target->Object), 0x18, reinterpret_cast<std::uint64_t>(target->Object), 0, 0);
+                    // The notification acquires the live reference after resolution.
+                    std::uint64_t saved=0;
+                    const auto read = static_cast<std::uint8_t>(reader->Read(&saved, 8, nullptr)) & 1;
+                    if (read && saved) Add_Unique_Reference_Notification_BV(reinterpret_cast<std::uint64_t>(&target->Object), 0x18, saved, 0, 0);
                     success &= read;
                     break;
                 }

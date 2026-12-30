@@ -1,3 +1,4 @@
+#include "game/ai/player_restore.hpp"
 #include "game/leaf/leaf_vx/leaf_api_vx.hpp"
 #include <exception>
 #include "game/ai/perceptual_wrappers.hpp"
@@ -54,7 +55,8 @@ void Destroy_Perceptual_Evaluator_Contents(void* self) {
     std::exception_ptr failure;auto protect=[&](auto action){try{action();}catch(...){if(!failure)failure=std::current_exception();}};
     auto* head=object->Records.Head;
     if(head){for(auto* node=head->next;node!=head;node=node->next){void* value=reinterpret_cast<void*>(node->value);node->value=0;
-        if(value)protect([&]{(*static_cast<void*(***)(void*,std::uint32_t)>(value))[0](value,1);});
+        if(value && !engine::ai::Player_Restore::Borrowed(value))
+            protect([&]{(*static_cast<void*(***)(void*,std::uint32_t)>(value))[0](value,1);});
     }foundation::Destroy_Identity_Map(reinterpret_cast<foundation::IdentityMap*>(&object->Records));}
     auto& d=object->Diagnostics;engine::ai::Install_Diagnostics_Table(&d);
     // Membership removal must not initialize GUI/font state during teardown.

@@ -476,8 +476,8 @@ REIMPL_REPLACE(0x1400266c0,leaf::Join_Selected_Lobby_VO);
 
 #include "game/chunk/chunk_reader.hpp"
 #include "game/leaf/leaf_bv/leaf_api_bv.hpp"
-#include "game/leaf/leaf_kk/leaf_api_kk.hpp"
-#include "game/leaf/leaf_so/leaf_api_so.hpp"
+#include <memory>
+#include <stdexcept>
 #include "game/leaf/leaf_ss/leaf_api_ss.hpp"
 #include "game/leaf/leaf_sx/leaf_api_sx.hpp"
 #include "game/leaf/leaf_tx/leaf_api_tx.hpp"
@@ -494,76 +494,159 @@ struct LuaString { LuaHeader Header; String Text; };
 static_assert(offsetof(LuaString,Text)==0x10);
 struct RefPair { void* Key; void* Value; };
 static_assert(sizeof(RefPair)==16); static_assert(offsetof(RefPair,Key)==0); static_assert(offsetof(RefPair,Value)==8);
-struct LuaMap { LuaHeader Header; PairNode* Head; std::uint64_t Size; };
-static_assert(offsetof(LuaMap,Head)==0x10); static_assert(offsetof(LuaMap,Size)==0x18);
 struct PendingMap { void* Map; game_stl::Vector<RefPair> Pairs; };
-static_assert(offsetof(PendingMap,Map)==0); static_assert(offsetof(PendingMap,Pairs)==8);
+static_assert(sizeof(PendingMap)==0x20); static_assert(offsetof(PendingMap,Map)==0); static_assert(offsetof(PendingMap,Pairs)==8);
 using LuaFixup=engine::lua::Closure_Fixup;
 // LuaVar slots 0/1 AddRef/Release. Signatures from the call sites in 14024ab30:
 // only RCX is consumed; results are ignored. Implementations increment/decrement Refs.
 void Release_Lua(void* p) { if(p) Slot<void(*)(void*)>(p,1)(p); }
 void Assign_Lua(void** out,void* p) { if(*out!=p) { Release_Lua(*out); *out=p; if(p) Slot<void(*)(void*)>(p,0)(p); } }
-void Queue_Completion(void* fn,void* context) { foundation::enqueue_completion_callback(fn,context); }
+// A collection may own further arrays with deferred writes. On parse or enqueue
+// failure, retire the whole subtree before releasing any of its storage. Keep
+// foundation indices stable for notification records and preserve older loads.
+struct Lua_Collection_Load {
+    game_stl::Vector<LuaFixup>& Closures=engine::lua::Closure_Fixups();
+    std::uint64_t FirstClosure=Closures.size();
+    std::int32_t References[2]{foundation::reference_fixup_queue(false).ActiveCount,
+                               foundation::reference_fixup_queue(true).ActiveCount};
+    std::int32_t Notifications[2]{foundation::reference_notification_queue(false).ActiveCount,
+                                  foundation::reference_notification_queue(true).ActiveCount};
+    bool Published=false;
+    ~Lua_Collection_Load() {
+        if(Published)return;
+        if(Closures.size()>FirstClosure)Closures.Last=Closures.First+FirstClosure;
+        for(int mode=0;mode<2;++mode) {
+            auto& refs=foundation::reference_fixup_queue(mode!=0);
+            auto& notices=foundation::reference_notification_queue(mode!=0);
+            for(auto i=References[mode];i<refs.ActiveCount;++i)refs.Vector[i].destination=0;
+            for(auto i=Notifications[mode];i<notices.ActiveCount;++i)notices.Vector[i].destination=0;
+        }
+    }
+};
+bool Read_Lua_Count(ChunkReaderClass* reader,std::uint32_t kind,std::int32_t& count) {
+    if(!reader->Open_Chunk())return false;
+    const bool read=reader->Cur_Chunk_Id()==kind && reader->Read(&count,4,nullptr);
+    if(!reader->Close_Chunk() || !read || count<0)return false;
+    // Even a nil value needs a chunk header, mode and saved identity.
+    const auto remaining=reader->Cur_Chunk_Length()-reader->Counters[reader->Depth-1];
+    return static_cast<std::uint32_t>(count)<=remaining/(kind==1?40u:20u);
+}
+void Queue_Lua_Closure(std::uint64_t identity,std::uint32_t type,void** out) {
+    auto& queue=engine::lua::Closure_Fixups();
+    if(queue.Last==queue.End) {
+        const auto count=queue.size();
+        if(count>=INT32_MAX)throw std::length_error("Lua closure queue too large");
+        const auto capacity=count?count+count/2+1:0x1000;
+        auto* data=static_cast<LuaFixup*>(game_stl::Allocate_Bytes(capacity*sizeof(LuaFixup)));
+        if(count) {
+            const auto bytes=count*sizeof(LuaFixup);
+            std::memcpy(data,queue.First,bytes);
+            foundation::relocate_reference_fixup_destinations(reinterpret_cast<std::uintptr_t>(queue.First),
+                                                              bytes,reinterpret_cast<std::uintptr_t>(data));
+            game_stl::Free_Storage(&queue);
+        }
+        queue={data,data+count,data+capacity};
+    }
+    // Both modes resolve their identities before the alternate completion pass.
+    // Run the shared resolver there so neither mode can free its map pairs first.
+    if(queue.Last==queue.First)
+        foundation::append_completion_callback(true,reinterpret_cast<void*>(&leaf::Resolve_Lua_Closure_Fixups_MO),nullptr);
+    *queue.Last={reinterpret_cast<void*>(identity),type,0,out,nullptr};
+    foundation::enqueue_reference_fixup(reinterpret_cast<std::uint64_t>(queue.Last),identity,0,0);
+    ++queue.Last;
+}
 }
 namespace leaf {
 std::uint8_t Load_Lua_Value_VO(void* source,void** out,void* script) {
-    auto* reader=static_cast<ChunkReaderClass*>(source); std::uint64_t saved=0; std::uint32_t mode;
-    if(!reader->Open_Chunk() || reader->Cur_Chunk_Id()!=6) return 0;
-    std::uint8_t ok=static_cast<std::uint8_t>(reader->Read(&mode,4,nullptr))&1;
-    ok&=static_cast<std::uint8_t>(reader->Read(&saved,8,nullptr)); reader->Close_Chunk();
-    if(mode==3) return ok;
+    auto* reader=static_cast<ChunkReaderClass*>(source); std::uint64_t saved=0; std::uint32_t mode=0;
+    if(!reader->Open_Chunk())return 0;
+    const bool header=reader->Cur_Chunk_Id()==6 && reader->Read(&mode,4,nullptr) && reader->Read(&saved,8,nullptr);
+    if(!reader->Close_Chunk() || !header)return 0;
+    if(mode==3)return 1;
     if(mode==1) { if(*out) { Release_Lua(*out); *out=nullptr; } Add_Unique_Reference_Notification_BV(reinterpret_cast<std::uint64_t>(out),0x10,saved,0,0); return 1; }
     if(mode!=2 || !reader->Open_Chunk()) return 0;
     const auto kind=reader->Cur_Chunk_Id(); void* registered=nullptr;
     if(kind==8) {
         std::uint32_t type=0; std::uint64_t identity=0;
-        ok&=static_cast<std::uint8_t>(reader->Read(&type,4,nullptr)); ok&=static_cast<std::uint8_t>(reader->Read(&identity,8,nullptr));
-        auto* queue=&engine::lua::Closure_Fixups();
-        if(queue->Last==queue->First) { Queue_Completion(reinterpret_cast<void*>(&leaf::Resolve_Lua_Closure_Fixups_MO),nullptr); if(queue->End-queue->First<0x1000) Reserve_Records32_KK(queue,0x1000); }
-        LuaFixup record{};record.Closure=reinterpret_cast<void*>(identity);record.Index=type;record.Reference=out;record.Raw=nullptr;
-        if(queue->Last!=queue->End) { std::memcpy(queue->Last,&record,32); ++queue->Last; }
-        else Insert_Record32_Vector_SO(queue,queue->Last,&record);
-        foundation::enqueue_reference_fixup(reinterpret_cast<std::uint64_t>(queue->Last-1),identity,0,0);
-        reader->Close_Chunk(); return ok;
+        const bool read=reader->Read(&type,4,nullptr) && reader->Read(&identity,8,nullptr);
+        if(!reader->Close_Chunk() || !read)return 0;
+        Queue_Lua_Closure(identity,type,out);
+        return 1;
     }
-    if(kind==9) { Load_Lua_User_Value_NO(reader,script,out,nullptr); reader->Close_Chunk(); return ok; }
-    if(kind==1) {
-        auto* pending=static_cast<PendingMap*>(game_stl::Game_New(0x20)); if(pending) { pending->Map=nullptr; pending->Pairs={}; }
-        LuaMap* map;
-        try{map=static_cast<LuaMap*>(engine::lua::New_Map_Value());}
-        catch(...){game_stl::Game_Delete(pending,0x20);throw;}
-        Assign_Lua(&pending->Map,map);
+    if(kind==9) {
+        const auto loaded=Load_Lua_User_Value_NO(reader,script,out,nullptr);
+        return reader->Close_Chunk() && loaded;
+    }
+    if(kind==1 || kind==2) {
         std::int32_t count=0;
-        if(!reader->Open_Chunk() || reader->Cur_Chunk_Id()!=1) return 0;
-        reader->Read(&count,4,nullptr); reader->Close_Chunk();
-        auto& pairs=pending->Pairs; const auto requested=static_cast<std::uint64_t>(static_cast<std::int64_t>(count));
-        if(requested<pairs.size()) { auto* end=pairs.First+requested; for(auto* q=end;q!=pairs.Last;++q) { Release_Lua(q->Value); Release_Lua(q->Key); } pairs.Last=end; }
-        else if(requested>pairs.size()) { if(requested>pairs.capacity()) Resize_RefPair_Reallocate_SS(&pairs,requested); else { auto n=requested-pairs.size(); while(n--) { pairs.Last->Key=nullptr; pairs.Last->Value=nullptr; ++pairs.Last; } } }
-        for(std::int32_t i=0;i<count;++i) { Load_Lua_Value_VO(reader,&pairs.First[i].Key,script); Load_Lua_Value_VO(reader,&pairs.First[i].Value,script); }
-        Assign_Lua(out,pending->Map); Queue_Completion(reinterpret_cast<void*>(&leaf::Commit_Pending_Lua_Pairs_WD),pending); registered=pending->Map;
-    } else if(kind==2) {
-        auto* array=static_cast<LuaArray*>(game_stl::Game_New(0x28)); if(array) { array->Header.Refs=0; engine::lua::Initialize_Table_Header(array); array->Items={}; }
-        std::int32_t count=0; if(!reader->Open_Chunk() || reader->Cur_Chunk_Id()!=2) return 0;
-        reader->Read(&count,4,nullptr); reader->Close_Chunk();
-        Resize_Reference_Vector_TX(&array->Items,static_cast<std::uint64_t>(static_cast<std::int64_t>(count)),0,0);
-        for(std::int32_t i=0;i<count;++i) Load_Lua_Value_VO(reader,&array->Items.First[i],script);
-        Assign_Lua(out,array); registered=array;
+        if(!Read_Lua_Count(reader,kind,count)) { reader->Close_Chunk(); return 0; }
+        if(kind==1) {
+            std::unique_ptr<PendingMap,decltype(&Destroy_Pending_Lua_Pairs_WD)> pending(
+                static_cast<PendingMap*>(game_stl::Game_New(sizeof(PendingMap))),Destroy_Pending_Lua_Pairs_WD);
+            *pending={};
+            Lua_Collection_Load load;
+            Assign_Lua(&pending->Map,engine::lua::New_Map_Value());
+            if(count)Resize_RefPair_Reallocate_SS(&pending->Pairs,count);
+            for(auto* pair=pending->Pairs.First;pair!=pending->Pairs.Last;++pair) {
+                if(!Load_Lua_Value_VO(reader,&pair->Key,script) || !Load_Lua_Value_VO(reader,&pair->Value,script)) {
+                    reader->Close_Chunk();
+                    return 0;
+                }
+            }
+            if(!reader->Close_Chunk())return 0;
+            // Children must commit first. Keep local ownership until append succeeds.
+            registered=pending->Map;
+            Queue_Pending_Lua_Pairs_WD(pending.get());
+            pending.release();
+            load.Published=true;
+            Assign_Lua(out,registered);
+        } else {
+            auto destroy=[](LuaArray* array) noexcept { engine::lua::Delete_Table_Value(array,1); };
+            std::unique_ptr<LuaArray,decltype(destroy)> array(
+                static_cast<LuaArray*>(game_stl::Game_New(sizeof(LuaArray))),destroy);
+            engine::lua::Initialize_Table_Header(array.get());
+            array->Items={};
+            Lua_Collection_Load load;
+            Resize_Reference_Vector_TX(&array->Items,count,0,0);
+            for(auto** item=array->Items.First;item!=array->Items.Last;++item) {
+                if(!Load_Lua_Value_VO(reader,item,script)) { reader->Close_Chunk(); return 0; }
+            }
+            if(!reader->Close_Chunk())return 0;
+            Assign_Lua(out,array.get());
+            registered=array.release();
+            load.Published=true;
+        }
+        foundation::register_saved_identity(saved,reinterpret_cast<std::uint64_t>(registered));
+        return 1;
     } else if(kind==6) {
-        auto* value=static_cast<LuaString*>(game_stl::Game_New(0x30)); if(value) { value->Header.Refs=0; engine::lua::Initialize_String_Header(value); Empty(value->Text); }
-        std::int32_t count=0; reader->Read(&count,4,nullptr); auto& text=value->Text; const auto size=static_cast<std::uint64_t>(static_cast<std::int64_t>(count));
+        std::int32_t count=0;
+        if(!reader->Read(&count,4,nullptr) || count<0 || static_cast<std::uint32_t>(count)>reader->Cur_Chunk_Length()-4) {
+            reader->Close_Chunk();
+            return 0;
+        }
+        auto destroy=[](LuaString* value) noexcept { engine::lua::Delete_String_Value(value,1); };
+        std::unique_ptr<LuaString,decltype(destroy)> value(
+            static_cast<LuaString*>(game_stl::Game_New(sizeof(LuaString))),destroy);
+        engine::lua::Initialize_String_Header(value.get());
+        auto& text=value->Text; Empty(text);
+        const auto size=static_cast<std::uint64_t>(count);
         if(size>text.Size) { const auto extra=size-text.Size; if(extra>text.Capacity-text.Size) Grow_String_Fill_SX(&text,extra,0,extra,0); else { auto* buffer=text.Capacity>=16?text.Pointer:text.Buffer; const auto old=text.Size; text.Size=size; std::memset(buffer+old,0,static_cast<std::size_t>(extra)); buffer[size]=0; } }
         else { text.Size=size; (text.Capacity>=16?text.Pointer:text.Buffer)[size]=0; }
-        reader->Read(text.Capacity>=16?text.Pointer:text.Buffer,count,nullptr); Assign_Lua(out,value); registered=*out;
+        if(!reader->Read(text.Capacity>=16?text.Pointer:text.Buffer,count,nullptr)) { reader->Close_Chunk(); return 0; }
+        Assign_Lua(out,value.get());
+        registered=value.release();
     } else if(kind==3 || kind==4 || kind==5 || kind==10) {
+        std::uint64_t payload=0;
+        if(kind!=3 && !reader->Read(&payload,kind==5?1:8,nullptr)) { reader->Close_Chunk(); return 0; }
         auto* value=static_cast<LuaScalar*>(game_stl::Game_New(0x18));
         if(value) {
             value->Header.Refs=0;
-            if(kind==5)engine::lua::Initialize_Bool_Header(value);else if(kind==4)engine::lua::Initialize_Number_Header(value);else engine::lua::Initialize_Pointer_Header(value,kind==3?engine::lua::Pointer_Kind::Pointer:engine::lua::Pointer_Kind::Void_Pointer); if(kind==3) value->Data=0;
+            if(kind==5)engine::lua::Initialize_Bool_Header(value);else if(kind==4)engine::lua::Initialize_Number_Header(value);else engine::lua::Initialize_Pointer_Header(value,kind==3?engine::lua::Pointer_Kind::Pointer:engine::lua::Pointer_Kind::Void_Pointer);
+            value->Data=payload;
         }
-        if(kind!=3) reader->Read(&value->Data,kind==5?1:8,nullptr);
         Assign_Lua(out,value); registered=*out;
-    } else { reader->Close_Chunk(); return ok; }
-    foundation::register_saved_identity(saved,reinterpret_cast<std::uint64_t>(registered)); reader->Close_Chunk(); return ok;
+    } else { return reader->Close_Chunk(); }
+    foundation::register_saved_identity(saved,reinterpret_cast<std::uint64_t>(registered)); return reader->Close_Chunk();
 }
 REIMPL_REPLACE(0x14024ab30,leaf::Load_Lua_Value_VO);
 }

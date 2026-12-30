@@ -497,8 +497,9 @@ std::uint32_t Read_Named_Reference_NL(void*,void* stream,void* name,void** refer
         case 0: reader->Read_String(static_cast<std::string*>(name),nullptr); break;
         case 1: {
             if(*reference) { Release_Ref(*reference); *reference=nullptr; }
-            const auto read=static_cast<std::uint8_t>(reader->Read(reference,8,nullptr));
-            if(*reference)Add_Unique_Reference_Notification_BV(reinterpret_cast<std::uint64_t>(reference),0x10,reinterpret_cast<std::uint64_t>(*reference),0,0);
+            std::uint64_t saved=0;
+            const auto read=static_cast<std::uint8_t>(reader->Read(&saved,8,nullptr));
+            if(read && saved)Add_Unique_Reference_Notification_BV(reinterpret_cast<std::uint64_t>(reference),0x10,saved,0,0);
             result&=read&1; break;
         }
         case 2: reader->Read(value,8,nullptr); break;

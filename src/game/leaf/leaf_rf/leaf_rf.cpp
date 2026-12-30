@@ -314,8 +314,11 @@ std::uint32_t PlayerPerceptualEvaluatorClass_Load_RF(void* self, void* input) {
     while (reader->Open_Micro_Chunk()) {
         const auto id = reader->Cur_Micro_Chunk_Id();
         if (id == 0) {
-            ok &= static_cast<std::uint8_t>(reader->Read(&object->Player, 8, nullptr));
-            if (object->Player) foundation::enqueue_reference_fixup(reinterpret_cast<std::uintptr_t>(&object->Player), reinterpret_cast<std::uintptr_t>(object->Player), 0, 0);
+            std::uint64_t saved=0;
+            object->Player=nullptr;
+            const auto read=reader->Read(&saved,sizeof saved,nullptr);
+            ok &= static_cast<std::uint8_t>(read);
+            if (read && saved) foundation::enqueue_reference_fixup(reinterpret_cast<std::uintptr_t>(&object->Player), saved, 0, 0);
         } else if (id == 1) {
             std::uint64_t saved = 0;
             ok &= static_cast<std::uint8_t>(reader->Read(&saved, 8, nullptr));

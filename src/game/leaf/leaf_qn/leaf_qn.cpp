@@ -1,3 +1,4 @@
+#include "game/ai/player_restore.hpp"
 #include <cstdio>
 #include "game/gameobject/behavior_queries.hpp"
 #include "game/statics/tiny_templates.hpp"
@@ -444,7 +445,9 @@ bool Load_Perception_Name_References_QN(void* object,void* input,std::uint32_t k
             }
             found=reinterpret_cast<IntegerNode*>(node)->Value.Key==static_cast<std::int32_t>(key) && node!=s->References.Head;
         }
-        if(!found) { const IntegerValue pair{static_cast<std::int32_t>(key),0,value}; std::uint8_t result[0x10]; Insert_Integer_Pointer_QJ(&s->References,result,&pair); }
+        if(!found) {
+            engine::ai::Player_Restore::Borrow_Global(reinterpret_cast<void*>(value));
+            const IntegerValue pair{static_cast<std::int32_t>(key),0,value}; std::uint8_t result[0x10]; Insert_Integer_Pointer_QJ(&s->References,result,&pair); }
         r->Close_Chunk(); Free_String(name);
     }
     return true;

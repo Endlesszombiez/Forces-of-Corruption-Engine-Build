@@ -1,3 +1,4 @@
+#include "game/ai/player_restore.hpp"
 #include "game/ai/perception_lifetime.hpp"
 #include <stdexcept>
 #include "game/ai/perception_load_state.hpp"
@@ -365,7 +366,9 @@ std::uint8_t Load_Evaluator_System_Chunk_VB(void* self,void* input) {
         ok=static_cast<std::uint8_t>(ok & static_cast<std::uint8_t>(reader->Close_Chunk()));
         if(!ok)return 0;
         if(kind==0&&Legacy_Ship(self,*reader))kind=5;
+        auto** staged=engine::ai::Player_Restore::Reserve_Evaluator(self);
         void* evaluator=Create_Evaluator_By_Kind_PB(kind,self);
+        if(staged) *staged=evaluator;
         if(!evaluator) return 0;
         ok=static_cast<std::uint8_t>(ok & static_cast<std::uint8_t>(reader->Open_Chunk()));
         ok=static_cast<std::uint8_t>(ok & PerceptualEvaluator_Load_Chunks_NS(evaluator,input));

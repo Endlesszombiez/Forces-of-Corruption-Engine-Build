@@ -21,6 +21,10 @@ void Update_Attack_Target_WD(void* self,void* target); // 0x140706850
 std::uint32_t Evaluate_Guarded_Ratio_WD(void* self,void* context,double* output); // 0x140732d00
 bool Evaluate_Relative_Production_WD(void* self,void* context,double* output); // 0x14065c8e0
 std::uint32_t Prevent_All_Fire_WD(void* self,void* script,void* args); // 0x14057ee20
+// Ownership transfers only after a successful enqueue. The ABI entry takes ownership directly.
+void Queue_Pending_Lua_Pairs_WD(void* self);
+void Destroy_Pending_Lua_Pairs_WD(void* self) noexcept;
+std::uint32_t Pending_Lua_Map_Count_WD() noexcept;
 void Commit_Pending_Lua_Pairs_WD(void* self); // 0x14024b290
 void Set_Comparison_Label_WD(void* owner,void* label,std::int32_t value,void* type,std::uint8_t bright,std::uint8_t flag); // 0x14030a6d0
 }

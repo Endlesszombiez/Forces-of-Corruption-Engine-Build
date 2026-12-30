@@ -1,7 +1,9 @@
 // Private cold reader only. Both Begin clicks use the ordinary load stages below.
 // A unique bad filename keeps the staged donor and its recorded hash unchanged.
- static const bool player_retry=engine::development::Background() &&
-     engine::development::Environment("EAW_FORK_LOAD_RETRY")=="player";
+ static const bool late_retry=engine::development::Background() &&
+     engine::development::Environment("EAW_FORK_LOAD_RETRY")=="late_player";
+ static const bool player_retry=late_retry || (engine::development::Background() &&
+     engine::development::Environment("EAW_FORK_LOAD_RETRY")=="player");
  static const bool load_retry=player_retry || (engine::development::Background() &&
      engine::development::Environment("EAW_FORK_LOAD_RETRY")=="1");
  if(load_retry && stage>=11 && stage<=17) {
@@ -14,6 +16,7 @@
   static int dialog_id=-1,bad_row=-1,bad_slot=-1,popup_id=-1;
   static bool waiting_for_popup=false;
   static unsigned before=0;
+  static std::uint64_t boundary=0;
   static void *active=nullptr,*registry=nullptr,*owner=nullptr;
   static float before_credits=0;
   auto& load=engine::saves::Load_Dialog();
@@ -86,14 +89,43 @@
     registry=Read<void*>(active,0x18);
     if(!registry)throw std::runtime_error("Missing live campaign object registry");
     before=Read<unsigned>(active,0x10);before_credits=Read<float>(owner,0x70);
+    if(late_retry) {
+     boundary=engine::timing::load_sequence;
+     // The first load can destroy the complete campaign before returning.
+     active=registry=owner=nullptr;
+     std::fprintf(stderr,"Fork late begin: sequence=%llu\n",boundary);
+    }
+   } else if(late_retry) {
+    if(!load.From_Menu || engine::timing::load_sequence!=boundary+1)
+     throw std::runtime_error("Retry did not enter the menu load dialog");
    } else if(load.Dialog!=dialog_id || load_row==bad_row || slot==bad_slot)
     throw std::runtime_error("Retry did not choose the other file in the same dialog");
    std::fprintf(stderr,"Fork retry Begin: dialog=%d row=%d slot=%d name=%s frame=%u render=%u\n",
-                load.Dialog,load_row,slot,save_name,Read<unsigned>(mode_now(),0x10),renders);
+                load.Dialog,load_row,slot,save_name,mode_now()?Read<unsigned>(mode_now(),0x10):0u,renders);
    std::fflush(stderr);
   }
   if(stage==17 && !retry && load.Confirmation && engine::ui::Deferred_Dialog().Active)
    popup_id=engine::ui::Deferred_Dialog().Id;
+  if(stage==17 && late_retry && observed_save_load>=0) {
+   if(retry) {
+    if(observed_save_load!=1 || engine::timing::load_sequence!=boundary+2)
+     throw std::runtime_error("Expected one intact campaign restore after rejection");
+    std::fprintf(stderr,"Fork late restored: sequence=%llu\n",engine::timing::load_sequence);
+   } else {
+    if(observed_save_load || load.Active || engine::timing::load_sequence!=boundary+1)
+     throw std::runtime_error("Damaged player key failed outside destructive restore");
+    const auto menu=engine::ui::Main_Menu_Dialog_Id();
+    if(!engine::ui::Main_Menu_Active() || engine::ui::Deferred_Dialog().Active ||
+       !Current().Input_Enabled || !ready(menu) || !leaf::Back_Entry_Has_Id(gui,menu)) return;
+    if(engine::ui::Ingame_Options().Audio_Paused)
+     throw std::runtime_error("Campaign rejection left menu sound paused");
+    std::fprintf(stderr,"Fork late menu: sequence=%llu ready=1 audio_paused=0 render=%u\n",
+                 engine::timing::load_sequence,renders);
+    std::fflush(stderr);
+    approach(menu,"IDC_LOAD_GAME_MAIN");
+    retry=true;observed_save_load=-1;load_row=-1;at_render=renders;stage=12;return;
+   }
+  }
   if(stage==17 && !retry && observed_save_load>=0) {
    if(observed_save_load!=0 || !load.Active || load.Dialog!=dialog_id || mode_now()!=active ||
       Read<unsigned>(active,0x10)!=before || Read<void*>(active,0x18)!=registry ||

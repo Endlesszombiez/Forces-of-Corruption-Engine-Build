@@ -1,6 +1,7 @@
 #include "game/foundation/hash_map_layout.hpp"
 #include "game/foundation/trivial_hash_cleanup.hpp"
 #include "perception_load_state.hpp"
+#include "player_restore.hpp"
 #include "game/foundation/signal_listener.hpp"
 #include "game/leaf/leaf_cw/leaf_api_cw.hpp"
 #include "game/leaf/leaf_qo/leaf_api_qo.hpp"
@@ -42,7 +43,7 @@ void Install_Tactical_Manager_Table(void* p){*static_cast<void***>(p)=tactical_t
 void Install_Serviced_Table(void* p){*static_cast<void***>(p)=serviced_table().data();}
 void Install_Perception_Table(void* p,bool galactic){*static_cast<void***>(p)=galactic?galactic_table().data():perception_table().data();}
 void* New_Tactical_Manager(void* player){if(!player)return nullptr;void* p=foundation::Allocate(0x70);try{leaf::Construct_Tactical_AI_Manager(p);*reinterpret_cast<void**>(static_cast<char*>(p)+0x28)=player;return p;}catch(...){foundation::Deallocate_Sized(p,0x70);throw;}}
-void* Construct_Perception(void* p,void* context){leaf::Construct_ServicedAI_Object(p,context);Install_Perception_Table(p);auto* s=static_cast<Perception*>(p);foundation::Initialize_Identity_Map(&s->Evaluators);try{Initialize_Flags(s->Flags);}catch(...){foundation::Destroy_Identity_Map(&s->Evaluators);throw;}s->Names={};return p;}
+void* Construct_Perception(void* p,void* context){Player_Restore::Loading_System(p);leaf::Construct_ServicedAI_Object(p,context);Install_Perception_Table(p);auto* s=static_cast<Perception*>(p);foundation::Initialize_Identity_Map(&s->Evaluators);try{Initialize_Flags(s->Flags);}catch(...){foundation::Destroy_Identity_Map(&s->Evaluators);throw;}s->Names={};return p;}
 void Destroy_Perception(void* p){Forget_Perception_Records(p);Install_Perception_Table(p);auto* s=static_cast<Perception*>(p);leaf_ds::AIPerceptionSystemClass_Clear_Entries(p);engine::players::Destroy_Player_Names(&s->Names);Destroy_Flags(s->Flags);foundation::Destroy_Identity_Map(&s->Evaluators);leaf::Destroy_Serviced_AI_System_WL(p,0,0,0);}
 void* Delete_Perception(void* p,unsigned flags){Destroy_Perception(p);if(flags&1)foundation::Deallocate_Sized(p,0xd0);return p;}
 void* Delete_Galactic_Perception(void* p,unsigned flags){Install_Perception_Table(p,true);leaf::Tidy_Reference_Vector_MC(&static_cast<Galactic*>(p)->Locations);Destroy_Perception(p);if(flags&1)foundation::Deallocate_Sized(p,0xf0);return p;}

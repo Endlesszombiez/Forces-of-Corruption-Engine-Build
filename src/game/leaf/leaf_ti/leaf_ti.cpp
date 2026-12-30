@@ -316,8 +316,9 @@ std::uint32_t Load_Script_Reference_TI(void*, void* input, void* name, void** re
                         (*reinterpret_cast<Release**>(*reference))[1](*reference);
                         *reference = nullptr;
                     }
-                    const auto loaded = static_cast<std::uint8_t>(reader->Read(reference, 8, nullptr));
-                    if (*reference) Add_Unique_Reference_Notification_BV(reinterpret_cast<std::uintptr_t>(reference), 0x10, reinterpret_cast<std::uintptr_t>(*reference), 0, 0);
+                    std::uint64_t saved=0;
+                    const auto loaded = static_cast<std::uint8_t>(reader->Read(&saved, 8, nullptr));
+                    if (loaded && saved) Add_Unique_Reference_Notification_BV(reinterpret_cast<std::uintptr_t>(reference), 0x10, saved, 0, 0);
                     success &= loaded & 1;
                 } else success = 0;
                 reader->Close_Micro_Chunk();

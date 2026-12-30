@@ -1,3 +1,7 @@
+#include "game/foundation/completion_callbacks.hpp"
+#include "game/foundation/reference_fixup_runtime.hpp"
+#include "game/foundation/reference_fixups.hpp"
+#include <memory>
 #include "game/ai/perception_scratch.hpp"
 #include "game/modes/mode_vectors.hpp"
 #include "game/render/window_state.hpp"
@@ -430,7 +434,10 @@ std::uint32_t Prevent_All_Fire_WD(void* object,void* script,void* arguments) {
     Change_Fire_WD(self->Object,static_cast<Lua_Boolean*>(value));Ref_WD(value,1);return 0;
 }
 REIMPL_REPLACE(0x14057ee20,leaf::Prevent_All_Fire_WD);
-void Commit_Pending_Lua_Pairs_WD(void* object) {
+namespace {
+// Save/load and both completion queues are serialized by the engine.
+std::uint32_t pending_lua_maps=0;
+void Apply_Pending_Lua_Pairs(void* object) {
     auto* self=static_cast<Pending_Pairs*>(object);
     for(std::int32_t i=0;i<static_cast<std::int32_t>(self->Pairs.Last-self->Pairs.First);++i) {
         auto* map=self->Owner;auto* pair=self->Pairs.First+i;auto* source=pair;
@@ -450,7 +457,33 @@ void Commit_Pending_Lua_Pairs_WD(void* object) {
             candidate->Pair.Value=source->Value;if(source->Value)Ref_WD(source->Value,0);
         }
     }
-    if(!self)return;Tidy_Lua_Pairs_OJ(&self->Pairs);if(self->Owner)Ref_WD(self->Owner,1);game_stl::Game_Delete(self,0x20);
+}
+void Release_Queued_Lua_Pairs(void* object) noexcept {
+    Destroy_Pending_Lua_Pairs_WD(object);
+    --pending_lua_maps;
+}
+}
+std::uint32_t Pending_Lua_Map_Count_WD() noexcept { return pending_lua_maps; }
+void Queue_Pending_Lua_Pairs_WD(void* object) {
+    foundation::append_owned_completion_callback(foundation::reference_fixup_mode(),Apply_Pending_Lua_Pairs,
+                                                  object,Release_Queued_Lua_Pairs);
+    ++pending_lua_maps;
+}
+void Destroy_Pending_Lua_Pairs_WD(void* object) noexcept {
+    auto* self=static_cast<Pending_Pairs*>(object);
+    if(!self)return;
+    auto& pairs=self->Pairs;
+    if(pairs.First) {
+        foundation::retire_reference_fixup_destinations(reinterpret_cast<std::uintptr_t>(pairs.First),
+                                                         pairs.capacity()*sizeof(Lua_Pair));
+        Tidy_Lua_Pairs_OJ(&pairs);
+    }
+    if(self->Owner)Ref_WD(self->Owner,1);
+    game_stl::Game_Delete(self,sizeof(Pending_Pairs));
+}
+void Commit_Pending_Lua_Pairs_WD(void* object) {
+    std::unique_ptr<void,decltype(&Destroy_Pending_Lua_Pairs_WD)> pending(object,Destroy_Pending_Lua_Pairs_WD);
+    if(pending)Apply_Pending_Lua_Pairs(pending.get());
 }
 REIMPL_REPLACE(0x14024b290,leaf::Commit_Pending_Lua_Pairs_WD);
 void Set_Comparison_Label_WD(void* owner,void* label,std::int32_t value,void* type,std::uint8_t bright,std::uint8_t flag) {

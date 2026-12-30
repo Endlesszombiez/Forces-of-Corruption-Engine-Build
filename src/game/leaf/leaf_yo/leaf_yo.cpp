@@ -1,3 +1,4 @@
+#include "game/ai/player_restore.hpp"
 #include "game/application/development_session.hpp"
 #include "game/ai/perceptual_wrappers.hpp"
 #include "game/render/mesh_additive.hpp"
@@ -236,7 +237,10 @@ REIMPL_REPLACE(0x140153cd0,leaf::Destroy_Terrain_Track_YO);
 void Destroy_Potential_Plan_YO(void* self) {
     auto* s=static_cast<Potential_Plan_YO*>(self);
     engine::ai::Install_Potential_Plan_Tables(self);
-    Clear_Potential_Plan_References_LB(self,nullptr); Clear_Reference_Ownership_YD(self);
+    if (!engine::ai::Player_Restore::Retire_Plan(self)) {
+        Clear_Potential_Plan_References_LB(self,nullptr);
+        Clear_Reference_Ownership_YD(self);
+    }
     foundation::Tidy_Trivial_Vector24(s->Records1F8);
     foundation::Tidy_Trivial_Vector24(s->Records1E0);
     foundation::Tidy_Trivial_Vector24(s->Records1C8);

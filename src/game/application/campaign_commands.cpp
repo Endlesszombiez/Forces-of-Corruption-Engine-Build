@@ -110,6 +110,7 @@ namespace leaf { void Get_Transform_Translation_Entry(void*,float*); }
 #include <charconv>
 #include <limits>
 #include "campaign_commands.hpp"
+#include "game/timing/campaign_clock.hpp"
 #include "game/modes/victory_state.hpp"
 #include "game/story/tutorial_state.hpp"
 #include "game/ui/campaign_score.hpp"
