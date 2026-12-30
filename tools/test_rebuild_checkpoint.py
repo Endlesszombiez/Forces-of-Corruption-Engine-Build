@@ -231,6 +231,8 @@ def main():
     parser.add_argument('--camera-frames', action='store_true')
     parser.add_argument('--verify-visibility', action='store_true',
                         help='Compare worker visibility to the native traversal in stock space combat')
+    parser.add_argument('--wait-for-contact', action='store_true',
+                        help='Require nearby object motion before releasing the combat camera')
     parser.add_argument('--release-camera', action='store_true',
                         help='Untether during combat and require visible mesh overlap in both views')
     parser.add_argument('--bindings', nargs='?', const='1', choices=('1', 'literal', 'verify', 'index', 'verify-index'))
@@ -264,6 +266,8 @@ def main():
         parser.error('--transparent-pass requires --scene-reuse')
     if args.verify_visibility and not args.scene_reuse:
         parser.error('--verify-visibility needs --scene-reuse')
+    if args.wait_for_contact and not args.release_camera:
+        parser.error('--wait-for-contact requires --release-camera')
     if args.release_camera and not (args.camera_frames and args.follow_combat and args.scene_reuse and args.rigid_frames):
         parser.error('--release-camera needs --camera-frames --follow-combat --scene-reuse --rigid-frames')
     if args.frame_replay and not (args.d3d9 and args.fixed_step and args.draw_clock
@@ -294,6 +298,7 @@ def main():
                            transparent_pass=args.transparent_pass if kind == 'space' else None,
                            verify_visibility=args.verify_visibility and kind == 'space',
                            release_camera=args.release_camera and kind == 'space',
+                           wait_for_contact=args.wait_for_contact and kind == 'space',
                            draw_carry=args.draw_carry and kind == 'space',
                            draw_clock=args.draw_clock and kind == 'space', catch_up=args.catch_up and kind == 'space',
                            pose_bank=args.pose_bank, authored_mips=args.authored_mips, rays=args.rays, projection=args.projection, bindings=args.bindings, camera_frames=args.camera_frames and kind == 'space',

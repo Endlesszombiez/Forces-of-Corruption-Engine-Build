@@ -3,6 +3,7 @@ import unittest
 
 from analyze_scene_reuse import analyze
 from test_scene_reuse import pair
+from test_combat import camera_contact
 
 
 SAMPLED = 'Fork sampled motion sync=123 serial=2 points=1 inside=1 first=390\n'
@@ -17,6 +18,14 @@ def timed():
 
 
 class AnalyzeReuse(unittest.TestCase):
+    def test_camera_contact(self):
+        rows = [f'Fork object motion id={i} tracked=4 moved=1 nearby={i%2} lost=0\n' for i in range(24)]
+        self.assertTrue(camera_contact(''.join(rows)))
+        for bad in (rows[1:], rows[:10] + rows[11:] + rows[:1],
+                    [r.replace('tracked=4', 'tracked=1') for r in rows],
+                    [r.replace('nearby=1', 'nearby=0') for r in rows]):
+            self.assertFalse(camera_contact(''.join(bad)))
+
     def test_timeline_and_times(self):
         stats = analyze('Fork replay failure\nSkirmish battle ready: map=Geonosis\n' + timed())
         self.assertEqual(stats['both_visible_overlap'], 1)

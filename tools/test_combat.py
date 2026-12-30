@@ -268,7 +268,20 @@ def scene_reuse_coverage(log):
                 worlds=world_count, quads=quad_count, example=example)
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False, transparent_pass=None):
+def camera_contact(play):
+    """Require sustained activity in the fixture target before untethering."""
+    # Camera-only displacement is removed in motion_check::History. Ignore
+    # every timing and overlap field when deciding when to send this input.
+    rows = re.findall(r'^Fork object motion id=(\d+) tracked=(\d+) moved=(\d+) nearby=(\d+) lost=\d+$',
+                      play[-512 * 1024:], re.M)[-24:]
+    if len(rows) != 24:
+        return False
+    return all(int(b[0]) == int(a[0]) + 1 for a, b in zip(rows, rows[1:])) and sum(
+        int(tracked) >= 4 and 0 < int(nearby) <= int(moved) for _, tracked, moved, nearby in rows) >= 12
+
+
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False, transparent_pass=None, wait_for_contact=False):
+    require(not wait_for_contact or release_camera, 'Contact check requires camera release')
     if verify_visibility:
         require(scene_reuse, 'Visibility verification requires the snapshot path')
     if release_camera:
@@ -417,6 +430,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
                 hits = [hit for hit in IMPACT.findall(play) if hit[1] != hit[2]]
                 kills = sum(float(before) > 0 >= float(after) for *_, before, after in hits)
                 if release_camera and moved and hits and released_at is None and frame >= int(hits[0][0]) + 360:
+                    if wait_for_contact and not camera_contact(play):
+                        continue
                     # Use the same profile binding to untether while combat is visible.
                     # Sample at least twelve seconds of combat on each side of the toggle.
                     win, window = fixture_window(proc, report)
