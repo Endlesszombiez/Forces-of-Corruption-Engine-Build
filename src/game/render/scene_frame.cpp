@@ -167,7 +167,7 @@ struct World_Sample {
   // key. A fresh endpoint may revalidate numeric cull results, but
   // never resolve pre-drain ordinals against the old pointer directory.
   if (rigid::epoch==key.generation &&
-      motion::generations[motion::Index(scene.Transform)].load(std::memory_order_relaxed)==key.birth)
+      motion::Scene_Birth(scene.Transform)==key.birth)
    visibility::ticks.After_Drain(&scene,key.generation,key.birth,paid_sequence,key.membership,
                                  version,retiring.Count(),*packet);
   key.count=members.Renderables.Count;
@@ -194,7 +194,7 @@ struct World_Sample {
   // removal. Only skipping that work requires empty queues. Do not publish
   // a replay range, pin a previous view or rename uploads on this branch.
   key.membership=Membership_Revision(&scene);
-  key.birth=motion::generations[motion::Index(scene.Transform)].load(std::memory_order_relaxed);
+  key.birth=motion::Scene_Birth(scene.Transform);
   const char* obstruction=Postprocess().Mode ? "postprocess" :
       Primitive_Render_Queue().First!=Primitive_Render_Queue().Last ? "pending_primitives" : nullptr;
   if (!obstruction && scene.Objects.Count) {
@@ -399,7 +399,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
   const auto& tick=visibility::ticks;
   const bool attached=frames::tick_assets && tick.membership==sample.key.membership &&
       tick.membership==Membership_Revision(&scene) && tick.Owns(&scene,rigid::epoch,tape.frame,
-          motion::generations[motion::Index(scene.Transform)].load(std::memory_order_relaxed)) &&
+          motion::Scene_Birth(scene.Transform)) &&
       tick.birth==sample.key.birth && tick.assets.Attach(tape);
   if (attached)
    std::fprintf(stderr,"Fork tick lease serial=%llu sequence=%llu sync=%u generation=%llu\n",

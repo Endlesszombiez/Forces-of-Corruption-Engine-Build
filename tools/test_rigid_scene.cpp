@@ -149,6 +149,37 @@ void Endpoints() {
     Fixture::Display(f,11,1,true).Reject(); // same tick revised during extraction
 }
 
+void Scene_Collisions() {
+    Fixture f;
+    f.Seed();
+    const auto address=reinterpret_cast<std::uintptr_t>(f.layer.Transform);
+    const auto* other=reinterpret_cast<const void*>(address^((1ull<<18)|(1ull<<4)));
+    CHECK(other!=f.layer.Transform && motion::Index(other)==motion::Index(f.layer.Transform));
+    const auto version=motion::Scene_Birth(f.layer.Transform);
+    motion::Created(other);
+    CHECK(motion::Scene_Birth(f.layer.Transform)==version);
+    f.Set(8,16);
+    {
+        Fixture::Display frame(f,12,.5f,false);
+        CHECK(frame.translated && frame.visual==At(6));
+        frame.Expect(12);
+    }
+    motion::Created(f.layer.Transform);
+    CHECK(motion::Scene_Birth(f.layer.Transform)!=version);
+    Fixture::Display(f,12,1,true).Reject();
+    auto map=std::make_unique<motion::Scene_Births>();
+    unsigned filled=0;
+    for (std::uintptr_t i=16;filled<=map->probes;i+=16) {
+        if (map->Slot(i)!=0) continue;
+        auto* key=reinterpret_cast<const void*>(i);
+        CHECK(!map->Find(key,false));
+        auto* result=map->Find(key,true);
+        CHECK(bool(result)==(filled<map->probes));
+        CHECK(result==map->Find(key,false));
+        ++filled;
+    }
+}
+
 void Cuts() {
     for (int reason=0;reason<5;++reason) {
         Fixture f;
@@ -411,6 +442,7 @@ static void Check_Batches() {
 int main() {
     Check_Batches();
     Endpoints();
+    Scene_Collisions();
     Cuts();
     Lifetime();
     Published_Tick();

@@ -157,7 +157,7 @@ public:
         const auto parent=reinterpret_cast<std::uintptr_t>(renderable->Parent);
         const auto birth=Birth(matrix);
         const auto pb=Birth(parent ? reinterpret_cast<const void*>(parent+0x38) : nullptr);
-        const auto sb=Birth(reinterpret_cast<const void*>(scene+0x38));
+        const auto sb=motion::Scene_Birth(reinterpret_cast<const void*>(scene+0x38));
         Matrix now;
         std::memcpy(&now,matrix,sizeof now);
         if (e.address!=address || e.birth!=birth || e.scene!=scene || e.scene_birth!=sb ||
@@ -228,7 +228,7 @@ public:
     }
     bool Visual_Camera(const Camera_Geometry& source,Matrix& result) noexcept {
         if (!camera_frames || active!=this || !input || generation!=epoch) return false;
-        const auto birth=Birth(reinterpret_cast<const void*>(scene+0x38));
+        const auto birth=motion::Scene_Birth(reinterpret_cast<const void*>(scene+0x38));
         auto& views=history->views;
         view_observed=true;
         cut_this_tick=views.Cut(scene,birth,tick,source.Transform,source.Projection);
@@ -249,7 +249,7 @@ public:
         if (!input || owner!=context || generation!=epoch) return;
         auto* pending=input;
         input=nullptr;
-        const auto birth=Birth(reinterpret_cast<const void*>(scene+0x38));
+        const auto birth=motion::Scene_Birth(reinterpret_cast<const void*>(scene+0x38));
         const bool cut=view_observed ? cut_this_tick : history->views.Cut(scene,birth,tick,camera.Transform);
         if (laser_mode || camera_frames) {
             const auto* t=camera.Transform;
@@ -315,7 +315,7 @@ public:
             e.birth!=Birth(key) || e.index>=published->count) return false;
         // No dereference of the task's owner after a material callback.
         if (e.parent_birth!=Birth(e.parent ? reinterpret_cast<const void*>(e.parent+0x38) : nullptr) ||
-            e.scene_birth!=Birth(reinterpret_cast<const void*>(scene+0x38))) return false;
+            e.scene_birth!=motion::Scene_Birth(reinterpret_cast<const void*>(scene+0x38))) return false;
         // Inputs are frozen at Submit. The worker writes disjoint outputs.
         // Do not read those until the acquire in Poll succeeds. Until then,
         // use the same pure calculation instead of snapping to the new tick.

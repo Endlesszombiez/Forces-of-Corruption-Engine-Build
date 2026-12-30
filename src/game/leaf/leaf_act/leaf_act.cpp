@@ -1123,7 +1123,7 @@ void Publish_Space_Visibility_ACT(Game_Mode_ACT* mode,unsigned frame,engine::gra
     if (frames::tick_assets)
         assets.Begin(visibility::ticks.prior_assets,
                      {reinterpret_cast<std::uintptr_t>(layer),rigid::epoch,Membership_Revision(layer),
-                      motion::generations[motion::Index(scene.Transform)].load(std::memory_order_relaxed)},frame);
+                      motion::Scene_Birth(scene.Transform)},frame);
     const bool collect_assets=assets.Collecting();
     const auto& sentinel=members.Renderables.Sentinel;
     for (auto* node=sentinel.RingNext;node!=&sentinel;node=node->RingNext) {
@@ -1141,7 +1141,7 @@ void Publish_Space_Visibility_ACT(Game_Mode_ACT* mode,unsigned frame,engine::gra
     }
     visibility::ticks.Publish(layer,rigid::epoch,frame,*a,a->Count,*b,b->Count,
                               *static_cast<const Camera_Geometry*>(scene.Camera),Membership_Revision(layer),
-                              motion::generations[motion::Index(scene.Transform)].load(std::memory_order_relaxed));
+                              motion::Scene_Birth(scene.Transform));
     if (frames::tick_assets) assets.Publish(visibility::ticks.assets,visibility::ticks.sequence,frame);
 }
 // A hover animation may outlive the entire campaign. Leave its playback

@@ -16,10 +16,47 @@ inline unsigned Index(const void* key) noexcept {
 }
 inline std::atomic<bool> tracking = false;
 inline std::atomic<unsigned> generations[slots]{};
+// Scene lifetimes drive both camera interpolation and borrowed asset leases.
+// Other transforms often collide with the coarse history bucket. Register
+// the exact scene matrix once, never evict a key, and keep the conservative
+// generation bucket on exhaustion. Both lookup paths are bounded.
+struct Scene_Births {
+    static constexpr unsigned capacity=4096, probes=16;
+    struct Entry {
+        std::atomic<std::uintptr_t> key{};
+        std::atomic<unsigned> version{};
+    } entries[capacity]{};
+    static unsigned Slot(std::uintptr_t key) noexcept {
+        return unsigned(((key>>4)*0x9e3779b97f4a7c15ull)>>52);
+    }
+    Entry* Find(const void* matrix,bool reserve) noexcept {
+        const auto key=reinterpret_cast<std::uintptr_t>(matrix);
+        if (!key) return nullptr;
+        const auto slot=Slot(key);
+        for (unsigned n=0;n<probes;++n) {
+            auto& cell=entries[(slot+n)&(capacity-1)];
+            auto found=cell.key.load(std::memory_order_relaxed);
+            if (!found) {
+                if (!reserve) return nullptr;
+                if (cell.key.compare_exchange_strong(found,key,std::memory_order_relaxed)) return &cell;
+            }
+            if (found==key) return &cell;
+        }
+        return nullptr;
+    }
+};
+inline Scene_Births scene_births;
+inline unsigned Scene_Birth(const void* matrix) noexcept {
+    const auto* cell=scene_births.Find(matrix,true);
+    return cell ? cell->version.load(std::memory_order_relaxed) :
+                  generations[Index(matrix)].load(std::memory_order_relaxed);
+}
 // A stale sample must fail even if the address and parent match again.
 inline void Invalidate(const void* matrix) noexcept {
-    if (tracking.load(std::memory_order_relaxed))
-        generations[Index(matrix)].fetch_add(1, std::memory_order_relaxed);
+    if (!tracking.load(std::memory_order_relaxed)) return;
+    generations[Index(matrix)].fetch_add(1, std::memory_order_relaxed);
+    if (auto* cell=scene_births.Find(matrix,false))
+        cell->version.fetch_add(1,std::memory_order_relaxed);
 }
 
 inline void Created(const void* matrix) noexcept { Invalidate(matrix); }
