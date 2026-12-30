@@ -5,6 +5,7 @@
 #include "tick_attachments.hpp"
 #include "material_frame.hpp"
 #include "tick_transforms.hpp"
+#include "game/anim/pose_session.hpp"
 #include "task_context.hpp"
 #include "render_features.hpp"
 #include "render_state.hpp"
@@ -495,8 +496,15 @@ void Queue_Hierarchy(void* self, void* context, std::uintptr_t pass_r8, std::uin
         if (object && tick_transforms::rendering && tick_transforms::journal &&
             tick_transforms::journal->prepared && tick_attachments::Known(self)) {
             const auto& current=*static_cast<const Hierarchy_Model*>(self);
-            if (!tick_attachments::Static_Binding(current,i,bone,object))
-                tick_transforms::Revoke(tick_transforms::Token(reinterpret_cast<std::uintptr_t>(object)+0x38));
+            const auto child=tick_transforms::Token(reinterpret_cast<std::uintptr_t>(object)+0x38);
+            tick_transforms::Playback playback{};
+            if (current.Mode==1) {
+                playback={tick_transforms::Token(reinterpret_cast<std::uintptr_t>(current.ClipA)),
+                    animation::Pose_Session::Generation(),std::bit_cast<unsigned>(current.FrameA)};
+            }
+            if (!tick_transforms::Matches_Playback(child,playback) ||
+                !tick_attachments::Pose_Binding(current,i,bone,object))
+                tick_transforms::Revoke(child);
         }
         if (mesh_table && materials::Table::Read(object)==mesh_table &&
             Queue_Published_Mesh(*static_cast<Renderable_Mesh*>(object),context,

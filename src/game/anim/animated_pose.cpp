@@ -39,6 +39,17 @@ void Evaluate_Animated_Skeleton(void* self,std::uintptr_t,const void* root,void*
     // Per-evaluation storage supports concurrent and reentrant sampling. Allocate
     // before mutating the pose so allocation failure preserves the prior state.
     const bool native=Pose_Session::Known(animation);
+    const bool check=native && poses::publication.Checking();
+    const float* selected=nullptr;
+    if (native && !check && graphics::tick_transforms::evaluation) {
+        selected=graphics::tick_transforms::Evaluation::Select(transform->Row[0]);
+        if (const auto pose=poses::publication.Lookup(*skeleton,selected,animation,time)) {
+            pose.Commit(*skeleton);
+            auto* counter=graphics::Statistics_Field<float,0x24>()+graphics::Statistics().Index*12;
+            *counter+=static_cast<float>(skeleton->Count);
+            return;
+        }
+    }
     // Raw and quantized counts both return the track count in EAX.
     const auto tracks=native ? reinterpret_cast<unsigned (*)(void*)>(
         (*static_cast<void***>(animation))[8])(animation) : 0u;
@@ -55,7 +66,7 @@ void Evaluate_Animated_Skeleton(void* self,std::uintptr_t,const void* root,void*
     };
     if (lease.Get()) Pose_Session::Current()->Sample_Local(animation,time,tracks,matrices,sample);
     else sample();
-    const auto* selected=graphics::tick_transforms::Evaluation::Select(transform->Row[0]);
+    if (!selected) selected=graphics::tick_transforms::Evaluation::Select(transform->Row[0]);
     std::memmove(skeleton->Matrices[0].First,selected,sizeof(Bone_Matrix));
     for(std::int32_t bone=1;bone<skeleton->Count;++bone) {
         const auto parent=skeleton->Constants->Parents.First[bone];
@@ -89,6 +100,12 @@ void Evaluate_Animated_Skeleton(void* self,std::uintptr_t,const void* root,void*
             multiply_resource_transforms(&previous.Row[0][0],&skeleton->Matrices[2].First[bone].Row[0][0],&skeleton->Matrices[0].First[bone].Row[0][0]);
         }
         Compose_Bone(&skeleton->Matrices[0].First[bone],&skeleton->Constants->Inverse_Bind.First[bone],&skeleton->Matrices[1].First[bone],true);
+    }
+    // In verification mode finish all native sampling calls first, then
+    // acquire the result. A lease never spans an application callback.
+    if (check) {
+        if (const auto pose=poses::publication.Lookup(*skeleton,selected,animation,time))
+            pose.Commit(*skeleton);
     }
     auto* counter=graphics::Statistics_Field<float,0x24>()+graphics::Statistics().Index*12;
     *counter+=static_cast<float>(skeleton->Count);

@@ -1,5 +1,7 @@
 #pragma once
 #include "pose_batch.hpp"
+#include "pose_session.hpp"
+#include "clip_inputs.hpp"
 #include "skeleton.hpp"
 #include "game/render/tick_attachments.hpp"
 #include "game/render/tick_transforms.hpp"
@@ -11,12 +13,34 @@ namespace engine::animation::poses {
 // identities or addresses, only a lease on numeric rig and instance arrays.
 using Batch=Pose_Batch<Bone_Matrix>;
 using Id=graphics::tick_transforms::Id;
+using Playback=graphics::tick_transforms::Playback;
+
+// Numeric key pairs only. The simulation owner interns shared clips before
+// publication and keeps the identity directory off the worker queue.
+struct Samples {
+    static constexpr unsigned limit=16384;
+    clip_inputs::Track keys[limit];
+    Bone_Matrix locals[limit];
+    std::uint8_t visibility[limit];
+    unsigned used=0;
+    void Prepare() noexcept {
+        for (unsigned i=0;i<used;++i)
+            clip_inputs::Sample(keys[i],locals[i].Row[0],visibility[i]);
+    }
+};
 struct Packet {
+    std::unique_ptr<Samples> samples;
+    unsigned first[Batch::model_limit];
     std::unique_ptr<Batch> data;
     long long elapsed=0;
     void Prepare() noexcept {
         const auto start=std::chrono::steady_clock::now();
-        data->Prepare();
+        if (samples && samples->used) {
+            samples->Prepare();
+            data->Prepare([this](unsigned i) noexcept {
+                return first[i]==Samples::limit ? nullptr : samples->locals+first[i];
+            });
+        } else data->Prepare();
         elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now()-start).count();
     }
@@ -27,6 +51,8 @@ struct Directory {
         std::uintptr_t skeleton,constants;
         unsigned rig,next;
         unsigned first=0,count=0;
+        Playback playback{};
+        bool quantized=false;
     };
     struct Child {
         graphics::tick_transforms::Key key;
@@ -35,7 +61,9 @@ struct Directory {
     static constexpr unsigned limit=graphics::tick_transforms::Table::limit;
     Child children[limit];
     unsigned used=0;
-    struct Rig { std::uintptr_t address; unsigned index; };
+    struct Rig { std::uintptr_t address; unsigned index,bones; };
+    struct Clip { Playback playback; unsigned tracks,first; };
+    Clip clips[2048];
     unsigned heads[8192];
     Model models[Batch::model_limit];
     Rig rigs[2048];
@@ -43,6 +71,7 @@ struct Directory {
         used=0;
         std::memset(heads,0,sizeof heads);
         std::memset(rigs,0,sizeof rigs);
+        std::memset(clips,0,sizeof clips);
     }
     static unsigned Bucket(Id id) noexcept { return unsigned((id*0x9e3779b97f4a7c15ull)>>51); }
     unsigned Find(Id id) const noexcept {
@@ -55,6 +84,7 @@ struct Result {
     const Bone_Matrix* world=nullptr;
     const Bone_Matrix* palette=nullptr;
     bool verify=false;
+    const std::uint8_t* visibility=nullptr;
     explicit operator bool() const noexcept { return world!=nullptr; }
     // The evaluator installs these rows before invoking any attachment
     // callbacks. Preserve the root palette row and all nonvisibility bits.
@@ -63,17 +93,17 @@ struct Result {
         if (verify) {
             if (std::memcmp(world,s.Matrices[0].First,n*sizeof(Bone_Matrix)) ||
                 std::memcmp(palette+1,s.Matrices[1].First+1,(n-1)*sizeof(Bone_Matrix)))
-                throw std::runtime_error("Static hierarchy worker mismatch");
+                throw std::runtime_error("Hierarchy worker mismatch");
             for (unsigned i=1;i<n;++i) {
                 const auto f=s.Flags.First[i];
-                if ((f&4)!=((f&1)<<2)) throw std::runtime_error("Static hierarchy visibility mismatch");
+                if ((f&4)!=((visibility ? visibility[i-1] : f&1)<<2)) throw std::runtime_error("Hierarchy visibility mismatch");
             }
         }
         std::memcpy(s.Matrices[0].First,world,n*sizeof(Bone_Matrix));
         std::memcpy(s.Matrices[1].First+1,palette+1,(n-1)*sizeof(Bone_Matrix));
         for (unsigned i=1;i<n;++i) {
             auto& f=s.Flags.First[i];
-            f=static_cast<std::uint8_t>((f&~4u)|((f&1u)<<2));
+            f=static_cast<std::uint8_t>((f&~4u)|((visibility ? unsigned(visibility[i-1]) : f&1u)<<2));
         }
     }
 };
@@ -83,12 +113,14 @@ class Publication {
     std::optional<Queue::Lease> lease;
     std::unique_ptr<Directory> directory;
     Batch* input=nullptr;
+    Packet* building=nullptr;
     Id serial=0;
     unsigned sync=0,controls=0;
     bool verify=false,submitted=false;
     struct Counts {
         unsigned count,bones,rigs,unsupported,capacity,late,missing,changed,invalid,used,products;
         unsigned candidates,staged,rejected,overflow,callbacks,clipped,relative,active,custom,detached,offset;
+        unsigned requested,format,layout,flags,full,raw,quantized,shared,tracks,adopted,rows,stale,time,waiting,sampled,blended;
     } stats{};
     static bool Passive(const Skeleton& s,unsigned bone) noexcept {
         if (bone>=unsigned(s.Count)) return false;
@@ -110,9 +142,38 @@ class Publication {
         for (unsigned i=1;i<n;++i) if (s.Flags.First[i]&2) return false;
         return true;
     }
+    static bool Simple_Clip(const Skeleton& s) noexcept {
+        for (int i=0;i<s.Count;++i) if (s.Flags.First[i]&~5u) return false;
+        return true;
+    }
+    unsigned Sample(const void* clip,bool quantized,Playback playback,unsigned n,float time) noexcept {
+        if (!building->samples) building->samples.reset(new(std::nothrow) Samples);
+        if (!building->samples) { ++stats.full; return Samples::limit; }
+        auto& samples=*building->samples;
+        const unsigned hash=unsigned((playback.clip>>4)^playback.frame^(playback.frame>>16));
+        auto& slot=directory->clips[hash&2047];
+        if (slot.playback==playback && slot.tracks==n) {
+            ++stats.shared;
+            return slot.first;
+        }
+        if (n>Samples::limit-samples.used) { ++stats.full; return Samples::limit; }
+        if (!clip_inputs::Capture(clip,quantized,time,n,samples.keys+samples.used)) {
+            ++stats.layout;
+            return Samples::limit;
+        }
+        slot={playback,n,samples.used};
+        samples.used+=n;
+        stats.tracks+=n;
+        return slot.first;
+    }
 public:
     void Invalidate() noexcept {
         if (lease) {
+            if (stats.requested || stats.blended)
+                std::fprintf(stderr,"Fork clip batch sync=%u requested=%u format=%u layout=%u flags=%u full=%u raw=%u quantized=%u shared=%u tracks=%u adopted=%u rows=%u checked=%u stale=%u time=%u waiting=%u staged=%u blended=%u\n",
+                    sync,stats.requested,stats.format,stats.layout,stats.flags,stats.full,stats.raw,stats.quantized,
+                    stats.shared,stats.tracks,stats.adopted,stats.rows,verify ? stats.rows : 0,stats.stale,
+                    stats.time,stats.waiting,stats.sampled,stats.blended);
             if (stats.count)
                 std::fprintf(stderr,"Fork static attachments sync=%u candidates=%u staged=%u rejected=%u overflow=%u callbacks=%u clipped=%u relative=%u active=%u custom=%u detached=%u offset=%u\n",
                     sync,stats.candidates,stats.staged,stats.rejected,stats.overflow,stats.callbacks,
@@ -124,6 +185,7 @@ public:
                 stats.changed,stats.invalid,end ? end->elapsed : 0LL);
         }
         input=nullptr;
+        building=nullptr;
         submitted=false;
         lease.reset();
         stats={};
@@ -146,6 +208,8 @@ public:
             lease.reset();
             return;
         }
+        building=packet;
+        if (packet->samples) packet->samples->used=0;
         input=packet->data.get();
         input->Clear();
         directory->Clear();
@@ -166,12 +230,16 @@ public:
         if (rig.address!=ptr) {
             const auto i=input->Add_Rig(unsigned(s->Count),c.Parents.First,c.Local.First,c.Inverse_Bind.First);
             if (i==Batch::rig_limit) { ++stats.capacity; return; }
-            rig={ptr,i};
+            rig={ptr,i,unsigned(s->Count)};
+        } else if (rig.bones!=unsigned(s->Count)) {
+            ++stats.unsupported;
+            return;
         }
         const auto i=input->Add(rig.index,root);
         if (i==Batch::model_limit) { ++stats.capacity; return; }
         auto& head=directory->heads[Directory::Bucket(id)];
         directory->models[i]={id,reinterpret_cast<std::uintptr_t>(s),ptr,rig.index,head};
+        building->first[i]=Samples::limit;
         head=i+1;
     }
     // Bind the paid hierarchy to numeric worker output. No raw scene
@@ -179,10 +247,33 @@ public:
     template<class Model>
     void Capture_Model(Id id,const Model& model) noexcept {
         if (!input || !id) return;
+        if (model.Mode>1) { ++stats.blended; return; }
         const unsigned index=input->count;
+        Playback playback{};
+        unsigned span=Samples::limit;
+        bool quantized=false;
+        if (model.Mode==1) {
+            ++stats.requested;
+            const auto* s=model.Skeleton;
+            if (model.ClipB || !Pose_Session::Native_Format(model.ClipA,quantized)) {
+                ++stats.format;
+                return;
+            }
+            if (!s || !Supported(*s) || !Simple_Clip(*s)) { ++stats.flags; return; }
+            playback={graphics::tick_transforms::Token(reinterpret_cast<std::uintptr_t>(model.ClipA)),
+                Pose_Session::Generation(),std::bit_cast<unsigned>(model.FrameA)};
+            if (!playback.clip || !std::isfinite(model.FrameA)) { ++stats.layout; return; }
+            span=Sample(model.ClipA,quantized,playback,unsigned(s->Count)-1,model.FrameA);
+            if (span==Samples::limit) return;
+        }
         Capture(id,model.Skeleton,model.Transform);
         if (input->count==index) return;
-        if (model.Mode || model.ClipA || model.ClipB) { ++stats.clipped; return; }
+        if (playback.clip) {
+            directory->models[index].playback=playback;
+            directory->models[index].quantized=quantized;
+            building->first[index]=span;
+            quantized ? ++stats.quantized : ++stats.raw;
+        } else if (model.ClipA || model.ClipB) { ++stats.clipped; return; }
         if (model.Flags[1]&2u) { ++stats.relative; return; }
         // Before_Render still runs synchronously on ACT. It may change
         // the model, so only propose endpoints here. At each mesh task
@@ -218,28 +309,39 @@ public:
         stats.bones=input->bones;
         stats.rigs=input->rigs;
         input=nullptr;
+        building=nullptr;
         if (!stats.count) return;
         serial=graphics::tick_transforms::publication_serial;
         submitted=lease->Submit();
         if (!submitted) std::fprintf(stderr,"Fork skeleton fallback sync=%u reason=submit\n",sync);
     }
-    // Only valid synchronously until the first ABI callback. The native
-    // static path has no such callback without an animation or override.
-    Result Lookup(const Skeleton& s,const float* root) noexcept {
+    bool Checking() const noexcept { return verify && submitted; }
+    // Consume the result synchronously before any further ABI callback.
+    Result Lookup(const Skeleton& s,const float* root,const void* clip=nullptr,float time=0) noexcept {
         if (!submitted || serial!=graphics::tick_transforms::publication_serial) return {};
         const auto id=graphics::tick_transforms::Evaluation::Selected(root);
         if (!id) return {};
         const auto i=directory->Find(id);
         if (i==Batch::model_limit) { ++stats.missing; return {}; }
-        const auto* packet=lease->Poll();
-        if (!packet) { ++stats.late; return {}; }
         const auto& model=directory->models[i];
+        if (clip || model.playback.clip) {
+            bool quantized=false;
+            if (!Pose_Session::Native_Format(clip,quantized) || model.quantized!=quantized ||
+                !model.playback.clip || model.playback.generation!=Pose_Session::Generation() ||
+                model.playback.clip!=graphics::tick_transforms::Token(reinterpret_cast<std::uintptr_t>(clip))) {
+                ++stats.stale;
+                return {};
+            }
+            if (model.playback.frame!=std::bit_cast<unsigned>(time)) { ++stats.time; return {}; }
+        }
+        const auto* packet=lease->Poll();
+        if (!packet) { ++stats.late; stats.waiting+=clip!=nullptr; return {}; }
         const auto& batch=*packet->data;
         const auto* world=batch.World(i);
         if (!world) { ++stats.invalid; return {}; }
         if (model.skeleton!=reinterpret_cast<std::uintptr_t>(&s) ||
             model.constants!=reinterpret_cast<std::uintptr_t>(s.Constants) ||
-            controls!=(_mm_getcsr() & ~63u) || !Supported(s) ||
+            controls!=(_mm_getcsr() & ~63u) || !Supported(s) || (clip && !Simple_Clip(s)) ||
             std::memcmp(world,root,sizeof(Bone_Matrix)) ||
             !batch.Matches(model.rig,unsigned(s.Count),s.Constants->Parents.First,
                            s.Constants->Local.First,s.Constants->Inverse_Bind.First)) {
@@ -253,11 +355,19 @@ public:
             const auto& child=directory->children[model.first+k];
             const auto bone=unsigned(child.key.bone);
             if (Passive(s,bone) && graphics::tick_transforms::Evaluation::Stage(
-                    child.key,child.ordinal,world[bone].Row[0])) ++stats.staged;
+                    child.key,child.ordinal,world[bone].Row[0],model.playback)) {
+                if (clip) ++stats.sampled;
+                else ++stats.staged;
+            }
             else ++stats.rejected;
         }
         ++stats.used;
         stats.products+=2u*(unsigned(s.Count)-1);
+        if (clip) {
+            ++stats.adopted;
+            stats.rows+=2u*(unsigned(s.Count)-1);
+            return {world,batch.Palette(i),verify,packet->samples->visibility+packet->first[i]};
+        }
         return {world,batch.Palette(i),verify};
     }
 };

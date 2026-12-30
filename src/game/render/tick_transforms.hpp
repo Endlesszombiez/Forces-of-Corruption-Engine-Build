@@ -161,14 +161,24 @@ inline thread_local Queue queue;
 // Simulation-owned attachment endpoints. The pose worker sees numeric
 // skeletons only. These two ACT tables retain no scene or worker pointers.
 // Bind admits a row only after the ABI's actual attachment write agrees.
+struct Playback {
+    Id clip,generation;
+    unsigned frame;
+    bool Same_Clip(const Playback& other) const noexcept {
+        return clip==other.clip && generation==other.generation;
+    }
+    bool operator==(const Playback&) const = default;
+};
 struct Prepared_Children {
     Table rows;
     unsigned ordinal[Table::limit];
     bool bound[Table::limit];
     Id staged_by[Table::limit];
+    Playback playback[Table::limit];
     void Clear() noexcept { rows.Clear(); }
 };
 constexpr Id prepared_tag=Id{1}<<61;
+constexpr Id clip_tag=Id{1}<<60;
 
 struct Journal {
     // Two outstanding packets can pin a source and a result each. The
@@ -432,6 +442,12 @@ inline void Revoke(Id matrix) noexcept {
     const auto i=children->rows.Index(matrix);
     if (i!=Table::limit) children->bound[i]=false;
 }
+inline bool Matches_Playback(Id matrix,Playback playback) noexcept {
+    const auto* children=journal && journal->published ? journal->prepared : nullptr;
+    if (!children) return false;
+    const auto i=children->rows.Index(matrix);
+    return i!=Table::limit && children->bound[i] && children->playback[i]==playback;
+}
 inline const Value* Prepared(const Key& key,unsigned ordinal) noexcept {
     const auto* children=journal && journal->published ? journal->prepared : nullptr;
     if (!children) return nullptr;
@@ -564,7 +580,7 @@ public:
     }
     // Called only from a validated Lookup before any attachment callbacks.
     // Take a value copy of the worker result, never a pointer to its lease.
-    static bool Stage(const Key& child,unsigned ordinal,const float* world) noexcept {
+    static bool Stage(const Key& child,unsigned ordinal,const float* world,Playback playback={}) noexcept {
         const auto* e=evaluation;
         if (!e || e->frame!=rendering || !rendering || !rendering->Current() ||
             !child.root || child.root!=e->root || child.parent_birth!=e->key.birth ||
@@ -572,12 +588,15 @@ public:
         auto* out=journal->Output_Children();
         if (!out) return false;
         const auto* prior=e->continuous ? journal->Previous(child,ordinal) : nullptr;
+        if (prior && journal->prior_children && prior==&journal->prior_children->rows &&
+            !journal->prior_children->playback[prior->Index(child.matrix)].Same_Clip(playback))
+            prior=nullptr;
         // Multiple evaluations may observe this same immutable product.
         // Never overwrite an earlier row with a different binding.
         const auto i=out->rows.Index(child.matrix);
         if (i!=Table::limit) {
             out->bound[i]=false;
-            if (out->ordinal[i]!=ordinal || out->rows.keys[i]!=child ||
+            if (out->ordinal[i]!=ordinal || out->rows.keys[i]!=child || out->playback[i]!=playback ||
                 std::memcmp(out->rows.values[i].current,world,48)) return false;
             out->staged_by[i]=e->serial;
             return true;
@@ -585,7 +604,9 @@ public:
         const auto* value=out->rows.Write(child,world,prior,next_id);
         if (!value) return false;
         const auto index=value-out->rows.values;
-        out->rows.values[index].id|=prepared_tag;
+        auto& id=out->rows.values[index].id;
+        id=(id&~clip_tag)|prepared_tag|(playback.clip ? clip_tag : 0);
+        out->playback[index]=playback;
         out->ordinal[index]=ordinal;
         out->staged_by[index]=e->serial;
         out->bound[index]=false;
@@ -623,7 +644,7 @@ public:
         if (const auto* v=j.evaluated->Write(k,computed,prior,next_id,false,!continuous)) {
             const auto i=v-j.evaluated->values;
             j.late_slot[j.evaluated==j.late+1][i]=conflict ? Journal::invalid_slot : ordinal;
-            j.evaluated->values[i].id&=~prepared_tag;
+            j.evaluated->values[i].id&=~(prepared_tag|clip_tag);
         }
         ++frame->children;
     }

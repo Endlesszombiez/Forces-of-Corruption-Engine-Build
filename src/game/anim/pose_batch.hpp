@@ -51,9 +51,15 @@ struct Pose_Batch {
     }
 
     void Prepare() noexcept {
+        Prepare([](unsigned) noexcept -> const Matrix* { return nullptr; });
+    }
+    // Each sampled span contains exactly n-1 local matrices. The caller
+    // owns the numeric span for the full job, including shared clips.
+    template<class Locals>
+    void Prepare(Locals locals) noexcept {
         const auto previous=_mm_getcsr();
         _mm_setcsr((controls & ~_MM_EXCEPT_MASK) | _MM_MASK_MASK);
-        for (unsigned i=0;i<count;++i) models[i].ready=Compute(models[i]);
+        for (unsigned i=0;i<count;++i) models[i].ready=Compute(models[i],locals(i));
         _mm_setcsr(previous);
     }
 
@@ -75,7 +81,7 @@ private:
     Matrix local_data[rig_bones],inverse_data[rig_bones];
     Matrix world[bone_limit],palette[bone_limit];
 
-    bool Compute(const Model& model) noexcept {
+    bool Compute(const Model& model,const Matrix* locals) noexcept {
         const auto& range=ranges[model.rig];
         auto* pose=world+model.first;
         for (const auto& row:pose[0].Row)
@@ -85,7 +91,7 @@ private:
         // A failed product leaves this entire model unavailable to the owner.
         for (unsigned i=1;i<range.size;++i) {
             const auto j=range.first+i;
-            if (!Packed_Product(pose[parent_data[j]],local_data[j],pose[i]) ||
+            if (!Packed_Product(pose[parent_data[j]],locals ? locals[i-1] : local_data[j],pose[i]) ||
                 !Packed_Product(pose[i],inverse_data[j],palette[model.first+i])) return false;
         }
         return true;

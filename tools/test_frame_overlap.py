@@ -52,6 +52,21 @@ class FrameOverlap(unittest.TestCase):
             with self.subTest(field=old), self.assertRaises(ValueError):
                 verify(log.replace(old, new))
 
+    def test_worker_clip_receipts(self):
+        from analyze_pose_commands import verify
+        draw = 'Fork clip draws sync=123 serial=2 count=1\n'
+        log = (replay(2).rstrip() + ' quads=30 moved=16 meshes=5 other_meshes=0 adopted=500 billboards=10'
+               ' worlds=4 rejected_worlds=0 tick_worlds=2 optional=128 derived_worlds=1\n' + tick() +
+               'Fork attachment draws sync=123 serial=2 count=1\n'
+               'Fork pose commands sync=123 serial=2 draws=4 endpoints=3 inside=2 sourced=1 '
+               f'id={(11 << 60) | 2} at=388\n')
+        stats = verify(log + draw)
+        self.assertEqual((stats['static_draws'], stats['clip_draws'], stats['clip_endpoint_overlaps']), (1, 1, 1))
+        for invalid in ('', draw * 2, draw.replace('123', '122'), draw.replace('count=1', 'count=2'),
+                        draw.replace('serial=2', 'serial=3'), draw.replace('count=1', 'count=0')):
+            with self.subTest(receipt=invalid), self.assertRaises(ValueError):
+                verify(log + invalid)
+
     def test_present_timeline(self):
         log = replay(1, inside=0, sample=0) + replay(2) + tick()
         stats = analyze(log, 'worker')

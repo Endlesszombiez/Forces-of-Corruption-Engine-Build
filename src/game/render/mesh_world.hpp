@@ -449,13 +449,15 @@ struct Snapshot {
 };
 
 // Count each successful world submission once on the packet that drew it.
-// Tag 101 identifies the static child subset of tick-published poses.
+// Tags 1010 and 1011 distinguish static and sampled tick attachments.
 template<class Stats> inline void Record_World_Draw(Stats& stats,rigid::Id id) noexcept {
     ++stats.world_draws;
     if (id>>63) {
         ++stats.tick_worlds;
         if constexpr (requires { stats.attachment_draws; })
-            stats.attachment_draws+=(id>>61)==5;
+            stats.attachment_draws+=(id>>60)==10;
+        if constexpr (requires { stats.clip_draws; })
+            stats.clip_draws+=(id>>60)==11;
     } else if (id>>62) ++stats.derived_worlds;
 }
 

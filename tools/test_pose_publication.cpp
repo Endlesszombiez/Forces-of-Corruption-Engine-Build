@@ -10,10 +10,7 @@
 #include <thread>
 #include <initializer_list>
 
-std::uint32_t RefCountClass::AddRef() { std::abort(); }
-std::uint32_t RefCountClass::Release() { std::abort(); }
-RefCountClass::~RefCountClass()=default;
-void RefCountClass::Destroy() { std::abort(); }
+#include "clip_fixture.hpp"
 namespace engine::animation {
 Skeleton_Constants::~Skeleton_Constants()=default;
 void Skeleton_Constants::operator delete(void*) noexcept { std::abort(); }
@@ -283,6 +280,7 @@ struct Hierarchy_Stub {
     engine::animation::Skeleton* Skeleton=nullptr;
     struct List { Attachment_Stub *First,*Last,*End; } Children{};
     int Mode=0;
+    float FrameA=0;
     void *Before_Render=nullptr,*ClipA=nullptr,*ClipB=nullptr;
 };
 static_assert(offsetof(Mesh_Stub,Transform)==0x38 && offsetof(Hierarchy_Stub,Transform)==0x38);
@@ -400,16 +398,85 @@ void Attachments(Scene& scene) {
     step(17,110,100,Case::Override);
     step(18,120,120,Case::Reevaluate);
     model.Before_Render=&other;
-    using engine::graphics::tick_attachments::Static_Binding;
-    CHECK(Static_Binding(model,ordinal,bone,&child));
-    CHECK(!Static_Binding(model,0,bone,&child));
+    using engine::graphics::tick_attachments::Pose_Binding;
+    CHECK(Pose_Binding(model,ordinal,bone,&child));
+    CHECK(!Pose_Binding(model,0,bone,&child));
     pose.flags[1]|=8;
-    CHECK(!Static_Binding(model,ordinal,bone,&child));
+    CHECK(!Pose_Binding(model,ordinal,bone,&child));
     pose.flags[1]&=~8;
     step(19,130,120,Case::Late);
     step(20,140,130,Case::Verify);
     step(21,150,140,Case::Skip);
     step(22,160,160,Case::Paid);
+    Pose_Session session(true,false);
+    RawAnimation clip;
+    RawAnimationRecord records[2]{};
+    clip.FrameCount=3;
+    clip.Tracks={nullptr,records,2,2};
+    float xyz[3][3]={{1,0,0},{5,0,0},{1,0,0}},scale[3]={1,1,1},rotation[4]={0,0,0,1};
+    std::uint8_t mask=2;
+    records[0].Aux70={3,0,&mask};
+    for (auto& row:records) {
+        row.Samples[0]={0,xyz,3,3};
+        row.Samples[1]={0,scale,1,1};
+        row.Samples[2]={0,rotation,1,1};
+    }
+    Pose_Session::Native(&clip,false);
+    model.Mode=1;
+    model.ClipA=&clip;
+    model.FrameA=.25f;
+    CHECK(Pose_Binding(model,ordinal,bone,&child));
+    for (unsigned sync=23;sync<=24;++sync) {
+        const bool verify=sync==24;
+        Id id;
+        {
+            Tick tick(&scene.mode,scene.epoch,sync,sync-1,true);
+            publication.Begin(sync,verify);
+            tick.Write(model.Transform,scene.layer);
+            id=tick.Root(model.Transform,scene.layer);
+            publication.Capture_Model(id,model);
+            CHECK(tick.Publish(&scene.mode,scene.epoch,sync,sync));
+            publication.Publish();
+        }
+        Render render(&scene.mode,scene.epoch,sync);
+        Evaluation eval(model.Transform,scene.layer);
+        const auto* root=Evaluation::Select(model.Transform);
+        CHECK(!publication.Lookup(pose.s,root));
+        CHECK(!publication.Lookup(pose.s,root,&clip,.5f));
+        pose.flags[1]|=2;
+        CHECK(!publication.Lookup(pose.s,root,&clip,.25f));
+        pose.flags[1]&=~2;
+        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        poses::Result result;
+        while (!(result=publication.Lookup(pose.s,root,&clip,.25f))) {
+            CHECK(std::chrono::steady_clock::now()<until);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK(result.verify==verify && result.visibility && !result.visibility[0] && result.visibility[1]);
+        if (verify) {
+            pose.flags[1]|=4;
+            bool caught=false;
+            try { result.Commit(pose.s); } catch (const std::runtime_error&) { caught=true; }
+            CHECK(caught);
+            pose.flags[1]&=~4;
+        }
+        result.Commit(pose.s);
+        CHECK(Same(pose.world[2],164) && Same(pose.palette[2],154));
+        CHECK((pose.flags[1]&4)==0 && (pose.flags[2]&4)==4);
+        eval.Bind(child.Transform,&model,bone,pose.world[2].Row[0],ordinal);
+        auto key=Key::Read(child.Transform,&model);
+        key.root=id;
+        key.bone=bone;
+        const auto* value=Prepared(key,ordinal);
+        CHECK(value && (value->id>>60)==11 && value->previous[3]==164);
+        Playback playback{Token(reinterpret_cast<std::uintptr_t>(&clip)),Pose_Session::Generation(),
+            std::bit_cast<unsigned>(model.FrameA)};
+        CHECK(Matches_Playback(key.matrix,playback));
+        ++playback.frame;
+        CHECK(!Matches_Playback(key.matrix,playback));
+        Pose_Session::Invalidate();
+        CHECK(!publication.Lookup(pose.s,root,&clip,.25f));
+    }
     mesh_table.store(old_table);
 }
 }

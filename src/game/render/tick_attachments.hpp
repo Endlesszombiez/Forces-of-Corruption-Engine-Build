@@ -40,8 +40,8 @@ inline std::size_t Count(const Array& a) noexcept {
 // Revalidate numeric worker endpoints after any application-thread
 // callbacks. Never invoke a model, mesh or skeleton method from here.
 template<class Model>
-bool Static_Binding(const Model& model,unsigned index,int bone,const void* object) noexcept {
-    if (!object || model.Mode || model.ClipA || model.ClipB || (model.Flags[1]&2u) ||
+bool Pose_Binding(const Model& model,unsigned index,int bone,const void* object) noexcept {
+    if (!object || model.Mode>1 || (model.Mode==1)!=(model.ClipA!=nullptr) || model.ClipB || (model.Flags[1]&2u) ||
         index>=Count(model.Children)) return false;
     const auto& link=model.Children.First[index];
     const auto* s=model.Skeleton;

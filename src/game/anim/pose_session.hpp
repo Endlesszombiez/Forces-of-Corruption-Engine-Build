@@ -56,12 +56,17 @@ public:
     }
     static void Invalidate() noexcept { generation.fetch_add(1,std::memory_order_release); }
     static Pose_Session* Current() noexcept { return active; }
-    static bool Known(const void* clip) noexcept {
-        if (!active) return false;
+    static std::uint64_t Generation() noexcept { return generation.load(std::memory_order_acquire); }
+    static bool Native_Format(const void* clip,bool& quantized) noexcept {
+        if (!active || !clip) return false;
         std::uintptr_t table;
         std::memcpy(&table,clip,sizeof table);
-        return table && (table==tables[0].load(std::memory_order_relaxed) ||
-                         table==tables[1].load(std::memory_order_relaxed));
+        quantized=table==tables[1].load(std::memory_order_relaxed);
+        return table && (quantized || table==tables[0].load(std::memory_order_relaxed));
+    }
+    static bool Known(const void* clip) noexcept {
+        bool quantized;
+        return Native_Format(clip,quantized);
     }
     template<class Matrix,class Scalar>
     static void Compose(const Matrix& parent,const Matrix& local,Matrix& result,Scalar scalar) {
