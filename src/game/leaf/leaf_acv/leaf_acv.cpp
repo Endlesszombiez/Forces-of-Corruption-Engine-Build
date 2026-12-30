@@ -1,6 +1,7 @@
 #include "game/io/verbose_log.hpp"
 #include "game/saves/slot_layout.hpp"
 #include "game/render/frame_lifecycle.hpp"
+#include "game/timing/campaign_clock.hpp"
 #include "game/ui/enhancements.hpp"
 #include "game/ui/update_notice.hpp"
 #include "game/saves/space_visibility.hpp"
@@ -543,12 +544,14 @@ static std::uint32_t Load_Slot_ACV(void* self, std::int32_t slot, const char* fo
     // close the dialog, install the load flag or discard reference fixups.
     const auto metadata_version=record ? record->Value : layout.Version;
     engine::graphics::frames::End_Generation("mode_clear");
+    if (!engine::graphics::frames::Ready_For_Load()) return reject();
     // A rejected snapshot must leave the live list available for retry or Cancel.
     // Only the manual caller owns this dialog. Keep it closed during actual restore.
     if (from_dialog) {
         if (*engine::application::Demo_Field<std::uint8_t,0xc>()) reimpl::original<void(*)(void*, std::uint8_t)>(0x140022bf0)(engine::application::Demo_Field<void,0x0>(), 0);
         engine::saves::Close_Load_Dialog();
     }
+    ++engine::timing::load_sequence;
     manager->AutoSave=automatic;
     foundation::reset_reference_fixups();
     foundation::set_load_flag(1);

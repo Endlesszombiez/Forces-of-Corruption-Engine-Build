@@ -134,7 +134,7 @@
 #include "game/ai/literal_index.hpp"
 #include "game/render/effect_census.hpp"
 #include "game/timing/presentation_wait.hpp"
-#include "game/timing/draw_clock.hpp"
+#include "game/timing/campaign_clock.hpp"
 #include "game/anim/pose_session.hpp"
 #include "game/timing/frame_pacing.hpp"
 #include "game/video/frame_capture_state.hpp"
@@ -1405,10 +1405,11 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                             if (registry) registry->verify=option=="verify";
                         }
                     }
-                    engine::timing::Fixed_Step clock;
-                    engine::timing::Fast_Forward_Pacing pacing;
-                    engine::timing::Presentation_Wait presentation;
-                    engine::timing::Draw_Clock draws;
+                    engine::timing::Campaign_Clock timeline;
+                    auto& clock=timeline.step;
+                    auto& pacing=timeline.pacing;
+                    auto& presentation=timeline.presentation;
+                    auto& draws=timeline.draws;
                     const bool scheduled_draws=fixed_step &&
                         engine::development::Environment("EAW_FORK_DRAW_CLOCK")=="1";
                     const bool galaxy_frames=scheduled_draws && engine::development::Current().Installed &&
@@ -1447,7 +1448,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                         }
                         Refill_Lua_Array_Pool_UP();engine::lua::Service_Connection_Debugger();
                         engine::application::Trace_Fork_Campaign_Loop("LuaServicesReturned");
-                        const U32 frame=*engine::simulation::Synchronizer_Field<U32,0x0>();
+                        U32 frame=*engine::simulation::Synchronizer_Field<U32,0x0>();
                         if (engine::verbose::Enabled()) {
                             auto* mode = Current_Mode_ACT();
                             const auto tick = GetTickCount64();
@@ -1477,7 +1478,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                         // The recovered local static persists across Run_Game invocations.
                         // Use this engine's CRT initialization and clock, never image TLS.
                         static U32 previous_profile_time=Loading_Time_ACT();
-                        const U32 now=Loading_Time_ACT();const U32 elapsed=now-previous_profile_time;previous_profile_time=now;
+                        U32 now=Loading_Time_ACT();const U32 elapsed=now-previous_profile_time;previous_profile_time=now;
                         Refresh_Slow_Frame_Profile_VZ(static_cast<float>(elapsed)*0.001f);
                         Service_Broadcaster_XK(engine::net::Broadcaster_Field<void>(0x0),now);Update_Demo_Timer_AAY(engine::application::Demo_Field<void,0x0>(),now);
                         Poll_Steam_Callbacks(engine::steam::Get_Connection());Update_Steam_Lobby_ACT(static_cast<void*>(engine::steam::Get_Lobby()));
@@ -1530,6 +1531,14 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                             I32 delay=0;
                             U8 command_wait=0;
                             if (fixed_step) {
+                                // Input and dialog callbacks above can replace the entire
+                                // campaign. Sample the restored sync and clock together.
+                                if (timeline.Refresh()) {
+                                    frame=*engine::simulation::Synchronizer_Field<U32,0x0>();
+                                    now=Loading_Time_ACT();
+                                    last_render_cost=0;
+                                    last_advance=now;
+                                }
                                 // Pauses keep the fractional phase and the debt already incurred.
                                 // Explicit steps, recorded commands and network peers use SL's own clock.
                                 const auto submode=*engine::modes::Manager_Field<I32,0x1c>();

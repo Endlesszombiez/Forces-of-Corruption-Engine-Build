@@ -1,9 +1,34 @@
-#include "game/timing/draw_clock.hpp"
+#include "game/timing/campaign_clock.hpp"
 #include "game/timing/fixed_step.hpp"
 #include <cassert>
 #include <cstdio>
 #include <initializer_list>
 int main() {
+    {
+        engine::timing::Campaign_Clock timeline;
+        auto& draw=timeline.draws;
+        auto& sim=timeline.step;
+        sim.Sample(5,10,100,30,100);
+        draw.Bind(5,60);
+        draw.Begin(100);
+        draw.Align(100,30,0,3000000,10,true);
+        draw.Begin(114);
+        draw.Align(114,30,420,1000000,10,true);
+        sim.Sample(5,10,220,30,220);
+        assert(!timeline.Refresh() && sim.Credit()==3600 && draw.Delay(114)>0);
+        assert(timeline.presentation.Split(220,40,220,30)==33);
+        timeline.pacing.Completed(&sim,8,8,1,2);
+        assert(timeline.pacing.Midpoint(&sim,10,10,220));
+        ++engine::timing::load_sequence;
+        assert(timeline.Refresh() && !timeline.Refresh());
+        assert(!timeline.pacing.Midpoint(&sim,10,10,220));
+        assert(!timeline.presentation.Take(220));
+        assert(!draw.Active());
+        draw.Bind(5,60);
+        assert(!draw.Delay(220));
+        sim.Sample(5,10,220,30,219);
+        assert(sim.Credit()==30 && sim.Delay()==33);
+    }
     engine::timing::Draw_Clock clock;
     assert(!clock.Active() && !clock.Delay(100));
     for (auto fps : {30u,60u,75u,144u,200u}) {

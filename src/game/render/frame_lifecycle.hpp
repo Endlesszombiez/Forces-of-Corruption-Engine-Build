@@ -4,6 +4,9 @@
 namespace engine::graphics::frames {
 void Complete(const char* reason) noexcept;
 void End_Generation(const char* reason);
+// For a validated save only. A drain can dispose of cancelled work on a
+// lost device without leaving it ready to replace a live campaign.
+bool Ready_For_Load() noexcept;
 bool Before_Display_Change() noexcept;
 void Invalidate_Window_Output() noexcept;
 }

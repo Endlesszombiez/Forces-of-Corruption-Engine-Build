@@ -635,6 +635,7 @@ int main() {
     Complete("before_loss");
     markers[0].lost=true;
     assert(Drain("lost") && !channel.failed && channel.needs_restore);
+    assert(!Ready_For_Load());
     assert(markers[0].refs==1 && channel.generation>prior && !channel.submitted);
     assert(Drain("nested_reset"));
     Arm(true,10);
@@ -649,6 +650,7 @@ int main() {
     markers[0].lost=false;
     Resources_Restored();
     assert(!channel.needs_restore && !channel.failed);
+    assert(Ready_For_Load());
     channel.slots[0].done=&markers[0];
     Arm(true,11);
     Begin();
@@ -701,6 +703,7 @@ int main() {
     channel.submitted=channel.peak=2;
     lost=true;
     assert(Drain("terminal") && channel.terminal && channel.failed && !channel.submitted);
+    assert(!Ready_For_Load());
     assert(!channel.slots[1].Dependent() && !channel.slots[0].busy && !channel.slots[1].busy);
     lost=false;
     Resources_Restored();
@@ -710,6 +713,22 @@ int main() {
     assert(!Recording());
     Detach();
     assert(retired==4 && !Enabled() && !awaiting);
+    assert(Ready_For_Load()); // Legacy, no attached channel.
+    // The sentinel cannot be queried through COM. Simulate the initial
+    // channel fields of a fresh attachment with no outstanding markers.
+    channel.real=identity;
+    channel.failed=channel.terminal=false;
+    channel.fault=S_OK;
+    channel.queue_lost=[](IDirect3DDevice9*) noexcept { return lost; };
+    assert(Ready_For_Load());
+    std::thread other([]{ assert(!Ready_For_Load()); });
+    other.join();
+    lost=true;
+    assert(Drain("empty") && !channel.terminal);
+    assert(!Ready_For_Load() && channel.terminal && channel.failed);
+    lost=false;
+    assert(!Ready_For_Load() && Consume_Failure()==D3DERR_DEVICEREMOVED);
+    Detach();
     for (auto& marker:markers) assert(marker.refs==1);
     std::puts("Delayed producer and consumer, ordered retirement, saturation, capacity fallback and drain passed");
 }

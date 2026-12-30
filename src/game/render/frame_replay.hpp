@@ -251,6 +251,12 @@ bool Drain(const char* why) noexcept {
     for (const auto& s:q.slots) if (s.busy) return false;
     return true;
 }
+bool Ready_For_Load() noexcept {
+    // End_Generation has already drained and delivered any exception.
+    // Check even when there were no markers for Stop to poll. Keep the
+    // failure sticky for the presentation owner and permit legacy devices.
+    return !channel.real || (Enabled() && !channel.Lost() && !channel.needs_restore);
+}
 void Resources_Restored() noexcept {
     auto& q=channel;
     if (!Enabled() || !q.needs_restore || q.failed || q.exception || FAILED(q.fault) ||
@@ -560,6 +566,11 @@ void Synchronize(const char* reason) noexcept {
     if (q.worker) q.consumer.Join_Frame();
     q.join_ns=Stamp()-join;
     q.joined=true;
+    // An implicit device barrier can precede the owner's nonblocking
+    // presentation poll. Attribute that wait to the original call site.
+    if (q.worker && q.join_ns>=5000)
+        std::fprintf(stderr,"Fork worker join serial=%llu generation=%llu reason=%s wait=%lld\n",
+            q.current->tape.serial,q.current->tape.generation,reason,q.join_ns);
     q.Retire(*q.current);
     const auto& result=q.current->tape.result;
     if (result.errors) q.Fail(result);
