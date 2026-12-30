@@ -539,6 +539,10 @@ inline HRESULT Tape::Resample(const Tape& previous,float alpha) noexcept {
     // Retimed samples retain the original device calls.
     auto* previous_pass=Pass_Bindings::active;
     Pass_Bindings::Interrupt();
+    // An exhausted optional arena keeps inline phase markers. Rebind
+    // their first geometry exactly as on the primary submission, even
+    // when the producer omitted a redundant bind in the original view.
+    Pass_Bindings inline_phase;
     sampling=this;
     sample_result=&result;
     sample_alpha=alpha;
@@ -546,8 +550,18 @@ inline HRESULT Tape::Resample(const Tape& previous,float alpha) noexcept {
     for (auto* c=range.before->next;c;c=c->next) {
         if (c->begin || c->end) { hr=D3DERR_INVALIDCALL; break; }
         if (c->draw && !result.first) result.first=Stamp();
+        if (c->phase_start) inline_phase.Begin(result.sampled_phase);
         hr=c->run(*this,c,device);
         if (c->draw) Note_Draw(hr);
+        if (Pass_Bindings::active && c->track_vertex && SUCCEEDED(hr)) {
+            auto& p=result.sampled_phase;
+            p.last=result.final;
+            if (!p.first) p.first=p.last;
+        }
+        if (c->phase_end || FAILED(hr)) {
+            if (c->phase_end && SUCCEEDED(hr)) ++result.sampled_phase.ended;
+            Pass_Bindings::active=nullptr;
+        }
         if (FAILED(hr) || c==range.through) break;
         hr=D3DERR_INVALIDCALL;
     }

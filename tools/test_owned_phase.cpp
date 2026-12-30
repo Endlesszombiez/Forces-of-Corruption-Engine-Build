@@ -157,7 +157,7 @@ struct Fixture {
             return reinterpret_cast<Device*>(device)->Mark(c);
         }));
     }
-    void Mesh_Draw(unsigned entry=0,UINT stride=24,bool bind=true) {
+    void Mesh_Draw(unsigned entry=0,UINT stride=24,bool bind=true,std::shared_ptr<unsigned> lifetime={}) {
         CHECK(entry<4 && d.count<16);
         const auto& pins=page->pins[entry];
         Mesh mesh{};
@@ -168,7 +168,7 @@ struct Fixture {
         mesh.base={int(12+d.count),4};
         mesh.levels=mesh.selected=1;
         d.expected[d.count++]={pins.indices.Get(),pins.stream.Get(),pins.declaration.Get(),stride};
-        CHECK(tape.Push("DrawMesh",[mesh](IDirect3DDevice9* device) noexcept {
+        CHECK(tape.Push("DrawMesh",[mesh,lifetime](IDirect3DDevice9* device) noexcept {
             return mesh.Submit_View(device,mesh.constants,mesh.change_indices,mesh.change_stream);
         }));
     }
@@ -284,23 +284,28 @@ void Projection_Boundary() {
     f.Execute("BNRISVDDXISVDEC");
 }
 
-void Replay_Block(bool failure) {
+void Replay_Block(bool failure,bool saturated=false) {
     Fixture f;
+    auto child=std::make_shared<unsigned>(1);
+    std::weak_ptr<unsigned> retained=child;
     {
         Tape::Phase phase(&f.tape,2);
         f.State();
         f.Mesh_Draw(0,24,false);
-        f.Mesh_Draw();
+        f.Mesh_Draw(0,24,true,child);
+        if (saturated) f.tape.optional_used=1024*1024;
         CHECK(phase.Close());
     }
+    child.reset();
     f.tape.Close_World();
     f.Mark("EndScene",'E');
-    CHECK(f.tape.result.blocks.compiled==1 && !f.tape.result.blocks.capacity);
+    CHECK(f.tape.result.blocks.compiled==unsigned(!saturated));
+    CHECK(f.tape.result.blocks.capacity==unsigned(saturated));
     capturing=nullptr;
     f.page.reset();
     f.tape.Execute();
     CHECK(std::string_view(f.d.trace,f.d.n)=="BRISVDDE");
-    CHECK(f.tape.result.blocks.submitted==1 && f.tape.result.samples==2);
+    CHECK(f.tape.result.blocks.submitted==unsigned(!saturated) && f.tape.result.samples==2);
     CHECK(f.tape.result.phase.ended==1 && f.tape.result.phase.meshes==2);
     f.d.draws=f.d.n=0;
     f.d.bound={};
@@ -319,7 +324,9 @@ void Replay_Block(bool failure) {
     CHECK(!target->result.phase.began && !target->result.blocks.submitted);
     CHECK(!f.tape.result.sampled_phase.began && f.tape.result.phase.meshes==2 && f.tape.result.samples==2);
     target.reset();
+    CHECK(!retained.expired());
     f.tape.Clear();
+    CHECK(retained.expired());
     CHECK(f.d.ib[0].refs==1 && f.d.vb[0].refs==1 && f.d.decl[0].refs==1);
 }
 
@@ -425,6 +432,8 @@ int main() {
     Projection_Boundary();
     Replay_Block(false);
     Replay_Block(true);
+    Replay_Block(false,true);
+    Replay_Block(true,true);
     Saturated_Block();
     Exact_Bindings();
     for (auto reason:{Cut::Empty,Cut::Partial,Cut::Excess,Cut::Generic,Cut::Untracked,
