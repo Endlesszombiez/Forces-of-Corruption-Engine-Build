@@ -9261,9 +9261,15 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
       (read_arrival&&!engine::development::Environment("EAW_FORK_ARRIVAL_LAND").empty());
   const auto destination=escort_leg?(arrival_slot?4u:5u):escort?5u:occupation?6u:reunite&&ground_reboard_result.Complete?5u:
       corellia_slot&&!flight_slot?4u:ground_transfer?saved_units.back().Id:0x3fffffu;
-  if(ground_transfer){
+  // The restored view can contain only the selected planet. For an
+  // arbitrary galaxy, frame the nearest other known world via bound keys
+  // before retrying the ordinary widget and planet hit tests.
+  static unsigned cohort_target=0x3fffffu;
+  const bool cohort=Campaign_Cohort::Requested();
+  const bool framing=cohort&&cohort_target!=0x3fffffu;
+  if(ground_transfer||framing){
    if(updates>resumed+300){change_pan(0);throw std::runtime_error("Ground transfer camera pan exceeded update budget");}
-   auto* target=collision::Find_Object_By_Id(Read<void*>(mode_now(),0x18),destination);
+   auto* target=collision::Find_Object_By_Id(Read<void*>(mode_now(),0x18),framing?cohort_target:destination);
    float x=std::numeric_limits<float>::quiet_NaN(),y=x;
    if(target)leaf::Project_World_Point_BW(camera,static_cast<char*>(target)+0x78,&x,&y,nullptr);
    if(!std::isfinite(x)||!std::isfinite(y))throw std::runtime_error("Restored ground transfer planet cannot project");
@@ -9292,6 +9298,8 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
    }
    const unsigned desired=std::min(y,ty)<110?VK_UP:std::max(y,ty)>client.bottom*.62f?VK_DOWN:
        std::max(x,tx)>client.right-145?VK_RIGHT:std::min(x,tx)<300?VK_LEFT:0;
+   if(framing&&desired!=post_pan_held)
+    std::fprintf(stderr,"Fork campaign pan: target=%u x=%.1f y=%.1f key=%u update=%u\n",cohort_target,x,y,desired,updates);
    if(desired||post_pan_held){
     if(desired==post_pan_held)pan_key(desired,true);
     else change_pan(desired);
@@ -9306,11 +9314,12 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
    float x=0,y=0;const auto* world=reinterpret_cast<const float*>(static_cast<const char*>(planet)+0x78);if(!leaf::Project_World_Point_BW(camera,world,&x,&y,nullptr)||!std::isfinite(x)||!std::isfinite(y))continue;
    int px=static_cast<int>(x*client.right),py=static_cast<int>(y*client.bottom);
    if(px<2||py<2||px>=client.right-2||py>=client.bottom*7/10)continue;
-   if(team_reader||escort||escort_leg){
+   if(team_reader||escort||escort_leg||cohort){
     // Avoid the garrison marker that can cover the center of the planet.
     bool found=false;
     for(int dy:{0,-12,12,-20,20}){
      for(int dx:{0,-12,12,-20,20}){
+      if(cohort&&(px+dx<2||py+dy<2||px+dx>=client.right-2||py+dy>=client.bottom*7/10))continue;
       float p[2]{float(px+dx),float(py+dy)};void* hit=nullptr;void* token=nullptr;
       leaf::Select_Mouse_Widget_XP(bar,p,&hit);
       if(hit||leaf::Pick_Object_At_Point_SO(engine::ui::HUD_Field<void,0>(),p,&token)!=planet)continue;
@@ -9324,6 +9333,23 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
    post_planet=Read<unsigned>(planet,0x50);point=MAKELPARAM(static_cast<short>(px),static_cast<short>(py));SendMessageA(Current().Window,WM_MOUSEMOVE,0,point);leaf::Dispatch_Mouse_Position_AAI(WM_MOUSEMOVE,static_cast<unsigned>(point));stage=23;resumed=updates;at_render=renders;return;
   }
   if(ground_transfer)throw std::runtime_error("Restored ground transfer planet is not naturally pickable");
+  if(cohort&&!framing){
+   float best=std::numeric_limits<float>::max();
+   unsigned known=0;
+   for(int i=0;i<Read<int>(bar,0xde8);++i){
+    auto* planet=rows[i].Object;
+    auto* data=planet?Read<void*>(planet,0xb8):nullptr;
+    if(!data||planet==selected||!Read<unsigned char>(data,0x2c9))continue;
+    ++known;
+    float x=std::numeric_limits<float>::quiet_NaN(),y=x;
+    leaf::Project_World_Point_BW(camera,static_cast<char*>(planet)+0x78,&x,&y,nullptr);
+    if(!std::isfinite(x)||!std::isfinite(y))continue;
+    const float distance=(x-.5f)*(x-.5f)+(y-.38f)*(y-.38f);
+    if(distance<best){best=distance;cohort_target=Read<unsigned>(planet,0x50);}
+   }
+   std::fprintf(stderr,"Fork campaign framing: other_known=%u target=%u update=%u\n",known,cohort_target,updates);
+   if(cohort_target!=0x3fffffu){at_render=renders;return;}
+  }
   throw std::runtime_error("Loaded campaign has no different naturally pickable planet");
  }
  if(stage==23&&updates>resumed){SendMessageA(Current().Window,WM_LBUTTONDOWN,MK_LBUTTON,point);SendMessageA(Current().Window,WM_LBUTTONUP,0,point);stage=24;resumed=updates;at_render=renders;return;}
