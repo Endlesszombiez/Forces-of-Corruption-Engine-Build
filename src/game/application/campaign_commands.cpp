@@ -2295,6 +2295,7 @@ void Run_Fleet_Drag(unsigned updates,Fleet_Drag_Probe& state,const std::vector<u
 struct Mission_Transfer {
     unsigned Home=0,Transport=0,Combined=0,Detached=0;
     bool Merged=false;
+    unsigned Merge_From=0,Merge_Into=0;
     std::vector<unsigned> Retained,Other;
 };
 bool Probe_Unit_Transfer(unsigned updates,unsigned planet,unsigned fleet,const std::vector<unsigned>& pair,bool isolate=false,unsigned* detached=nullptr,bool hoth=false,bool survey=false,Mission_Transfer* mission=nullptr) {
@@ -2950,7 +2951,11 @@ void Probe_Fleet_Merge(unsigned updates,bool* wing_merged=nullptr,Mission_Transf
                 throw std::runtime_error("Merged escort group still registered");
             escort->Complete=true;step=Step::Done;return;
         }
-        if(mission){mission->Merged=true;step=Step::Done;return;}
+        if(mission){
+            mission->Merge_From=moving;
+            mission->Merge_Into=receiving;
+            mission->Merged=true;step=Step::Done;return;
+        }
         if(wing_merged){*wing_merged=true;step=Step::Done;return;}
         relocate=true;step=Step::Pick;changed=updates+2;return;
     }
@@ -6511,7 +6516,7 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
   if(!started){
    if(!postbattle||onward||tactical_write||resume_tactical||read_arrival||!postbattle_ids.empty())
     throw std::runtime_error("Conflicting campaign cohort role");
-   if((fresh_postbattle&&updates<1250)||!Campaign_Cohort::Start(fresh_postbattle))return;
+   if((fresh_postbattle&&updates<1250)||!Campaign_Cohort::Start(fresh_postbattle,updates))return;
    started=true;
   }
  }

@@ -37,7 +37,7 @@ std::vector<unsigned> Observe(void* registry,void* fleet,int owner){
  return ids;
 }
 
-bool Start(bool reader){
+bool Start(bool reader,unsigned updates){
  const auto& session=engine::development::Current();
  if(!session.Installed||!session.ID.starts_with("check-")||!Current().Windowed||Current().Active||
     Base_Title()||!engine::story::Background_Story_Updates()||
@@ -52,9 +52,29 @@ bool Start(bool reader){
  const bool advancing=previous&&frame>previous;
  previous=frame;
  if(!advancing)return false;
+ static const bool merge=engine::development::Environment("EAW_FORK_COHORT_MERGE")=="1";
+ if(merge&&(reader||engine::development::Environment("EAW_FORK_CAMPAIGN")!="SANDBOX_ORIGIN_EMPIRE"))
+  throw std::runtime_error("Fleet merge requires a private stock Origin writer");
  if(reader)return true;
  auto* registry=Read<void*>(mode,0x18);
  const int owner=leaf::Current_Pointer_Field_4C(players::Primary_Field<void>());
+ if(merge){
+  // Native picker, drag threshold, queue and slot verification. Save only
+  // after another paid update, with the source group gone from the registry.
+  static Mission_Transfer transfer;
+  if(!transfer.Merged){
+   transfer.Home=5;
+   Probe_Fleet_Merge(updates,nullptr,&transfer);
+   return false;
+  }
+  auto ids=Observe(registry,collision::Find_Object_By_Id(registry,transfer.Merge_Into),owner);
+  if(ids.size()<4||ids.back()!=transfer.Home||collision::Find_Object_By_Id(registry,transfer.Merge_From))
+   throw std::runtime_error("Merged group is incomplete or its source remains registered");
+  std::fprintf(stderr,"Fork cohort merge settled: from=%u into=%u members=%zu frame=%u retired=1\n",
+      transfer.Merge_From,transfer.Merge_Into,ids.size()-2,frame);
+  Begin_Postbattle_Save(ids.data(),static_cast<unsigned>(ids.size()));
+  return true;
+ }
  std::vector<unsigned> best;
  for(int i=0,n=Read<int>(registry,0x68);i<n;++i){
   auto* fleet=leaf::Cached_List_Element_At_Entry(registry,i);

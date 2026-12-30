@@ -56,7 +56,9 @@ def archive():
 
 
 def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_terms=None, bindings=False,
-             projection=None, leg=None, scout=None, cohort=None, mod=None):
+             projection=None, leg=None, scout=None, cohort=None, mod=None, merge=False):
+    if merge:
+        require(cohort == 'SANDBOX_ORIGIN_EMPIRE' and not mod and not saved, 'Expected a stock Origin writer')
     if cohort or mod:
         require(cohort and re.fullmatch(r'[A-Z0-9_]+', cohort) and (mod is None or mod in MODS)
                 and not scout and not leg and fixed_step and digest(exe) == sha, 'Invalid campaign cohort')
@@ -106,6 +108,8 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
         env.pop('EAW_FORK_SELECT_PLANETS')
         env.pop('EAW_FORK_DRAG_FLEET', None)
         env.update(EAW_FORK_CAMPAIGN=cohort, EAW_FORK_POSTBATTLE_SAVE='1', EAW_FORK_CAMPAIGN_COHORT='1')
+        if merge:
+            env['EAW_FORK_COHORT_MERGE'] = '1'
     if scout:
         env.pop('EAW_FORK_CLICK_PLANETS')
         env.pop('EAW_FORK_DRAG_FLEET', None)

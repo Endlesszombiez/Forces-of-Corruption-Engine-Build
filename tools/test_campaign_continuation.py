@@ -62,6 +62,27 @@ class Continuation(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 sample(report.replace(old, new, 1), 'resumed', units)
 
+    def test_merged_cohort(self):
+        from test_campaign_cohort import merged
+        units = [(7, 13, 5, 1), (9, 18, 5, 1), (8, 14, 5, 1), (5, 15, 5, 1)]
+        report = ('Fork fleet merge start: planet=5 from=6 into=8\n'
+                  'Fork pre-merge ship: id=9 fleet=6 planet=5 owner=1\n'
+                  'Fork pre-merge ship: id=7 fleet=8 planet=5 owner=1\n'
+                  'Fork fleet slot order: action=3 planet=5 fleet=8 unit=6 slot=0 update=99\n'
+                  'Fork merged ship: id=7 fleet=8 planet=5 owner=1\n'
+                  'Fork merged ship: id=9 fleet=8 planet=5 owner=1\n'
+                  'Fork fleet merge complete: planet=5 from=6 into=8 members=2 update=105\n'
+                  'Fork cohort merge settled: from=6 into=8 members=2 frame=103 retired=1\n')
+        merged(report, units, 104)
+        for old, new in [('from=6', 'from=5'), ('fleet=6', 'fleet=8'), ('action=3', 'action=1'),
+                         ('update=105', 'update=98'), ('retired=1', 'retired=0'), ('id=9', 'id=7'),
+                         ('frame=103', 'frame=105'), ('owner=1', 'owner=2'), ('members=2', 'members=1')]:
+            with self.assertRaises(RuntimeError):
+                merged(report.replace(old, new, 1), units, 104)
+        for bad in (units[1:], [units[0], *units], units[::-1]):
+            with self.assertRaises(RuntimeError):
+                merged(report, bad, 104)
+
     def test_scout_arrival(self):
         units = [(7, 13, 5, 1), (3, 14, 3, 2), (5, 15, 5, 1)]
         report = ('Fork postbattle queues: phase=loaded space=0 land=0 active=-1\n'
