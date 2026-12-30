@@ -3,6 +3,7 @@
 #include "game/render/frustum_walk.hpp"
 #include "game/render/frame_consumer.hpp"
 #include <cassert>
+#include <limits>
 #include <random>
 #include <vector>
 namespace engine::graphics {
@@ -40,6 +41,67 @@ Camera_Frustum Frustum(float x) {
     }
     return f;
 }
+void Requested_Views() {
+    Tick_Packet t{};
+    t.data.reset(new std::byte[t.capacity]);
+    std::memset(t.data.get(),0xa5,4096);
+    Cull_Query_Node nodes[5]{};
+    Cull_Query_Entry entries[3]{};
+    Cull_Query_Entry* slots[]{entries,entries+1,entries+2};
+    // The root passes four inherited plane bits. Each side has a hidden
+    // grandchild when viewed from the opposite side of the scene.
+    nodes[0].Bounds[3]=60;
+    nodes[0].Left=nodes+1;
+    nodes[0].Right=nodes+3;
+    for (unsigned i=0;i<2;++i) {
+        const float x=i ? 40.f : -40.f;
+        auto* parent=nodes+1+2*i;
+        parent->Right=parent+1;
+        parent->Bounds[0]=parent[1].Bounds[0]=entries[i].Bounds[0]=x;
+        parent[1].Entries={slots+i,slots+i+1,slots+i+1};
+    }
+    auto a=Frustum(-40),b=Frustum(40);
+    Tree tree{};
+    assert(tree.Copy(t,nodes,2,&a));
+    tree.Classify(true);
+    assert(tree.nodes[0].output==0x36 && tree.nodes[4].state==0 && tree.accepted==1);
+    std::vector<std::byte> before(t.data.get(),t.data.get()+t.used);
+    const auto& frozen=tree;
+    unsigned result[3]{0,77,99};
+    Tree::Selection stats{};
+    assert(frozen.Requested(&a,result,1,stats) && stats.count==1 && !result[0] && !stats.moved);
+    assert(frozen.Requested(&b,result,1,stats) && stats.count==1 && result[0]==1 && stats.moved);
+    assert(stats.updated && !stats.reused && !stats.branches && result[1]==77);
+    assert(frozen.Requested(&a,result,1,stats) && stats.count==1 && !result[0]);
+    assert(!std::memcmp(before.data(),t.data.get(),t.used));
+    assert(!frozen.Requested(nullptr,result,1,stats) && !frozen.Requested(&a,nullptr,1,stats));
+    assert(!frozen.Requested(&b,result,0,stats) && !stats.count && !result[0]);
+    b.Planes[5][0]=std::numeric_limits<float>::quiet_NaN();
+    assert(!frozen.Requested(&b,result,2,stats));
+    b.Planes[5][0]=std::numeric_limits<float>::infinity();
+    assert(!frozen.Requested(&b,result,2,stats));
+    tree.boxes[0].values[4]=-1;
+    assert(!frozen.Requested(&a,result,2,stats));
+    tree.boxes[0].values[4]=0;
+    tree.nodes[0].bounds[0]=std::numeric_limits<float>::quiet_NaN();
+    assert(!frozen.Requested(&a,result,2,stats));
+
+    // Stable partial root and one certified rejection. Two accepted entries
+    // exercise bounded writes and a second query after a rejected request.
+    t.used=0;
+    nodes[0]={};
+    for (unsigned i=3;i<6;++i) nodes[0].Bounds[i]=180;
+    entries[0].Bounds[0]=100;
+    entries[1].Bounds[0]=0;
+    nodes[0].Entries={slots,slots+3,slots+3};
+    a=Frustum(0);
+    b=Frustum(1);
+    assert(tree.Copy(t,nodes,3,&a));
+    tree.Classify(true);
+    assert(!frozen.Requested(&b,result,1,stats) && !stats.count && result[1]==77 && result[2]==99);
+    assert(frozen.Requested(&b,result,2,stats) && stats.count==2 && stats.branches && stats.reused);
+    assert(result[0]==1 && result[1]==2 && result[2]==99);
+}
 void Compare() {
     std::mt19937 random(654);
     Fixture f;
@@ -65,8 +127,31 @@ void Compare() {
         }
         std::memset(t.data.get(),0xa5,24000);
         Tree tree{};
-        assert(tree.Copy(t,f.nodes,3*f.size,&view));
+        Cull_Query_Entry* directory[3*f.size]{};
+        assert(tree.Copy(t,f.nodes,3*f.size,&view,directory));
         tree.Classify(true);
+        // Compare ordinals against native pointer order before moving any
+        // entries. The immutable walk cannot consult this owner-side directory.
+        auto compare_request=[&](const Camera_Frustum& requested) {
+            unsigned ordinals[3*f.size];
+            Tree::Selection result{};
+            assert(tree.Requested(&requested,ordinals,3*f.size,result));
+            unsigned n=0;
+            Visit_Frustum(*f.nodes,&requested,0,false,[&](auto* entry) {
+                assert(n<result.count && ordinals[n]<tree.count && directory[ordinals[n]]==entry);
+                ++n;
+            });
+            assert(n==result.count);
+        };
+        compare_request(view);
+        auto moving=view;
+        for (unsigned i=0;i<6;++i) for (unsigned j=0;j<4;++j) {
+            const float lo=tree.range.low[i][j],hi=tree.range.high[i][j];
+            moving.Planes[i][j]=lo+(hi-lo)*(float((step+7*i+17*j)%100)/100.f);
+        }
+        compare_request(moving);
+        compare_request(Frustum(float(int(step%120)-60)));
+        compare_request(view);
         Cull_Query_Entry* selected[3*f.size]{};
         assert(tree.Resolve(f.owner,&view,selected));
         std::vector<Cull_Query_Entry*> native;
@@ -218,6 +303,7 @@ void Full_Trees() {
     }
 }
 int main() {
+    Requested_Views();
     Full_Trees();
     Reentrancy();
     Compare();
@@ -253,6 +339,11 @@ int main() {
     worker.Join_Frame();
     auto& result=*static_cast<const Snapshot*>(source.visibility);
     assert(result.trees[0].accepted==n && !result.trees[1].accepted);
+    unsigned ordinals[n];
+    Tree::Selection requested{};
+    assert(result.trees[0].Requested(&a,ordinals,n,requested) && requested.count==n);
+    assert(result.trees[0].Requested(&b,ordinals,n,requested) && !requested.count);
+    assert(result.trees[1].Requested(&a,ordinals,0,requested) && !requested.count);
     assert(result.start>=source.result.start && result.end<=source.result.end);
     f=std::make_unique<Fixture>();
     target.view_source=&source;
@@ -295,7 +386,11 @@ int main() {
         translated.Start_World(.25f);
         assert(translated.Push("Test",[](IDirect3DDevice9*){return S_OK;}));
         translated.Close_World();
-        assert(Snapshot::Publish(translated,&f->owner,n,&dynamic,0,camera,f.get(),4,9,2));
+        Observed_Order observed[2];
+        observed[0].Read(f->owner,list,n);
+        observed[1].Read(dynamic,nullptr,0);
+        assert(Snapshot::Publish(translated,&f->owner,n,&dynamic,0,camera,f.get(),4,9,2,observed));
+        observed[0].entries.reset();
         assert(previous.Matches(translated,f.get(),4,9,2));
         assert(!previous.Matches(translated,f.get(),4,10,2));
         assert(!previous.Matches(source,f.get(),4,9,2));
@@ -314,10 +409,34 @@ int main() {
         ticks.verify=true;
         assert(check());
         auto& packet=*const_cast<Snapshot*>(static_cast<const Snapshot*>(translated.visibility));
+        const auto& tree=packet.trees[0];
+        assert(packet.observed[0].Same(tree.order,n));
+        assert(packet.observed[1].Same(nullptr,0));
+        Cull_Query_Entry* invalid[2]{};
+        unsigned repeated[]={0,0};
+        assert(!previous.local[0].Bind(tree,f->owner,invalid,repeated,2));
+        unsigned swapped[]={1,0};
+        assert(!previous.local[0].Bind(tree,f->owner,invalid,swapped,2));
+        assert(!packet.observed[0].Same(swapped,2));
+        auto moved=[&](float x,unsigned expected) {
+            const auto shifted=Frustum(x);
+            Cull_Dispatch first;
+            Collection scope(f.get(),&target,&f->owner,&dynamic,&target,4,9,2);
+            if (!scope.Bind(f.get(),&target,&shifted,f->owner,first)) return false;
+            unsigned left=expected;
+            first.Run([&](void* p){assert(left && p==list[--left]);return 1;});
+            assert(!left);
+            return true;
+        };
+        assert(moved(4,n) && moved(100,0));
         packet.execution_controls^=0x2000;
         assert(!check());
         packet.execution_controls^=0x2000;
         ++Cull_Mutation;
+        assert(!moved(4,n));
+        Source_Order stale;
+        stale.Seal(translated,tree,previous.local[0],observed[0]);
+        assert(!stale.known);
         previous.local[0].entries[0]=nullptr;
         assert(check());
         ++f->entries[0].Bounds[0];

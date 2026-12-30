@@ -381,6 +381,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE SetTransform(D3DTRANSFORMSTATETYPE State,const D3DMATRIX* pMatrix) noexcept override {
         if (!Recording() || !pMatrix) { Barrier("SetTransform"); return real->SetTransform(State,pMatrix); }
+        if (Transparent_Pass::Transform(State,pMatrix)) return D3D_OK;
         const auto* data=static_cast<const D3DMATRIX*>(Copy(pMatrix,sizeof(*pMatrix)));
         if (!data) return real->SetTransform(State,pMatrix);
         return Record("SetTransform",[=](IDirect3DDevice9* d) noexcept {
@@ -430,6 +431,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE SetLight(DWORD Index,const D3DLIGHT9* pLight) noexcept override {
         if (!Recording() || !pLight) { Barrier("SetLight"); return real->SetLight(Index,pLight); }
+        if (Transparent_Pass::Light(Index,pLight)) return D3D_OK;
         const auto* data=static_cast<const D3DLIGHT9*>(Copy(pLight,sizeof(*pLight)));
         if (!data) return real->SetLight(Index,pLight);
         return Record("SetLight",[=](IDirect3DDevice9* d) noexcept {
@@ -442,6 +444,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE LightEnable(DWORD Index,BOOL Enable) noexcept override {
         if (!Recording()) { Barrier("LightEnable"); return real->LightEnable(Index,Enable); }
+        if (Transparent_Pass::Light_Enable(Index,Enable)) return D3D_OK;
         return Record("LightEnable",[=](IDirect3DDevice9* d) noexcept {
             return d->LightEnable(Index,Enable);
         });

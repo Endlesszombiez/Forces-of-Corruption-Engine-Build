@@ -12,7 +12,9 @@ from tick_assets import LEASE, schema
 
 def verify(log):
     phases, frames, ticks, leases, opaque, presents, materials = ({} for _ in range(7))
+    fixed = {}
     patterns = [
+        ('phase fixed', schema('phase fixed', 'serial transforms lights'), 'serial', fixed),
         ('phase materials', schema('phase materials', 'serial writes'), 'serial', materials),
         ('owned phase', schema('owned phase', 'serial offered closed partial unknown nested expected began ended '
                                'meshes states geometry retained resources inherited first_use conflicts first last errors'),
@@ -33,6 +35,7 @@ def verify(log):
                 require(row[key] not in store, 'Duplicate ' + line)
                 store[row[key]] = row
                 break
+    require(fixed.keys() <= phases.keys(), 'Fixed state without phase')
     require(materials.keys() <= phases.keys(), 'Material without phase')
     totals, cases = Counter(), []
     for serial, p in phases.items():
@@ -50,9 +53,16 @@ def verify(log):
                 and p['closed'] == p['began'] == p['ended']
                 and p['expected'] == p['meshes'] <= groups['closed']
                 and not (p['conflicts'] or p['errors']), f'Incomplete phase {serial}')
+        budget = p['states'] - p['resources']
+        if serial in fixed:
+            writes = fixed[serial]['transforms'] + fixed[serial]['lights']
+            require(0 < writes <= budget, f'Invalid fixed state count {serial}')
+            budget -= writes
+            for key in ('transforms', 'lights'):
+                totals[key] += fixed[serial][key]
         if serial in materials:
             writes = materials[serial]['writes']
-            require(0 < writes <= p['states'] - p['resources'], f'Invalid material count {serial}')
+            require(0 < writes <= budget, f'Invalid material count {serial}')
             totals['materials'] += writes
         require(3 * p['meshes'] == p['geometry'] + p['retained']
                 and p['inherited'] <= p['resources'] <= p['states']

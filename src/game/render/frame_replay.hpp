@@ -622,6 +622,8 @@ void Complete(const char* reason) noexcept {
     const auto& phase=r.phase;
     if (phase.materials) std::fprintf(stderr,
         "Fork phase materials serial=%llu writes=%u\n",t.serial,phase.materials);
+    if (phase.transforms || phase.lights) std::fprintf(stderr,
+        "Fork phase fixed serial=%llu transforms=%u lights=%u\n",t.serial,phase.transforms,phase.lights);
     if (phase.biased) std::fprintf(stderr,
         "Fork near phase serial=%llu count=%u meshes=%u\n",t.serial,phase.biased,phase.near_meshes);
     if (phase.offered || phase.began) std::fprintf(stderr,

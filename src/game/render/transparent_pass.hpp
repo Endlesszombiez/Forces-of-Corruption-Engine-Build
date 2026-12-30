@@ -10,10 +10,10 @@ namespace engine::graphics::frames {
 class Transparent_Pass {
     enum class Kind : DWORD {
         Reference,Render,Sampler,Stage,Fvf,Frequency,Primitive,Indexed,
-        VertexF,PixelF,VertexI,PixelI,VertexB,PixelB,Material,
+        VertexF,PixelF,VertexI,PixelI,VertexB,PixelB,Material,Transform,Light,LightEnable,
         Texture,Declaration,Stream,Indices,VertexShader,PixelShader
     };
-    static constexpr unsigned material_bytes=(sizeof(D3DMATERIAL9)+15u)&~15u;
+    template<class T> static constexpr unsigned payload_size=(sizeof(T)+15u)&~15u;
     struct Pair { DWORD b,c; };
     struct Op {
         Kind kind;
@@ -28,6 +28,8 @@ class Transparent_Pass {
             ++bindings.stats->states;
             switch (kind) {
             case Kind::Material: ++bindings.stats->materials; break;
+            case Kind::Transform: ++bindings.stats->transforms; break;
+            case Kind::Light: case Kind::LightEnable: ++bindings.stats->lights; break;
             case Kind::Texture:
                 return a>=16 || bindings.Resource(bindings.textures[a],pin);
             case Kind::VertexShader: return bindings.Resource(bindings.vs,pin);
@@ -47,7 +49,9 @@ class Transparent_Pass {
             case Kind::VertexF: case Kind::PixelF: case Kind::VertexI: case Kind::PixelI:
                 return 16*values.b;
             case Kind::VertexB: case Kind::PixelB: return (4*values.b+15)&~15u;
-            case Kind::Material: return material_bytes;
+            case Kind::Material: return payload_size<D3DMATERIAL9>;
+            case Kind::Transform: return payload_size<D3DMATRIX>;
+            case Kind::Light: return payload_size<D3DLIGHT9>;
             case Kind::Indexed: case Kind::Stream: return 16;
             default: return 0;
             }
@@ -72,6 +76,10 @@ class Transparent_Pass {
             case Kind::PixelI: return d->SetPixelShaderConstantI(a,reinterpret_cast<const int*>(extra),values.b);
             case Kind::VertexB: return d->SetVertexShaderConstantB(a,reinterpret_cast<const BOOL*>(extra),values.b);
             case Kind::PixelB: return d->SetPixelShaderConstantB(a,reinterpret_cast<const BOOL*>(extra),values.b);
+            case Kind::Transform:
+                return d->SetTransform(D3DTRANSFORMSTATETYPE(a),reinterpret_cast<const D3DMATRIX*>(extra));
+            case Kind::Light: return d->SetLight(a,reinterpret_cast<const D3DLIGHT9*>(extra));
+            case Kind::LightEnable: return d->LightEnable(a,std::bit_cast<BOOL>(values.b));
             case Kind::Material: return d->SetMaterial(reinterpret_cast<const D3DMATERIAL9*>(extra));
             case Kind::Texture: return d->SetTexture(a,static_cast<IDirect3DBaseTexture9*>(pin));
             case Kind::Declaration: return d->SetVertexDeclaration(static_cast<IDirect3DVertexDeclaration9*>(pin));
@@ -268,6 +276,15 @@ class Transparent_Pass {
         if (op.Resource() && op.pin) op.pin->AddRef();
         return true;
     }
+    template<class T> static bool Fixed(Op op,const T* value) noexcept {
+        static_assert(std::is_trivially_copyable_v<T>);
+        if (!current || current->phase || !value) return false;
+        // Keep the actual post-cache order, float bits and alignment. No
+        // prediction from current camera, mutable lights or dirty flags.
+        std::byte payload[payload_size<T>]{};
+        std::memcpy(payload,value,sizeof(*value));
+        return Append(op,payload,sizeof payload);
+    }
 public:
     static inline thread_local bool enabled=false,resolve_states=false;
     struct Sorted {};
@@ -288,11 +305,17 @@ public:
     Transparent_Pass(const Transparent_Pass&)=delete;
     Transparent_Pass& operator=(const Transparent_Pass&)=delete;
     static bool Material(const D3DMATERIAL9* value) noexcept {
-        if (!current || current->phase || !value) return false;
-        // Preserve float bits. Only the tape owns the alignment padding.
-        std::byte payload[material_bytes]{};
-        std::memcpy(payload,value,sizeof(*value));
-        return Append({Kind::Material,0},payload,material_bytes);
+        return Fixed({Kind::Material,0},value);
+    }
+    static bool Transform(D3DTRANSFORMSTATETYPE which,const D3DMATRIX* matrix) noexcept {
+        if (which!=D3DTS_VIEW && which!=D3DTS_PROJECTION && which!=D3DTS_WORLD) return false;
+        return Fixed({Kind::Transform,DWORD(which)},matrix);
+    }
+    static bool Light(DWORD index,const D3DLIGHT9* value) noexcept {
+        return Fixed({Kind::Light,index},value);
+    }
+    static bool Light_Enable(DWORD index,BOOL enable) noexcept {
+        return current && !current->phase && Append({Kind::LightEnable,index,std::bit_cast<DWORD>(enable)});
     }
     static bool Render(D3DRENDERSTATETYPE key,DWORD value) noexcept {
         return unsigned(key)<256 && Append({Kind::Render,DWORD(key),value});

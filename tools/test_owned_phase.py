@@ -20,6 +20,17 @@ class PhaseCoverage(unittest.TestCase):
         self.assertEqual(result['totals']['meshes'], 4)
         self.assertEqual(result['witness']['at'], 375)
 
+    def test_fixed_state(self):
+        record = 'Fork phase fixed serial=1 transforms=2 lights=3\n'
+        sample = log().replace('writes=8', 'writes=3') + record
+        result = verify(sample)
+        self.assertEqual(result['totals']['transforms'], 2)
+        self.assertEqual(result['totals']['lights'], 3)
+        for bad in [sample + record, sample.replace('lights=3', 'lights=4'),
+                    sample.replace('serial=1 transforms', 'serial=2 transforms')]:
+            with self.assertRaises(RuntimeError):
+                verify(bad)
+
     def test_reject_incomplete(self):
         for field, change in [('writes=8', 'writes=9'), ('writes=8', 'writes=0'),
                               ('serial=1 writes', 'serial=2 writes'), ('thread=789', 'thread=123'), ('sync=123', 'sync=122'),

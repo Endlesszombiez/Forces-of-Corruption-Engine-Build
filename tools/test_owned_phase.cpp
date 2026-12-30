@@ -49,6 +49,9 @@ struct Device {
 
     Device() {
         static_assert(sizeof(void*)==8);
+        slots[44]=reinterpret_cast<void*>(&Transform);
+        slots[51]=reinterpret_cast<void*>(&Light);
+        slots[53]=reinterpret_cast<void*>(&Light_Enable);
         slots[49]=reinterpret_cast<void*>(&Material);
         slots[57]=reinterpret_cast<void*>(&Render);
         slots[82]=reinterpret_cast<void*>(&Draw);
@@ -61,6 +64,27 @@ struct Device {
         CHECK(n<sizeof trace);
         trace[n++]=c;
         return fail==c ? D3DERR_DEVICELOST : S_OK;
+    }
+    static HRESULT STDMETHODCALLTYPE Transform(Device* d,D3DTRANSFORMSTATETYPE key,const D3DMATRIX* matrix) {
+        D3DMATRIX expected{};
+        expected._11=1.f;
+        expected._42=-0.f;
+        expected._44=key==D3DTS_PROJECTION ? (d->draws ? 1.f : .001f) : float(key);
+        CHECK(!std::memcmp(matrix,&expected,sizeof expected));
+        CHECK(key==D3DTS_PROJECTION || key==D3DTS_VIEW || key==D3DTS_WORLD);
+        return d->Mark(key==D3DTS_PROJECTION ? (d->draws ? 'X' : 'P') : key==D3DTS_VIEW ? 'A' : 'W');
+    }
+    static HRESULT STDMETHODCALLTYPE Light(Device* d,DWORD index,const D3DLIGHT9* light) {
+        D3DLIGHT9 expected{};
+        expected.Type=D3DLIGHT_SPOT;
+        expected.Range=6.5f;
+        expected.Phi=4.25f;
+        CHECK(index==2 && !std::memcmp(light,&expected,sizeof expected));
+        return d->Mark('L');
+    }
+    static HRESULT STDMETHODCALLTYPE Light_Enable(Device* d,DWORD index,BOOL enable) {
+        CHECK(index==2 && enable==(d->draws ? 0 : -1));
+        return d->Mark(enable ? 'Y' : 'Z');
     }
     static HRESULT STDMETHODCALLTYPE Material(Device* d,const D3DMATERIAL9* value) {
         D3DMATERIAL9 expected{};
@@ -205,6 +229,45 @@ void Material_Order(bool fail) {
     else f.Execute("BMRISVDMDEC");
 }
 
+void Fixed_States(char failure,std::string_view expected) {
+    Fixture f;
+    D3DMATRIX m{};
+    m._11=1.f;
+    m._42=-0.f;
+    D3DLIGHT9 light{};
+    light.Type=D3DLIGHT_SPOT;
+    light.Range=6.5f;
+    light.Phi=4.25f;
+    CHECK(!Pass::Light_Enable(2,-1));
+    {
+        Tape::Phase phase(&f.tape,2,6);
+        Pass sorted(Pass::Sorted{});
+        CHECK(!Pass::Transform(D3DTS_TEXTURE0,&m));
+        CHECK(!Pass::Transform(D3DTS_WORLD,nullptr));
+        CHECK(!Pass::Light(2,nullptr));
+        m._44=.001f;
+        CHECK(Pass::Transform(D3DTS_PROJECTION,&m));
+        m._44=float(D3DTS_VIEW);
+        CHECK(Pass::Transform(D3DTS_VIEW,&m));
+        m._44=float(D3DTS_WORLD);
+        CHECK(Pass::Transform(D3DTS_WORLD,&m));
+        CHECK(Pass::Light_Enable(2,-1));
+        CHECK(Pass::Light(2,&light));
+        f.Mesh_Draw(0,24,false);
+        CHECK(Pass::Light_Enable(2,FALSE));
+        f.Mesh_Draw();
+        CHECK(phase.Close());
+    }
+    {
+        Pass sorted(Pass::Sorted{});
+        m._44=1.f;
+        CHECK(Pass::Transform(D3DTS_PROJECTION,&m));
+    }
+    std::memset(&m,0xff,sizeof m);
+    std::memset(&light,0xff,sizeof light);
+    f.Execute(expected,failure);
+}
+
 void Projection_Boundary() {
     Fixture f;
     f.Mark("Bias",'N');
@@ -305,6 +368,10 @@ int main() {
     share_assets=independent_registers=Pass::enabled=true;
     Material_Order(false);
     Material_Order(true);
+    Fixed_States(0,"BPAWYLISVDZDXEC");
+    Fixed_States('W',"BPAWEC");
+    Fixed_States('L',"BPAWYLEC");
+    Fixed_States('Z',"BPAWYLISVDZEC");
     Projection_Boundary();
     Exact_Bindings();
     for (auto reason:{Cut::Empty,Cut::Partial,Cut::Excess,Cut::Generic,Cut::Untracked,

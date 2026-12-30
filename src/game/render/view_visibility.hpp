@@ -125,6 +125,70 @@ struct Tree {
     }
 
     struct Selection { unsigned count=0,reused=0,updated=0,branches=0; bool moved=false; };
+    // Traverse the sealed preorder copy only. Ordinals are in Visit_Frustum
+    // order, before the owner's reverse callback dispatch. Ignore scratch on failure.
+    bool Requested(const void* planes,unsigned* ordinals,unsigned capacity,Selection& out) const noexcept {
+        out={};
+        if (!planes || !ordinals || !nodes || !size || size>limit || count>limit || accepted>count ||
+            (count && (!boxes || !visible)) || nodes[0].after!=size) return false;
+        float requested[6][4];
+        std::memcpy(requested,static_cast<const std::byte*>(planes)+offsetof(Camera_Frustum,Planes),sizeof requested);
+        for (const auto& plane:requested) for (float x:plane) if (!std::isfinite(x)) return false;
+        Selection result{};
+        result.moved=std::memcmp(view.Planes,requested,sizeof requested)!=0;
+        const bool certified=!result.moved || range.Contains(planes);
+        const auto valid=[](const float* bounds) {
+            for (unsigned i=0;i<3;++i)
+                if (!std::isfinite(bounds[i]) || !std::isfinite(bounds[i+3]) || bounds[i+3]<0) return false;
+            return true;
+        };
+        auto walk=[&](auto&& visit,unsigned index,unsigned end,unsigned mask,bool inside,unsigned depth)->bool {
+            if (index>=end || depth>17) return false;
+            const auto& node=nodes[index];
+            if (node.after<=index || node.after>end || node.children>3 ||
+                node.first>count || node.count>count-node.first) return false;
+            if (!node.count && !node.children) return node.after==index+1;
+            if (!valid(node.bounds)) return false;
+            unsigned state=2;
+            if (!inside) {
+                // Hidden descendants and inherited-inside nodes have state zero.
+                // Their mask and stability fields may never have been written.
+                if (certified && node.state && node.input==mask && (!result.moved || node.stable)) {
+                    state=node.state;
+                    mask=node.output;
+                    ++result.branches;
+                } else {
+                    state=Test_Frustum_Box(planes,node.bounds,&mask);
+                    ++result.updated;
+                }
+            }
+            if (state==1) return true;
+            for (unsigned j=node.first;j<node.first+node.count;++j) {
+                if (!valid(boxes[j].values)) return false;
+                if (state!=2) {
+                    if (certified && node.state==8 && node.output==mask && (!result.moved || (visible[j]&2))) {
+                        ++result.reused;
+                        if (!(visible[j]&1)) continue;
+                    } else {
+                        auto local=mask;
+                        ++result.updated;
+                        if (Test_Frustum_Box(planes,boxes[j].values,&local)==1) continue;
+                    }
+                }
+                if (result.count>=capacity || result.count>=count) return false;
+                ordinals[result.count++]=j;
+            }
+            unsigned child=index+1;
+            for (unsigned bit=1;bit<=2;bit<<=1) if (node.children&bit) {
+                if (!visit(visit,child,node.after,mask,state==2,depth+1)) return false;
+                child=nodes[child].after;
+            }
+            return child==node.after;
+        };
+        if (!walk(walk,0,size,0,false,0)) return false;
+        out=result;
+        return true;
+    }
     // A lazy pose refresh often changes just a few boxes after publication.
     // Reuse decisions only with matching masks, identical bounds and
     // exact or certified planes. A changed node may expose a subtree the worker never visited.
@@ -192,21 +256,72 @@ struct Directory {
         root=source.Root;
         return entries;
     }
-    bool Resolve(const Tree& tree,const Cull_Query_Owner& source,Cull_Query_Entry** out) const noexcept {
-        if (&source!=owner || root!=source.Root || tree.accepted>tree.count ||
-            (tree.accepted && !tree.order)) return false;
-        for (unsigned i=0;i<tree.accepted;++i) {
-            const auto index=tree.order[i];
-            if (index>=tree.count) return false;
+    bool Bind(const Tree& tree,const Cull_Query_Owner& source,Cull_Query_Entry** out,
+              const unsigned* order,unsigned count) const noexcept {
+        if (&source!=owner || root!=source.Root || tree.count>Tree::limit || count>tree.count ||
+            (count && (!order || !out))) return false;
+        for (unsigned i=0;i<count;++i) {
+            const auto index=order[i];
+            if (index>=tree.count || (i && index<=order[i-1]) || !entries[index]) return false;
             out[i]=entries[index];
         }
         return true;
+    }
+    bool Resolve(const Tree& tree,const Cull_Query_Owner& source,Cull_Query_Entry** out) const noexcept {
+        return Bind(tree,source,out,tree.order,tree.accepted);
+    }
+};
+// ACT retains identities only until the captured tree has been numbered.
+// A changed tree cannot certify the order of an earlier callback list.
+struct Observed_Order {
+    inline static thread_local std::unique_ptr<Cull_Query_Entry*[]> spare[2];
+    std::unique_ptr<Cull_Query_Entry*[]> entries;
+    const Cull_Query_Owner* owner=nullptr;
+    unsigned count=0;
+    std::uint64_t mutation=0;
+    void Read(const Cull_Query_Owner& tree,Cull_Query_Entry** list,unsigned n) noexcept {
+        owner=nullptr;
+        if (n>Tree::limit || (n && !list)) return;
+        if (n && !entries) {
+            entries=std::move(spare[0] ? spare[0] : spare[1]);
+            if (!entries) entries.reset(new(std::nothrow) Cull_Query_Entry*[Tree::limit]);
+            if (!entries) return;
+        }
+        if (n) std::memcpy(entries.get(),list,n*sizeof(*list));
+        owner=&tree;
+        count=n;
+        mutation=Cull_Mutation;
+    }
+    ~Observed_Order() { for (auto& buffer:spare) if (!buffer) { buffer=std::move(entries); break; } }
+};
+struct Source_Order {
+    unsigned* indices=nullptr;
+    unsigned count=0;
+    bool known=false;
+    void Seal(frames::Tape& tape,const Tree& tree,const Directory& directory,const Observed_Order& observed) noexcept {
+        known=false;
+        if (!observed.owner || observed.owner!=directory.owner || observed.mutation!=Cull_Mutation ||
+            observed.count>tree.count) return;
+        count=observed.count;
+        indices=count ? tape.Optional<unsigned>(count) : nullptr;
+        if (count && !indices) return;
+        unsigned j=0;
+        for (unsigned i=0;i<count;++i) {
+            while (j<tree.count && directory.entries[j]!=observed.entries[i]) ++j;
+            if (j==tree.count) return;
+            indices[i]=j++;
+        }
+        known=true;
+    }
+    bool Same(const unsigned* order,unsigned n) const noexcept {
+        return known && count==n && (!n || (order && !std::memcmp(indices,order,n*sizeof(unsigned))));
     }
 };
 // At most the immediately preceding first view can supply callbacks.
 // Never place these live rebinding tables in the graphics tape.
 struct Previous_View {
     std::unique_ptr<Directory[]> local;
+    std::unique_ptr<unsigned[]> requested;
     const frames::Tape* source=nullptr;
     const void* layer=nullptr;
     unsigned long long serial=0,generation=0,epoch=0,membership=0,mutation=0;
@@ -221,6 +336,7 @@ struct Previous_View {
 inline thread_local Previous_View previous;
 struct Snapshot {
     Tree trees[2];
+    Source_Order observed[2]{};
     unsigned thread,execution_controls;
     long long start,end;
     void Prepare(bool moving=false) noexcept {
@@ -233,7 +349,8 @@ struct Snapshot {
     static bool Publish(frames::Tape& tape,const Cull_Query_Owner* a,unsigned n,
                         const Cull_Query_Owner* b,unsigned m,const Camera_Geometry& camera,
                         const void* layer=nullptr,unsigned long long epoch=0,
-                        unsigned long long revision=0,unsigned birth=0) noexcept {
+                        unsigned long long revision=0,unsigned birth=0,
+                        const Observed_Order* observed=nullptr) noexcept {
         previous.source=nullptr;
         if (!a || !b || tape.visibility || tape.view_source || tape.source ||
             !tape.world.through || tape.offer || tape.rejected) return false;
@@ -246,13 +363,15 @@ struct Snapshot {
         if (!data || !data->trees[0].Copy(tape,a->Root,n,camera.Frustum,local ? local[0].Begin(*a) : nullptr) ||
             !data->trees[1].Copy(tape,b->Root,m,camera.FullFrustum,local ? local[1].Begin(*b) : nullptr) ||
             !tape.Push("ClassifyNextView",[data](IDirect3DDevice9*) noexcept {
-                data->Prepare();
+                data->Prepare(true);
                 return S_OK;
             })) {
             tape.optional_used=saved;
             return false;
         }
         if (local) {
+            if (observed) for (unsigned i=0;i<2;++i)
+                data->observed[i].Seal(tape,data->trees[i],local[i],observed[i]);
             previous.source=&tape;
             previous.layer=layer;
             previous.serial=tape.serial;
@@ -411,6 +530,7 @@ struct Collection {
     unsigned long long epoch,revision;
     unsigned birth;
     bool tick=false,after_drain=false;
+    Observed_Order* source_order=nullptr;
     Collection(const void* layer,const void* ctx,const void* fixed,const void* dynamic,
                const frames::Tape* tape,unsigned long long generation=0,
                unsigned long long revision=0,unsigned created=0) noexcept
@@ -463,15 +583,27 @@ struct Collection {
         const auto& tree=packet->trees[index];
         auto** selected=callbacks.Reserve(tree.count);
         if (!selected) return miss("dispatch_capacity");
-        if (!planes || std::memcmp(tree.view.Planes,static_cast<const std::byte*>(planes)+offsetof(Camera_Frustum,Planes),
-                                   sizeof tree.view.Planes) && (!tick || !tree.range.Contains(planes))) return miss("planes");
+        if (!planes) return miss("planes");
+        const bool exact=!std::memcmp(tree.view.Planes,static_cast<const std::byte*>(planes)+offsetof(Camera_Frustum,Planes),
+                                      sizeof tree.view.Planes);
+        if (tick && !exact && !tree.range.Contains(planes)) return miss("planes");
         Tree::Selection selected_stats{};
         const auto* directory=tick ? (!after_drain && ticks.mutation==Cull_Mutation ? ticks.local.get() : nullptr) :
             (previous.Matches(*from,scene,epoch,revision,birth) ? previous.local.get() : nullptr);
-        const bool direct=directory &&
-            !std::memcmp(tree.view.Planes,static_cast<const std::byte*>(planes)+offsetof(Camera_Frustum,Planes),
-                         sizeof tree.view.Planes) && directory[index].Resolve(tree,owner,selected);
-        if (direct) {
+        const bool direct=directory && exact && directory[index].Resolve(tree,owner,selected);
+        const unsigned* order=direct ? tree.order : nullptr;
+        if (!tick && !exact) {
+            // The endpoint was only a prediction. Evaluate the requested
+            // planes against immutable numeric inputs before rebinding on ACT.
+            if (!directory) return miss("view_revision");
+            if (!previous.requested) previous.requested.reset(new(std::nothrow) unsigned[Tree::limit]);
+            if (!previous.requested) return miss("order_capacity");
+            if (!tree.Requested(planes,previous.requested.get(),Tree::limit,selected_stats))
+                return miss("view_planes");
+            order=previous.requested.get();
+            if (!directory[index].Bind(tree,owner,selected,order,selected_stats.count))
+                return miss("view_order");
+        } else if (direct) {
             selected_stats.count=tree.accepted;
             selected_stats.reused=tree.accepted;
         } else if (tick) {
@@ -494,6 +626,13 @@ struct Collection {
                 std::fprintf(stderr,"Fork visibility mismatch serial=%llu tree=%u\n",destination->serial,index);
                 return miss("mismatch");
             }
+        }
+        if (source_order && destination->offer && tick) source_order[index].Read(owner,selected,count);
+        if (!tick && (direct || order)) {
+            const auto& original=packet->observed[index];
+            std::fprintf(stderr,"Fork requested order source=%llu serial=%llu tree=%u exact=%u known=%u same=%u visible=%u checked=%u\n",
+                         from->serial,destination->serial,index,unsigned(exact),unsigned(original.known),
+                         unsigned(original.Same(order,count)),count,unsigned(check));
         }
         owner.Results=nullptr;
         callbacks.Seal(count,&owner);

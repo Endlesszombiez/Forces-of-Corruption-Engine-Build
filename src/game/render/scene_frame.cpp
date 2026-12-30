@@ -123,6 +123,7 @@ struct World_Sample {
  frames::Tape* collection=nullptr;
  World_Key key{};
  Scene_Retirement retiring;
+ visibility::Observed_Order observed[2];
  unsigned long long paid_sequence=0;
  bool Track(const Scene& scene,const Simple_Scene_Members& members) noexcept {
   const auto& pending=scene.Objects;
@@ -295,14 +296,14 @@ struct World_Sample {
   }
   packet->Close_World();
   // The unblended camera is the natural endpoint of this tick. A prediction
-  // is optional. The next draw must still match the actual planes exactly.
+  // is optional. A translated draw resolves the actual planes on the frozen trees.
   if (key.translated_track && scene.Camera && !packet->rejected) {
    auto* a=members.Static_Tree;
    auto* b=members.Dynamic_Tree;
    const auto& endpoint=*static_cast<const Camera_Geometry*>(scene.Camera);
    if (frames::Translated_View(key.view,endpoint) &&
        !visibility::Snapshot::Publish(*packet,a,a ? a->Count : 0,b,b ? b->Count : 0,endpoint,
-                                      &scene,key.generation,key.membership,key.birth))
+                                      &scene,key.generation,key.membership,key.birth,observed))
     frames::Reject_World(a && b ? "visibility_capacity" : "visibility_no_tree");
   }
   if (!retiring.Active()) published=key;
@@ -380,6 +381,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
    Draw_Profile::Span collect(Draw_Profile::Collect);
    visibility::Collection visibility_scope(p,&context,members.Static_Tree,members.Dynamic_Tree,sample.collection,
        rigid::epoch,sample.key.membership,sample.key.birth);
+   if (sample.key.translated_track) visibility_scope.source_order=sample.observed;
    Slot<void(*)(void*,void*)>(p,8)(p,&context);Accumulate_Queued_Task_Bounds(&context,bounds.Center);
   }
   if(scene.Terrain){
