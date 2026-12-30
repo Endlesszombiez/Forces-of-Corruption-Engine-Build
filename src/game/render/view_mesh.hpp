@@ -143,6 +143,139 @@ struct View_Draw {
     HRESULT operator()(IDirect3DDevice9* device) const noexcept { return Submit(device); }
 };
 
+// A fresh viewpoint can change visibility and material state. Keep the
+// ordered native state transitions and an exact delta as a local fallback.
+// ACT copies only owned operands here. The graphics owner performs trajectory
+// sampling, layout resolution, projection and object-space vector transforms.
+// The source is the CPU-complete, GPU-pinned first view of this same tick.
+struct Projected_View {
+    View_Draw native;
+    const View_Draw::Camera* camera=nullptr;
+    rigid::Matrix expected;
+    Object_Inputs inputs;
+    bool observe=false;
+
+    bool Capture_View(const Capture& capture,const void* rows,const void* view,const void* projection) noexcept {
+        const auto& pose=*native.source->pose;
+        auto& tape=*native.output;
+        if (!pose.endpoints.id || capture.serial!=tape.serial ||
+            !(capture.alpha>pose.alpha && capture.alpha<=1) || capture.semantics!=pose.semantics ||
+            !(pose.semantics&(Clip|World_View)) || (pose.semantics&~(Supported|Eye|Light)) ||
+            ((pose.semantics&Light) && capture.inputs.light_lanes!=pose.inputs.light_lanes) ||
+            std::memcmp(projection,pose.projection,64) || std::memcmp(rows,capture.sampled,sizeof expected) ||
+            ((_mm_getcsr()^tape.controls)&~63u)) return false;
+        // Library::Find already checked both endpoints. A laser and a rigid
+        // object must not reuse one another's temporal interpretation.
+        if (pose.endpoints.laser!=capture.endpoints.laser) return false;
+        camera=View_Draw::Camera::Intern(tape,view,capture.alpha);
+        if (!camera) return false;
+        std::memcpy(&expected,rows,sizeof expected);
+        inputs=capture.inputs;
+        observe=capture.observe;
+        return true;
+    }
+
+    // Resolve all declared dynamic channels or none. Never patch an
+    // unrelated fourth lane in a float3, or cross the gap in a split upload.
+    // Do not change the native fallback until the entire layout is proven.
+    bool Build(float* packed,rigid::Matrix& target,bool& moved) const noexcept {
+        const auto& mesh=native.source->mesh;
+        const auto& source=*native.source->pose;
+        if (camera->alpha==1.f) target=source.endpoints.current;
+        else if (!source.endpoints.Interpolate(camera->alpha,target)) return false;
+        if (std::memcmp(&target,&expected,sizeof target)) return false;
+        frames::Mesh fresh{};
+        fresh.low=mesh.low;
+        fresh.high_first=mesh.high_first;
+        fresh.high_count=mesh.high_count;
+        fresh.constants=packed;
+        const unsigned semantics=source.semantics;
+        float prior_matrices[3][16],matrices[3][16],eye[4],light[4],old_eye[4],old_light[4];
+        source.Matrices(source.sampled,prior_matrices);
+        Snapshot::Project(target,camera->view,source.projection,semantics,matrices);
+        float* old[]={prior_matrices[0],prior_matrices[1],prior_matrices[2],old_eye,old_light};
+        float* next[]={matrices[0],matrices[1],matrices[2],eye,light};
+        if (semantics&(Eye|Light)) {
+            Snapshot sample{};
+            sample.semantics=semantics;
+            sample.inputs=inputs;
+            if (!source.Object_Vectors(old[0],old[3],old[4]) ||
+                !sample.Object_Vectors(next[0],next[3],next[4])) return false;
+        }
+        Snapshot::Binding slots[5]{};
+        bool changed=false;
+        for (unsigned i=0;i<5;++i) {
+            if (!(semantics&(1u<<i))) continue;
+            auto& b=slots[i];
+            Snapshot::Binding prior{};
+            if (i<3) {
+                if (!Snapshot::Locate(mesh,old[i],prior,i==0) || prior.ambiguous ||
+                    !Snapshot::Locate(fresh,next[i],b,i==0) || b.ambiguous ||
+                    prior.transpose!=b.transpose || prior.registers!=b.registers) return false;
+                if (i) for (unsigned k=0;k<16;++k) changed|=old[i][k]!=next[i][k];
+            } else {
+                const unsigned lanes=i==3 ? 4u : inputs.light_lanes;
+                if (!Snapshot::Locate_Vector(mesh,old[i],lanes,prior) ||
+                    !Snapshot::Locate_Vector(fresh,next[i],lanes,b)) return false;
+            }
+            if (prior.offset!=b.offset) return false;
+            for (unsigned k=0;k<b.lanes;++k)
+                if (!std::isfinite(mesh.constants[4*b.offset+k]) || !std::isfinite(packed[4*b.offset+k])) return false;
+            for (unsigned j=0;j<i;++j) {
+                const auto& a=slots[j];
+                if (a.registers && a.offset<b.offset+b.registers && b.offset<a.offset+a.registers) return false;
+            }
+        }
+        bool translated=false,moving=false;
+        for (unsigned i=0;i<3;++i) {
+            translated|=camera->view[12+i]!=source.view[12+i];
+            moving|=target.row[4*i+3]!=source.sampled.row[4*i+3];
+        }
+        moved=moving && translated && changed;
+        for (unsigned i=0;i<5;++i) {
+            const auto& b=slots[i];
+            if (!b.registers) continue;
+            if (b.transpose) math::Matrix_Transpose(next[i],next[i]);
+            std::memcpy(packed+4*b.offset,next[i],b.lanes*sizeof(float));
+        }
+        return true;
+    }
+    template<class Device> HRESULT Submit(Device* device) const noexcept {
+        alignas(16) float packed[4*255];
+        native.Expand(packed);
+        rigid::Matrix target;
+        bool moved=false;
+        const bool valid=Build(packed,target,moved);
+        const auto hr=native.source->mesh.Submit_View(device,packed,native.indices,native.stream);
+        if (FAILED(hr)) return hr;
+        const auto at=moved && observe ? frames::Stamp() : 0;
+        auto& stats=native.output->result;
+        ++stats.projected_submitted;
+        ++stats.view_meshes;
+        if (!valid) {
+            ++stats.projected_fallback;
+            ++stats.world_rejected;
+            return hr;
+        }
+        ++stats.projected_exact;
+        ++stats.view_poses;
+        ++stats.world_draws;
+        const auto id=native.source->pose->endpoints.id;
+        if (id>>63) ++stats.tick_worlds;
+        else if (id>>62) ++stats.derived_worlds;
+        if (moved) {
+            ++stats.projected_moved;
+            ++stats.view_moved;
+            if (at) {
+                if (!stats.projected_at) stats.projected_at=at;
+                native.output->Observe(id,target.row,at);
+            }
+        }
+        return hr;
+    }
+    HRESULT operator()(IDirect3DDevice9* device) const noexcept { return Submit(device); }
+};
+
 // Compact source draws have no materialized upload of their own. Only
 // retain their immutable command, never a pointer to worker scratch.
 struct Mapped_Index {
@@ -402,10 +535,26 @@ inline bool Share(frames::Tape& tape,frames::Mesh& mesh,const Capture* capture,
     // leaves all original ranges intact, including the removed matrix.
     const auto saved=tape.optional_used;
     auto* last=tape.view_camera;
-    if (capture && capture->serial==tape.serial)
-        draw.Compile(mesh,*capture,rows,view,projection);
     alignas(16) float delta[4*255];
     const auto before=tape.used;
+    if (frames::independent_registers && capture && mesh.paid && entry->mesh.paid &&
+        tape.View_Assets()==old && tape.tick_geometry && old->tick_geometry==tape.tick_geometry) {
+        Projected_View projected{draw};
+        if (projected.Capture_View(*capture,rows,view,projection)) {
+            const auto n=projected.native.Pack(storage,delta);
+            tape.used=before-reserved+16*n;
+            if (tape.Push("DrawMesh",projected)) {
+                if (n) std::memcpy(storage,delta,16*n);
+                ++tape.result.projected_planned;
+                return true;
+            }
+            tape.used=before;
+            tape.optional_used=saved;
+            tape.view_camera=last;
+        }
+    }
+    if (capture && capture->serial==tape.serial)
+        draw.Compile(mesh,*capture,rows,view,projection);
     const auto count=draw.Pack(storage,delta);
     tape.used=before-reserved+16*count;
     if (tape.Push("DrawMesh",draw)) {

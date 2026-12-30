@@ -52,6 +52,7 @@ class Frame {
     std::unique_ptr<Storage> storage;
     unsigned count=0,draws=0,skipped=0,lights=0;
     unsigned runs=0,batched=0,recorded=0,retained=0,cut=0;
+    unsigned singles=0,single_recorded=0;
     unsigned long long serial=0;
     skin_inputs::Builder builder;
     unsigned skin_reads=0,skin_misses=0;
@@ -162,6 +163,9 @@ public:
             "Fork geometry page serial=%llu bytes=%zu published=%u levels=%u shared=%u borrowed=%u misses=%u allocation=%u\n",
             serial,bytes,publish ? entries+tick_distinct : 0u,
             publish ? levels : 0u,publish ? shared : 0u,publish ? 0u : shared,misses,allocation);
+        if (serial && singles) std::fprintf(stderr,
+            "Fork rigid single serial=%llu tasks=%u recorded=%u cut=%u\n",
+            serial,singles,single_recorded,singles-single_recorded);
         if (serial && (runs || cut)) std::fprintf(stderr,
             "Fork rigid runs serial=%llu groups=%u tasks=%u recorded=%u inherited=%u cut=%u\n",
             serial,runs,batched,recorded,retained,cut);
@@ -280,6 +284,11 @@ public:
             task.Base.SelectedContext!=(item.lit ? value.lighting : nullptr) ||
             task.Base.Argument!=value.bounds) return nullptr;
         return &item;
+    }
+    void Single(bool recorded_command) noexcept {
+        ++draws;
+        ++singles;
+        single_recorded+=recorded_command;
     }
     void Batch(unsigned taken,unsigned commands,unsigned inherited,bool stopped) noexcept {
         draws+=taken;

@@ -88,6 +88,8 @@ public:
         unsigned pose_draws=0,pose_endpoints=0;
         unsigned deferred_sources=0,cached_sources=0,source_draws=0;
         unsigned object_outputs=0,object_draws=0;
+        long long projected_at=0;
+        unsigned projected_planned=0,projected_submitted=0,projected_exact=0,projected_moved=0,projected_fallback=0;
         long long independent_at=0;
         unsigned independent_expected=0,independent_draws=0,independent_views=0,independent_moved=0;
         unsigned mapped_draws=0,mapped_expected=0;

@@ -431,6 +431,33 @@ void View_Cases() {
     other.selected=1;
     CHECK(!lib->Find(other,&capture));
     other.selected=0;
+    // Give the actual two-tape path a paid source and a read lease.
+    // Publication must not record any draw or motion before execution.
+    {
+        Tape paired;
+        CHECK(paired.Init(4096));
+        paired.frame=source.frame;
+        paired.serial=target.serial;
+        paired.controls=_mm_getcsr();
+        paired.view_open=true;
+        paired.view_source=&source;
+        source.offer=false;
+        paired.tick_geometry=source.tick_geometry=std::make_shared<int>(42);
+        mesh.paid=other.paid=true;
+        const bool sharing=std::exchange(gfx::frames::share_assets,true);
+        const bool independent=std::exchange(gfx::frames::independent_registers,true);
+        auto* data=static_cast<float*>(paired.Space(sizeof fresh));
+        std::memcpy(data,fresh,sizeof fresh);
+        other.constants=data;
+        CHECK(mw::Share(paired,other,&capture,&camera.expected,camera.view,camera.projection,data,sizeof fresh));
+        CHECK(paired.result.projected_planned==1 && !paired.result.projected_submitted);
+        CHECK(!paired.points && paired.meshes==1);
+        source.tick_geometry.reset();
+        mesh.paid=other.paid=false;
+        gfx::frames::share_assets=sharing;
+        gfx::frames::independent_registers=independent;
+        source.offer=true;
+    }
     // A failed compact push must restore the uncompressed data and cursors.
     CHECK(target.Init(sizeof fresh));
     float* bytes=static_cast<float*>(target.Space(sizeof fresh));

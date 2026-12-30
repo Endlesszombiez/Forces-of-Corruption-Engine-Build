@@ -262,6 +262,86 @@ def offscreen_coverage(log):
     return dict(samples=len(sources), mapped=total, retimed=retimed, overlapping_packets=inside)
 
 
+def projected_coverage(log):
+    """Verify worker-built mesh layouts and singleton dispatch, including occluded CPU draws."""
+    from analyze_frame_overlap import FRAME, PRESENT, TICK
+    from analyze_scene_reuse import fields
+    from analyze_view_snapshot import VIEW
+    from tick_assets import schema
+
+    frames, displays, views, projected, singles, ticks = {}, {}, {}, {}, {}, {}
+    layouts = schema('projected view', 'sync source serial planned submitted exact moved fallback first')
+    single = schema('rigid single', 'serial tasks recorded cut')
+    records = (
+        ('Fork projected view', layouts, projected, 'serial'), ('Fork rigid single', single, singles, 'serial'),
+        ('Fork view snapshot', VIEW, views, 'serial'), ('Fork replay ', FRAME, frames, 'serial'),
+        ('Fork present ', PRESENT, displays, 'id'), ('Fork tick interval', TICK, ticks, 'sync'),
+    )
+    previous, last = {}, None
+    for line in log.splitlines():
+        for prefix, pattern, table, key in records:
+            if not line.startswith(prefix):
+                continue
+            require(pattern.fullmatch(line), f'Malformed projection evidence {line}')
+            row = fields(line)
+            identity = row[key]
+            require(identity not in table, f'Duplicate projection evidence {line}')
+            if table is frames:
+                previous[identity], last = last, identity
+            elif table is ticks:
+                require(0 < row['start'] <= row['end'], f'Invalid tick interval {line}')
+            table[identity] = row
+            break
+
+    def worker(serial):
+        frame = frames.get(serial)
+        display = displays.get(frame.get('present_id')) if frame else None
+        require(serial and frame and display and frame['mode'] == 'worker' and not frame['errors']
+                and frame['producer'] and frame['consumer'] and frame['producer'] != frame['consumer']
+                and frame.get('generation') and frame['sync'] == display['sync']
+                and frame['status'] == display['status'] in (0, 141953144)
+                and 0 < frame['draws'] <= frame['commands']
+                and 0 < frame['queued'] <= frame['start'] <= frame['first_draw'] <= frame['last_draw']
+                <= frame['end'] <= display['at'], f'Invalid projection worker {serial}')
+        return frame
+
+    tasks = recorded = cut = 0
+    for serial, row in singles.items():
+        frame = worker(serial)
+        require(0 < row['tasks'] == row['recorded'] + row['cut'] and row['recorded'] <= frame.get('meshes', 0),
+                f'Invalid rigid singleton counts {serial}')
+        tasks += row['tasks']
+        recorded += row['recorded']
+        cut += row['cut']
+
+    exact = fallback = moved = inside = 0
+    for serial, row in projected.items():
+        source, sync = row['source'], row['sync']
+        a, b, view = worker(source), worker(serial), views.get(serial)
+        require(view and not view['errors'] and source == serial - 1 == previous[serial] == view['source']
+                and source not in views and sync == a['sync'] == b['sync'] == view['sync']
+                and a['generation'] == b['generation'] and a['consumer'] == b['consumer']
+                and a['producer'] == b['producer'] and b['status'] == view['status']
+                and 1 < view['present_id'] == b['present_id'] == a['present_id'] + 1
+                and displays[a['present_id']]['at'] <= b['queued'], f'Invalid projected view pair {serial}')
+        require(0 < row['planned'] == row['submitted'] == row['exact'] + row['fallback'] <= view['meshes']
+                and row['moved'] <= row['exact'] <= view['poses']
+                and row['moved'] <= view['moved'] <= view['poses'] <= view['meshes'] <= b.get('meshes', 0) <= b['draws'],
+                f'Invalid projected view counts {serial}')
+        at = row['first']
+        if at:
+            require(row['moved'] and b['first_draw'] <= at <= b['last_draw'], f'Invalid projected motion stamp {serial}')
+            interval = ticks.get((sync + 1) & 0xffffffff)
+            if interval and interval['start'] < at < interval['end']:
+                inside += 1
+        exact += row['exact']
+        fallback += row['fallback']
+        moved += row['moved']
+    require(tasks and moved, 'No singleton tasks or no moving projected view')
+    return dict(views=len(projected), submitted=exact + fallback, exact=exact, fallback=fallback, moved=moved,
+                first_inside=inside, single_tasks=tasks, single_recorded=recorded, single_cut=cut)
+
+
 def independent_coverage(log):
     """Count only successful independently packed uploads with real source and worker receipts."""
     from analyze_frame_overlap import FRAME, TICK
@@ -848,6 +928,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
             from tick_assets import batches, coverage
             print('Paid assets', coverage(assets), flush=True)
             print('Indexed tasks', batches(gameplay), flush=True)
+            if independent_registers:
+                print('Projected view CPU replay', projected_coverage(gameplay), flush=True)
         if independent_registers:
             print('Independent packed registers', independent_coverage(gameplay), flush=True)
         if offscreen_views:

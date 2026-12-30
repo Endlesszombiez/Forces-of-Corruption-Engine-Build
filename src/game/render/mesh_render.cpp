@@ -439,6 +439,17 @@ std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pa
     return Render_Mesh<false>(self,argument,pass_r8,pass_r9,mesh_inputs::Frame::Resolve(self,task->Matrix),nullptr);
 }
 
+// Geometry was matched exactly at Seal. Recheck page ownership before
+// admitting an isolated draw and again at capture after effect callbacks.
+static const mesh_inputs::Pins* Shared_Pins(const frames::Tape& tape,const mesh_inputs::Local* input) noexcept {
+    if (!input || !input->page) return nullptr;
+    const auto* owner=tape.Publishing_Assets() ? &tape : tape.View_Assets();
+    if (owner && (owner->geometry_page.get()==input->page ||
+        (tape.tick_geometry.get()==input->page && owner->tick_geometry==tape.tick_geometry)))
+        return input->geometry;
+    return nullptr;
+}
+
 // Collect a bounded, consecutive part of the current sorted pass. All task
 // reads finish before the first binding. Proxies remain local to ACT.
 // Capture_Mesh uses tape-owned pins and emits an ordered DrawMesh for
@@ -446,15 +457,21 @@ std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pa
 // transform context or effect object is passed to the graphics thread.
 unsigned Draw_Rigid_Run(void** first,void** last,void* effect,void* context) {
     auto* frame=mesh_inputs::Frame::Current(frames::Serial());
-    if (!frame || last-first<2 || submission::active || submission::recording ||
+    if (!frame || last-first<1 || submission::active || submission::recording ||
         !*Alternate_Effect_Bindings_Storage() || !materials::effect.Matches(effect)) return 0;
     static const bool enabled=[]() noexcept {
         try { return development::Background() && development::Environment("EAW_FORK_RIGID_RUNS")=="1"; }
         catch (...) { return false; }
     }();
     auto& asset=*static_cast<alD3dEffect*>(effect);
-    if (!enabled || !asset.Lod || asset.CPU_Skinning || asset.Software_Processing || asset.Cache ||
-        !asset.Technique || !materials::d3dx.Matches(asset.Effect)) return 0;
+    const bool allow_single=frames::independent_registers && frames::capturing->tick_geometry &&
+                            frames::capturing->tick_material;
+    if (!enabled || (!allow_single && last-first<2)) return 0;
+    const auto eligible=[&]() noexcept {
+        return materials::effect.Matches(effect) && asset.Lod && !asset.CPU_Skinning &&
+               !asset.Software_Processing && !asset.Cache && asset.Technique && materials::d3dx.Matches(asset.Effect);
+    };
+    if (!eligible()) return 0;
     struct Entry {
         Task_Draw_Layout draw;
         const mesh_inputs::Local* input;
@@ -479,7 +496,11 @@ unsigned Draw_Rigid_Run(void** first,void** last,void* effect,void* context) {
         e.draw.Context=task->Material;
         std::memcpy(e.draw.Gap20+0xc,reinterpret_cast<const std::byte*>(task)+0x2c,32);
     }
-    if (count<2) return 0;
+    if (!count) return 0;
+    // No predecessor or inherited state for a singleton. A supplemental
+    // or private descriptor retains its ordinary per-task dispatch.
+    if (count==1 && (!allow_single || entries[0].input->page!=frames::capturing->tick_geometry.get() ||
+                     !Shared_Pins(*frames::capturing,entries[0].input))) return 0;
     const auto serial=frames::Serial();
     materials::Run run;
     Commit_Check check(frame->programs);
@@ -488,7 +509,7 @@ unsigned Draw_Rigid_Run(void** first,void** last,void* effect,void* context) {
         auto& e=entries[taken];
         // A nested binding can replace or reorder the remainder. Check
         // the live queue only on ACT and leave its new suffix to dispatch.
-        if (asset.Cached.First!=list || asset.Cached.Last!=last ||
+        if (!eligible() || asset.Cached.First!=list || asset.Cached.Last!=last ||
             reinterpret_cast<std::uintptr_t>(first[taken])!=e.input->task) break;
         const auto* task=static_cast<const Mesh_Render_Task*>(first[taken]);
         if (task->Base.VTable!=Mesh_Task_Table || frame->Inspect(*task)!=e.input ||
@@ -496,14 +517,18 @@ unsigned Draw_Rigid_Run(void** first,void** last,void* effect,void* context) {
             std::memcmp(e.draw.Gap20+0xc,reinterpret_cast<const std::byte*>(task)+0x2c,32) ||
             !materials::Rigid_Material(e.draw.Renderer,effect)) break;
         const auto start=frames::capturing->meshes;
+        const auto paid=frames::capturing->result.tick_bindings;
         check.interior=taken+1<count;
         Render_Mesh<true>(&e.draw,context,0,0,e.input,&run,frames::capturing->offer ? &check : nullptr);
         ++taken;
-        if (serial!=frames::Serial() || frames::capturing->meshes!=start+1) break;
+        if (serial!=frames::Serial() || frames::capturing->meshes!=start+1 ||
+            (count==1 && frames::capturing->result.tick_bindings!=paid+1)) break;
         ++commands;
     }
     // A synchronous barrier can consume the prefix. Never reissue it.
-    frame->Batch(taken,commands,run.inherited,commands!=count);
+    if (count==1) {
+        if (taken) frame->Single(commands==1);
+    } else frame->Batch(taken,commands,run.inherited,commands!=count);
     return taken;
 }
 std::uintptr_t Draw_Mesh_Level(void* object,std::uint8_t snapshot) {
@@ -533,13 +558,7 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
     for (unsigned i=0;i<count;++i) table[i]={vertices.First[i],triangles.First[i]};
 
     auto& tape=*frames::capturing;
-    const mesh_inputs::Pins* shared=nullptr;
-    if (input && input->page) {
-        const auto* owner=tape.Publishing_Assets() ? &tape : tape.View_Assets();
-        if (owner && (owner->geometry_page.get()==input->page ||
-            (tape.tick_geometry.get()==input->page && owner->tick_geometry==tape.tick_geometry)))
-            shared=input->geometry;
-    }
+    const auto* shared=Shared_Pins(tape,input);
     submission::Draw bindings;
     bindings.Begin();
     bindings.external=shared!=nullptr;

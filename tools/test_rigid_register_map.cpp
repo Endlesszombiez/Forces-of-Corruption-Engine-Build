@@ -299,6 +299,71 @@ void Independent(const Snapshot& pose,const Mesh& layout,const Upload& original,
     gfx::frames::share_assets=saved;
 }
 
+void Worker_View(const Snapshot& base,const Mesh& mesh,bool transpose,float alpha) {
+    gfx::frames::Tape output;
+    output.serial=82;
+    output.controls=_mm_getcsr();
+    mw::Draw source{mesh,&base};
+    Snapshot next=base;
+    next.view[12]-=5;
+    next.inputs.eye[0]+=5;
+    if (alpha==1) next.sampled=base.endpoints.current;
+    else CHECK(base.endpoints.Interpolate(alpha,next.sampled));
+    Upload fresh,delta,prior;
+    std::memcpy(prior,mesh.constants,sizeof prior);
+    std::memcpy(fresh,prior,sizeof fresh);
+    Encode(fresh,next,transpose);
+    if (next.inputs.light_lanes==3) fresh[39]=-0.f;
+    fresh[40]=-99.f;
+    mw::Capture capture(&mesh,base.endpoints,&next.sampled,alpha);
+    capture.serial=output.serial;
+    capture.observe=true;
+    capture.semantics=base.semantics;
+    capture.inputs=next.inputs;
+    mw::Projected_View view{{&source,&output,delta}};
+    auto bind=[&]{return view.Capture_View(capture,&next.sampled,next.view,next.projection);};
+    capture.semantics|=mw::Fixed_Pose;
+    CHECK(!bind());
+    capture.semantics=base.semantics;
+    capture.inputs.light_lanes=7-base.inputs.light_lanes;
+    CHECK(!bind());
+    capture.inputs=next.inputs;
+    --capture.serial; CHECK(!bind()); ++capture.serial;
+    CHECK(bind());
+    // The caller can discard its native inputs before any graphics work.
+    next.view[12]=100;
+    next.sampled.row[7]=-1;
+    capture.inputs.eye[0]=-1;
+    auto run=[&](bool exact,HRESULT status=S_OK) {
+        output.result={};
+        output.points=0;
+        std::memset(view.native.mask,0,sizeof view.native.mask);
+        view.native.Pack(fresh,delta);
+        Device device{fresh,status};
+        CHECK(view.Submit(&device)==status && device.draws==1);
+        const auto ok=SUCCEEDED(status);
+        CHECK(output.result.projected_submitted==unsigned(ok));
+        CHECK(output.result.projected_exact==unsigned(ok && exact));
+        CHECK(output.result.projected_fallback==unsigned(ok && !exact));
+        CHECK(output.result.projected_moved==unsigned(ok && exact));
+        CHECK(output.points==unsigned(ok && exact));
+        CHECK(bool(output.result.projected_at)==bool(output.points));
+        CHECK(!std::memcmp(mesh.constants,prior,sizeof prior));
+    };
+    run(true);
+    run(true,D3DERR_DEVICELOST);
+    for (unsigned i:{3u,12u,22u,37u}) {
+        const float saved=fresh[i];
+        fresh[i]+=1;
+        run(false);
+        fresh[i]=saved;
+    }
+    view.expected.row[3]+=1;
+    run(false);
+    view.expected.row[3]-=1;
+    run(true);
+}
+
 void Cases(unsigned lanes,bool transpose) {
     Snapshot pose{};
     pose.endpoints.id=5;
@@ -344,6 +409,8 @@ void Cases(unsigned lanes,bool transpose) {
     CHECK(pose.Materialize() && !std::memcmp(packed,storage,sizeof packed));
     Mapped(pose,mesh,map,expected,transpose);
     Independent(pose,mesh,expected,transpose);
+    Worker_View(pose,mesh,transpose,.75f);
+    Worker_View(pose,mesh,transpose,1.f);
 
     // A later pass has different pose data and inherited scalar values.
     // Discard every original placement pointer before expanding it.

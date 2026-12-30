@@ -6,6 +6,9 @@ from test_view_snapshot import valid
 from tick_assets import coverage
 
 
+SINGLE = 'Fork rigid single serial=1 tasks=3 recorded=2 cut=1\n'
+PROJECTED = ('Fork projected view sync=123 source=1 serial=2 planned=4 submitted=4 exact=3 '
+             'moved=2 fallback=1 first=391\n')
 PAID = tick(1, 6, 123)
 PAGE = ('Fork tick assets sequence=7 sync=123 generation=4 geometry=3 lists=4 values=16 '
         'parts=12 skipped=1 ns=20000\n')
@@ -54,6 +57,54 @@ class TickAssets(unittest.TestCase):
                       before.replace('generation=4', 'generation=5'), before.replace('sequence=7', 'sequence=8')):
             with self.assertRaises(RuntimeError):
                 coverage(stale + ready + pair())
+
+    def test_projected_motion(self):
+        from test_combat import projected_coverage
+        report = trace() + SINGLE + PROJECTED
+        expected = dict(views=1, submitted=4, exact=3, fallback=1, moved=2, first_inside=1,
+                        single_tasks=3, single_recorded=2, single_cut=1)
+        self.assertEqual(projected_coverage(report), expected)
+        self.assertEqual(projected_coverage(report.replace('status=0', 'status=141953144')), expected)
+        for stamp in (0, 333, 360):
+            self.assertEqual(projected_coverage(report.replace('first=391', f'first={stamp}'))['first_inside'], 0)
+        self.assertEqual(projected_coverage(report.replace(tick(), tick(sync=125)))['first_inside'], 0)
+
+    def test_projected_receipts(self):
+        from test_combat import projected_coverage
+        report = trace() + SINGLE + PROJECTED
+        for line in (SINGLE, PROJECTED):
+            for replacement in ('', line * 2, line.rstrip() + ' extra=1\n'):
+                with self.subTest(line=line, replacement=replacement), self.assertRaises(RuntimeError):
+                    projected_coverage(report.replace(line, replacement))
+        for old, new in [('single serial=1', 'single serial=3'), ('tasks=3', 'tasks=2'), ('cut=1', 'cut=-1'),
+                         ('recorded=2', 'recorded=1'), ('projected view sync=123', 'projected view sync=124'),
+                         ('source=1 serial=2 planned', 'source=2 serial=2 planned'),
+                         ('serial=2 planned', 'serial=3 planned'), ('planned=4', 'planned=3'),
+                         ('submitted=4 exact=3', 'submitted=3 exact=3'), ('fallback=1', 'fallback=0'),
+                         ('exact=3 moved=2 fallback=1', 'exact=4 moved=2 fallback=0'),
+                         ('exact=3 moved=2 fallback=1', 'exact=1 moved=2 fallback=3'),
+                         ('exact=3 moved=2', 'exact=3 moved=3'), ('first=391', 'first=332'), ('first=391', 'first=445'),
+                         ('moved=2 fallback=1 first=391', 'moved=0 fallback=1 first=0'),
+                         ('planned=4 submitted=4 exact=3 moved=2 fallback=1',
+                          'planned=6 submitted=6 exact=3 moved=2 fallback=3')]:
+            with self.subTest(old=old, new=new), self.assertRaises(RuntimeError):
+                projected_coverage(report.replace(old, new, 1))
+
+    def test_projected_worker_identity(self):
+        from test_combat import projected_coverage
+        report = trace() + SINGLE + PROJECTED
+        for old, new in [('mode=worker', 'mode=inline'), ('consumer=456', 'consumer=123'),
+                         ('consumer=456', 'consumer=457'), ('producer=123', 'producer=124'),
+                         ('generation=4 baseline', 'generation=5 baseline'), ('errors=0 producer', 'errors=1 producer'),
+                         ('snapshot sync=123', 'snapshot sync=124'), ('source=1 serial=2', 'source=0 serial=2'),
+                         ('present_id=12', 'present_id=13'), ('present id=12', 'present id=13'),
+                         ('first=390 status=0 errors=0', 'first=390 status=0 errors=1'),
+                         ('first=390 status=0', 'first=390 status=141953144'), ('at=100', 'at=112'),
+                         ('queued=111', 'queued=223'), ('first_draw=333', 'first_draw=445')]:
+            with self.subTest(old=old, new=new), self.assertRaises(RuntimeError):
+                projected_coverage(report.replace(old, new, 1))
+        with self.assertRaises(RuntimeError):
+            projected_coverage(report.replace('status=0', 'status=-1'))
 
     def test_indexed_arenas(self):
         from tick_assets import batches
