@@ -1,6 +1,13 @@
 #pragma once
 #include "rigid_register_map.hpp"
 
+namespace engine::graphics::frames {
+inline const mesh_world::Draw* Tape::Phase::World_Draw(const Tape& t) noexcept {
+    const auto* c=Prior(t);
+    return c && c->world_draw ? &static_cast<const Item<mesh_world::Draw>*>(c)->action : nullptr;
+}
+}
+
 namespace engine::graphics::mesh_world {
 // A translated view has its own visibility, sort order, effect programs,
 // inherited bindings and register writes. Only the exact matching geometry,
@@ -357,19 +364,22 @@ struct Projected_View {
         }
         return true;
     }
-    template<class Device> HRESULT Submit(Device* device) const noexcept {
+    template<class Device> HRESULT Submit(Device* device,const float* oracle=nullptr) const noexcept {
         alignas(16) float packed[4*255];
-        // The native delta remains an independent verification and
-        // fallback stream. Only submit the generated span on full agreement.
+        // A typed slot retains its fresh upload directly. Other commands
+        // retain the exact delta. Neither is input to reconstruction.
         alignas(16) float generated[4*255];
         rigid::Matrix target;
         const bool built=compact && Reconstruct(generated,&target);
-        native.Expand(packed);
+        if (!oracle) {
+            native.Expand(packed);
+            oracle=packed;
+        } else if (!compact) return D3DERR_INVALIDCALL;
         bool moved=false;
         const auto& mesh=native.source->mesh;
-        const bool valid=compact ? built && Verify_Channels(generated,packed,target,moved)
+        const bool valid=compact ? built && Verify_Channels(generated,oracle,target,moved)
                                  : Build(packed,target,moved);
-        const auto hr=mesh.Submit_View(device,compact && valid ? generated : packed,native.indices,native.stream);
+        const auto hr=mesh.Submit_View(device,compact && valid ? generated : oracle,native.indices,native.stream);
         if (FAILED(hr)) return hr;
         const auto at=moved && observe ? frames::Stamp() : 0;
         auto& stats=native.output->result;
@@ -671,6 +681,108 @@ struct Mapped_View {
     HRESULT operator()(IDirect3DDevice9* device) const noexcept { return Submit(device); }
 };
 
+// A translated display binds only new operands to the physical source
+// slot. Never invoke the original closure (it owns first-view receipts).
+// These parameters remain executable even when a later callback flushes
+// the prefix, changes the rest of the order or prevents block admission.
+struct Slot_Draw {
+    const Draw* source;
+    frames::Tape* output;
+    const float* oracle;
+    bool indices,stream;
+
+    void Returned(bool projected,bool failed) const noexcept {
+        auto& s=output->result.slots;
+        ++s.submitted;
+        s.fixed+=!projected;
+        s.projected+=projected;
+        s.failed+=failed;
+        s.last=frames::Stamp();
+        if (!s.first) s.first=s.last;
+    }
+    template<class Device> HRESULT Submit(Device* device) const noexcept {
+        const auto hr=source->mesh.Submit_View(device,oracle,indices,stream);
+        if (SUCCEEDED(hr)) {
+            ++output->result.view_meshes;
+            Returned(false,false);
+        }
+        return hr;
+    }
+    HRESULT operator()(IDirect3DDevice9* device) const noexcept { return Submit(device); }
+};
+struct Slot_View {
+    Slot_Draw slot;
+    const View_Draw::Camera* camera;
+    const float* statics;
+    rigid::Matrix expected;
+    Object_Inputs inputs;
+    bool observe;
+    template<class Device> HRESULT Submit(Device* device) const noexcept {
+        Projected_View sample{{slot.source,slot.output,nullptr,{},slot.indices,slot.stream},
+                              camera,expected,inputs,observe,statics,true};
+        const auto failures=slot.output->result.compact.failed;
+        const auto hr=sample.Submit(device,slot.oracle);
+        if (SUCCEEDED(hr)) slot.Returned(true,slot.output->result.compact.failed!=failures);
+        return hr;
+    }
+    HRESULT operator()(IDirect3DDevice9* device) const noexcept { return Submit(device); }
+};
+static_assert(sizeof(Slot_View)<sizeof(Projected_View));
+
+// Called after the ordered effect transaction, with the latest reservation
+// still private. Keep the oracle independent of the material lanes and
+// worker projection. Source and destination share the same paid lease.
+inline bool Bind_Slot(frames::Tape& tape,const frames::Mesh& mesh,const Capture* capture,
+                      const void* rows,const void* view,const void* projection,std::size_t reserved) noexcept {
+    if (!mesh.paid || !frames::independent_registers) return false;
+    const auto* entry=frames::Tape::Phase::World_Draw(tape);
+    if (!entry || !entry->mesh.paid || bool(entry->pose)!=bool(capture) ||
+        !Library::Same(entry->mesh,mesh)) return false;
+    const auto before=tape.used;
+    const auto bytes=16u*(mesh.low+mesh.high_count);
+    Slot_Draw slot{entry,&tape,mesh.constants,mesh.change_indices,mesh.change_stream};
+    unsigned retained=bytes;
+    if (!capture) {
+        if (!bytes || !std::memcmp(entry->mesh.constants,mesh.constants,bytes)) {
+            slot.oracle=entry->mesh.constants;
+            retained=0;
+        }
+        tape.used=before-reserved+retained;
+        if (!tape.Push("DrawMesh",slot)) {
+            tape.used=before;
+            return false;
+        }
+    } else {
+        const auto& pose=*entry->pose;
+        const auto* layout=pose.channels;
+        const auto& pair=pose.endpoints;
+        if (!layout || !layout->Matches(entry->mesh,capture->semantics) ||
+            pair.id!=capture->endpoints.id ||
+            std::memcmp(&pair.previous,&capture->endpoints.previous,sizeof pair.previous) ||
+            std::memcmp(&pair.current,&capture->endpoints.current,sizeof pair.current)) return false;
+        const auto saved=tape.optional_used;
+        auto* last=tape.view_camera;
+        Projected_View sample{{entry,&tape,nullptr,{},slot.indices,slot.stream}};
+        if (!sample.Capture_View(*capture,rows,view,projection)) return false;
+        tape.used=before-reserved+bytes;
+        if (!sample.Pack_Channels(slot.oracle) ||
+            !tape.Push("DrawMesh",Slot_View{slot,sample.camera,sample.statics,sample.expected,sample.inputs,sample.observe})) {
+            tape.used=before;
+            tape.optional_used=saved;
+            tape.view_camera=last;
+            return false;
+        }
+        ++tape.result.projected_planned;
+        auto& stats=tape.result.compact;
+        ++stats.planned;
+        stats.native+=bytes;
+        stats.static_bytes+=4*layout->static_lanes;
+    }
+    ++tape.result.slots.planned;
+    tape.result.slots.bytes+=retained;
+    return true;
+}
+
 // Called with the last reservation still private. Mapped commands keep
 // the entire upload. Ordinary delta commands can reclaim duplicate data.
 inline bool Share(frames::Tape& tape,frames::Mesh& mesh,const Capture* capture,
@@ -683,6 +795,7 @@ inline bool Share(frames::Tape& tape,frames::Mesh& mesh,const Capture* capture,
         (mesh.high_count && (mesh.high_first<mesh.low || mesh.high_first>255-mesh.high_count)) ||
         reserved!=16*(mesh.low+mesh.high_count)+mesh.count*sizeof(*mesh.table) ||
         mesh.constants!=storage || !tape.Last_Reservation(storage,reserved)) return false;
+    if (Bind_Slot(tape,mesh,capture,rows,view,projection,reserved)) return true;
     const auto& library=*static_cast<const Library*>(old->mesh_index);
     if (capture && library.mapped && old->result.mapped_expected &&
         old->result.mapped_expected==old->result.mapped_draws) {

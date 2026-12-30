@@ -52,6 +52,30 @@ struct Device {
     }
 };
 
+// Exercise Tape::Execute, including the real closed block and inline
+// partial paths, using only the D3D9 slots this draw is allowed to reach.
+struct Shim {
+    void** vptr=slots;
+    void* slots[119]{};
+    Device* device=nullptr;
+    Shim() {
+        slots[104]=reinterpret_cast<void*>(&Indices);
+        slots[100]=reinterpret_cast<void*>(&Stream);
+        slots[87]=reinterpret_cast<void*>(&Declare);
+        slots[94]=reinterpret_cast<void*>(&Constants);
+        slots[82]=reinterpret_cast<void*>(&Draw);
+    }
+    static HRESULT STDMETHODCALLTYPE Indices(Shim*,IDirect3DIndexBuffer9*) { return S_OK; }
+    static HRESULT STDMETHODCALLTYPE Stream(Shim*,UINT,IDirect3DVertexBuffer9*,UINT,UINT) { return S_OK; }
+    static HRESULT STDMETHODCALLTYPE Declare(Shim*,IDirect3DVertexDeclaration9*) { return S_OK; }
+    static HRESULT STDMETHODCALLTYPE Constants(Shim* d,UINT first,const float* data,UINT count) {
+        return d->device->SetVertexShaderConstantF(first,data,count);
+    }
+    static HRESULT STDMETHODCALLTYPE Draw(Shim* d,D3DPRIMITIVETYPE mode,INT a,UINT b,UINT c,UINT e,UINT f) {
+        return d->device->DrawIndexedPrimitive(mode,a,b,c,e,f);
+    }
+};
+
 // Independent native reference for a rigid translation. The source and
 // translated view use different eye inputs and different static constants.
 Upload Reference(const mw::Snapshot& p,const Matrix& rows,bool transpose) {
@@ -198,6 +222,95 @@ void Admission(Tape& source,const mw::Draw& draw) {
     source.tick_geometry.reset();
 }
 
+void Slots(const mw::Draw& draw,bool fixed) {
+    const bool share=std::exchange(gfx::frames::share_assets,true);
+    const bool independent=std::exchange(gfx::frames::independent_registers,true);
+    Shim d;
+    auto src=std::make_unique<Tape>();
+    CHECK(src->Init(4096));
+    src->serial=1;
+    src->controls=_mm_getcsr();
+    src->device=reinterpret_cast<IDirect3DDevice9*>(&d);
+    src->tick_geometry=std::make_shared<int>(1);
+    src->tick_material=std::make_shared<int>(2);
+    auto source=*draw.pose;
+    source.result=&src->result;
+    auto channels=*source.channels;
+    source.channels=&channels;
+    const auto begin=[](IDirect3DDevice9*) noexcept {return S_OK;};
+    gfx::frames::capturing=src.get();
+    CHECK(src->Push("BeginScene",begin));
+    src->Start_World(.25f);
+    Tape::Phase start(src.get(),1,5);
+    CHECK(src->Push("DrawMesh",mw::Draw{draw.mesh,fixed ? nullptr : &source}));
+    CHECK(start.Close());
+    src->Close_World();
+    gfx::frames::capturing=nullptr;
+    Upload original{};
+    std::memcpy(original.data(),draw.mesh.constants,sizeof original);
+    Device initial{original};
+    d.device=&initial;
+    src->Execute();
+    CHECK(!src->result.errors && initial.draws==1 && src->result.blocks.submitted==1);
+    enum Variant { Good, Same, Partial, Lost, Changed, WrongMesh, WrongPose, WrongPass, Full, Stale };
+    for (int fault=Good;fault<=Stale;++fault) {
+        auto dst=std::make_unique<Tape>();
+        CHECK(dst->Init(fault==Full ? sizeof original : 4096));
+        dst->serial=2;
+        dst->controls=src->controls;
+        dst->device=src->device;
+        dst->tick_geometry=src->tick_geometry;
+        dst->tick_material=src->tick_material;
+        dst->view_open=true;
+        dst->view_source=src.get();
+        dst->begins=1;
+        auto next=source;
+        next.view[12]-=3;
+        if (fault==WrongPose) ++next.endpoints.id;
+        CHECK(next.endpoints.Interpolate(.75f,next.sampled));
+        auto expected=fixed ? original : Reference(next,next.sampled,false);
+        if (fault!=Same) expected.back()=-53;
+        if (fault==Changed && !fixed) expected[40]+=1; // native fallback
+        auto* data=static_cast<float*>(dst->Space(sizeof original));
+        CHECK(data);
+        std::memcpy(data,expected.data(),sizeof expected);
+        auto mesh=draw.mesh;
+        mesh.constants=data;
+        if (fault==WrongMesh) ++mesh.stride;
+        if (fault==Stale) ++dst->generation;
+        gfx::frames::capturing=dst.get();
+        Tape::Phase phase(dst.get(),fault==Partial ? 2 : 1,fault==WrongPass ? 4 : 5);
+        mw::Capture capture(&next,next.endpoints,&next.sampled,.75f);
+        capture.semantics=next.semantics;
+        capture.inputs=next.inputs;
+        const auto used=dst->used;
+        const bool accepted=mw::Bind_Slot(*dst,mesh,fixed ? nullptr : &capture,
+                                          &next.sampled,next.view,next.projection,sizeof original);
+        CHECK(accepted==(fault<WrongMesh || (fault==WrongPose && fixed)));
+        if (!accepted) {
+            CHECK(dst->used==used && !dst->draws && !dst->result.slots.planned && !dst->optional_used);
+            CHECK(!std::memcmp(data,expected.data(),sizeof expected));
+            gfx::frames::capturing=nullptr;
+            continue;
+        }
+        CHECK(phase.Close()==(fault!=Partial));
+        gfx::frames::capturing=nullptr;
+        dst->view_open=false;
+        Device device{expected,fault==Lost ? HRESULT(D3DERR_DEVICELOST) : HRESULT(S_OK)};
+        d.device=&device;
+        dst->Execute();
+        const auto& s=dst->result.slots;
+        CHECK(s.planned==1 && s.submitted==unsigned(fault!=Lost) && s.first==s.last);
+        CHECK(s.bytes==((fixed && fault==Same) ? 0 : sizeof original));
+        CHECK(s.fixed==unsigned(fixed && fault!=Lost) && s.projected==unsigned(!fixed && fault!=Lost));
+        CHECK(s.failed==unsigned(!fixed && fault==Changed) && dst->result.errors==unsigned(fault==Lost));
+        CHECK(device.draws==1 && src->result.samples==1 && !src->result.slots.submitted);
+        CHECK(!std::memcmp(draw.mesh.constants,original.data(),sizeof original));
+    }
+    gfx::frames::share_assets=share;
+    gfx::frames::independent_registers=independent;
+}
+
 enum class Fault { None, Absent, Duplicate, Overlap, Gap, Ambiguous, Fixed };
 void Run(unsigned mask,bool transpose,unsigned lanes,Fault fault=Fault::None) {
     auto tape=std::make_unique<Tape>();
@@ -300,7 +413,11 @@ void Run(unsigned mask,bool transpose,unsigned lanes,Fault fault=Fault::None) {
     unsigned omitted=0;
     for (const auto& slot:pose.channels->slots) omitted+=slot.lanes;
     CHECK(pose.channels->static_lanes+omitted==expected.size());
-    if (mask==mw::Clip && !transpose) Admission(*tape,draw);
+    if (mask==mw::Clip && !transpose) {
+        Admission(*tape,draw);
+        Slots(draw,false);
+        Slots(draw,true);
+    }
     Projected(draw,transpose,false,false);
     Projected(draw,transpose,false);
     if (mask&mw::Eye) Projected(draw,transpose,true);

@@ -12,6 +12,7 @@
 #include <utility>
 #include <xmmintrin.h>
 
+namespace engine::graphics::mesh_world { struct Draw; }
 namespace engine::graphics::frames {
 inline long long Stamp() noexcept {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -58,7 +59,8 @@ class Tape {
         HRESULT (*run)(Tape&,Command*,IDirect3DDevice9*) noexcept;
         void (*destroy)(Command*) noexcept;
         bool draw,begin,end,cleanup;
-        bool track_vertex=false,sorted_state=false,phase_start=false,phase_end=false;
+        bool track_vertex=false,sorted_state=false;
+        bool phase_start:1=false,phase_end:1=false,world_draw:1=false;
     };
     template<class F> struct Item : Command {
         F action;
@@ -97,6 +99,10 @@ public:
             unsigned states=0,calls=0,patches=0,meshes=0;
             long long first=0,last=0;
         } programs;
+        struct Slots {
+            unsigned planned=0,submitted=0,fixed=0,projected=0,failed=0,bytes=0;
+            long long first=0,last=0;
+        } slots;
         struct Opaque {
             unsigned thread=0,sealed=0,offered=0,attempts=0,accepted=0,groups=0,tasks=0,sorted=0;
             unsigned busy=0,unsupported=0,late=0,invalid=0,changed=0,capacity=0,local=0,closed=0;
@@ -307,6 +313,9 @@ public:
         // Match the physical ordered command slot, independent of
         // logical op count. A sorted run can hold many state writes.
         static const Command* Prior(const Tape& t) noexcept;
+        // The tag is set by Store from the actual closure type. Tracking
+        // vertex bindings alone does not distinguish skin or mapped draws.
+        static const mesh_world::Draw* World_Draw(const Tape& t) noexcept;
         static void Advance(const Tape& t) noexcept {
             if (open && open->tape==&t && open->serial==t.serial) ++open->position;
         }
@@ -408,6 +417,7 @@ public:
         // Snapshot the opt-in on ACT. A tape can acquire a paid lease
         // partway through recording, after an unrelated scene or overlay.
         item->track_vertex=mesh && independent_registers && tick_geometry;
+        item->world_draw=item->track_vertex && std::is_same_v<F,mesh_world::Draw>;
         Phase::Advance(*this);
         if (!item->track_vertex) Phase::Unsupported(*this,method);
         return &item->action;
