@@ -41,6 +41,56 @@ inline bool Children(ChunkReaderClass& reader,std::uint32_t required) {
     }
     return found && reader.Get_Position()==end;
 }
+// Match the fields whose failure propagates from Load_Player. Inspect
+// them on the immutable snapshot, before freeing the current mode. Unknown
+// top-level extensions still belong to the native reader.
+inline bool Player_Field(std::uint32_t chunk,std::uint32_t field,std::uint32_t bytes) noexcept {
+    switch(chunk) {
+    case 0:
+        if(field==10)return bytes>=8;
+        if(field==20)return bytes>=4;
+        return true;
+    case 0x22: case 0x24: case 0x26:return field==chunk+1 && bytes>=4;
+    case 0xf:return field==0x2a && bytes>=4;
+    case 0x10:return field==0x2b && bytes>=4;
+    case 0x13:return field<10 && bytes%4==0;
+    case 0x16:return (field==0x3e || field==0x3f) && bytes>=4;
+    default:return true;
+    }
+}
+template<class Reader> bool Player(Reader& reader) {
+    const auto end=reader.Get_Position()+reader.Cur_Chunk_Length();
+    bool record=false;
+    while(reader.Open_Chunk()) {
+        const auto id=reader.Cur_Chunk_Id();
+        switch(id) {
+        case 0: case 0x22: case 0x24: case 0x26: case 0xf: case 0x10: case 0x13: case 0x16: {
+            const auto stop=reader.Get_Position()+reader.Cur_Chunk_Length();
+            while(reader.Open_Micro_Chunk()) {
+                if(!Player_Field(id,reader.Cur_Micro_Chunk_Id(),reader.Cur_Micro_Chunk_Length()) ||
+                   !reader.Close_Micro_Chunk())return false;
+            }
+            if(reader.Get_Position()!=stop)return false;
+            if(id==0 && reader.Cur_Chunk_Length())record=true;
+            break;
+        }
+        }
+        if(!reader.Close_Chunk())return false;
+    }
+    return record && reader.Get_Position()==end;
+}
+template<class Reader> bool Players(Reader& reader) {
+    const auto end=reader.Get_Position()+reader.Cur_Chunk_Length();
+    bool found=false;
+    while(reader.Open_Chunk()) {
+        if(reader.Cur_Chunk_Id()==1) {
+            if(!Player(reader))return false;
+            found=true;
+        }
+        if(!reader.Close_Chunk())return false;
+    }
+    return found && reader.Get_Position()==end;
+}
 inline bool Manager(ChunkReaderClass& reader,Slot_Layout& layout) {
     const auto end=reader.Get_Position()+reader.Cur_Chunk_Length();
     std::uint32_t count=0,declared=0,loaded=0,direction=0;
@@ -98,7 +148,7 @@ inline bool Inspect_Slot(RAMFileClass& memory,Slot_Layout& layout) {
         if(id>=1000 && id<=1004) {
             if(next>=5 || order[next++]!=id)return false;
             if(id==1000 && !slot_layout::Metadata(reader,layout))return false;
-            if(id==1002 && !slot_layout::Children(reader,1))return false;
+            if(id==1002 && !slot_layout::Players(reader))return false;
             if(id==1001 && !slot_layout::Manager(reader,layout))return false;
             if(id==1003 && !slot_layout::Children(reader,0))return false;
             if(id==1004 && !slot_layout::Children(reader,1))return false;

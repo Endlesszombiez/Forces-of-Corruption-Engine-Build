@@ -468,7 +468,7 @@ std::uint32_t Load_Player_List_ACV(void* self, void* input, std::uint8_t flags) 
         } else if (id == 1) {
             void* memory = game_stl::Game_New(0x490);
             auto* player = memory ? static_cast<Player_Prefix_ACV*>(Construct_Player_TQ(memory)) : nullptr;
-            if (!(engine::players::Load_Player(player, reader, flags) & 0xff)) {
+            if (!player || !(engine::players::Load_Player(player, reader, flags) & 0xff)) {
                 if (player) {
                     // PlayerClass deleting destructor, slot 0; signature from call site 0x140294ec3: RCX and EDX=1.
                     reinterpret_cast<void*(*)(void*, std::uint32_t)>(player->Vtable[0])(player, 1);
@@ -567,6 +567,7 @@ static std::uint32_t Load_Slot_ACV(void* self, std::int32_t slot, const char* fo
         // Read from the actual save for named files and numbered slots alike.
         std::uint32_t saved_random = 0;
         bool seen_random = false, valid_random = false;
+        bool players_ready=false;
         Create_Default_Players_AAP(::players::Primary_Field<void>(), 0);
         success = 1;
         while (reader.Open_Chunk()) {
@@ -588,12 +589,20 @@ static std::uint32_t Load_Slot_ACV(void* self, std::int32_t slot, const char* fo
                 break;
             case 1002:
                 Reset_Players_And_Colors_AAP(::players::Primary_Field<void>(), 0);
-                Load_Player_List_ACV(::players::Primary_Field<void>(), &reader, 0); break;
+                // The player loader can discard a partially loaded player.
+                // Its registered destinations must never reach fixup dispatch.
+                players_ready=Load_Player_List_ACV(::players::Primary_Field<void>(), &reader, 0)!=0;
+                if (!players_ready) {
+                    engine::verbose::Log("load","player restore failed");
+                    success=0;
+                }
+                break;
             case 1003: Load_Listener_Maps_TU(statics::Signal_Generator(), &reader); break;
             case 1004: Load_Active_Speech_WW(audio::Speech_Field<void,0x0>(), &reader); break;
             default: reader.Cur_Chunk_Id(); break;
             }
-            reader.Close_Chunk();
+            if (!reader.Close_Chunk()) success=0;
+            if (!success) break;
         }
         memory.RAMFileClass::Close();
         auto fail_restore=[&] {
@@ -604,7 +613,7 @@ static std::uint32_t Load_Slot_ACV(void* self, std::int32_t slot, const char* fo
             return reject();
         };
         auto* active=*engine::modes::Manager_Field<Mode_ACV*,0x38>();
-        if (!active || !active->Objects) return fail_restore();
+        if (!players_ready || !success || !active || !active->Objects) return fail_restore();
         {
             auto* current = *engine::modes::Manager_Field<Mode_ACV*,0x38>();
             engine::saves::Space_Owner_Fixups fixups(success && current && Mode_Kind_ACV(current) == 2);
