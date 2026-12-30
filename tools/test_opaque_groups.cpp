@@ -239,6 +239,137 @@ void Rebind(Packet& p) {
     }
 }
 
+// The plan must outlive its producer. Compare every relocated member and
+// permutation with fresh native sorting, including equal-key ties.
+void Retained_Order(Packet& p) {
+    constexpr unsigned middle=1u<<3,last=1u<<7;
+    Rows rows{{0,1,9},{0,1,2},{3,7,~0u},{3,2,44},{3,7,0},{3,2,8},{3,7,0}};
+    for (unsigned i=0;i<Page::limit;++i) rows.push_back({7,13,(i*17)%11});
+    Fill(p,rows);
+    p.output=std::make_shared<Packet::Plan>();
+    p.sort=true;
+    p.Prepare();
+    Verify(p,Native(rows));
+    std::shared_ptr<const Packet::Plan> plan=p.output;
+    CHECK(plan && !p.sections[3].reused && !p.sections[7].reused);
+    p.Clear();
+    CHECK(!p.output && !p.prior && !p.allowed);
+
+    auto check=[&](const Rows& current,unsigned allowed,unsigned reused,bool present=true) {
+        Fill(p,current);
+        CHECK(!p.prior && !p.allowed && !p.output);
+        p.sort=false;
+        if (present) p.prior=plan;
+        p.allowed=allowed;
+        std::memset(p.order,0xff,sizeof p.order);
+        p.Prepare();
+        const auto expected=Native(current);
+        Verify(p,expected);
+        for (unsigned phase=0;phase<Packet::phases;++phase) {
+            const auto& section=p.sections[phase];
+            const bool retained=(reused&(1u<<phase))!=0;
+            CHECK(section.reused==retained);
+            for (unsigned n=0;n<section.groups;++n) {
+                const auto& group=p.groups[section.start+n];
+                const auto& ref=expected[phase].groups.at(group.tag);
+                SortKey keys[Page::limit]{};
+                SortObject nodes[Page::limit]{};
+                void* live[Page::limit]{};
+                for (unsigned i=0;i<group.count;++i) {
+                    keys[i].Key=current[ref.members[i]].key;
+                    nodes[i].Type=keys+i;
+                    live[i]=nodes+i;
+                    if (retained) CHECK(p.order[group.first+i]==ref.order[i]);
+                }
+                const auto* order=p.Permutation(group,live,group.count);
+                if (!retained || group.count<2) { CHECK(!order); continue; }
+                CHECK(order==p.order+group.first);
+                CHECK(!p.Permutation(group,live,group.count-1));
+                for (unsigned i:{0u,group.count-1}) {
+                    keys[i].Key^=0x80000000u;
+                    CHECK(!p.Permutation(group,live,group.count));
+                    keys[i].Key^=0x80000000u;
+                }
+                CHECK(p.Permutation(group,live,group.count)==order);
+                Page page;
+                CHECK(page.Save_And_Sort(live,group.count,order));
+                for (unsigned i=0;i<group.count;++i) CHECK(live[i]==nodes+ref.order[i]);
+            }
+        }
+    };
+    check(rows,1|middle|last,1|middle|last);
+    check(rows,1|middle|last,0,false);
+    check(rows,last,last);
+    check(rows,0,0);
+    auto shifted=rows;
+    shifted.insert(shifted.begin(),{{0,42,5},{0,43,6}});
+    check(shifted,1|middle|last,middle|last);
+    CHECK(p.sections[3].first==4 && p.sections[3].start==3);
+    auto changed=rows;
+    changed[6].key^=0x80000000u;
+    check(changed,middle|last,last);
+    changed=rows;
+    changed[6].tag^=0x80000000u;
+    check(changed,middle|last,last);
+    changed=rows;
+    std::swap(changed[2],changed[4]);
+    check(changed,middle|last,last);
+    changed=rows;
+    changed.erase(changed.begin()+6);
+    check(changed,middle|last,last);
+    p.Clear();
+    CHECK(!p.output && !p.prior && !p.allowed && !p.sections[7].reused);
+}
+
+void Retained_Palettes(Packet& p) {
+    namespace skin=engine::graphics::skin_inputs;
+    const skin::Range old_range{0,4,0,4,true},next_range{3,4,2,4,true};
+    auto capture=[&](skin::Range range,unsigned base,bool complete) {
+        p.Clear();
+        auto pool=std::make_shared<skin::Pool>();
+        for (unsigned i=0;i<4;++i) {
+            pool->indices[range.offset+i]=(i+base)%4;
+            for (unsigned k=0;k<12;++k)
+                pool->matrices[range.first+i][k]=float(base*100+i*12+k);
+        }
+        engine::graphics::opaque::Writer writer{&p};
+        CHECK(writer.Begin(2,4));
+        for (unsigned i=4;i--;) {
+            CHECK(writer.Put(i,i%2,17-i));
+            if (complete || i!=3) p.Offer(i,pool,range);
+        }
+        return pool;
+    };
+    auto initial=capture(old_range,0,true);
+    p.output=std::make_shared<Packet::Plan>();
+    p.sort=true;
+    p.Prepare();
+    CHECK(p.groups[0].gathered && p.groups[1].gathered);
+    auto plan=p.output;
+    auto first=p.bank;
+    CHECK(first && first->Lookup(2,initial.get(),old_range));
+    auto next=capture(next_range,3,false);
+    p.prior=plan;
+    p.allowed=1u<<2;
+    p.sort=false;
+    p.Prepare();
+    CHECK(p.sections[2].reused && !p.exhausted);
+    CHECK(p.groups[0].gathered && !p.groups[1].gathered);
+    CHECK(p.bank && p.bank!=first && p.bank->source==next);
+    CHECK(!p.bank->Lookup(1,next.get(),next_range));
+    CHECK(!p.bank->Lookup(2,initial.get(),old_range));
+    for (unsigned id:{0u,2u}) {
+        const auto view=p.bank->Lookup(id,next.get(),next_range);
+        CHECK(view && view.program->count==4);
+        for (unsigned i=0;i<4;++i) {
+            const auto index=next->indices[next_range.offset+i];
+            CHECK(!std::memcmp(view.expanded+i*12,next->matrices[next_range.first+index],48));
+        }
+    }
+    CHECK(first->Lookup(2,initial.get(),old_range));
+    p.Clear();
+}
+
 // Seal walks each native list backwards. The worker must see completed
 // batches in forward queue order, with no residue from partial callbacks.
 void Reverse_Capture(Packet& p) {
@@ -436,6 +567,8 @@ int main() {
     auto packet=std::make_unique<Packet>();
     Cases(*packet);
     Rebind(*packet);
+    Retained_Order(*packet);
+    Retained_Palettes(*packet);
     Reverse_Capture(*packet);
     Reverse_Capacity(*packet);
     Gathered_Groups();

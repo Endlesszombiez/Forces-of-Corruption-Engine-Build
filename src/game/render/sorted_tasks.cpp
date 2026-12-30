@@ -80,10 +80,12 @@ struct Prepared_Groups {
     const std::uint8_t* Find(void* effect,void** first,std::size_t n) const noexcept {
         if (!work || n<2 || !frames::capturing || frames::Serial()!=work->serial ||
             frames::capturing->generation!=work->generation || work->lease.Poll()!=packet ||
-            !packet->sort) return nullptr;
+            (!packet->sort && !section->reused)) return nullptr;
         for (unsigned i=0;i<section->groups;++i) {
-            if (effects[i]==effect)
-                return packet->Permutation(packet->groups[section->start+i],first,n);
+            if (effects[i]!=effect) continue;
+            const auto* order=packet->Permutation(packet->groups[section->start+i],first,n);
+            if (!order && section->reused) ++frames::capturing->result.section_order.stale;
+            return order;
         }
         return nullptr;
     }
@@ -99,6 +101,12 @@ struct Prepared_Groups {
         const auto& s=p->sections[phase];
         if (!p->thread || p->thread==t->producer || !s.valid) { ++stats.invalid; return false; }
         if (s.count!=bucket.size) { ++stats.changed; return false; }
+        // The worker owns its ordering page even across invalidation.
+        // Recheck the actual tape, both leases and the closed phase here.
+        if (s.reused && (!t->Program(phase) || t->view_source->section_plan!=p->prior)) {
+            ++stats.changed;
+            return false;
+        }
         // No callbacks or allocation during preflight or installation.
         // Rebuild the original per-effect insertion order. Earlier effect
         // callbacks may inspect later arrays before their actual sort.
@@ -182,6 +190,14 @@ struct Prepared_Groups {
             t->result.skin.exhausted+=p->exhausted;
         }
         stats.thread=p->thread;
+        if (!p->sort) {
+            auto& order=t->result.section_order;
+            if (s.reused) {
+                ++order.reused;
+                order.tasks+=s.count;
+            } else if (p->allowed&(1u<<phase)) ++order.changed;
+            else ++order.missing;
+        }
         ++stats.accepted;
         stats.phase+=phase_tasks;
         stats.skin+=skin;
@@ -211,6 +227,18 @@ bool Paid_Effect_Order(void** first,std::ptrdiff_t n,const std::uint8_t* prepare
     const auto* prior=tape->View_Assets();
     if (!prior || prior->tick_geometry!=tape->tick_geometry || prior->tick_material!=tape->tick_material)
         return false;
+    if (prepared && n<=Page::limit) {
+        const auto result=Page::Apply_Prepared(first,unsigned(n),prepared);
+        if (result!=Page::Result::Miss) {
+            auto& order=tape->result.section_order;
+            ++order.direct;
+            order.permuted+=result==Page::Result::Changed;
+            ++tape->result.order_reused;
+            tape->result.order_changed+=result==Page::Result::Changed;
+            return true;
+        }
+        ++tape->result.section_order.stale;
+    }
     const auto* page=static_cast<const Page*>(prior->effect_order.get());
     const auto result=page && n<=Page::limit ? page->Reuse(first,unsigned(n)) : Page::Result::Miss;
     if (result==Page::Result::Miss) {
@@ -420,6 +448,18 @@ void opaque::Work::Publish(Writer& writer) noexcept {
     auto& stats=t->result.opaque;
     stats.unsupported+=writer.unsupported;
     if (!writer.mask || !packet->used) return;
+    if (frames::independent_registers) {
+        if (packet->sort) {
+            try { packet->output=std::make_shared_for_overwrite<Packet::Plan>(); }
+            catch (const std::bad_alloc&) { /* Existing partition and order page remain available. */ }
+        } else if (const auto* old=t->View_Assets(); old && old->section_plan) {
+            for (unsigned phase=0;phase<Packet::phases;++phase)
+                if ((writer.mask & old->section_mask & (1u<<phase)) && t->Program(phase))
+                    packet->allowed|=1u<<phase;
+            if (packet->allowed)
+                packet->prior=std::static_pointer_cast<const Packet::Plan>(old->section_plan);
+        }
+    }
     const auto count=packet->used;
     if (!lease.Submit()) { ++stats.busy; return; }
     captured=writer.mask;
@@ -605,9 +645,25 @@ void Draw_Queued_Bucket(void* context,void* list,bool depth_sorted,Scene_Depth_W
                     Process_Groups(context,&groups);
                     if (eligible && recording==frames::capturing && serial==frames::Serial() &&
                         generation==recording->generation) {
-                        if (recording->result.opaque.closed-closed==expected && !pending->size())
-                            phase.Close(frames::Transparent_Pass::Exact);
-                        else {
+                        if (recording->result.opaque.closed-closed==expected && !pending->size()) {
+                            if (phase.Close(frames::Transparent_Pass::Exact) && recording->Publishing_Assets() &&
+                                pass<opaque::Packet::phases && groups.packet==job.lease.Poll() &&
+                                groups.packet->output) {
+                                // Publish only a uniquely addressable, complete source block.
+                                // The plan is sealed by the worker before Poll succeeds.
+                                const auto bit=1u<<pass;
+                                if (!recording->library.passes[pass]) {
+                                    if (recording->section_mask&bit) {
+                                        recording->section_mask&=~bit;
+                                        --recording->result.section_order.published;
+                                    }
+                                } else if (!recording->section_plan || recording->section_plan==groups.packet->output) {
+                                    recording->section_plan=groups.packet->output;
+                                    recording->section_mask|=bit;
+                                    ++recording->result.section_order.published;
+                                }
+                            }
+                        } else {
                             ++recording->result.phase.offered;
                             ++recording->result.phase.partial;
                         }

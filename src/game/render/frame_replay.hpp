@@ -653,6 +653,11 @@ void Complete(const char* reason) noexcept {
     if (r.asset_bindings || r.asset_draws) std::fprintf(stderr,"Fork geometry bindings serial=%llu shared=%u submitted=%u meshes=%u errors=%u\n",
         t.serial,r.asset_bindings,r.asset_draws,t.meshes,r.errors);
     const auto view_source=t.view_source ? t.view_source->serial : 0;
+    const auto& order_stats=r.section_order;
+    if (order_stats.published || (view_source && r.opaque.accepted)) std::fprintf(stderr,
+        "Fork section order serial=%llu source=%llu published=%u reused=%u changed=%u missing=%u tasks=%u direct=%u permuted=%u stale=%u\n",
+        serial,view_source,order_stats.published,order_stats.reused,order_stats.changed,order_stats.missing,
+        order_stats.tasks,order_stats.direct,order_stats.permuted,order_stats.stale);
     const auto& slots=r.slots;
     if (slots.planned) std::fprintf(stderr,
         "Fork phase slots serial=%llu source=%llu planned=%u submitted=%u static=%u projected=%u failed=%u bytes=%u first=%lld last=%lld\n",

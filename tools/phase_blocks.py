@@ -16,6 +16,10 @@ GROUPS = schema('opaque groups', 'serial thread sealed offered attempts accepted
                 'unsupported late invalid changed capacity local closed phase skin material technique registry')
 
 
+ORDER_COUNTS = 'published reused changed missing tasks direct permuted stale'
+ORDER = schema('section order', 'serial source ' + ORDER_COUNTS)
+SORTED = schema('sorted state', 'sync serial source sample saved reused permuted missed planned applied '
+                'borrowed bytes pins fallback')
 PROGRAM_COUNTS = 'offered missing shape empty matched submitted states calls patches meshes'
 PROGRAM = schema('phase programs', 'serial source ' + PROGRAM_COUNTS + ' first last')
 LAYOUT_COUNTS = 'planned exact fallback capacity bound submitted failed'
@@ -27,6 +31,11 @@ MOTION = schema('slot motion', 'serial projected_first projected_last moved movi
 
 def validate(gameplay: str):
     return _audit(gameplay, check_programs=False)
+
+
+def validate_order(gameplay: str):
+    """Verify prior section permutations applied to live translated groups."""
+    return _audit(gameplay, check_programs=False, check_order=True)
 
 
 def validate_programs(gameplay: str):
@@ -52,7 +61,8 @@ def _subset(n, kind, parent, total, count, first, last):
     return first, last
 
 
-def _audit(gameplay, check_programs, check_slots=False, require_projected=False, require_layouts=False):
+def _audit(gameplay, check_programs, check_slots=False, require_projected=False, require_layouts=False,
+           check_order=False):
     blocks, phases, groups, leases, frames, presents, samples, storage, views = ({} for _ in range(9))
     records = (
         ('phase blocks', BLOCK, blocks), ('owned phase', PHASE, phases), ('opaque groups', GROUPS, groups),
@@ -66,6 +76,9 @@ def _audit(gameplay, check_programs, check_slots=False, require_projected=False,
         records += (('phase slots', SLOTS, slots), ('slot motion', MOTION, motion), ('rigid layouts', LAYOUT, layouts))
     if check_programs:
         records += (('phase programs', PROGRAM, programs),)
+    if check_order:
+        orders, states = {}, {}
+        records += (('section order', ORDER, orders), ('sorted state', SORTED, states))
     previous, last = {}, None
     for line in gameplay.splitlines():
         for name, pattern, table in records:
@@ -134,6 +147,9 @@ def _audit(gameplay, check_programs, check_slots=False, require_projected=False,
                 and arena and arena['pinned'] == old['bytes'] > 0 and arena['own'] == f['bytes'] > 0,
                 f'Unpinned translated phase source {n}')
         return view, f
+
+    if check_order:
+        return _check_order(orders, states, groups, views, originals, blocks, phases, worker, translated)
 
     def observe(result, f, span, prefix=''):
         # Only distinct observed mesh returns count, never the span between them.
@@ -277,3 +293,67 @@ def _audit(gameplay, check_programs, check_slots=False, require_projected=False,
     require(result['matched'] and result['calls'] and result['patches'] and result['presented'],
             'Missing presented programs, source calls or destination patches')
     return dict(result)
+
+
+def _check_order(orders, states, groups, views, originals, blocks, phases, worker, translated):
+    # A fresh phase can compile without publishing an order. Conversely a
+    # translated group can reuse an order even if a later callback prevents
+    # closing its destination phase. Derive required receipts at admission.
+    destinations = {n for n in views if groups.get(n, {}).get('accepted')}
+    sources = orders.keys() - destinations
+    require(sources <= originals - views.keys() and destinations <= orders.keys(),
+            'Missing or unexpected section order')
+    total = Counter(sources=len(sources), views=len(destinations), presented=0, occluded=0)
+    for n, row in orders.items():
+        f = worker(n)
+        g = groups[n]
+        src, state = row['source'], states.get(n)
+        require(g['thread'] not in (0, f['producer'], f['consumer'])
+                and 0 < g['accepted'] <= g['attempts'] <= g['offered'] <= 9
+                and g['attempts'] == sum(g[k] for k in ('accepted', 'late', 'invalid', 'changed', 'capacity'))
+                and g['accepted'] <= g['groups'] <= g['tasks']
+                and 2 * g['accepted'] <= g['tasks'] <= g['sealed'] <= 2048
+                and g['closed'] <= g['local'] <= g['tasks']
+                and sum(g[k] for k in ('local', 'phase', 'skin', 'material', 'technique', 'registry')) == g['tasks'],
+                f'Invalid section groups {n}')
+        if state:
+            require(state['sync'] == f['sync'] and state['source'] == src and not state['sample']
+                    and state['planned'] == state['applied'] <= f['commands']
+                    and state['permuted'] <= state['reused']
+                    and state['pins'] <= state['borrowed'] <= state['applied']
+                    and not state['bytes'] % 16 and state['bytes'] <= 4096 * state['borrowed'],
+                    f'Invalid section sorted state {n}')
+        total.update({k: row[k] for k in ORDER_COUNTS.split()})
+        if n in sources:
+            require(not src and not blocks[n]['capacity'] and 0 < row['published'] <= blocks[n]['compiled']
+                    and not any(row[k] for k in ORDER_COUNTS.split() if k != 'published')
+                    and g['sorted'] <= g['groups'] and (not g['sorted'] or state and g['sorted'] <= state['saved'])
+                    and not (state and (state['reused'] or state['missed'] or state['borrowed'])),
+                    f'Invalid published section order {n}')
+            continue
+
+        translated(n, src)
+        reused, tasks, direct = row['reused'], row['tasks'], row['direct']
+        misses = row['changed'] + row['missing']
+        require(not row['published'] and not g['sorted'] and not (state and state['saved'])
+                and reused + misses == g['accepted']
+                and bool(tasks) == bool(reused) and 2 * reused <= tasks <= g['tasks'] - 2 * misses
+                and (misses or tasks == g['tasks'])
+                and row['permuted'] <= direct and 2 * direct <= tasks
+                and direct + row['stale'] <= g['groups'] and (reused or not row['stale']),
+                f'Invalid translated section counts {n}')
+        # A changed section also requires a published candidate. Absence
+        # of a candidate is recorded separately as a missing section.
+        if reused or row['changed']:
+            require(src in sources and reused + row['changed'] <= orders[src]['published']
+                    and tasks <= phases[src]['meshes'],
+                    f'Unpublished section order {n}')
+        # A section of singletons needs no sorting and may have no state
+        # record. Only successful nonsingleton applications prove the path.
+        if direct:
+            require(state and direct <= state['reused'] and row['permuted'] <= state['permuted']
+                    and direct - row['permuted'] <= state['reused'] - state['permuted'],
+                    f'Unverified direct section order {n}')
+        total['occluded' if f['status'] else 'presented'] += direct
+    require(total['presented'], 'Missing presented direct section order')
+    return dict(total)

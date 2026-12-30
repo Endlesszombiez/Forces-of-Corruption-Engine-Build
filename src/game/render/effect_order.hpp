@@ -61,6 +61,24 @@ public:
         return true;
     }
 
+    // The preparation worker already compiled the exact permutation,
+    // including ties. The caller has revalidated every key immediately
+    // before this call. Leave the range untouched on a bad ordinal.
+    static Result Apply_Prepared(void** first,unsigned n,const std::uint8_t* permutation) noexcept {
+        if (!first || !permutation || n<2 || n>limit) return Result::Miss;
+        void* ordered[limit];
+        bool changed=false;
+        for (unsigned i=0;i<n;++i) {
+            const auto from=permutation[i];
+            if (from>=n) return Result::Miss;
+            ordered[i]=first[from];
+            changed|=from!=i;
+        }
+        if (!changed) return Result::Identity;
+        std::memcpy(first,ordered,n*sizeof(void*));
+        return Result::Changed;
+    }
+
     Result Reuse(void** first,unsigned n) const noexcept {
         if (n<2 || n>limit || !head[n]) return Result::Miss;
         std::uint32_t current[limit];

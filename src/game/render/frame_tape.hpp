@@ -132,6 +132,9 @@ public:
             unsigned busy=0,unsupported=0,late=0,invalid=0,changed=0,capacity=0,local=0,closed=0;
             unsigned phase=0,skin=0,material=0,technique=0,registry=0;
         } opaque;
+        struct Section_Order {
+            unsigned published=0,reused=0,changed=0,missing=0,tasks=0,direct=0,permuted=0,stale=0;
+        } section_order;
         unsigned order_saved=0,order_reused=0,order_changed=0,order_missed=0;
         unsigned state_applied=0,state_borrowed=0,state_bytes=0,state_pins=0;
         unsigned pass_runs=0,pass_ops=0,pass_bytes=0,pass_draws=0,heat_draws=0,pass_reused=0;
@@ -217,6 +220,8 @@ public:
     // any synchronous prefix flush inside a native material callback.
     std::shared_ptr<void> geometry_page,material_page;
     std::shared_ptr<void> tick_geometry,tick_material,effect_order;
+    std::shared_ptr<const void> section_plan;
+    unsigned section_mask=0;
     void* state_index=nullptr;
     struct Phase_Block;
     struct Phase_Library {
@@ -390,6 +395,8 @@ public:
         offer=uploaded=false;
         source=view_source=nullptr;
         effect_order.reset();
+        section_plan.reset();
+        section_mask=0;
         state_index=nullptr;
         library={};
         tick_geometry.reset();

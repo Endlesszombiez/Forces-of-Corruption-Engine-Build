@@ -11,7 +11,7 @@ struct Packet {
     static constexpr unsigned capacity=2048,group_limit=128,phases=12;
     static_assert(capacity==skin_runs::Bank::limit);
     struct Input { unsigned tag,key; skin_inputs::Range palette{}; };
-    struct Group { unsigned tag,first,count; bool gathered=false; };
+    struct Group { unsigned tag,first,count; bool gathered=false,reused=false; };
     std::shared_ptr<skin_runs::Bank> bank;
     bool requested=false;
     unsigned exhausted=0;
@@ -30,7 +30,24 @@ struct Packet {
     struct Section {
         unsigned first,count,start,groups;
         bool valid;
+        bool reused=false;
     };
+    // Retain only the ordering operands and result. In particular, the
+    // source skin bank, task addresses and mutable native queues never
+    // leave the original packet. A late reader owns this numeric page
+    // independently of the source tape and the two recyclable job slots.
+    struct Plan {
+        struct Key { unsigned tag,key; };
+        struct Span { unsigned tag,first,count; };
+        Key keys[capacity];
+        Span spans[group_limit];
+        Section sections[phases]{};
+        std::uint16_t members[capacity];
+        std::uint8_t order[capacity];
+    };
+    std::shared_ptr<Plan> output;
+    std::shared_ptr<const Plan> prior;
+    unsigned allowed=0;
     Input rows[capacity];
     Section sections[phases]{};
     Group groups[group_limit];
@@ -41,6 +58,9 @@ struct Packet {
     void Clear() noexcept {
         used=last=thread=exhausted=0;
         requested=false;
+        output.reset();
+        prior.reset();
+        allowed=0;
         if (bank && bank.use_count()>1) bank.reset();
         if (bank) bank->Clear();
         sort=true;
@@ -59,24 +79,63 @@ struct Packet {
     void Prepare() noexcept {
         thread=GetCurrentThreadId();
         unsigned total=0;
-        for (auto& s:sections) {
+        for (unsigned phase=0;phase<phases;++phase) {
+            auto& s=sections[phase];
             if (!s.count) continue;
             s.start=total;
-            s.valid=Partition(s);
-            if (s.valid) total+=s.groups;
+            s.reused=!sort && prior && (allowed&(1u<<phase)) && Restore(phase,s);
+            s.valid=s.reused || Partition(s);
+            if (!s.valid) continue;
+            total+=s.groups;
+            if (sort && output) Save(phase,s);
+            Gather(s);
         }
     }
 
     // A prior effect may have replaced, extended or reordered the list.
     // The permutation is reusable only for this exact unsigned key sequence.
     const std::uint8_t* Permutation(const Group& g,void** live,std::size_t size) const noexcept {
-        if (!sort || size!=g.count || size<2) return nullptr;
+        if ((!sort && !g.reused) || size!=g.count || size<2) return nullptr;
         for (unsigned i=0;i<g.count;++i)
             if (static_cast<effect_order::SortObject*>(live[i])->Type->Key!=rows[members[g.first+i]].key)
                 return nullptr;
         return order+g.first;
     }
 private:
+    void Save(unsigned phase,const Section& s) noexcept {
+        auto& plan=*output;
+        plan.sections[phase]=s;
+        for (unsigned i=s.first;i<s.first+s.count;++i) {
+            plan.keys[i]={rows[i].tag,rows[i].key};
+            plan.members[i]=static_cast<std::uint16_t>(members[i]-s.first);
+            plan.order[i]=order[i];
+        }
+        for (unsigned i=s.start;i<s.start+s.groups;++i) {
+            const auto& g=groups[i];
+            plan.spans[i]={g.tag,g.first-s.first,g.count};
+        }
+    }
+    bool Restore(unsigned phase,Section& s) noexcept {
+        const auto& plan=*prior;
+        const auto& old=plan.sections[phase];
+        if (!old.valid || old.count!=s.count || old.groups>group_limit-s.start) return false;
+        // Compare the full *unsorted* stream. A preceding phase can have
+        // changed length, so only phase-relative ordinals are portable.
+        for (unsigned i=0;i<s.count;++i) {
+            const auto& row=rows[s.first+i];
+            const auto& key=plan.keys[old.first+i];
+            if (row.tag!=key.tag || row.key!=key.key) return false;
+        }
+        s.groups=old.groups;
+        for (unsigned i=0;i<s.groups;++i) {
+            const auto& g=plan.spans[old.start+i];
+            groups[s.start+i]={g.tag,s.first+g.first,g.count,false,true};
+        }
+        for (unsigned i=0;i<s.count;++i)
+            members[s.first+i]=static_cast<std::uint16_t>(s.first+plan.members[old.first+i]);
+        std::memcpy(order+s.first,plan.order+old.first,s.count);
+        return true;
+    }
     bool Partition(Section& s) noexcept {
         // First count, then scatter stable ordinals into disjoint spans.
         unsigned slots[256]{},index[capacity],cursor[group_limit];
@@ -102,9 +161,12 @@ private:
         }
         for (unsigned i=s.first;i<s.first+s.count;++i)
             members[cursor[index[i]]++]=static_cast<std::uint16_t>(i);
-        // Translated frames already have a sealed order page. Only compile
-        // their group spans. The existing page must still match at use.
+        // A changed translated section can still reuse individual groups
+        // through the ordinary per-effect key directory at dispatch.
         if (sort) for (unsigned i=s.start;i<s.start+s.groups;++i) Sort(groups[i]);
+        return true;
+    }
+    void Gather(const Section& s) noexcept {
         if (requested && bank) for (unsigned i=s.start;i<s.start+s.groups;++i) {
             auto& group=groups[i];
             // All members must be tick-sourced, even on translated frames.
@@ -120,7 +182,6 @@ private:
                 if (!bank->Prepare(id)) { group.gathered=false; ++exhausted; break; }
             }
         }
-        return true;
     }
     void Sort(const Group& group) noexcept {
         using namespace effect_order;
