@@ -1748,8 +1748,14 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 engine::graphics::effects::Frame centers(
                                     effect_frames && engine::graphics::rigid::fraction>=0,
                                     engine::graphics::rigid::epoch,current_frame);
+                                // A verified cosmetic loop leaves gameplay and event timing alone.
+                                // Decode stays on the owner. Copy_Bink_To_Texture_PT fences the
+                                // recorded prefix before any texture mutation. All other movies
+                                // keep the direct path, as does the draw deferral policy above.
                                 const bool capture_scene=regular && schedule && local==Local_Space_Battle_ACT() &&
-                                    !local->Tactical_Paused && !*engine::video::Field<void*,0x140b30690>() &&
+                                    !local->Tactical_Paused && (!*engine::video::Field<void*,0x140b30690>() ||
+                                     (engine::graphics::frames::Enabled() &&
+                                      leaf::Command_Bar_Hint_Playing_WL(engine::ui::Peek_Command_Bar()))) &&
                                     !engine::ui::Splash_Control().Create_After_Frame;
                                 Render_Loop_Frame_ACQ(static_cast<U8>(regular && delta!=0.0f), midpoint,
                                                       share_wait ? &presentation : nullptr,draws.Active(),capture_scene);

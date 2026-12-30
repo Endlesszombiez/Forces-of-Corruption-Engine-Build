@@ -64,4 +64,5 @@ namespace leaf {
 void Create_Starting_Skirmish_Forces_ZW(void* self, std::int32_t player, std::uint8_t team_markers); // 0x1402a4fc0
 }
 namespace leaf { bool Regroup_Deployment_ZW(void* behavior, void* animated_object); } // 0x14058fb80
+namespace leaf { bool Load_Directory_Plan_ZW(void* manager,const void* name,std::uint8_t force,bool space); }
 namespace leaf { bool Load_Plan_Definition_ZW(void* manager, const void* name, std::uint8_t force); } // 0x1404e7170

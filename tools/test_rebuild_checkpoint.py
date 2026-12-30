@@ -56,7 +56,11 @@ def archive():
 
 
 def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_terms=None, bindings=False,
-             projection=None, leg=None):
+             projection=None, leg=None, scout=None):
+    if scout:
+        legacy = saved and scout == 'rollback' and not fixed_step and sha == retained('20261229T142119Z')[1]
+        require((legacy or (scout in ('idle', 'withdraw') and fixed_step)) and not leg and digest(exe) == sha,
+                'Invalid scout configuration')
     require(not leg or saved, 'A continuation requires a private writer')
     idle()
     role = 'read' if saved else 'write'
@@ -90,6 +94,20 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
             leg.configure(env, saved)
     else:
         env.update(EAW_FORK_DRAG_FLEET='1', EAW_FORK_SAVE_GAME='1')
+    if scout:
+        env.pop('EAW_FORK_CLICK_PLANETS')
+        env.pop('EAW_FORK_DRAG_FLEET', None)
+        env.update(EAW_FORK_CAMPAIGN='SANDBOX_EQUAL_FOOTING_EMPIRE', EAW_FORK_POSTBATTLE_SAVE='1',
+                   EAW_FORK_SCOUT_ROUNDTRIP='1')
+        if not saved:
+            if scout == 'withdraw':
+                env['EAW_FORK_SCOUT_WITHDRAW'] = '1'
+            env.update(EAW_FORK_SCOUT_SURVEY='tactical', EAW_FORK_MOVE_FLEET='1', EAW_FORK_SPACE_TACTICAL='1',
+                       EAW_FORK_BATTLE_FINISH='1', EAW_FORK_DRAW_CLOCK='1', EAW_FORK_DRAW_CARRY='1',
+                       EAW_FORK_FRAME_REPLAY='worker', EAW_FORK_FRAME_METRICS='regions', EAW_FORK_RIGID_FRAMES='1',
+                       EAW_FORK_WORKERS='4', EAW_FORK_EFFECT_FRAMES='1', EAW_FORK_PARTICLE_STREAM='1',
+                       EAW_FORK_SCENE_REUSE='1', EAW_FORK_POSE_BANK='packed', EAW_FORK_TICK_CULL='verify',
+                       EAW_FORK_MESH_LIFETIME='1', EAW_FORK_TRANSPARENT_PASS='program')
     info = subprocess.STARTUPINFO()
     info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     info.wShowWindow = subprocess.SW_HIDE
@@ -100,13 +118,16 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
                                 cwd=exe.parent, env=env, startupinfo=info, stdout=out, stderr=subprocess.STDOUT,
                                 creationflags=subprocess.CREATE_NO_WINDOW)
         try:
-            until = time.monotonic() + 150
+            until = time.monotonic() + (300 if scout == 'idle' and not saved else 150)
             while proc.poll() is None and time.monotonic() < until:
                 time.sleep(.25)
                 report = log.read_text(errors='replace')
                 if 'probe failed' in report or 'UNRESOLVED' in report:
                     break
-                if leg:
+                if scout and saved:
+                    if 'Fork postbattle reload complete: fresh=1 ' not in report:
+                        continue
+                elif leg:
                     if not leg.finished(report):
                         continue
                 elif saved:
@@ -143,6 +164,8 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
         require(match and 0 <= int(match[2]) - int(match[1]) <= 5, log)
         frames = re.findall(r'stage=UpdateReturned .*?mode_frame=(\d+)', report[match.end():])
         require(frames and int(frames[-1]) >= int(match[2]) + 20, log)
+        if scout:
+            require('Fork postbattle reload complete: fresh=1 ' in report, log)
         if leg:
             leg.verify(saved / 'EngineFork/FoC', root, report)
         print('PASS campaign reload', match[2], 'to', frames[-1], flush=True)

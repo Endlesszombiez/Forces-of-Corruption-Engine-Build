@@ -1,0 +1,105 @@
+"""Synthetic campaign transition traces. No game installation is required."""
+import unittest
+
+from scout_generations import verify
+
+
+def transition(reason, phase, generation, serial, submitted=0, busy=0, awaiting=0, attached=1):
+    done = int(phase == 'after')
+    return (f'Fork generation reason={reason} phase={phase} generation={generation} serial={serial} '
+            f'thread=123 owner={123 if attached else 0} attached={attached} worker={attached} '
+            f'submitted={submitted} reclaimed={submitted-busy} cancelled=0 outstanding={busy} busy={busy} '
+            f'awaiting={awaiting} producing=0 capturing=0 uploads=0 failed=0 fault=0 exception=0 '
+            f'drained={done} complete={done}\n')
+
+
+def replay(serial, generation, inside=2):
+    return (f'Fork present id={serial+10} sync=123 status=0 at={700+serial} draw=460 present=32 after=17 rgb=0\n'
+            f'Fork replay sync=123 serial={serial} mode=worker draws=123 commands=456 bytes=12345 '
+            f'queued=111 start=222 first_draw=333 last_draw=444 end=555 wait=123 status=0 errors=0 '
+            f'producer=123 consumer=456 inside={inside} sample={380 if inside else 0} cpu=22242 '
+            f'generation={generation} baseline=27 present_id={serial+10}\n')
+
+
+def retirement(generation, total):
+    return (f'Fork retirement generation={generation} submitted={total} reclaimed={total} '
+            'cancelled=0 peak=1 unresolved=0 owner=123\n')
+
+
+LOAD = transition('battle_load', 'before', 3, 0) + transition('battle_load', 'after', 4, 0)
+TICK = 'Fork tick interval sync=124 start=360 end=600\n'
+POP = transition('mode_pop', 'before', 4, 1, 1, 1)
+RETURN = transition('mode_pop', 'after', 5, 1)
+SHUTDOWN = 'Fork graphics shutdown: registered=0 device_refs=0\n'
+TRACE = LOAD + replay(1, 4) + TICK + POP + retirement(4, 1) + RETURN + SHUTDOWN
+
+
+class ScoutGenerations(unittest.TestCase):
+    def test_roundtrip(self):
+        startup = transition('mode_clear', 'before', 0, 0, attached=0)
+        startup += transition('mode_clear', 'after', 0, 0, attached=0)
+        extra = replay(2, 5, 0) + retirement(5, 1)
+        stats = verify(startup + TRACE.replace(SHUTDOWN, extra + SHUTDOWN))
+        self.assertEqual(stats['transitions'], dict(mode_clear=1, battle_load=1, mode_pop=1))
+        self.assertEqual(stats['retired'], {4: 1, 5: 1})
+        self.assertEqual((stats['owner'], stats['presented'], stats['battle_presented']), (123, 2, 1))
+        self.assertEqual((stats['overlapping_frames'], stats['inside_draws']), (1, 2))
+        self.assertEqual(stats['example']['generation'], 4)
+
+    def test_complete_during_pop(self):
+        for submitted in (0, 1):
+            # A previous owner barrier may have issued the GPU query already.
+            pop = transition('mode_pop', 'before', 4, 1, submitted, submitted, 1)
+            log = LOAD + TICK + pop + replay(1, 4) + retirement(4, 1) + RETURN + SHUTDOWN
+            self.assertEqual(verify(log)['overlapping_frames'], 1)
+            with self.assertRaises(ValueError):
+                verify(log.replace('awaiting=1', 'awaiting=0'))
+
+    def test_transition_failures(self):
+        for old, new in [
+            (LOAD, ''), (POP, ''), (RETURN, ''), (POP, POP * 2),
+            ('reason=mode_pop phase=after', 'reason=mode_clear phase=after'),
+            ('phase=after generation=5', 'phase=after generation=6'),
+            ('generation=5 serial=1', 'generation=5 serial=2'),
+            ('thread=123', 'thread=321'), ('attached=1', 'attached=0'), ('worker=1', 'worker=0'),
+            ('drained=1', 'drained=0'), ('complete=1', 'complete=0'),
+            ('exception=0', 'exception=1'), ('fault=0', 'fault=-2'), ('failed=0', 'failed=1'),
+            ('producing=0', 'producing=1'), ('capturing=0', 'capturing=1'), ('uploads=0', 'uploads=1'),
+            ('busy=1', 'busy=0'), ('outstanding=1', 'outstanding=0'),
+            (SHUTDOWN, ''), ('registered=0', 'registered=1'), ('device_refs=0', 'device_refs=3'),
+        ]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                verify(TRACE.replace(old, new))
+
+    def test_retirement_failures(self):
+        done = retirement(4, 1)
+        for replacement in ('', done * 2, retirement(5, 1), retirement(4, 2),
+                            done.replace('peak=1', 'peak=4'), done.replace('reclaimed=1', 'reclaimed=0'),
+                            done.replace('owner=123', 'owner=321'), done.replace('cancelled=0', 'cancelled=1'),
+                            done.replace('unresolved=0', 'unresolved=1')):
+            with self.subTest(replacement=replacement), self.assertRaises(ValueError):
+                verify(TRACE.replace(done, replacement))
+        for extra in (replay(2, 4), replay(2, 5), replay(1, 5) + retirement(5, 1)):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                verify(TRACE.replace(SHUTDOWN, extra + SHUTDOWN))
+        with self.assertRaises(ValueError):
+            verify(TRACE.replace(done + RETURN, RETURN + done))
+
+    def test_overlap_must_be_in_battle(self):
+        no_overlap = TRACE.replace(replay(1, 4), replay(1, 4, 0))
+        extra = replay(2, 5) + TICK + retirement(5, 1)
+        with self.assertRaises(ValueError):
+            verify(no_overlap.replace(SHUTDOWN, extra + SHUTDOWN))
+
+    def test_invalid_timeline(self):
+        for old, new in [(TICK, ''), ('sync=124', 'sync=125'), ('sample=380', 'sample=360'),
+                         ('present_id=11', 'present_id=12'), ('status=0', 'status=1'),
+                         ('consumer=456', 'consumer=123'), ('mode=worker', 'mode=inline'),
+                         ('errors=0', 'errors=1'), ('generation=4 baseline=27 present_id=11', ''),
+                         (SHUTDOWN, 'Fork fallback sync=123 reason=gpu_drain_timeout\n' + SHUTDOWN)]:
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                verify(TRACE.replace(old, new))
+
+
+if __name__ == '__main__':
+    unittest.main()

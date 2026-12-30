@@ -542,7 +542,8 @@ std::uint32_t Load_Evaluator_Directory_AAD(void* self,std::uint8_t reload){
 REIMPL_REPLACE(0x1405e8220,leaf::Load_Evaluator_Directory_AAD);
 bool Load_Plan_Directories_AAD(void* self,std::uint8_t reload){
  const char* searches[]={"Data/Scripts/AI/","Data/Scripts/AI/SpaceMode/","Data/Scripts/AI/LandMode/","Data/Scripts/AI/StoryArc/","Data/Scripts/Interventions/"};
- const char* directories[]={".\\Data\\Scripts\\AI\\",".\\Data\\Scripts\\AI\\SpaceMode\\",".\\Data\\Scripts\\AI\\LandMode\\",".\\Data\\Scripts\\AI\\StoryArc\\",".\\Data\\Scripts\\Interventions\\"};
+ const char* space_directory=".\\Data\\Scripts\\AI\\SpaceMode\\";
+ const char* directories[]={".\\Data\\Scripts\\AI\\",space_directory,".\\Data\\Scripts\\AI\\LandMode\\",".\\Data\\Scripts\\AI\\StoryArc\\",".\\Data\\Scripts\\Interventions\\"};
  for(auto* directory:searches)Add_Lua_Search_Directory_UA(directory);
  bool found=false,result=true;auto* archive=The_Archive_Manager();
  for(auto* directory:directories){
@@ -557,7 +558,8 @@ bool Load_Plan_Directories_AAD(void* self,std::uint8_t reload){
    // Reject an undersized filename instead of underflowing the substring position.
    if(filename.size()<4){result=false;continue;}
    const std::string name=filename.substr(0,filename.size()-4);
-   result=Load_Plan_Definition_ZW(self,&name,reload);
+   // Only the SpaceMode plan set uses the new compound category reader.
+   result=Load_Directory_Plan_ZW(self,&name,reload,directory==space_directory);
    if(!result)Debug_Printf_RZ("Unable to read lua script file %s!",full.c_str());
    else Cache_File_Timestamp_QQ(File_Cache_AAD(),&full);
   }}while(engine_io::Find_Next(archive,handle,&data));

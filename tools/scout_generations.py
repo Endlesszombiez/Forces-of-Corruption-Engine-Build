@@ -1,0 +1,140 @@
+"""Audit a hidden scout campaign writer's graphics transitions and battle overlap."""
+from collections import Counter
+import re
+
+from analyze_frame_overlap import FRAME, accepted, analyze
+
+
+_FIELDS = ('generation serial thread owner attached worker submitted reclaimed cancelled outstanding busy '
+           'awaiting producing capturing uploads failed fault exception drained complete').split()
+_TRANSITION = re.compile(
+    r'Fork generation reason=(battle_load|mode_pop|mode_clear) phase=(before|after)' +
+    ''.join(fr' {field}=(-?\d+)' for field in _FIELDS))
+_RETIRE = re.compile(
+    r'Fork retirement generation=(\d+) submitted=(\d+) reclaimed=(\d+) cancelled=(\d+) '
+    r'peak=(\d+) unresolved=(\d+) owner=(\d+)')
+_SHUTDOWN = 'Fork graphics shutdown: registered=0 device_refs=0'
+
+
+def verify(report: str) -> dict:
+    """Require a successful worker timeline between battle load and the matching mode pop."""
+    lines = report.splitlines()
+    pending = battle = None
+    shutdown = False
+    transitions = Counter()
+    replays = Counter()
+    retired = {}
+    owner = last_serial = serial_floor = generation_floor = 0
+    battle_stats = None
+    number = 0
+
+    def require(ok, message):
+        if not ok:
+            raise ValueError(f'Graphics lifecycle line {number}: {message}')
+
+    def check_owner(tid):
+        nonlocal owner
+        require(tid > 0 and (not owner or tid == owner), 'graphics owner changed')
+        owner = tid
+
+    for number, line in enumerate(lines, 1):
+        if line.startswith('Fork graphics shutdown'):
+            require(line == _SHUTDOWN and not shutdown and not pending, 'invalid graphics shutdown')
+            shutdown = True
+        elif line.startswith('Fork replay'):
+            match = FRAME.fullmatch(line)
+            require(match and match[3] == 'worker' and match[20] and match[22] and not shutdown,
+                    'missing worker replay, generation or present ID')
+            check_owner(int(match[15]))
+            gen, serial = int(match[20]), int(match[2])
+            require(gen >= generation_floor and gen > 0 and gen not in retired and serial > last_serial,
+                    'stale or out-of-order replay')
+            if pending:
+                before = pending[1]
+                require(before['awaiting'] and serial == before['serial'] and gen == before['generation'],
+                        'unexpected replay during drain')
+            else:
+                require(serial > serial_floor, 'replay predates transition')
+            replays[gen] += 1
+            last_serial, generation_floor = serial, gen
+        elif line.startswith('Fork retirement'):
+            match = _RETIRE.fullmatch(line)
+            require(match and not shutdown, 'invalid retirement')
+            gen, total, reclaimed, cancelled, peak, unresolved, tid = map(int, match.groups())
+            check_owner(tid)
+            require(gen >= generation_floor and gen > 0 and gen not in retired and total == reclaimed
+                    and total >= replays.get(gen, 0) and 1 <= peak <= min(3, total) and not (cancelled or unresolved),
+                    'inconsistent retirement')
+            if pending:
+                before = pending[1]
+                require(gen == before['generation'] and total <= before['serial']
+                        and 0 <= total - before['submitted'] <= before['awaiting']
+                        and peak >= before['busy'], 'retirement does not match drain')
+            retired[gen] = total
+            generation_floor = gen + 1
+        elif line.startswith('Fork generation'):
+            match = _TRANSITION.fullmatch(line)
+            require(match, 'malformed generation marker')
+            reason, phase = match[1], match[2]
+            row = dict(zip(_FIELDS, map(int, match.groups()[2:])))
+            gen, serial = row['generation'], row['serial']
+            check_owner(row['thread'])
+            attached = row['attached']
+            require(attached in (0, 1) and row['worker'] in (0, 1) and row['awaiting'] in (0, 1)
+                    and row['submitted'] <= serial and 0 <= row['reclaimed'] <= row['submitted']
+                    and 0 <= row['outstanding'] == row['busy'] == row['submitted'] - row['reclaimed'] <= 3
+                    and not any(row[k] for k in ('cancelled', 'producing', 'capturing', 'uploads',
+                                                 'failed', 'fault', 'exception')), 'invalid graphics state')
+            if attached:
+                require(not shutdown and row['worker'] and row['owner'] == owner and gen > 0,
+                        'attached channel missing worker or wrong owner')
+            else:
+                # Startup and final teardown can clear modes without a device.
+                require(reason != 'battle_load' and battle is None and not row['submitted'] and not row['awaiting'],
+                        'unexpected detached transition')
+            if phase == 'before':
+                require(not pending and not row['drained'] and not row['complete']
+                        and gen >= generation_floor and serial >= max(last_serial, serial_floor)
+                        and row['submitted'] >= replays.get(gen, 0)
+                        and (not row['awaiting'] or serial > max(last_serial, serial_floor)),
+                        'invalid transition start')
+                pending = reason, row
+                generation_floor = gen
+                continue
+
+            require(pending and pending[0] == reason, 'unpaired transition')
+            before = pending[1]
+            pending = None
+            old = before['generation']
+            require(all(row[k] == before[k] for k in ('serial', 'thread', 'owner', 'attached', 'worker'))
+                    and gen == old + attached and row['drained'] == row['complete'] == 1
+                    and not row['submitted'] and not row['awaiting'], 'incomplete transition')
+            if before['submitted'] or before['awaiting']:
+                require(old in retired, 'missing retirement inside drain')
+            if before['awaiting']:
+                require(last_serial == serial and replays.get(old), 'awaited frame never completed')
+            serial_floor, generation_floor = serial, gen
+            transitions[reason] += 1
+            if reason == 'battle_load':
+                require(battle is None, 'nested battle load')
+                battle = number
+            elif reason == 'mode_clear':
+                require(battle is None, 'battle cleared without a mode pop')
+            elif battle is not None:
+                # Include a final pending frame completed during the mode pop.
+                stats = analyze('\n'.join(lines[battle:number]), 'worker')
+                require(accepted(stats) and stats['exact_matches'] == stats['presented'],
+                        f'no verified in-battle worker overlap {stats["first_issues"]}')
+                battle_stats = stats
+                battle = None
+
+    require(shutdown and pending is None and battle is None and battle_stats,
+            'missing shutdown or complete battle transition')
+    require(replays.keys() <= retired.keys(), 'unretired replay generation')
+    timeline = analyze(report, 'worker')
+    require(accepted(timeline) and timeline['exact_matches'] == timeline['presented'] == sum(replays.values()),
+            f'invalid worker timeline {timeline["first_issues"]}')
+    return dict(owner=owner, transitions=dict(transitions), retired=retired,
+                presented=timeline['presented'], battle_presented=battle_stats['presented'],
+                overlapping_frames=battle_stats['overlapping_frames'], inside_draws=battle_stats['inside_draws'],
+                example=battle_stats['example'], fallbacks=timeline['fallbacks'])

@@ -29,15 +29,61 @@ namespace { IDirect3D9* api=nullptr; IDirect3DDevice9* device=nullptr; std::atom
 std::uint32_t Render_Thread_Id() noexcept { return render_thread.load(std::memory_order_acquire); }
 bool Is_Render_Thread() noexcept { return Render_Thread_Id()==GetCurrentThreadId(); }
 void Bind_Render_Thread() noexcept { render_thread.store(GetCurrentThreadId(),std::memory_order_release); }
+namespace frames {
+namespace {
+// The installed hidden session has already validated its private check-*
+// profile. Only inspect owner-side accounting, never the running tape.
+struct Generation_Trace {
+    const char* reason;
+    bool enabled=false,drained=false,complete=false;
+    explicit Generation_Trace(const char* why) noexcept : reason(why) {
+        if (!development::Background() || !development::Current().Installed) return;
+        wchar_t flag[2]{};
+        const auto error=GetLastError();
+        enabled=GetEnvironmentVariableW(L"EAW_FORK_SCOUT_ROUNDTRIP",flag,2)==1 && flag[0]==L'1';
+        SetLastError(error);
+        if (enabled) Report("before");
+    }
+    ~Generation_Trace() { if (enabled) Report("after"); }
+    void Report(const char* phase) const noexcept {
+        const auto error=GetLastError();
+        const int saved_errno=errno;
+        unsigned long saved_doserrno=0;
+        (void)_get_doserrno(&saved_doserrno);
+        const auto& q=channel;
+        unsigned busy=0;
+        for (const auto& slot:q.slots) busy+=slot.busy;
+        // Complete may issue one final GPU event between these snapshots.
+        // The retirement record for the old generation has the final totals.
+        std::fprintf(stderr,
+            "Fork generation reason=%.32s phase=%s generation=%llu serial=%llu thread=%lu owner=%u attached=%u worker=%u"
+            " submitted=%u reclaimed=%u cancelled=%u outstanding=%u busy=%u awaiting=%u producing=%u capturing=%u"
+            " uploads=%u failed=%u fault=%ld exception=%u drained=%u complete=%u\n",
+            reason ? reason : "unknown",phase,q.generation,q.serial,GetCurrentThreadId(),q.owner,
+            unsigned(q.real!=nullptr),unsigned(q.worker),q.submitted,q.reclaimed,q.cancelled,
+            q.submitted-q.reclaimed-q.cancelled,busy,unsigned(awaiting),unsigned(q.producing),
+            unsigned(capturing!=nullptr),unsigned(Has_Open_Uploads()),unsigned(q.failed),
+            static_cast<long>(q.fault),unsigned(bool(q.exception)),unsigned(drained),unsigned(complete));
+        std::fflush(stderr);
+        (void)_set_doserrno(saved_doserrno);
+        errno=saved_errno;
+        SetLastError(error);
+    }
+};
+}
+}
 void frames::End_Generation(const char* reason) {
+    Generation_Trace trace(reason);
     // Stop submission before the old mode's first mutation. A failed
     // event query must leave the pinned packet in quarantine.
-    if (!Drain(reason)) throw std::runtime_error("Cannot retire graphics generation");
+    trace.drained=Drain(reason);
+    if (!trace.drained) throw std::runtime_error("Cannot retire graphics generation");
     Check_Completion();
     animation::poses::publication.Reset();
     visibility::ticks.Reset();
     rigid::Reset();
     Depth_Jobs().Reset();
+    trace.complete=true;
 }
 IDirect3D9** Api_Storage() noexcept { return &api; }
 IDirect3DDevice9** Device_Storage() noexcept { submission::Fence(submission::Barrier::Binding); return &device; }

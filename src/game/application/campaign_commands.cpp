@@ -912,6 +912,8 @@ void Observe_Scout_Roster(void* registry,unsigned frame,unsigned source){
   observe(unit,"member",Read<unsigned>(team,0x50));
   ++count;
  }
+ if(!count&&engine::development::Environment("EAW_FORK_SCOUT_ROUNDTRIP")=="1")
+  throw std::runtime_error("No deployed members of the selected scout");
  std::fprintf(stderr,"Fork scout tactical roster: frame=%u source=%u count=%u\n",frame,source,count);
  std::fflush(stderr);
 }
@@ -7836,6 +7838,18 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
   static const bool inspect_cargo=engine::development::Background()&&
       engine::development::Environment("EAW_FORK_RETURN_CARGO")=="1";
   std::vector<unsigned> passenger_ids;
+  if(engine::development::Background()&&engine::development::Current().Installed&&
+     engine::development::Environment("EAW_FORK_SCOUT_ROUNDTRIP")=="1"){
+   if(saved_units.size()<2)throw std::runtime_error("Missing scout postbattle identities");
+   const unsigned id=saved_units.back().Id;
+   auto* planet=collision::Find_Object_By_Id(registry,id);
+   if(!planet||Read<unsigned char>(planet,0x335)==0xff||(Read<unsigned>(planet,0x3a0)&6))
+    throw std::runtime_error("Missing scout destination after battle");
+   auto* control=leaf::Get_Cached_Owner_Value_KR(planet);
+   if(!control)throw std::runtime_error("Missing scout destination control");
+   std::fprintf(stderr,"Fork scout destination: phase=%s id=%u owner=%d controller=%d frame=%u\n",
+     phase,id,Read<int>(planet,0x58),Read<int>(control,4),Read<unsigned>(mode,0x10));
+  }
   std::fprintf(stderr,"Fork postbattle queues: phase=%s space=%d land=%d active=%d\n",
     phase,Read<int>(registry,0x478),Read<int>(registry,0x490),Read<int>(registry,0x618));
   unsigned lost_relief_members=0;
@@ -8902,6 +8916,9 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
   if(battle_cycle){Verify_Battle_Units();frontier_records=Frontier_Records();std::fprintf(stderr,"Fork battle save snapshot: survivors=%llu destroyed=%llu selectable=%llu update=%u\n",static_cast<unsigned long long>(battle_survivors.size()),static_cast<unsigned long long>(battle_destroyed.size()),static_cast<unsigned long long>(frontier_records.size()),updates);std::fflush(stderr);}
   if(frontier_cycle){frontier_records=Frontier_Records();if(frontier_records.size()<=frontier_initial_known)throw std::runtime_error("Frontier save has no actual selection expansion");for(auto record:frontier_records)std::fprintf(stderr,"Fork frontier snapshot planet: id=%u owner=%d\n",record.Id,record.Owner);std::fflush(stderr);}
   }
+  // The battle may have autosaved before the manual save dialog opened.
+  // Wait for a write caused by this click before handling the result.
+  observed_save_write=-1;
   SendMessageA(Current().Window,WM_LBUTTONDOWN,MK_LBUTTON,point);SendMessageA(Current().Window,WM_LBUTTONUP,0,point);stage=9;at_render=renders;return;}
  if(stage==9&&observed_save_write>=0){
   if(!observed_save_write)throw std::runtime_error("Native save writer returned failure");

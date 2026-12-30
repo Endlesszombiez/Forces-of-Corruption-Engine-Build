@@ -1,4 +1,5 @@
 #include <vector>
+#include "game/application/development_session.hpp"
 #include "game/application/battle_scoring_trace.hpp"
 #include "game/application/tactical_controls.hpp"
 #include "game/gameobject/behavior_data.hpp"
@@ -1694,7 +1695,7 @@ std::int32_t Plan_Count_ZW(const game_stl::Vector<void*>& vector) {
 }
 }
 namespace leaf {
-bool Load_Plan_Definition_ZW(void* manager,const void* name,std::uint8_t force) {
+bool Load_Directory_Plan_ZW(void* manager,const void* name,std::uint8_t force,bool space) {
  if(!manager||!name||!engine::ai::Goal_Registry_Slot())return false;
  return With_Plan_Script_ZW(name,force,[&](void* script){
   struct References{void* Values[11]{};} refs;
@@ -1747,7 +1748,18 @@ bool Load_Plan_Definition_ZW(void* manager,const void* name,std::uint8_t force) 
     if(auto* required=static_cast<Lua_List_ZW*>(refs.Values[7])){
      void* registry=foundation::Object_Bitfield_Slot(foundation::Object_Bitfield::Category);if(!registry)return false;
      for(std::int32_t i=0;i<Plan_Count_ZW(required->Items);++i){void* item=required->Items.First[i];if(!item||!Plan_Lua_Type_ZW(item,0x140a157d0))continue;std::uint64_t value=0;
-      if(foundation::Lookup_UInt64_Enum(registry,&static_cast<Lua_String_ZW*>(item)->Text,&value)){auto& v=plan->RequiredCategories;if(v.Last==v.End)Insert_Qword_Vector_TB(&v,v.Last,&value);else *v.Last++=value;}
+      // Each entry is required. Within an entry the marshaller accepts
+      // any selected category bit. Preserve exact names and never publish
+      // a partial requirement when a constituent is unknown.
+      const auto& expression=static_cast<Lua_String_ZW*>(item)->Text;
+      if(!foundation::Lookup_UInt64_Enum(registry,&expression,&value)){
+       if(!space||!std::strchr(expression.c_str(),'|')||!foundation::Parse_UInt64_Mask(registry,&expression,&value)||!value)continue;
+       if(engine::development::Background()&&engine::development::Environment("EAW_FORK_SCOUT_ROUNDTRIP")=="1")
+        std::fprintf(stderr,"Fork plan category mask: plan=%.96s index=%d mask=%llu\n",plan->Name.c_str(),i,value);
+      }
+      auto& v=plan->RequiredCategories;
+      if(v.Last==v.End)Insert_Qword_Vector_TB(&v,v.Last,&value);
+      else *v.Last++=value;
      }
     }
     if(pending.Plan){if(!engine::ai::Insert_Proposal_Value(manager,&plan->Name,plan))return false;pending.Plan=nullptr;}
@@ -1755,6 +1767,9 @@ bool Load_Plan_Definition_ZW(void* manager,const void* name,std::uint8_t force) 
    });
   });
  });
+}
+bool Load_Plan_Definition_ZW(void* manager,const void* name,std::uint8_t force) {
+ return Load_Directory_Plan_ZW(manager,name,force,false);
 }
 REIMPL_REPLACE(0x1404e7170,leaf::Load_Plan_Definition_ZW);
 }

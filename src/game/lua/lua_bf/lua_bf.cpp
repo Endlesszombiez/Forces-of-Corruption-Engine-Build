@@ -1,4 +1,5 @@
 #include "game/simulation/random_state.hpp"
+#include "game/application/development_session.hpp"
 #include "game/foundation/fixed_enums.hpp"
 #include "game/foundation/type_directory.hpp"
 #include "game/modes/manager.hpp"
@@ -406,6 +407,14 @@ LuaTable* SpaceTaskForceClass_Guard_Target(LuaUserVar* self, LuaScriptClass* scr
         auto** found = static_cast<GameObjectWrapper**>(Get_Entry_To_Out_Then_Slot0_Entry(other, &temporary, index));
         object = *found;
         Release_If(temporary);
+    }
+    if (!target && !object && engine::development::Background() &&
+        engine::development::Environment("EAW_FORK_SCOUT_ROUNDTRIP")=="1") {
+        auto* arg = Param(params, 0);
+        auto* pointer = Argument<LuaPointer>(params, 0, luascript::type_info::kLuaPointer);
+        std::fprintf(stderr, "Fork guard destination: force=%.96s missing=%u null_pointer=%u task=%u position=%u\n",
+                     Force_Name(self), unsigned(!arg), unsigned(pointer && !pointer->Value),
+                     unsigned(other != nullptr), unsigned(position != nullptr));
     }
     // A PositionWrapper alone still fails this check in the original.
     if (target == nullptr && object == nullptr) { Script_Error(script, "SpaceTaskForceClass::Guard_Target -- Parameter 1 is not a valid destination for TaskForce %s", Force_Name(self)); return finish(); }

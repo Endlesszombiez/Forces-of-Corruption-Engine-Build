@@ -54,6 +54,7 @@
 #include "game/modes/manager.hpp"
 #include "game/modes/mode_dispatch.hpp"
 #include "game/ui/dialog_storage.hpp"
+#include "game/ui/input_suspension.hpp"
 #include "game/ui/dialog_query.hpp"
 #include "game/ui/named_control.hpp"
 #include "game/ui/named_metadata.hpp"
@@ -261,7 +262,27 @@ bool Patrol_Sortie(){
 bool Retreat_Enabled(){static const bool enabled=engine::development::Environment("EAW_FORK_SPACE_TACTICAL_RETREAT")=="1";return ((Damage_Enabled()||Patrol_Sortie()||Restoring_Byss_Battle())&&enabled)||Transport_Retreat_Enabled();}
 struct Retreat_Probe {unsigned Phase=0,Started=0,Render=0,Update=0,Frame=0,LastTrace=0,UiTrace=0,PickTrace=0;DWORD Tick=0;LPARAM Point=0;void* Planet=nullptr;const void* Coordinator=nullptr;bool Event=false,NativeCompleted=false,Interrupted=false;Attack_Probe Navigation;void* PanPlanet=nullptr;unsigned PanStopped=0,TravelStopped=0;};
 Retreat_Probe& Retreat_State(){static Retreat_Probe state;return state;}
-bool Campaign_Cohort_Enabled(){static const bool enabled=engine::development::Environment("EAW_FORK_RETREAT_COHORT_TRACE")=="1";return Retreat_Enabled()&&enabled;}
+// Private campaign journey. Wait for a real result, optionally requesting a normal retreat.
+bool Scout_Roundtrip(){
+ using engine::development::Environment;
+ static const bool requested=engine::development::Background()&&
+   Environment("EAW_FORK_SCOUT_ROUNDTRIP")=="1"&&Environment("EAW_FORK_SCOUT_SURVEY")=="tactical"&&
+   Environment("EAW_FORK_CAMPAIGN")=="SANDBOX_EQUAL_FOOTING_EMPIRE"&&
+   Environment("EAW_FORK_SPACE_TACTICAL")=="1"&&Environment("EAW_FORK_POSTBATTLE_SAVE")=="1"&&
+   Environment("EAW_FORK_RESTORE_EXISTING").empty()&&Environment("EAW_FORK_SPACE_AUTO_RESOLVE").empty()&&
+   Environment("EAW_FORK_SPACE_TACTICAL_ORDERS").empty()&&Environment("EAW_FORK_BATTLE_VOLLEY").empty()&&
+   Environment("EAW_FORK_SPACE_TACTICAL_RETREAT").empty();
+ return requested&&engine::development::Current().Installed&&Current().Windowed&&!Base_Title()&&
+   !Attack_Enabled()&&!Retreat_Enabled();
+}
+bool Scout_Withdrawal(){
+ static const bool requested=engine::development::Environment("EAW_FORK_SCOUT_WITHDRAW")=="1";
+ return requested&&Scout_Roundtrip();
+}
+bool Campaign_Cohort_Enabled(){
+ static const bool enabled=engine::development::Environment("EAW_FORK_RETREAT_COHORT_TRACE")=="1";
+ return (Retreat_Enabled()&&enabled)||Scout_Roundtrip();
+}
 struct Campaign_Cohort_Row {unsigned Id=0,Type=0,Flags=0;int Owner=-1;const void* Object=nullptr;bool PendingDeath=false,NativeRemoved=false,SquadronRemoved=false;};
 struct Campaign_Cohort_Probe {void* Mode=nullptr;void* Registry=nullptr;unsigned Count=0;bool Captured=false,BeforeFinish=false,AfterFinish=false;Campaign_Cohort_Row Rows[128]{};};
 Campaign_Cohort_Probe& Campaign_Cohort_State(){static Campaign_Cohort_Probe state;return state;}
@@ -884,7 +905,7 @@ void Observe_Retreat_Removal(void* registry,const void* object) noexcept {
 void Observe_Tactical_Campaign_Finish(void* registry,int kind,bool returned) noexcept {
  if(kind==1&&(Land_Contact_Enabled()||Kuat_Withdrawal_Enabled()))land_sources.Trace(registry,returned?"after":"before");
  if(!Campaign_Cohort_Enabled()||kind!=2)return;auto& c=Campaign_Cohort_State();const auto& retreat=Retreat_State();
- if(!c.Captured||registry!=c.Registry||!retreat.Event||!retreat.NativeCompleted)return;
+ if(!c.Captured||registry!=c.Registry||(!Scout_Roundtrip()&&(!retreat.Event||!retreat.NativeCompleted)))return;
  bool& seen=returned?c.AfterFinish:c.BeforeFinish;if(seen)return;seen=true;Trace_Campaign_Cohort(returned?"after_finish":"before_finish",registry);
 }
 void Observe_Space_Player_Retreat(int player,const void* coordinator) noexcept {
@@ -905,8 +926,10 @@ void Observe_Space_Player_Retreat(int player,const void* coordinator) noexcept {
   }
   return;
  }
- if(!Retreat_Enabled())return;auto& p=Retreat_State();const auto& attack=Attack_State();
- if(p.Phase<2||player!=attack.Player||!coordinator||Read<int>(coordinator,0x1c)!=player)return;
+ if(!Retreat_Enabled()&&!Scout_Withdrawal())return;
+ auto& p=Retreat_State();
+ const auto owner=Scout_Withdrawal()?Campaign_Cohort_State().Rows[0].Owner:Attack_State().Player;
+ if(p.Phase<2||player!=owner||!coordinator||Read<int>(coordinator,0x1c)!=player)return;
  if(!p.Event){p.Event=true;p.Coordinator=coordinator;std::fprintf(stderr,"Fork space retreat event accepted: player=%d native_owner_match=1 state=%d\n",player,Read<int>(coordinator,0x18));std::fflush(stderr);engine::graphics::Request_Development_Stage_Capture();}
 }
 void Observe_Land_Retreat_Completion(const void* coordinator,int player,int frame,int count) noexcept {
@@ -938,29 +961,37 @@ void Observe_Retreat_Recheck(const void* coordinator,int player,int reason,int r
  std::fflush(stderr);
 }
 void Observe_Space_Player_Retreat_Completion(const void* coordinator) noexcept {
- if(!Retreat_Enabled())return;auto& p=Retreat_State();const auto& attack=Attack_State();
- if(!p.Event||p.NativeCompleted||coordinator!=p.Coordinator||Read<int>(coordinator,0x18)!=3||Read<int>(coordinator,0x1c)!=attack.Player)return;
- auto* mode=*engine::modes::Manager_Field<void*,0x38>();if(!mode||Read<const void*>(mode,0x30)!=coordinator||Read<void*>(mode,0x18)!=attack.Registry)return;
+ if(!Retreat_Enabled()&&!Scout_Withdrawal())return;
+ auto& p=Retreat_State();
+ const auto& attack=Attack_State();
+ const bool scout=Scout_Withdrawal();
+ const auto owner=scout?Campaign_Cohort_State().Rows[0].Owner:attack.Player;
+ if(!p.Event||p.NativeCompleted||coordinator!=p.Coordinator||Read<int>(coordinator,0x18)!=3||Read<int>(coordinator,0x1c)!=owner)return;
+ auto* mode=*engine::modes::Manager_Field<void*,0x38>();
+ if(!mode||Read<const void*>(mode,0x30)!=coordinator)return;
+ auto* registry=Read<void*>(mode,0x18);
+ if(!registry||(scout?*static_cast<void***>(mode)!=engine::modes::Native_Mode_Table(engine::modes::Mode_Kind::Space).data():
+     registry!=attack.Registry))return;
  const int count=Read<int>(coordinator,0x40);auto** objects=Read<void**>(coordinator,0x38);if(count<=0||count>65536||!objects)return;
  unsigned live=0;
  for(int i=0;i<count;++i){
   auto* object=objects[i];
-  if(!object||collision::Find_Object_By_Id(attack.Registry,Read<unsigned>(object,0x50))!=object||
-     Read<int>(object,0x58)!=attack.Player||(Read<unsigned char>(object,0x3a0)&2))continue;
+  if(!object||collision::Find_Object_By_Id(registry,Read<unsigned>(object,0x50))!=object||
+     Read<int>(object,0x58)!=owner||(Read<unsigned char>(object,0x3a0)&2))continue;
   ++live;
   if(Tracking_Retreat_Losses())
    std::fprintf(stderr,"Fork retreat survivor: player=%d unit=%u source=%u\n",attack.Player,
                 Read<unsigned>(object,0x50),Read<unsigned>(object,0x54));
  }
  if(Campaign_Cohort_Enabled()&&Campaign_Cohort_State().Captured){const auto& c=Campaign_Cohort_State();unsigned reports=0;
-  for(int i=0;i<count&&reports<64;++i){auto* object=objects[i];if(!object||collision::Find_Object_By_Id(attack.Registry,Read<unsigned>(object,0x50))!=object)continue;++reports;
+  for(int i=0;i<count&&reports<64;++i){auto* object=objects[i];if(!object||collision::Find_Object_By_Id(registry,Read<unsigned>(object,0x50))!=object)continue;++reports;
    const unsigned source=Read<unsigned>(object,0x54);void* native_source=source!=0x3fffff?reimpl::original<void*(*)(void*,void*,unsigned)>(0x14028aa50)(engine::modes::Manager_Field<void,0>(),mode,source):nullptr;auto* campaign_source=source!=0x3fffff?collision::Find_Object_By_Id(c.Registry,source):nullptr;bool tracked=false;for(unsigned j=0;j<c.Count;++j)tracked|=c.Rows[j].Id==source;
    std::fprintf(stderr,"Fork retreat tactical source record: id=%u source=%u owner=%d flags=%x tracked=%u native_parent_found=%u campaign_source_found=%u parent_matches_campaign=%u read_only=1 no_success=1\n",Read<unsigned>(object,0x50),source,Read<int>(object,0x58),Read<unsigned>(object,0x3a0),unsigned(tracked),unsigned(native_source!=nullptr),unsigned(campaign_source!=nullptr),unsigned(native_source&&native_source==campaign_source));
   }
   std::fflush(stderr);
  }
  if(!live)return;p.NativeCompleted=true;
- std::fprintf(stderr,"Fork space retreat native complete: player=%d state=3 live_retreat_members=%u coordinator_match=1 completion_returned=1 cleanup_returned=1\n",attack.Player,live);std::fflush(stderr);engine::graphics::Request_Development_Stage_Capture();
+ std::fprintf(stderr,"Fork space retreat native complete: player=%d state=3 live_retreat_members=%u coordinator_match=1 completion_returned=1 cleanup_returned=1\n",owner,live);std::fflush(stderr);engine::graphics::Request_Development_Stage_Capture();
 }
 bool Navigate_Retreat_Campaign_Object(void* object,unsigned updates){
  auto& p=Retreat_State();if(!Campaign_Cohort_Enabled()||p.Phase!=10||!object)return false;
@@ -1716,11 +1747,22 @@ void Probe_Tactical_Return(void* mode,const char* stage,unsigned updates,unsigne
  // a test volley. It must never enter the scripted attack or retreat path.
  static const bool outcome=(Restored_Hero()||Hero_Battle_Source()!=0x3fffff)&&
     engine::development::Environment("EAW_FORK_AURA_OUTCOME")=="1";
- const bool finish=land||Battle_Finish_Enabled()||outcome;
+ const bool scout=!land&&Scout_Roundtrip();
+ const bool finish=land||Battle_Finish_Enabled()||outcome||scout;
  auto& p=Retreat_State();
- const bool withdraw=land?Land_Retreat_Enabled():transport_wait.Requested;
+ const bool scout_withdraw=scout&&Scout_Withdrawal();
+ const bool withdraw=land?Land_Retreat_Enabled():(transport_wait.Requested||scout_withdraw);
  if(finish){
-  if(!land&&!outcome&&!Attack_State().VolleyHit&&!Station_Order_Accepted(Attack_State())&&!Transport_Restore())return;
+  if(!land&&!outcome&&!scout&&!Attack_State().VolleyHit&&!Station_Order_Accepted(Attack_State())&&!Transport_Restore())return;
+  if(scout_withdraw&&!p.Started){
+   if(*static_cast<void***>(mode)!=engine::modes::Native_Mode_Table(engine::modes::Mode_Kind::Space).data()||
+      Read<unsigned>(mode,0x10)<360||!Current().Input_Enabled||engine::ui::Input_Disable_Count()||
+      engine::ui::Has_Dialogs(engine::ui::Primary_GUI_Field<void,0>()))return;
+   const auto& c=Campaign_Cohort_State();
+   if(!c.Captured||c.Count!=1||c.Rows[0].Owner!=leaf::Current_Pointer_Field_4C(players::Primary_Field<void>()))
+    throw std::runtime_error("Missing scout retreat owner");
+   p.Started=updates;
+  }
   if(withdraw&&!p.Started)return;
   // The scripted mission can resume the suspended galaxy without a results dialog.
   if(compound&&*static_cast<void***>(mode)==engine::modes::Native_Mode_Table(engine::modes::Mode_Kind::Galactic).data()&&!mission.ReturnUpdate){
@@ -1734,6 +1776,10 @@ void Probe_Tactical_Return(void* mode,const char* stage,unsigned updates,unsigne
   }
   if(!withdraw&&!p.Phase){
    if(!engine::ui::Dialog_Activity().Battle_End)return;
+   if(scout&&(engine::ui::Battle_End().Forced||
+      mode!=Campaign_Cohort_State().Mode||!Campaign_Cohort_State().AfterFinish||
+      engine::ui::Battle_End().Mode!=*engine::modes::Manager_Field<int,0x18>()))
+    throw std::runtime_error("Unexpected scout result context");
    opponent_sample=0;
    if(engine::ui::Battle_End().Results)throw std::runtime_error("Unexpected auto-resolve result");
    if(engine::ui::Peek_Command_Bar())engine::ui::Named_Callback_1403477e0(nullptr);
@@ -1830,6 +1876,35 @@ void Probe_Tactical_Return(void* mode,const char* stage,unsigned updates,unsigne
     if(!bar||Read<void*>(bar,0x2150)!=p.Planet||!Current().Input_Enabled||*engine::modes::Manager_Field<int,0x2c>()||
        engine::ui::Dialog_Activity().Battle_End||engine::ui::Dialog_Activity().Battle_Load||
        Read<unsigned>(mode,0x10)<p.Frame+180||Read<int>(registry,0x478)!=0||(land&&Read<int>(registry,0x490)!=0)||Read<int>(registry,0x618)!=-1)return;
+    if(scout){
+     const auto& c=Campaign_Cohort_State();
+     if(!c.Captured||!c.BeforeFinish||!c.AfterFinish||mode!=c.Mode||registry!=c.Registry||
+        !c.Count||c.Count>126||p.Event!=scout_withdraw||p.NativeCompleted!=scout_withdraw||
+        Read<int>(registry,0x490))
+      throw std::runtime_error("Missing native scout campaign cleanup");
+     auto* planet=collision::Find_Object_By_Id(registry,planet_id);
+     if(!planet||Read<unsigned char>(planet,0x335)==0xff||(Read<unsigned>(planet,0x3a0)&6))
+      throw std::runtime_error("Scout battle lost its destination");
+     unsigned ids[127]{},absent=0;
+     for(unsigned i=0;i<c.Count;++i){
+      const auto& row=c.Rows[i];
+      ids[i]=row.Id;
+      auto* object=collision::Find_Object_By_Id(registry,row.Id);
+      if(!object){++absent;continue;}
+      auto* type=Read<void*>(object,0x298);
+      if(object!=row.Object||!type||Read<unsigned>(type,0x11c)!=row.Type||
+         Read<int>(object,0x58)!=row.Owner||(Read<unsigned>(object,0x3a0)&6))
+       throw std::runtime_error("Scout cohort changed identity or is pending removal");
+     }
+     ids[c.Count]=planet_id;
+     Trace_Campaign_Cohort("settled",registry);
+     Begin_Postbattle_Save(ids,c.Count+1);
+     p.Phase=14;
+     std::fprintf(stderr,"Fork scout return: planet=%u elapsed=%u count=%u absent=%u update=%u\n",
+       planet_id,Read<unsigned>(mode,0x10)-p.Frame,c.Count,absent,updates);
+     std::fflush(stderr);
+     return;
+    }
     if(transport_wait.Requested&&!p.Interrupted&&!Battle_Roster().Evacuated(registry,Attack_State().Player,planet_id,updates)){
      if(updates-p.Update>2400)throw std::runtime_error("Transport evacuation did not reach orbit");
      return;
@@ -1974,20 +2049,23 @@ void Probe_Tactical_Return(void* mode,const char* stage,unsigned updates,unsigne
   // expires. Use the same read-only status query as the land command bar.
   static const bool yavin=engine::development::Background()&&
       engine::development::Environment("EAW_FORK_YAVIN_LAND_RETREAT")=="1";
-  if(yavin&&land&&withdraw){
+  if((yavin&&land&&withdraw)||scout_withdraw){
    auto* coordinator=Read<void*>(mode,0x30);
-   if(!coordinator)throw std::runtime_error("Missing Yavin retreat coordinator");
+   if(!coordinator)throw std::runtime_error("Missing tactical retreat coordinator");
    const bool allowed=Read<unsigned char>(bar,0x20b0)!=0;
-   const auto status=Slot<unsigned(*)(void*,int)>(coordinator,9)(coordinator,land_sources.Player);
+   const int owner=scout_withdraw?Campaign_Cohort_State().Rows[0].Owner:land_sources.Player;
+   const auto status=Slot<unsigned(*)(void*,int)>(coordinator,9)(coordinator,owner);
    static unsigned previous=~0u,next_trace=0;
    static bool previous_allowed=false;
    if(status!=previous||allowed!=previous_allowed||updates>=next_trace){
-    std::fprintf(stderr,"Fork Yavin withdrawal eligibility: frame=%u allowed=%u status=%u delay=%d state=%d owner=%d disabled=%u update=%u\n",
+    std::fprintf(stderr,"Fork %s withdrawal eligibility: frame=%u allowed=%u status=%u delay=%d state=%d owner=%d disabled=%u update=%u\n",scout_withdraw?"scout":"Yavin",
         Read<unsigned>(mode,0x10),unsigned(allowed),status,Read<int>(coordinator,0x28),Read<int>(coordinator,0x18),
         Read<int>(coordinator,0x1c),unsigned(Read<unsigned char>(coordinator,0x7e)),updates);
     std::fflush(stderr);previous=status;previous_allowed=allowed;next_trace=updates+150;
    }
    if(!allowed||status)return;
+   if(scout_withdraw&&(Read<int>(coordinator,0x28)>0||Read<int>(coordinator,0x18)!=0||
+      Read<int>(coordinator,0x1c)!=-1||Read<unsigned char>(coordinator,0x7e)))return;
   }
   // Request_Retreat_YB also requires the command bar's current permission.
   if(Patrol_Sortie()||Restoring_Byss_Battle()){
