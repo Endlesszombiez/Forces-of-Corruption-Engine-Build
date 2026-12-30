@@ -298,6 +298,10 @@ def play(exe, folder, args, workers, warm):
         env['EAW_FORK_FRAME_REPLAY'] = args.frame_replay
     if args.scene_reuse:
         env.update(EAW_FORK_SCENE_REUSE='1', EAW_FORK_TICK_CULL='verify')
+        if args.snapshot_scene:
+            env.update(EAW_FORK_SHARE_ASSETS='1', EAW_FORK_TICK_ASSETS='1',
+                       EAW_FORK_INDEPENDENT_REGISTERS='1', EAW_FORK_RIGID_RUNS='1',
+                       EAW_FORK_MESH_LIFETIME='1', EAW_FORK_SHADOW_FRAMES=args.snapshot_scene)
         if args.transparent_pass:
             env['EAW_FORK_TRANSPARENT_PASS'] = args.transparent_pass
         if args.pose_batch:
@@ -430,6 +434,10 @@ def play(exe, folder, args, workers, warm):
         from test_combat import transparent_coverage
         stats['transparent_pass'] = transparent_coverage(raw, args.transparent_pass, 500, args.stop)
         print('Transparent passes', stats['transparent_pass'], flush=True)
+    if args.snapshot_scene:
+        from endpoint_assets import fixed_camera
+        stats['snapshot_scene'] = fixed_camera(raw, 500, args.stop, args.snapshot_scene == 'verify')
+        print('Fixed-camera scene', stats['snapshot_scene'], flush=True)
     if args.pose_batch:
         stats['pose_batch'] = pose_batch(raw, args.pose_batch, args.pose_bank, 500, args.stop)
         print('Skeleton batches', stats['pose_batch'], flush=True)
@@ -595,6 +603,8 @@ def main():
     parser.add_argument('--pose-batch', choices=('worker', 'inline'),
                         help='Check owned static skeleton batches or their synchronous control')
     parser.add_argument('--transparent-pass', choices=TRANSPARENT_MODES)
+    parser.add_argument('--snapshot-scene', choices=('verify', 'worker'),
+                        help='Exercise immutable tick pages and primary shadow work on fixed-camera D3D9')
     parser.add_argument('--scene-reuse', action='store_true',
                         help='Verify fixed-camera worker scene reuse with regions or measure endpoint timing only')
     parser.add_argument('--mesh-submit', choices=('inline', '1'),
@@ -634,6 +644,9 @@ def main():
                         help='Diagnostic rigid motion only, requires normal speed and pixel checks')
     parser.add_argument('--timeout', type=int, default=240)
     args = parser.parse_args()
+    if args.snapshot_scene and not (args.scene_reuse and args.pose_bank and args.transparent_pass == 'program'
+                                    and args.d3d9 and args.population):
+        parser.error('--snapshot-scene needs D3D9 scene reuse, pose bank, program passes and population counts')
     if args.transparent_pass and not args.scene_reuse:
         parser.error('--transparent-pass requires --scene-reuse')
     if args.pose_batch and not (args.scene_reuse and args.pose_bank):
@@ -671,7 +684,7 @@ def main():
                 warm=bool(warm), laser_frames=args.laser_frames, effect_frames=args.effect_frames, fixed_step=args.fixed_step, rigid_frames=args.rigid_frames, motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
                 async_depth=args.async_depth, shader_packets=args.shader_packets, mesh_submit=args.mesh_submit,
                 frame_replay=args.frame_replay, scene_reuse=args.scene_reuse, transform_reduction=args.transform_reduction,
-                pose_batch=args.pose_batch, transparent_pass=args.transparent_pass,
+                pose_batch=args.pose_batch, transparent_pass=args.transparent_pass, snapshot_scene=args.snapshot_scene,
                 catch_up=args.catch_up, draw_carry=args.draw_carry, pose_bank=args.pose_bank, authored_mips=args.authored_mips, rays=args.rays, projection=args.projection, population=args.population, bindings=args.bindings, work_profile=args.work_profile, behaviors=args.behaviors, threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
                 aim=args.aim, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
                 placement_region=args.placement_region, particle_slots=args.particle_slots, particle_stream=args.particle_stream,

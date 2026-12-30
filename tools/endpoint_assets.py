@@ -18,6 +18,7 @@ DRAW = schema('endpoint draw', 'serial id at')
 UNAVAILABLE = re.compile(r'Fork endpoint unavailable serial=[0-9]+ '
                          r'reason=(?:scene|collection|identity|device|resources|mapping|tape)')
 PATTERNS = {
+    'removal collection': schema('removal collection', 'serial sequence pending'),
     'endpoint unavailable': UNAVAILABLE,
     'endpoint order': schema('endpoint order', 'serial groups'),
     'endpoint phase': schema('endpoint phase', 'serial id at'),
@@ -75,11 +76,20 @@ def coverage(log):
         require(key not in rows[kind], 'Duplicate endpoint evidence ' + line)
         rows[kind][key] = row
 
+    removals = rows['removal collection']
+    for n, pending in removals.items():
+        lease = rows['endpoint assets'].get(n)
+        require(pending['pending'] and pending['sequence'] and n in rows['replay ']
+                and (not lease or pending['sequence'] == lease['sequence']),
+                f'Unverified removal collection {n}')
     misses = rows['endpoint unavailable']
     require(misses.keys().isdisjoint(rows['tick lease']) and misses.keys() <= rows['replay '].keys(),
             'Missing frame or conflicting lease on an unavailable endpoint')
     result = Counter(leases=len(rows['endpoint assets']), checked=0, exact=0, overlaps=0,
                      presented=0, submissions=0, applications=0)
+    result['pending'] = len(removals)
+    result['pending_leases'] = len(removals.keys() & rows['endpoint assets'].keys())
+    result['pending_presented'] = 0
     result['rebound'] = result['rebound_presented'] = 0
     result['worker_orders'] = result['closed_phases'] = result['phase_presented'] = 0
     example = phase_example = None
@@ -185,6 +195,7 @@ def coverage(log):
                     and (pose['sourced'] > 1 or marked == draw), f'Invalid phase draw {n}')
         result['overlaps'] += 1
         if checked and applied['applied'] and not frame['status']:
+            result['pending_presented'] += int(n in removals)
             result['rebound_presented'] += int(bool(bridge))
             if marked and order['groups']:
                 result['phase_presented'] += 1
@@ -200,3 +211,47 @@ def coverage(log):
         require(rows['endpoint assets'].keys() == rows['endpoint order'].keys(), 'Missing endpoint order')
     require(example, 'No presented paid geometry return inside N+1 on a checked endpoint with paid material')
     return dict(result, example=example, phase_example=phase_example, unavailable=dict(Counter(row['reason'] for row in misses.values())))
+
+
+def fixed_camera(log, start, stop, verify=False):
+    """Keep whole primary displays in [start, stop), including their next paid tick.
+
+    Instant Action has no translated-camera contract. Verify publication, draw and
+    display identities directly. Run the ordinary replay and motion gates separately.
+    """
+    from tick_shadow_orders import validate as verify_sun
+
+    selected = {}
+    for match in re.finditer(r'^Fork replay .*$', log, re.M):
+        line = match[0]
+        require(FRAME.fullmatch(line), 'Malformed replay ' + line)
+        row = fields(line)
+        if start <= row['sync'] < stop:
+            require(row['serial'] not in selected, 'Duplicate primary replay')
+            selected[row['serial']] = row
+    require(selected and start < stop, 'Missing primary replays')
+    # A prior asset lease belongs to the same sync. Select by serial, not
+    # line range, since publication N+1 can precede the receipt for N.
+    kept = []
+    for match in re.finditer(r'^Fork .*$', log, re.M):
+        line = match[0]
+        if line.startswith(('Fork visibility mismatch', 'Fork replay failure')):
+            raise RuntimeError(line)
+        if line.startswith(('Fork tick assets ', 'Fork tick interval ', 'Fork present ')):
+            row = fields(line)
+            if start <= row['sync'] < stop + int(line.startswith('Fork tick interval ')):
+                kept.append(line)
+            continue
+        if not (ROWS.match(line) or line.startswith('Fork sun ')):
+            continue
+        row = fields(line)
+        require('serial' in row, 'Missing serial ' + line)
+        if row['serial'] in selected:
+            kept.append(line)
+    play = '\n'.join(kept)
+    proof = coverage(play)
+    print('Primary endpoint evidence', proof, flush=True)
+    require(proof['worker_orders'] and proof['phase_presented'], 'Missing fixed-camera phase return')
+    require(proof['pending_presented'], 'No checked geometry overlap during pending removal')
+    proof['shadows'] = verify_sun(play, verify=verify)
+    return proof

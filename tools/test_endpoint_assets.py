@@ -2,7 +2,7 @@
 import re
 import unittest
 
-from endpoint_assets import coverage
+from endpoint_assets import coverage, fixed_camera
 from test_frame_overlap import replay, tick
 from test_shader_channels import SAMPLE, STORAGE
 from test_tick_assets import PAGE, PAID, evidence
@@ -86,7 +86,15 @@ class EndpointAssets(unittest.TestCase):
             with self.subTest(old=old), self.assertRaises(RuntimeError):
                 coverage(log.replace(old, new, 1))
 
-    def test_immediate_order(self):
+    def test_pending_removal_without_skipping_callbacks(self):
+        pending = 'Fork removal collection serial=2 sequence=7 pending=13\n'
+        report = coverage(pending + VALID)
+        self.assertEqual((report['pending'], report['pending_leases'], report['pending_presented']), (1, 1, 1))
+        for before, after in [('pending=13', 'pending=0'), ('serial=2', 'serial=1'), ('sequence=7', 'sequence=6')]:
+            with self.assertRaises(RuntimeError):
+                coverage(pending.replace(before, after) + VALID)
+
+    def immediate_order(self):
         groups = ('Fork opaque groups serial=2 thread=888 sealed=7 offered=2 attempts=2 accepted=1 groups=2 tasks=5 '
                   'sorted=0 busy=0 unsupported=1 late=1 invalid=0 changed=0 capacity=0 local=4 closed=4 '
                   'phase=0 skin=1 material=0 technique=0 registry=0\n')
@@ -96,6 +104,25 @@ class EndpointAssets(unittest.TestCase):
                  'conflicts=0 first=380 last=400 errors=0\n')
         extra = (groups + block + 'Fork endpoint order serial=2 groups=2\n'
                  + DRAW.replace('endpoint draw', 'endpoint phase'))
+        return groups, extra
+
+    def test_fixed_camera(self):
+        from test_tick_shadow_orders import FIT, PAIR
+        _, extra = self.immediate_order()
+        pending = 'Fork removal collection serial=2 sequence=7 pending=13\n'
+        log = pending + FIT + PAIR + VALID + extra
+        proof = fixed_camera(log, 123, 124, verify=True)
+        self.assertEqual(proof['pending_presented'], 1)
+        self.assertEqual(proof['shadows']['pairs'], 1)
+        for line in (pending, extra, FIT, PAIR, tick(), PAGE, PAID):
+            with self.subTest(line=line), self.assertRaises(RuntimeError):
+                fixed_camera(log.replace(line, ''), 123, 124, verify=True)
+        for start, stop in ((122, 123), (124, 125), (123, 123)):
+            with self.assertRaises(RuntimeError):
+                fixed_camera(log, start, stop, verify=True)
+
+    def test_immediate_order(self):
+        groups, extra = self.immediate_order()
         self.assertEqual(coverage(VALID + extra)['phase_presented'], 1)
         for old, new in [('thread=888', 'thread=123'), ('sorted=0', 'sorted=1'), ('submitted=1', 'submitted=0'),
                          ('ended=1', 'ended=0'), ('groups=2', 'groups=1'), (groups, ''),

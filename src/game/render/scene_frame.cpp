@@ -320,6 +320,17 @@ struct World_Sample {
   Close_Endpoint();
   if (packet && packet==frames::capturing) packet->view_open=false;
  }
+ void Identify(Scene& scene,const Simple_Scene_Members& members,const Camera_Geometry& camera,
+               unsigned flags,const frames::Tape& tape) noexcept {
+  key.scene=reinterpret_cast<std::uintptr_t>(&scene);
+  key.mode=rigid::mode_key;
+  key.generation=rigid::epoch;
+  key.serial=tape.serial;
+  key.sync=tape.frame;
+  key.count=members.Renderables.Count;
+  key.flags=flags | (unsigned(members.Fit_Camera)<<31);
+  key.view=camera;
+ }
  bool Begin(Scene& scene,Simple_Scene_Members& members,const Camera_Geometry& camera,
             const Light_Context& light,unsigned flags,bool translated) noexcept {
   auto* tape=frames::capturing;
@@ -339,6 +350,7 @@ struct World_Sample {
   key.birth=motion::Scene_Birth(scene.Transform);
   const char* obstruction=Postprocess().Mode ? "postprocess" :
       Primitive_Render_Queue().First!=Primitive_Render_Queue().Last ? "pending_primitives" : nullptr;
+  const bool pending_endpoint=!obstruction && scene.Objects.Count && rigid::fraction==1.f;
   if (!obstruction && scene.Objects.Count) {
    if (rigid::fraction>=1.f || !visibility::ticks.Owns(&scene,rigid::epoch,tape->frame,key.birth))
     obstruction="pending_removal";
@@ -350,6 +362,15 @@ struct World_Sample {
        visibility::ticks.Owns(&scene,rigid::epoch,tape->frame,key.birth)) {
     collection=tape;
     rigid::active->Bind_Endpoint();
+    // Keep every native callback and the normal removal path. A queued
+    // removal prevents replay but does not invalidate the current membership
+    // until drained. Seal still rechecks all live inputs after collection.
+    if (pending_endpoint && frames::tick_assets && !tape->endpoint_only) {
+     Identify(scene,members,camera,flags,*tape);
+     paid_sequence=visibility::ticks.sequence;
+     std::fprintf(stderr,"Fork removal collection serial=%llu sequence=%llu pending=%u\n",
+                  key.serial,paid_sequence,unsigned(scene.Objects.Count));
+    }
    }
    return false;
   }
@@ -361,14 +382,7 @@ struct World_Sample {
    Reset_Primitive_Buffer_Ranges();
    tape->uploaded=false;
   }
-  key.scene=reinterpret_cast<std::uintptr_t>(&scene);
-  key.mode=rigid::mode_key;
-  key.generation=rigid::epoch;
-  key.serial=tape->serial;
-  key.sync=tape->frame;
-  key.count=members.Renderables.Count;
-  key.flags=flags | (unsigned(members.Fit_Camera)<<31);
-  key.view=camera;
+  Identify(scene,members,camera,flags,*tape);
   if (rigid::camera_frames && rigid::history) {
    // At alpha one Visual_Camera uses the live endpoint. Check the same
    // history for a continuous translation without modifying the camera.
