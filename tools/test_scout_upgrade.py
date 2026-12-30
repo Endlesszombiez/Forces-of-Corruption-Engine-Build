@@ -23,9 +23,15 @@ COLD_ARRIVAL = ('243a547c032f9b538701623b5dc3cdc010255ef43d00e684953c7b692dbcaed
                 'e6dcfa3e2a8b0df8a03d46ef57c15e3d767cf59717421eee2d31e74e733ed945')
 
 
-def check_donor(profile, sha, arrival=None):
+def check_donor(profile, sha, arrival=None, *,
+                withdrawal=(POSTBATTLE, AUTOSAVE, OBSERVATION, WITHDRAWAL_LOG)):
     """Pin everything the campaign harness copies, including the native autosave."""
+    postbattle, autosave, observation, log = withdrawal
+    evidence = ['package.txt', 'campaign.log', 'EngineFork/FoC/save-probe-state.bin']
+    if arrival:
+        evidence.append('EngineFork/FoC/arrival-probe-state.bin')
     require(profile.parent == t.BUILD and profile.resolve() == profile
+            and all((profile / name).resolve() == profile / name for name in evidence)
             and (profile / 'package.txt').read_text().strip() == sha, profile)
     root = profile / 'EngineFork/FoC'
     data = root / 'userdata'
@@ -37,12 +43,12 @@ def check_donor(profile, sha, arrival=None):
     require(data.resolve() == data and all(path.resolve() == path for path in expected)
             and (data / 'Recordings').is_dir() and set(data.rglob('*')) == expected,
             f'Unexpected campaign files in {profile}')
-    require(slot(root, 'ForkPostbattle') == POSTBATTLE and slot(root, '[AutoSave]') == AUTOSAVE
-            and t.digest(root / 'save-probe-state.bin') == OBSERVATION, 'Changed withdrawal save or observation')
+    require(slot(root, 'ForkPostbattle') == postbattle and slot(root, '[AutoSave]') == autosave
+            and t.digest(root / 'save-probe-state.bin') == observation, 'Changed withdrawal save or observation')
     if arrival:
-        require(arrival[0] != POSTBATTLE and arrival_hashes(profile) == arrival, 'Changed arrival evidence')
+        require(arrival[0] != postbattle and arrival_hashes(profile) == arrival, 'Changed arrival evidence')
     else:
-        require(t.digest(profile / 'campaign.log') == WITHDRAWAL_LOG, 'Changed withdrawal log')
+        require(t.digest(profile / 'campaign.log') == log, 'Changed withdrawal log')
 
 
 def arrival_hashes(profile):
