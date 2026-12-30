@@ -549,6 +549,9 @@ static_assert(offsetof(Object_Type_WP,Type)==0x298);
 namespace leaf {
 void Clear_All_Game_Modes_WP(void* object){
     engine::graphics::frames::End_Generation("mode_clear");
+    Clear_Drained_Modes_WP(object);
+}
+void Clear_Drained_Modes_WP(void* object){
  auto* self=static_cast<Mode_Manager_WP*>(object);
  while(self->Current){
   audio::Reset_Speech_Conversation();audio::Cancel_SFX_Conversation();

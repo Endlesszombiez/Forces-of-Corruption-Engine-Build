@@ -258,6 +258,8 @@ void Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::ti
     void* movie = engine::video::Field<void,0x140b306dd>();
     if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>() && Device_Is_Ready_ACQ()) Update_Current_Mode_LY(modes);
     engine::graphics::Set_Frame_Clear_Color(engine::graphics::Global_Color_Data(engine::graphics::Global_Color::Frame_Clear));
+    if (dispatch.Galaxy && !Can_Draw_Galaxy_ACT(dispatch.Galaxy,dispatch.Generation))
+        dispatch={false,"galactic_change"};
     engine::graphics::frames::Capture recording(dispatch.Record,*engine::simulation::Synchronizer_Field<std::uint32_t,0>());
     if (!leaf::Begin_Render_Frame_ZO(nullptr,nullptr,1,1,1,0)) return;
     engine::graphics::shader_jobs::Frame shader_frame(*engine::simulation::Synchronizer_Field<std::uint32_t,0x0>());
@@ -350,6 +352,9 @@ void Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::ti
     }
     const auto present_id=engine::graphics::frame_metrics::Current_Id();
     const bool handed_off=recording.Publish();
+    if (present_id && dispatch.Galaxy)
+        std::fprintf(stderr,"Fork galaxy id=%u generation=%llu submitted=%u\n",
+            present_id,dispatch.Generation,unsigned(handed_off));
     if (present_id && engine::graphics::frames::Enabled() && *engine::modes::Manager_Field<std::int32_t,0x1c>()==2)
         std::fprintf(stderr,"Fork frame dispatch id=%u scheduled=%u requested=%u submitted=%u reason=%s\n",
             present_id,unsigned(scheduled),unsigned(dispatch.Record),unsigned(handed_off),dispatch.Reason);

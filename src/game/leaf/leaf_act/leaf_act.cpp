@@ -1197,6 +1197,21 @@ void Release_AI_Diagnostic_ACT() {
 }
 }
 namespace leaf {
+// Owner-only qualification. A mode can be replaced during input, story,
+// or pre-render callbacks, including a load reusing the same address.
+bool Can_Draw_Galaxy_ACT(const void* sampled,unsigned long long generation) {
+    if (!sampled || !engine::graphics::frames::Enabled() ||
+        generation!=engine::graphics::frames::Device_Generation() ||
+        *engine::simulation::Synchronizer_Field<U8,0xb0b5>() ||
+        *engine::simulation::Synchronizer_Field<U8,0x37>() ||
+        *engine::simulation::Synchronizer_Field<U8,0xb0b1>() ||
+        *engine::simulation::Synchronizer_Field<U8,0xb0b2>() ||
+        *engine::simulation::Synchronizer_Field<U8,0xb0b3>()) return false;
+    auto* mode=Local_Mode_ACT(0);
+    return mode==sampled &&
+        mode->Vtable==engine::modes::Native_Mode_Table(engine::modes::Mode_Kind::Galactic).data() &&
+        !reinterpret_cast<U8(*)(void*)>(mode->Vtable[9])(mode);
+}
 I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show) {
     engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::RunGameEntered);
     engine::application::Current().Instance=static_cast<HINSTANCE>(instance);
@@ -1396,6 +1411,8 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                     engine::timing::Draw_Clock draws;
                     const bool scheduled_draws=fixed_step &&
                         engine::development::Environment("EAW_FORK_DRAW_CLOCK")=="1";
+                    const bool galaxy_frames=scheduled_draws && engine::development::Current().Installed &&
+                        engine::development::Environment("EAW_FORK_GALACTIC_REPLAY")=="1";
                     const bool carry_draws=scheduled_draws &&
                         engine::development::Environment("EAW_FORK_DRAW_CARRY")=="1";
                     const bool recover_steps=scheduled_draws &&
@@ -1503,6 +1520,8 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                         Update_Cursor_Render_ACQ(Cursor_ACT());Layout_Tooltip_PU(engine::ui::Tooltip_Field<void>());
                         engine::application::Trace_Fork_Campaign_Loop("CursorReturned");
                         bool render=true;
+                        Game_Mode_ACT* galaxy=nullptr;
+                        unsigned long long galaxy_generation=0;
                         if(!engine::development::Background()&&!engine::application::Current().Active&&(!Skirmish_Mode_ACT()||*engine::modes::Manager_Field<U8,0x1e4>())&&!reimpl::original<U8(*)()>(0x14024cef0)()) {
                             engine::application::Trace_Fork_Campaign_Loop("WaitMessageBegin");
                             (*reimpl::at<BOOL(*)()>(reimpl::Import::USER32_WaitMessage))();
@@ -1532,6 +1551,10 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                     *engine::simulation::Synchronizer_Field<U8,0xb0b1>() ||
                                     *engine::simulation::Synchronizer_Field<U8,0xb0b2>() ||
                                     *engine::simulation::Synchronizer_Field<U8,0xb0b3>()) hz = 0;
+                                if (galaxy_frames && hz && !submode && owner && engine::graphics::frames::Enabled()) {
+                                    galaxy=owner;
+                                    galaxy_generation=engine::graphics::frames::Device_Generation();
+                                }
                                 clock.Sample(reinterpret_cast<std::uintptr_t>(owner),frame,now,hz,
                                     *engine::simulation::Synchronizer_Field<U32,0x50>());
                             }
@@ -1695,18 +1718,22 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                             // They can still publish a freshly extracted, complete draw list.
                             // Keep interpolation, pose history and scene reuse off.
                             const bool modal=*engine::simulation::Synchronizer_Field<U8,0x37>()!=0;
-                            const bool local_play = split_pacing && local && !battle &&
+                            // Galactic scenes publish a complete fresh command tape. Never
+                            // interpret them as tactical models or borrow a tactical range.
+                            if (galaxy && !Can_Draw_Galaxy_ACT(galaxy,galaxy_generation)) galaxy=nullptr;
+                            auto* draw_mode=galaxy ? galaxy : local;
+                            const bool local_play = split_pacing && draw_mode && !battle &&
                                 !*engine::simulation::Synchronizer_Field<U8,0xb0b1>() &&
                                 !*engine::simulation::Synchronizer_Field<U8,0xb0b2>() &&
                                 !*engine::simulation::Synchronizer_Field<U8,0xb0b3>();
-                            const bool share_wait=local_play && !modal;
+                            const bool share_wait=local_play && local && !modal;
                             const auto cap=engine::application::Startup().FPS_Cap;
                             // Sleeping in ACQ after sealing would strand a completed frame
                             // until the next pump. Keep a single deadline across camera cuts.
                             const bool schedule=scheduled_draws && local_play && clock.Rate() &&
                                 cap>=static_cast<I32>(clock.Rate()) && cap<=1000 &&
                                 (!modal || (clock.Rate()==30 && engine::graphics::frames::Enabled()));
-                            draws.Bind(schedule ? reinterpret_cast<std::uintptr_t>(local) : 0,cap);
+                            draws.Bind(schedule ? reinterpret_cast<std::uintptr_t>(draw_mode) : 0,cap);
                             if (!battle) pacing = {};
                             const U32 step = battle ? static_cast<U32>(battle->Frame) : 0;
                             const bool regular = FrameTiming_Should_Update(engine::simulation::Synchronizer_Field<void,0x0>());
@@ -1737,7 +1764,8 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 if (regular && schedule && (recover_steps || replay_pacing) &&
                                     (current_frame==frame+1u || (replay_pacing && current_frame==frame && clock.Delay())) &&
                                     engine::application::Current().UI_Ready && Device_Is_Ready_ACQ() &&
-                                    local==Local_Space_Battle_ACT() && !local->Tactical_Paused &&
+                                    (galaxy ? Can_Draw_Galaxy_ACT(galaxy,galaxy_generation) :
+                                        local==Local_Space_Battle_ACT() && !local->Tactical_Paused) &&
                                     !*engine::video::Field<void*,0x140b30690>()) {
                                     U32 ready=Loading_Time_ACT();
                                     if (replay_pacing) {
@@ -1785,12 +1813,16 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 // keep the direct path, as does the draw deferral policy above.
                                 const auto dispatch=[&]() -> Frame_Dispatch_ACQ {
                                     if (!regular) return {false,"midpoint"};
-                                    if (!local) return {false,"nonlocal_or_transition"};
+                                    if (!draw_mode) return {false,"nonlocal_or_transition"};
                                     if (battle) return {false,"fast_forward"};
                                     if (!local_play) return {false,"special_pacing"};
                                     if (!schedule) return {false,"clock_or_cap"};
-                                    if (local!=Local_Space_Battle_ACT()) return {false,"mode_change"};
-                                    if (local->Tactical_Paused) return {false,"paused"};
+                                    if (galaxy) {
+                                        if (!Can_Draw_Galaxy_ACT(galaxy,galaxy_generation)) return {false,"galactic_change"};
+                                    } else {
+                                        if (local!=Local_Space_Battle_ACT()) return {false,"mode_change"};
+                                        if (local->Tactical_Paused) return {false,"paused"};
+                                    }
                                     if (modal!=(*engine::simulation::Synchronizer_Field<U8,0x37>()!=0))
                                         return {false,"modal_transition"};
                                     if (*engine::video::Field<void*,0x140b30690>() &&
@@ -1798,6 +1830,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                           leaf::Recordable_Bar_Loop_WL(engine::ui::Peek_Command_Bar(),false)))
                                         return {false,"movie"};
                                     if (engine::ui::Splash_Control().Create_After_Frame) return {false,"splash"};
+                                    if (galaxy) return {true,"galactic",galaxy,galaxy_generation};
                                     return {true,modal ? "modal" : "scheduled"};
                                 }();
                                 Render_Loop_Frame_ACQ(static_cast<U8>(regular && delta!=0.0f), midpoint,
@@ -1805,7 +1838,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 if (extraction_start && engine::graphics::frames::awaiting) {
                                     const auto elapsed_ns=engine::graphics::frames::Publication_Time()-extraction_start;
                                     draws.Align(now,clock.Rate(),clock.Credit(),elapsed_ns,current_frame,
-                                                !modal && engine::graphics::frames::scene_reuse);
+                                                local && !modal && engine::graphics::frames::scene_reuse);
                                 }
                                 const bool completed = engine::graphics::Completed_Render_Frames() == before + 1u;
                                 if (battle && completed) pacing.Completed(battle, current_frame, step, render_now, Loading_Time_ACT());

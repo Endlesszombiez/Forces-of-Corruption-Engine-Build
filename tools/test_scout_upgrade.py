@@ -50,12 +50,12 @@ def arrival_hashes(profile):
     return slot(root, 'ForkArrival'), t.digest(root / 'arrival-probe-state.bin'), t.digest(profile / 'campaign.log')
 
 
-def run(game, package, donor, action):
+def run(game, package, donor, action, *, galactic=False):
     t.idle()
     print(action, donor.name, 'on', package[1], flush=True)
     with tempfile.TemporaryDirectory(dir=t.BUILD, prefix='rebuild-install-') as private:
         exe = t.stage_install(game, Path(private), *package)
-        profile = t.campaign(exe, package[1], donor, fixed_step=True, scout=action)
+        profile = t.campaign(exe, package[1], donor, fixed_step=True, scout=action, galactic_replay=galactic)
         require(t.digest(exe) == package[1] == (profile / 'package.txt').read_text().strip(),
                 'Staged package changed')
     return profile
@@ -66,6 +66,8 @@ def main():
     parser.add_argument('game', type=Path)
     parser.add_argument('--cold-only', action='store_true',
                         help='Only load the retained arrival on the current build, without travel or rollback')
+    parser.add_argument('--galactic-replay', action='store_true',
+                        help='Exercise worker-rendered stock galaxy on Vulkan for the current reader and writer')
     args = parser.parse_args()
     t.idle()
     previous = t.retained(PREVIOUS)
@@ -78,14 +80,14 @@ def main():
         travel, sha, arrival = COLD, EXE, COLD_ARRIVAL
         readers = [current]
     else:
-        travel = run(args.game, current, WRITER, 'travel')
+        travel = run(args.game, current, WRITER, 'travel', galactic=args.galactic_replay)
         sha, arrival = current[1], arrival_hashes(travel)
         readers = [current, previous]
     check_donor(travel, sha, arrival)
     print('Withdrawal graphics evidence belongs to retained writer', PREVIOUS, flush=True)
     scout.verify(WRITER, travel, 'withdraw')
     for reader in readers:
-        final = run(args.game, reader, travel, 'arrival')
+        final = run(args.game, reader, travel, 'arrival', galactic=args.galactic_replay and reader == current)
         scout.verify_arrival(WRITER, travel, final)
         check_donor(travel, sha, arrival)
     t.idle()

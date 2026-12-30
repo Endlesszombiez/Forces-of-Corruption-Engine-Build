@@ -83,6 +83,8 @@ void frames::End_Generation(const char* reason) {
     animation::poses::publication.Reset();
     visibility::ticks.Reset();
     rigid::Reset();
+    // A sealed shader packet can still be waiting for the next update.
+    shader_jobs::Reset();
     Depth_Jobs().Reset();
     opaque::Jobs().Reset();
     trace.complete=true;

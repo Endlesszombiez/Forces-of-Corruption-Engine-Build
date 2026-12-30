@@ -22,6 +22,8 @@ void Add_Threat_To_Grid_WP(void* self,void* input); // 0x140656a10
 
 namespace leaf {
 void Clear_All_Game_Modes_WP(void* self); // 0x14028d940
+// Internal restore path. Only after End_Generation and before the new map.
+void Clear_Drained_Modes_WP(void* self);
 bool Count_Owned_Matching_Objects_WP(void* self,void* input,double* output); // 0x140735ef0
 }
 

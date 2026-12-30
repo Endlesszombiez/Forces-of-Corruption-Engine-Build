@@ -93,6 +93,112 @@ def uploads(report: str) -> dict:
 
 def verify(report: str) -> dict:
     """Require a successful worker timeline between battle load and the matching mode pop."""
+    return _lifecycle(report)
+
+
+def galactic(report: str) -> dict:
+    """Audit a cold galactic load and require overlap in the restored game."""
+    decisions, presents, replays = {}, {}, {}
+    fallbacks, attempts = Counter(), Counter()
+    generation = None
+    epoch = restored = 0
+    dialog = cleared = loaded = closing = False
+    lines = report.splitlines()
+    galaxy = re.compile(r'Fork galaxy id=([1-9]\d*) generation=([1-9]\d*) submitted=([01])')
+
+    def require(ok, detail):
+        if not ok:
+            raise ValueError(f'Galactic replay line {number}: {detail}')
+
+    for number, line in enumerate(lines, 1):
+        if line.startswith('Fork load dialog opened:'):
+            require(not dialog and re.search(r' title=Fork(Postbattle|Arrival) title_match=1 ', line),
+                    'wrong native load dialog')
+            dialog = True
+        elif line.startswith('Fork generation'):
+            match = _TRANSITION.fullmatch(line)
+            require(match and match[1] == 'mode_clear', 'unexpected tactical transition')
+            row = dict(zip(_FIELDS, map(int, match.groups()[2:])))
+            if not row['attached']:
+                continue
+            if match[2] == 'before':
+                require(generation is None or row['generation'] == generation, 'clear skipped a generation')
+                require(row['submitted'] <= attempts[row['generation']], 'untracked submission before clear')
+            else:
+                epoch += 1
+                generation = row['generation']
+                if restored:
+                    closing = True
+                elif dialog:
+                    require(not loaded, 'clear after native restore')
+                    cleared = True
+        elif line.startswith('Fork save load returned:'):
+            require(cleared and not loaded and line == 'Fork save load returned: result=1', 'missing load fence')
+            loaded = True
+        elif line.startswith('Fork load state restored:'):
+            require(loaded and not restored, 'unexpected campaign restoration')
+            restored = number
+        elif line.startswith('Fork galaxy'):
+            match = galaxy.fullmatch(line)
+            require(match and not closing, 'invalid or late galactic dispatch')
+            pid, gen, submitted = map(int, match.groups())
+            require(pid not in decisions and pid not in presents and generation in (None, gen),
+                    'stale or duplicate galactic dispatch')
+            generation = gen
+            decisions[pid] = gen, submitted, epoch, bool(restored)
+            attempts[gen] += 1
+        elif line.startswith('Fork present '):
+            match = PRESENT.fullmatch(line)
+            require(match and match[3] == '0' and int(match[1]) not in presents, 'invalid Present')
+            presents[int(match[1])] = epoch, int(match[2])
+        elif line.startswith('Fork replay'):
+            match = FRAME.fullmatch(line)
+            require(match and match[22] and match[20], 'unidentified replay')
+            pid = int(match[22])
+            require(pid in decisions and pid not in replays
+                    and decisions[pid][:3] == (int(match[20]), 1, epoch)
+                    and presents.get(pid) == (epoch, int(match[1])), 'unmatched galactic replay')
+            replays[pid] = decisions[pid][3]
+        elif line.startswith('Fork fallback'):
+            match = FALLBACK.fullmatch(line)
+            require(match, 'malformed fallback')
+            fallbacks[epoch, int(match[1])] += 1
+        elif line.startswith('Fork retirement'):
+            match = _RETIRE.fullmatch(line)
+            require(match and int(match[1]) == generation and int(match[2]) <= attempts[generation],
+                    'untracked retirement')
+            # Quit also drains before mode_clear. A drain advances the
+            # generation even when it is outside a mode transition.
+            generation += 1
+        elif line.startswith(('Fork frame dispatch', 'Fork resample', 'Fork view snapshot', 'Fork mapped view',
+                              'Fork borrowed geometry', 'Fork frame storage', 'Fork scene reuse')):
+            raise ValueError('Unexpected tactical dispatch or scene reuse')
+
+    if not restored or not closing:
+        raise ValueError('Missing campaign restore or final mode clear')
+    for pid, (_, submitted, phase, _) in decisions.items():
+        require(pid in presents and presents[pid][0] == phase and submitted == (pid in replays),
+                f'incomplete galactic dispatch {pid}')
+        if not submitted:
+            fallbacks[presents[pid]] -= 1
+    require(not any(fallbacks.values()), 'unexplained fallback')
+    # The last packet published before the restoration callback can finish
+    # during the next update. It cannot count toward the restored timeline.
+    tail = []
+    for line in lines[restored:]:
+        if line.startswith('Fork replay') and not replays[int(FRAME.fullmatch(line)[22])]:
+            continue
+        tail.append(line)
+    after = analyze('\n'.join(tail), 'worker')
+    require(accepted(after) and after['exact_matches'] == after['presented'] == sum(replays.values()),
+            f'invalid restored timeline {after["first_issues"]}')
+    summary = _lifecycle(report, after)
+    summary['before_load'] = len(replays) - after['presented']
+    summary['after_load'] = summary.pop('battle_presented')
+    return summary
+
+
+def _lifecycle(report, restored=None):
     lines = report.splitlines()
     pending = battle = None
     shutdown = False
@@ -100,7 +206,7 @@ def verify(report: str) -> dict:
     replays = Counter()
     retired = {}
     owner = last_serial = serial_floor = generation_floor = 0
-    battle_stats = None
+    battle_stats = restored
     number = 0
 
     def require(ok, message):

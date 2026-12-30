@@ -1,7 +1,7 @@
 """Synthetic campaign transition traces. No game installation is required."""
 import unittest
 
-from scout_generations import dispatch, uploads, verify
+from scout_generations import dispatch, galactic, uploads, verify
 
 
 def transition(reason, phase, generation, serial, submitted=0, busy=0, awaiting=0, attached=1):
@@ -34,7 +34,81 @@ SHUTDOWN = 'Fork graphics shutdown: registered=0 device_refs=0\n'
 TRACE = LOAD + replay(1, 4) + TICK + POP + retirement(4, 1) + RETURN + SHUTDOWN
 
 
+def galaxy(serial, generation, submitted=1):
+    return f'Fork galaxy id={serial+10} generation={generation} submitted={submitted}\n'
+
+
+DIALOG = 'Fork load dialog opened: rows=3 row=1 title=ForkArrival title_match=1 update=1250\n'
+CLEAR = transition('mode_clear', 'before', 3, 0) + transition('mode_clear', 'after', 4, 0)
+RESTORE = 'Fork load state restored: saved_frame=674 restored_frame=675 credits=12000.00 units=3\n'
+CLOSE = transition('mode_clear', 'before', 5, 2) + transition('mode_clear', 'after', 6, 2)
+GALAXY = (DIALOG + CLEAR + 'Fork save load returned: result=1\n' + RESTORE + galaxy(2, 4)
+          + replay(2, 4) + TICK + retirement(4, 1) + CLOSE + SHUTDOWN)
+
+
 class ScoutGenerations(unittest.TestCase):
+    def test_galactic_cold_load(self):
+        for name in ('ForkArrival', 'ForkPostbattle'):
+            stats = galactic(GALAXY.replace('ForkArrival', name))
+            self.assertEqual((stats['before_load'], stats['after_load'], stats['presented']), (0, 1, 1))
+            self.assertEqual((stats['overlapping_frames'], stats['inside_draws']), (1, 2))
+            self.assertEqual(stats['transitions'], {'mode_clear': 2})
+            self.assertEqual(stats['retired'], {4: 1})
+            self.assertEqual(stats['example']['generation'], 4)
+
+        # The final old tape completes inside the load fence. A direct
+        # startup present without a request is unrelated to this packet.
+        before = transition('mode_clear', 'before', 3, 1, awaiting=1)
+        drain = before + replay(1, 3) + retirement(3, 1) + transition('mode_clear', 'after', 4, 1)
+        pre = replay(0, 3).splitlines()[0] + '\n' + galaxy(1, 3) + TICK
+        trace = pre + GALAXY.replace(CLEAR, drain)
+        stats = galactic(trace)
+        self.assertEqual((stats['before_load'], stats['after_load'], stats['presented']), (1, 1, 2))
+        self.assertEqual(stats['overlapping_frames'], 1)
+        for bad in (trace.replace('awaiting=1', 'awaiting=0'), trace.replace(replay(2, 4), replay(2, 4, 0)),
+                    trace.replace(drain, drain.replace(replay(1, 3), '') + replay(1, 3)),
+                    trace.replace(galaxy(1, 3), galaxy(1, 4)), trace.replace(retirement(3, 1), '')):
+            with self.assertRaises(ValueError):
+                galactic(bad)
+
+    def test_galactic_fallback(self):
+        fallback = 'Fork fallback sync=123 reason=QueryInterface\n'
+        direct = fallback + galaxy(1, 4, 0) + replay(1, 4).splitlines()[0] + '\n'
+        trace = GALAXY.replace(galaxy(2, 4), direct + galaxy(2, 4)).replace(retirement(4, 1), retirement(4, 2))
+        stats = galactic(trace)
+        self.assertEqual(stats['fallbacks'], {'QueryInterface': 1})
+        self.assertEqual(stats['presented'], 1)
+        for bad in (trace.replace(fallback, ''), trace.replace(fallback, fallback * 2),
+                    trace.replace('fallback sync=123', 'fallback sync=122'),
+                    trace.replace('QueryInterface', 'gpu_fence_failed'),
+                    fallback + trace.replace(fallback, ''), trace.replace(galaxy(1, 4, 0), galaxy(1, 4))):
+            with self.assertRaises(ValueError):
+                galactic(bad)
+
+    def test_galactic_invalid_evidence(self):
+        for old, new in [
+            (CLEAR, ''), (CLOSE, ''), (DIALOG, ''), ('title_match=1', 'title_match=0'),
+            ('result=1', 'result=0'), (RESTORE, ''), (RESTORE, RESTORE * 2),
+            ('mode_clear', 'battle_load'), ('drained=1', 'drained=0'),
+            ('phase=after generation=4', 'phase=after generation=5'),
+            ('outstanding=0', 'outstanding=1'), ('thread=123', 'thread=456'),
+            (galaxy(2, 4), ''), (galaxy(2, 4), galaxy(2, 4) * 2),
+            (galaxy(2, 4), galaxy(2, 3)), (galaxy(2, 4), galaxy(2, 4, 0)),
+            (galaxy(2, 4), galaxy(3, 4)), (galaxy(2, 4), galaxy(2, 4).rstrip() + ' extra=1\n'),
+            ('present_id=12', 'present_id=11'), ('generation=4 baseline', 'generation=3 baseline'),
+            ('status=0', 'status=141953144'), ('errors=0', 'errors=1'),
+            ('consumer=456', 'consumer=123'), (TICK, ''), ('sample=380', 'sample=360'),
+            (retirement(4, 1), ''), (retirement(4, 1), retirement(4, 2)),
+            (retirement(4, 1), retirement(4, 1).replace('owner=123', 'owner=99')),
+            ('reclaimed=1', 'reclaimed=0'), ('peak=1', 'peak=4'), ('registered=0', 'registered=1'),
+            (SHUTDOWN, ''), (SHUTDOWN, SHUTDOWN * 2),
+        ]:
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                galactic(GALAXY.replace(old, new, 1))
+        for record in ('resample', 'borrowed geometry', 'frame storage', 'view snapshot', 'mapped view'):
+            with self.subTest(record=record), self.assertRaises(ValueError):
+                galactic(f'Fork {record} serial=2 source=1\n' + GALAXY)
+
     def test_vulkan_only_on_stock_withdrawal_writer(self):
         from test_rebuild_checkpoint import campaign
         for args in (dict(scout='idle'), dict(saved='existing'), dict(mod='rr'), dict(merge=True),

@@ -308,6 +308,12 @@ class SceneReuse(unittest.TestCase):
                   + result)
         self.assertEqual(verify_dxvk_replay(report, driver), dict(replays=1, acquired=1, queued=1))
 
+        galaxy = report.replace(ready, '')
+        self.assertEqual(verify_dxvk_replay(galaxy, driver, galactic=True)['queued'], 1)
+        with self.assertRaises(RuntimeError):
+            verify_dxvk_replay(galaxy.replace(result, ''), driver, galactic=True)
+        with self.assertRaises(RuntimeError):
+            verify_dxvk_replay(galaxy, driver, campaign=True, galactic=True)
         load = 'Fork generation reason=battle_load phase=after generation=2\n'
         pop = 'Fork generation reason=mode_pop phase=after generation=3\n'
         campaign = report.replace(ready, load).replace(result, pop + result)

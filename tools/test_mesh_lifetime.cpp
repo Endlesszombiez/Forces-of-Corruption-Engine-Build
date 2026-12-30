@@ -137,6 +137,68 @@ struct Event final:IDirect3DQuery9 {
     HRESULT STDMETHODCALLTYPE GetData(void*,DWORD,DWORD) override { return status; }
 };
 
+// Only the three IUnknown slots of this device stand-in may be called.
+// Event supplies a separate GPU fence and the baseline makes no device calls.
+struct Capability final:IUnknown {
+    ULONG refs=1;
+    unsigned queries=0;
+    HRESULT status=E_NOINTERFACE;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid,void** out) override {
+        assert(!capturing); // forwarded queries must already have flushed
+        ++queries;
+        *out=nullptr;
+        if (iid!=__uuidof(IDirect3DDevice9Ex)) return E_NOINTERFACE;
+        if (status==S_OK) {
+            *out=this;
+            AddRef();
+        }
+        return status;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+    ULONG STDMETHODCALLTYPE Release() override { assert(refs); return --refs; }
+};
+
+void Check_Capabilities() {
+    for (const auto status : {E_NOINTERFACE,S_OK,E_FAIL}) {
+        Capability device;
+        device.status=status;
+        Event marker;
+        marker.status=S_OK;
+        auto* real=reinterpret_cast<IDirect3DDevice9*>(&device);
+        auto* proxy=Attach(real,false);
+        assert(proxy!=real && device.queries==1 && device.refs==1);
+        channel.baseline=[](Tape&,IDirect3DDevice9*) noexcept {return true;};
+        channel.slots[0].done=&marker;
+        Arm(true,351);
+        Begin();
+        assert(capturing);
+        unsigned calls=0;
+        Record("DrawMesh",[&calls](IDirect3DDevice9*) noexcept { ++calls; return S_OK; });
+        void* out=proxy;
+        assert(proxy->QueryInterface(__uuidof(IDirect3DDevice9Ex),nullptr)==E_POINTER);
+        for (const auto& iid : {__uuidof(IUnknown),__uuidof(IDirect3DDevice9)}) {
+            assert(proxy->QueryInterface(iid,&out)==S_OK && out==proxy && device.refs==2);
+            proxy->Release();
+        }
+        assert(capturing && !calls && device.queries==1 && device.refs==1);
+        assert(proxy->QueryInterface(__uuidof(IDirect3DDevice9Ex),&out)==status);
+        if (status==E_NOINTERFACE) {
+            assert(!out && capturing && !calls && !marker.issues && device.queries==1);
+            // An unrelated unsupported IID must still take the original barrier.
+            out=proxy;
+            assert(proxy->QueryInterface(__uuidof(IDirect3DQuery9),&out)==E_NOINTERFACE && !out);
+        } else if (status==S_OK) {
+            assert(out==&device && device.refs==2);
+            static_cast<IUnknown*>(out)->Release();
+        } else assert(!out);
+        assert(!capturing && calls==1 && marker.issues==1 && device.queries==2 && device.refs==1);
+        assert(!Seal());
+        Detach();
+        assert(marker.refs==1 && !channel.real && !channel.submitted);
+        assert(proxy->Release()==0 && !device.refs);
+    }
+}
+
 void Check_Retirement() {
     Event marker;
     channel.real=reinterpret_cast<IDirect3DDevice9*>(&marker);
@@ -189,6 +251,7 @@ void Check_Retirement() {
 
 int main() {
     Check_Identity();
+    Check_Capabilities();
     Check_Retirement();
     std::puts("Mesh lifetime identity, callback reuse, worker draw and event retirement passed");
 }

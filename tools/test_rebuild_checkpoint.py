@@ -57,7 +57,12 @@ def archive():
 
 
 def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_terms=None, bindings=False,
-             projection=None, leg=None, scout=None, cohort=None, mod=None, merge=False, dxvk_replay=False):
+             projection=None, leg=None, scout=None, cohort=None, mod=None, merge=False, dxvk_replay=False,
+             galactic_replay=False):
+    if galactic_replay:
+        require(saved and scout in ('travel', 'arrival') and fixed_step
+                and not any((leg, cohort, mod, merge, dxvk_replay)), 'Expected a stock galactic reader')
+    vulkan_worker = dxvk_replay or galactic_replay
     if dxvk_replay:
         require(scout == 'withdraw' and fixed_step and not any((saved, leg, cohort, mod, merge)),
                 'Vulkan campaign replay requires a stock withdrawal writer')
@@ -81,7 +86,7 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
     (profile / 'package.txt').write_text(sha + '\n')
     settings = 'Enabled=1\nVerboseLogging=1\n'
     driver_log = root / 'StarWarsG_vulkan.log'
-    if dxvk_replay:
+    if vulkan_worker:
         settings += 'Vulkan=1\nExplicitMSAA=1\nSamples=0\n'
     (root / 'enhancements.ini').write_text(settings)
     if saved:
@@ -105,8 +110,11 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
                EAW_FORK_CLICK_PLANETS='1', EAW_FORK_STORY_UPDATES='1', EAW_FORK_CAMPAIGN_FRAMES='0',
                EAW_FORK_SELECT_PLANETS='1', EAW_FORK_MOUSE_INPUT='1', EAW_FORK_SAVE_DIALOG='1',
                EAW_FORK_LOAD_GAME='1')
-    if dxvk_replay:
+    if vulkan_worker:
         env['EAW_FORK_DXVK_REPLAY'] = '1'
+    if galactic_replay:
+        env.update(EAW_FORK_GALACTIC_REPLAY='1', EAW_FORK_DRAW_CLOCK='1', EAW_FORK_DRAW_CARRY='1',
+                   EAW_FORK_FRAME_REPLAY='worker', EAW_FORK_FRAME_METRICS='regions', EAW_FORK_WORKERS='4')
     if projection:
         env['EAW_FORK_PROJECTION'] = projection
     if bindings:
@@ -170,7 +178,7 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
                 report = log.read_text(errors='replace')
                 if 'probe failed' in report or 'UNRESOLVED' in report:
                     break
-                if dxvk_replay and dxvk_failed(report, driver_log):
+                if vulkan_worker and dxvk_failed(report, driver_log):
                     break
                 if (cohort or scout) and saved:
                     if (scout == 'travel' and 'Fork save dialog complete:' not in report or
@@ -201,12 +209,18 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
             and 'background=1' in report and 'UNRESOLVED' not in report and 'probe failed' not in report
             and '[exit] result=0 steam=1' in verbose and 'missing=0' in verbose
             and not any(s in verbose for s in ('[guard]', '[crash]', 'sync_error=1', '[lua error]')), log)
-    if dxvk_replay:
+    if vulkan_worker:
         import scout_generations
         require(not dxvk_failed(report, driver_log), log)
-        queue = verify_dxvk_replay(report, driver_log.read_text(errors='replace'), campaign=True)
-        generations = scout_generations.verify(report)
-        require(queue['queued'] == generations['battle_presented'], 'Unmatched Vulkan battle receipts')
+        queue = verify_dxvk_replay(report, driver_log.read_text(errors='replace'),
+                                   campaign=dxvk_replay, galactic=galactic_replay)
+        if galactic_replay:
+            generations = scout_generations.galactic(report)
+            print('Galactic generations', generations, flush=True)
+            require(queue['queued'] == generations['presented'], 'Unmatched Vulkan galactic receipts')
+        else:
+            generations = scout_generations.verify(report)
+            require(queue['queued'] == generations['battle_presented'], 'Unmatched Vulkan battle receipts')
         print('Vulkan campaign presentations', queue, flush=True)
     if cohort:
         require(f'Fork campaign begin: name={cohort};' in report and 'Fork campaign initialized: players=' in report

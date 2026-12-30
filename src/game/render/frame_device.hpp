@@ -5,6 +5,7 @@
 #include <new>
 #include <cstddef>
 #include <climits>
+#include <cstdio>
 #include "frame_tape.hpp"
 #include "transparent_pass.hpp"
 
@@ -71,6 +72,15 @@ class Device_Proxy final : public IDirect3DDevice9 {
     // renderer shutdown. Every proxy reference pins this exact device, even
     // after a new device has been attached to the recording channel.
     IDirect3DDevice9* const real;
+    // Interface availability is fixed for the lifetime of this COM object.
+    // Only a definitive negative answer can be served without exposing an
+    // unwrapped device. Never share this result across device replacements.
+    static bool No_Extended_Device(IDirect3DDevice9* device) noexcept {
+        ComPtr<IDirect3DDevice9Ex> extended;
+        const auto hr=device->QueryInterface(IID_PPV_ARGS(&extended));
+        return hr==E_NOINTERFACE && !extended;
+    }
+    const bool no_extended;
     std::atomic<ULONG> references{1};
     bool Recording() const noexcept {
         return capturing && capturing->device==real;
@@ -79,7 +89,8 @@ class Device_Proxy final : public IDirect3DDevice9 {
         if ((capturing || awaiting) && Native_Device()==real) frames::Barrier(reason);
     }
 public:
-    explicit Device_Proxy(IDirect3DDevice9* device) noexcept : real(device) {}
+    explicit Device_Proxy(IDirect3DDevice9* device) noexcept
+        : real(device),no_extended(No_Extended_Device(device)) {}
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppvObj) noexcept override {
         if (!ppvObj) return E_POINTER;
         if (riid==__uuidof(IUnknown) || riid==__uuidof(IDirect3DDevice9)) {
@@ -87,8 +98,27 @@ public:
             AddRef();
             return S_OK;
         }
-        Barrier("QueryInterface");
-        return real->QueryInterface(riid,ppvObj);
+        // Preserve the recording identity before a forwarded query can
+        // flush the tape. Other interfaces, including DXVK interop, still
+        // require the prefix to finish before any native pointer escapes.
+        const auto serial=Recording() ? capturing->serial : 0;
+        const auto sync=serial ? capturing->frame : 0;
+        const auto generation=serial ? capturing->generation : 0;
+        const auto iid=riid;
+        const bool cached=no_extended && iid==__uuidof(IDirect3DDevice9Ex);
+        HRESULT hr=E_NOINTERFACE;
+        if (cached) *ppvObj=nullptr;
+        else {
+            Barrier("QueryInterface");
+            hr=real->QueryInterface(riid,ppvObj);
+        }
+        if (serial) std::fprintf(stderr,
+            "Fork device query sync=%u serial=%llu generation=%llu path=%s status=%ld "
+            "iid=%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x\n",
+            sync,serial,generation,cached ? "negative" : "forward",static_cast<long>(hr),
+            iid.Data1,iid.Data2,iid.Data3,iid.Data4[0],iid.Data4[1],iid.Data4[2],iid.Data4[3],
+            iid.Data4[4],iid.Data4[5],iid.Data4[6],iid.Data4[7]);
+        return hr;
     }
     ULONG STDMETHODCALLTYPE AddRef() noexcept override {
         references.fetch_add(1,std::memory_order_relaxed);

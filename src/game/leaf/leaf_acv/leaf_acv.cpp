@@ -1,5 +1,6 @@
 #include "game/io/verbose_log.hpp"
 #include "game/saves/slot_layout.hpp"
+#include "game/render/frame_lifecycle.hpp"
 #include "game/ui/enhancements.hpp"
 #include "game/ui/update_notice.hpp"
 #include "game/saves/space_visibility.hpp"
@@ -536,6 +537,12 @@ static std::uint32_t Load_Slot_ACV(void* self, std::int32_t slot, const char* fo
         (record->Title.Size==10 && std::memcmp(record->Title.c_str(),engine::saves::Dialog_Wide_Text(0x140802788),20)==0) :
         layout.Title==engine::saves::Dialog_Wide_Text(0x140802788);
     if (automatic && !layout.Galactic) return reject();
+    // Completion may present the last old frame and run owner callbacks.
+    // Copy the selection first, then fence even an empty mode stack. A
+    // quarantined GPU marker or completion exception must fail before we
+    // close the dialog, install the load flag or discard reference fixups.
+    const auto metadata_version=record ? record->Value : layout.Version;
+    engine::graphics::frames::End_Generation("mode_clear");
     // A rejected snapshot must leave the live list available for retry or Cancel.
     // Only the manual caller owns this dialog. Keep it closed during actual restore.
     if (from_dialog) {
@@ -545,8 +552,8 @@ static std::uint32_t Load_Slot_ACV(void* self, std::int32_t slot, const char* fo
     manager->AutoSave=automatic;
     foundation::reset_reference_fixups();
     foundation::set_load_flag(1);
-    foundation::selected_save_metadata()=record ? record->Value : layout.Version;
-    if ((*engine::modes::Manager_Field<void*,0x38>())) Clear_All_Game_Modes_WP(engine::modes::Manager_Field<void,0x0>());
+    foundation::selected_save_metadata()=metadata_version;
+    if ((*engine::modes::Manager_Field<void*,0x38>())) Clear_Drained_Modes_WP(engine::modes::Manager_Field<void,0x0>());
     reimpl::original<void(*)(void*)>(0x140030f10)(engine::ui::HUD_Field<void,0x0>());
     Shutdown_Script_Globals_ZB(); Reset_Lua_Debugger_RB();
     std::uint32_t success=0;
