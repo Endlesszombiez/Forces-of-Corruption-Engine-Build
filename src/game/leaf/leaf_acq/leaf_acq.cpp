@@ -245,7 +245,7 @@ void Render_Frame_ACQ(std::uint8_t allow_capture) {
     Render_Loop_Frame_ACQ(allow_capture, false);
 }
 
-void Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::timing::Presentation_Wait* wait, bool scheduled, bool capture_scene) {
+void Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::timing::Presentation_Wait* wait, bool scheduled, Frame_Dispatch_ACQ dispatch) {
     engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::RenderEntered);
     // rule 15: every return has only a residual call/temporary rax.
     if (!engine::application::Current().UI_Ready) return;
@@ -258,7 +258,7 @@ void Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::ti
     void* movie = engine::video::Field<void,0x140b306dd>();
     if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>() && Device_Is_Ready_ACQ()) Update_Current_Mode_LY(modes);
     engine::graphics::Set_Frame_Clear_Color(engine::graphics::Global_Color_Data(engine::graphics::Global_Color::Frame_Clear));
-    engine::graphics::frames::Capture recording(capture_scene,*engine::simulation::Synchronizer_Field<std::uint32_t,0>());
+    engine::graphics::frames::Capture recording(dispatch.Record,*engine::simulation::Synchronizer_Field<std::uint32_t,0>());
     if (!leaf::Begin_Render_Frame_ZO(nullptr,nullptr,1,1,1,0)) return;
     engine::graphics::shader_jobs::Frame shader_frame(*engine::simulation::Synchronizer_Field<std::uint32_t,0x0>());
     engine::graphics::frame_metrics::Begin(*engine::simulation::Synchronizer_Field<std::uint32_t,0x0>());
@@ -348,7 +348,11 @@ void Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::ti
         Capture_Screenshot_UJ();
         engine::video::Frame_Capture().Request = 0;
     }
+    const auto present_id=engine::graphics::frame_metrics::Current_Id();
     const bool handed_off=recording.Publish();
+    if (present_id && engine::graphics::frames::Enabled() && *engine::modes::Manager_Field<std::int32_t,0x1c>()==2)
+        std::fprintf(stderr,"Fork frame dispatch id=%u scheduled=%u requested=%u submitted=%u reason=%s\n",
+            present_id,unsigned(scheduled),unsigned(dispatch.Record),unsigned(handed_off),dispatch.Reason);
     if (!handed_off) Advance_Frame_Time_AAK();
     auto delay = scheduled ? 0u : engine::timing::Frame_Pacing().Next_Delay(engine::application::Startup().FPS_Cap);
     if (wait && delay) {

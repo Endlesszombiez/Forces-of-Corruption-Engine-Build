@@ -1667,14 +1667,19 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                             if(delta<0.0f)delta=0.0f;
                             auto* local = Local_Space_Battle_ACT();
                             auto* battle = local && *engine::simulation::Synchronizer_Field<U8,0xb0b5>() ? local : nullptr;
-                            const bool share_wait = split_pacing && local && !battle &&
-                                !*engine::simulation::Synchronizer_Field<U8,0x37>() &&
+                            // Modal camera sequences run at the synchronizer's own 30 Hz.
+                            // They can still publish a freshly extracted, complete draw list.
+                            // Keep interpolation, pose history, reuse and draw deferral off.
+                            const bool modal=*engine::simulation::Synchronizer_Field<U8,0x37>()!=0;
+                            const bool local_play = split_pacing && local && !battle &&
                                 !*engine::simulation::Synchronizer_Field<U8,0xb0b1>() &&
                                 !*engine::simulation::Synchronizer_Field<U8,0xb0b2>() &&
                                 !*engine::simulation::Synchronizer_Field<U8,0xb0b3>();
+                            const bool share_wait=local_play && !modal;
                             const auto cap=engine::application::Startup().FPS_Cap;
-                            const bool schedule=scheduled_draws && share_wait && clock.Rate() &&
+                            const bool independent=scheduled_draws && local_play && clock.Rate() &&
                                 cap>=static_cast<I32>(clock.Rate()) && cap<=1000;
+                            const bool schedule=independent && !modal;
                             draws.Bind(schedule ? reinterpret_cast<std::uintptr_t>(local) : 0,cap);
                             if (!battle) pacing = {};
                             const U32 step = battle ? static_cast<U32>(battle->Frame) : 0;
@@ -1752,13 +1757,24 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 // Decode stays on the owner. A captured update owns its pixels
                                 // or fences the prefix before a direct write. All other movies
                                 // keep the direct path, as does the draw deferral policy above.
-                                const bool capture_scene=regular && schedule && local==Local_Space_Battle_ACT() &&
-                                    !local->Tactical_Paused && (!*engine::video::Field<void*,0x140b30690>() ||
-                                     (engine::graphics::frames::Enabled() &&
-                                      leaf::Recordable_Bar_Loop_WL(engine::ui::Peek_Command_Bar(),false))) &&
-                                    !engine::ui::Splash_Control().Create_After_Frame;
+                                const auto dispatch=[&]() -> Frame_Dispatch_ACQ {
+                                    if (!regular) return {false,"midpoint"};
+                                    if (!local) return {false,"nonlocal_or_transition"};
+                                    if (battle) return {false,"fast_forward"};
+                                    if (!local_play) return {false,"special_pacing"};
+                                    if (!independent) return {false,"clock_or_cap"};
+                                    if (local!=Local_Space_Battle_ACT()) return {false,"mode_change"};
+                                    if (local->Tactical_Paused) return {false,"paused"};
+                                    if (modal && clock.Rate()!=30) return {false,"modal_transition"};
+                                    if (*engine::video::Field<void*,0x140b30690>() &&
+                                        !(engine::graphics::frames::Enabled() &&
+                                          leaf::Recordable_Bar_Loop_WL(engine::ui::Peek_Command_Bar(),false)))
+                                        return {false,"movie"};
+                                    if (engine::ui::Splash_Control().Create_After_Frame) return {false,"splash"};
+                                    return {true,modal ? "modal" : "scheduled"};
+                                }();
                                 Render_Loop_Frame_ACQ(static_cast<U8>(regular && delta!=0.0f), midpoint,
-                                                      share_wait ? &presentation : nullptr,draws.Active(),capture_scene);
+                                                      share_wait ? &presentation : nullptr,draws.Active(),dispatch);
                                 if (extraction_start && engine::graphics::frames::awaiting) {
                                     const auto elapsed_ns=engine::graphics::frames::Publication_Time()-extraction_start;
                                     draws.Align(now,clock.Rate(),clock.Credit(),elapsed_ns,current_frame,
