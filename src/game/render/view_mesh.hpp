@@ -267,7 +267,10 @@ struct Projected_View {
         // object must not reuse one another's temporal interpretation.
         if (pose.endpoints.laser!=capture.endpoints.laser) return false;
         camera=View_Draw::Camera::Intern(tape,view,capture.alpha);
-        if (!camera) return false;
+        if (!camera) {
+            if (pose.channels && pose.channels->valid) ++tape.result.compact.capacity;
+            return false;
+        }
         std::memcpy(&expected,rows,sizeof expected);
         inputs=capture.inputs;
         observe=capture.observe;
@@ -729,6 +732,9 @@ inline bool Share(frames::Tape& tape,frames::Mesh& mesh,const Capture* capture,
                 } else if (eligible) ++tape.result.compact.capacity;
                 return true;
             }
+            // The smaller ordinary delta may still fit. Keep the miss
+            // visible even when that fallback is the only draw recorded.
+            if (eligible) ++tape.result.compact.capacity;
             tape.used=before;
             tape.optional_used=saved;
             tape.view_camera=last;

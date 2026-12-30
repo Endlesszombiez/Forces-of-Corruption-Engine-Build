@@ -5,10 +5,27 @@ import tempfile
 import unittest
 
 from campaign_continuation import Leg, control, journey, scout_survivor, state
-from test_scout_roundtrip import phase
+from test_scout_roundtrip import native_restore, phase
 
 
 class Continuation(unittest.TestCase):
+    def test_native_reader_fixups(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / 'userdata/Save').mkdir(parents=True)
+            (root / 'userdata/Save/ForkPostbattle.PetroglyphFoC64Save').write_bytes(b'save')
+            (root / 'logs').mkdir()
+            log = root / 'logs/verbose-0.log'
+            sequence = ('[load] begin slot=2 dialog=1\n[load] snapshot validated bytes=4\n'
+                        '[load] reference fixups begin\n[load] reference fixups complete\n[load] result=1\n')
+            log.write_text(sequence)
+            native_restore(root, 'ForkPostbattle')
+            for bad in (sequence * 2, sequence.replace('bytes=4', 'bytes=3'), sequence.replace('result=1', 'result=0'),
+                        sequence.replace('[load] reference fixups complete\n', ''), sequence.replace('dialog=1', 'dialog=0')):
+                log.write_text(bad)
+                with self.assertRaises(RuntimeError):
+                    native_restore(root, 'ForkPostbattle')
+
     def test_route(self):
         trip = ('Fork fleet drag request: fleet=18 origin=9 destination=12 update=10\n'
                 'Fork fleet drag queued: events_added=3 update=11\n'

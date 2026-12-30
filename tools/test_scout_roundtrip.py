@@ -85,6 +85,38 @@ def phase(report, name, units):
     return int(control[3]), int(control[4]), rows
 
 
+def native_restore(root, title):
+    logs = list((root / 'logs').glob('verbose-*.log'))
+    require(len(logs) == 1, 'Expected one private reader log')
+    data = logs[0].read_text(errors='replace')
+    phases = re.findall(r'\[load\] (.*)', data)
+    size = (root / 'userdata/Save' / (title + '.PetroglyphFoC64Save')).stat().st_size
+    require(size and len(phases) == 5 and re.fullmatch(r'begin slot=\d+ dialog=1', phases[0])
+            and phases[1:] == [f'snapshot validated bytes={size}', 'reference fixups begin',
+                               'reference fixups complete', 'result=1'], f'Wrong native load sequence {phases}')
+
+
+def save_set(profile):
+    root = profile / 'EngineFork/FoC'
+    suffix = '.PetroglyphFoC64Save'
+    return {p.stem: slot(root, p.stem) for p in (root / 'userdata/Save').glob('*' + suffix)}
+
+
+def postbattle_rollback(exe, digest, writer):
+    # Open the original withdrawal slot before the retained reader sees
+    # any save produced by the onward journey.
+    t.idle()
+    expected = save_set(writer)
+    require(set(expected) == {'[AutoSave]', 'ForkPostbattle'}, 'Unexpected postbattle saves')
+    reader = t.campaign(exe, digest, writer, fixed_step=True, scout='withdraw')
+    verify(writer, reader, 'withdraw')
+    require('Fork save file begin:' not in (reader / 'campaign.log').read_text(errors='replace')
+            and save_set(writer) == expected == save_set(reader), 'Rollback modified the original saves')
+    require(t.digest(exe) == digest and (reader / 'package.txt').read_text().strip() == digest,
+            'Wrong postbattle reader')
+    t.idle()
+
+
 def verify(writer, reader, action):
     report, fresh = [(path / 'campaign.log').read_text(errors='replace') for path in (writer, reader)]
     source, kind, owner, target, absent = verify_journey(report, action)
@@ -99,6 +131,7 @@ def verify(writer, reader, action):
         require(units[0][1:] == (0, 0x3fffff, -1), 'Absent source persisted')
     else:
         require(units[0][1] == kind and units[0][3] == owner, 'Survivor mismatch')
+    native_restore(copy, 'ForkPostbattle')
     verify_restore(report, fresh, 'ForkPostbattle', frame, credits, units, sha)
     print('Graphics', scout_generations.verify(report), flush=True)
     print('Movie uploads', scout_generations.uploads(report), flush=True)
@@ -115,6 +148,10 @@ def verify_restore(report, fresh, title, frame, credits, units, sha):
     click = one(fresh, rf'post-load controls complete: options_roundtrip=1 planet_click=1 planet={finished[2]} ')
     require(dialog.end() <= native.start() < restored.start() < click.start() < finished.start(),
             'Wrong load slot or missing post-load input')
+    for name, start, end in (('loaded', native.end(), restored.start()), ('resumed', click.end(), finished.start())):
+        evidence = list(re.finditer(rf'^Fork (?:scout destination|postbattle (?:queues|roster|fleet)): phase={name} ',
+                                    fresh, re.M))
+        require(evidence and all(start < row.start() < end for row in evidence), f'Misplaced {name} evidence')
     require(saved[0] == loaded[0] == resumed[0] and saved[2] == loaded[2] == resumed[2], 'Control or links changed')
     require(frame == saved[1] and int(restored[1]) == loaded[1] and 0 <= loaded[1] - frame <= 5
             and int(finished[1]) == resumed[1] >= loaded[1] + 180 and restored.end() < finished.start()
@@ -172,6 +209,7 @@ def verify_arrival(writer, reader, final):
     require((roots[1] / 'arrival-probe-state.bin').read_bytes() == (roots[2] / 'save-probe-state.bin').read_bytes(),
             'Imported arrival observation changed')
     require(frame > verify_order(report, before, units), 'Second save did not advance')
+    native_restore(roots[2], 'ForkArrival')
     controller = verify_restore(report, fresh, 'ForkArrival', frame, credits, units, sha)
     require(controller == units[0][3], 'Wrong destination controller')
     require('Fork save file begin:' not in fresh, 'Unexpected write on last load')
@@ -189,7 +227,7 @@ def main():
                          help='Use Vulkan workers across both mode transitions and both current save readers')
     workers.add_argument('--dxvk-replay', action='store_true',
                         help='Verify Vulkan queue results for the stock withdrawal, then load saves on D3D9')
-    parser.add_argument('--rollback', help='Also restore the arrival in this retained compatible build')
+    parser.add_argument('--rollback', help='Restore both postbattle and arrival saves in this retained build')
     args = parser.parse_args()
     if args.campaign_cycle and not args.rollback:
         parser.error('--campaign-cycle requires a retained --rollback build')
@@ -222,6 +260,8 @@ def main():
         t.idle()
         with tempfile.TemporaryDirectory(dir=t.BUILD, prefix='rollback-install-') as private:
             exe = t.stage_install(args.game, Path(private), *old)
+            print('Postbattle rollback', old[1], flush=True)
+            postbattle_rollback(exe, old[1], writer)
             print('Arrival rollback', old[1], flush=True)
             rollback = t.campaign(exe, old[1], reader, fixed_step=True, scout='arrival')
             verify_arrival(writer, reader, rollback)

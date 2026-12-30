@@ -148,6 +148,56 @@ void Projected(const mw::Draw& source,bool transpose,bool corrupt,bool changed=t
     CHECK(stats.projected_fallback==unsigned(corrupt) && stats.projected_moved==unsigned(!corrupt));
 }
 
+// Force each admission boundary with a real source and destination tape.
+// A compact command can fail while the smaller delta draw still fits.
+void Admission(Tape& source,const mw::Draw& draw) {
+    const auto& pose=*draw.pose;
+    auto next=pose;
+    next.view[12]-=3;
+    CHECK(next.endpoints.Interpolate(.75f,next.sampled));
+    auto expected=Reference(next,next.sampled,false);
+    for (unsigned i=0;i<expected.size();++i)
+        if (i<40 || i>=56) expected[i]+=100.f;
+    mw::Library index{};
+    index.entries[mw::Library::Key(draw.mesh,pose.endpoints.id)]=&draw;
+    source.mesh_index=&index;
+    source.tick_geometry=std::make_shared<int>(42);
+    const bool share=std::exchange(gfx::frames::share_assets,true);
+    const bool independent=std::exchange(gfx::frames::independent_registers,true);
+    for (unsigned fault=0;fault<4;++fault) {
+        auto dest=std::make_unique<Tape>();
+        dest->controls=_mm_getcsr();
+        dest->serial=source.serial+1;
+        dest->view_open=true;
+        dest->view_source=&source;
+        dest->tick_geometry=source.tick_geometry;
+        // Case 1 has no camera storage. Case 2 can store only the camera.
+        // Case 3 can store the entire delta, but not the projected closure.
+        if (fault==1) dest->optional_used=1024*1024;
+        if (fault==2) dest->optional_used=1024*1024-80;
+        CHECK(dest->Init(fault==3 ? sizeof expected+sizeof(mw::View_Draw)+48 : 4096));
+        dest->begins=1;
+        auto* data=static_cast<float*>(dest->Space(sizeof expected));
+        CHECK(data);
+        std::memcpy(data,expected.data(),sizeof expected);
+        auto mesh=draw.mesh;
+        mesh.constants=data;
+        mw::Capture capture(&next,next.endpoints,&next.sampled,.75f);
+        capture.serial=dest->serial;
+        capture.semantics=next.semantics;
+        capture.inputs=next.inputs;
+        CHECK(mw::Share(*dest,mesh,&capture,&next.sampled,next.view,next.projection,data,sizeof expected));
+        CHECK(dest->meshes==1 && dest->draws==1 && !dest->malformed);
+        CHECK(dest->result.compact.planned==unsigned(fault==0));
+        CHECK(dest->result.compact.capacity==unsigned(fault!=0));
+        CHECK(dest->result.projected_planned==unsigned(fault==0 || fault==2));
+    }
+    gfx::frames::share_assets=share;
+    gfx::frames::independent_registers=independent;
+    source.mesh_index=nullptr;
+    source.tick_geometry.reset();
+}
+
 enum class Fault { None, Absent, Duplicate, Overlap, Gap, Ambiguous, Fixed };
 void Run(unsigned mask,bool transpose,unsigned lanes,Fault fault=Fault::None) {
     auto tape=std::make_unique<Tape>();
@@ -250,6 +300,7 @@ void Run(unsigned mask,bool transpose,unsigned lanes,Fault fault=Fault::None) {
     unsigned omitted=0;
     for (const auto& slot:pose.channels->slots) omitted+=slot.lanes;
     CHECK(pose.channels->static_lanes+omitted==expected.size());
+    if (mask==mw::Clip && !transpose) Admission(*tape,draw);
     Projected(draw,transpose,false,false);
     Projected(draw,transpose,false);
     if (mask&mw::Eye) Projected(draw,transpose,true);

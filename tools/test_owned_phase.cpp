@@ -284,6 +284,56 @@ void Projection_Boundary() {
     f.Execute("BNRISVDDXISVDEC");
 }
 
+void Replay_Block(bool failure) {
+    Fixture f;
+    {
+        Tape::Phase phase(&f.tape,2);
+        f.State();
+        f.Mesh_Draw(0,24,false);
+        f.Mesh_Draw();
+        CHECK(phase.Close());
+    }
+    f.tape.Close_World();
+    f.Mark("EndScene",'E');
+    CHECK(f.tape.result.blocks.compiled==1 && !f.tape.result.blocks.capacity);
+    capturing=nullptr;
+    f.page.reset();
+    f.tape.Execute();
+    CHECK(std::string_view(f.d.trace,f.d.n)=="BRISVDDE");
+    CHECK(f.tape.result.blocks.submitted==1 && f.tape.result.samples==2);
+    CHECK(f.tape.result.phase.ended==1 && f.tape.result.phase.meshes==2);
+    f.d.draws=f.d.n=0;
+    f.d.bound={};
+    f.d.fail=failure ? 'D' : 0;
+    auto target=std::make_unique<Tape>();
+    target->frame=f.tape.frame;
+    target->generation=f.tape.generation;
+    target->controls=f.tape.controls;
+    target->device=f.tape.device;
+    CHECK(target->Resample(f.tape,.75f)==(failure ? D3DERR_DEVICELOST : S_OK));
+    CHECK(std::string_view(f.d.trace,f.d.n)==(failure ? "RISVD" : "RISVDD"));
+    CHECK(!Pass_Bindings::active && !sampling && sample_alpha<0);
+    CHECK(target->result.sampled_phase.began==1 && target->result.sampled_phase.ended==unsigned(!failure));
+    CHECK(target->result.sampled_phase.meshes==(failure ? 1u : 2u));
+    CHECK(target->result.samples==(failure ? 0u : 2u));
+    CHECK(!target->result.phase.began && !target->result.blocks.submitted);
+    CHECK(!f.tape.result.sampled_phase.began && f.tape.result.phase.meshes==2 && f.tape.result.samples==2);
+    target.reset();
+    f.tape.Clear();
+    CHECK(f.d.ib[0].refs==1 && f.d.vb[0].refs==1 && f.d.decl[0].refs==1);
+}
+
+void Saturated_Block() {
+    Fixture f;
+    f.tape.optional_used=1024*1024;
+    Tape::Phase phase(&f.tape,2);
+    f.Mesh_Draw(0,24,false);
+    f.Mesh_Draw();
+    CHECK(phase.Close());
+    CHECK(!f.tape.result.blocks.compiled && f.tape.result.blocks.capacity==1);
+    f.Execute("BISVDDEC");
+}
+
 void Exact_Bindings() {
     Fixture f;
     {
@@ -373,6 +423,9 @@ int main() {
     Fixed_States('L',"BPAWYLEC");
     Fixed_States('Z',"BPAWYLISVDZEC");
     Projection_Boundary();
+    Replay_Block(false);
+    Replay_Block(true);
+    Saturated_Block();
     Exact_Bindings();
     for (auto reason:{Cut::Empty,Cut::Partial,Cut::Excess,Cut::Generic,Cut::Untracked,
                      Cut::Nested,Cut::Serial,Cut::Detached,Cut::Other_Pass}) Reject(reason);

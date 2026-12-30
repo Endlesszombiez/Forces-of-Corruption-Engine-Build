@@ -623,6 +623,9 @@ void Complete(const char* reason) noexcept {
         }
     }
     const auto& phase=r.phase;
+    if (r.blocks.compiled || r.blocks.capacity || r.sampled_phase.began) std::fprintf(stderr,
+        "Fork phase blocks serial=%llu compiled=%u capacity=%u submitted=%u sampled=%u meshes=%u\n",
+        t.serial,r.blocks.compiled,r.blocks.capacity,r.blocks.submitted,r.sampled_phase.ended,r.sampled_phase.meshes);
     if (phase.materials) std::fprintf(stderr,
         "Fork phase materials serial=%llu writes=%u\n",t.serial,phase.materials);
     if (phase.transforms || phase.lights) std::fprintf(stderr,

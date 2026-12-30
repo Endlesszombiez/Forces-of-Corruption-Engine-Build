@@ -88,7 +88,10 @@ public:
         long long start=0,first=0,final=0,end=0;
         unsigned thread=0,errors=0;
         Vertex_Registers::Stats vs{};
-        Pass_Bindings::Counts phase{};
+        Pass_Bindings::Counts phase{},sampled_phase{};
+        struct Blocks {
+            unsigned compiled=0,capacity=0,submitted=0;
+        } blocks;
         struct Opaque {
             unsigned thread=0,sealed=0,offered=0,attempts=0,accepted=0,groups=0,tasks=0,sorted=0;
             unsigned busy=0,unsupported=0,late=0,invalid=0,changed=0,capacity=0,local=0,closed=0;
@@ -413,6 +416,55 @@ public:
         Sample_Scope() noexcept;
         ~Sample_Scope();
     };
+    // A closed opaque bucket replaces its entire linked interval. Children
+    // stay at stable addresses for the pinned mesh and state dictionaries.
+    // This block alone owns their destruction, even on a failed submission.
+    struct Phase_Block : Command {
+        Command** steps;
+        unsigned length;
+        static void Release(Command* command) noexcept {
+            auto& block=*static_cast<Phase_Block*>(command);
+            for (unsigned i=0;i<block.length;++i) {
+                auto* child=block.steps[i];
+                child->destroy(child);
+            }
+            block.~Phase_Block();
+        }
+        static HRESULT Run(Tape& out,Command* command,IDirect3DDevice9* real) noexcept {
+            const auto& block=*static_cast<const Phase_Block*>(command);
+            const bool sampled=sample_alpha>=0;
+            auto& stats=out.result;
+            // Retimed uploads restore physical registers outside the file.
+            // Only a primary submission can use the enclosing vertex cache.
+            auto* file=sampled ? nullptr : active_vertex;
+            Pass_Bindings bindings;
+            bindings.Begin(sampled ? stats.sampled_phase : stats.phase);
+            HRESULT hr=S_OK;
+            for (unsigned i=0;i<block.length;++i) {
+                auto* child=block.steps[i];
+                if (child->track_vertex) {
+                    active_vertex=file;
+                    if (!stats.first) stats.first=Stamp();
+                } else Invalidate_Vertex();
+                hr=child->run(out,child,real);
+                if (child->track_vertex) {
+                    out.Note_Draw(hr);
+                    if (SUCCEEDED(hr)) {
+                        auto& phase=*bindings.stats;
+                        phase.last=stats.final;
+                        if (!phase.first) phase.first=phase.last;
+                    }
+                }
+                if (FAILED(hr)) break;
+            }
+            Pass_Bindings::active=nullptr;
+            if (SUCCEEDED(hr)) {
+                ++bindings.stats->ended;
+                if (!sampled) ++stats.blocks.submitted;
+            }
+            return hr;
+        }
+    };
     void Execute() noexcept {
         Sample_Scope standalone;
         auto saved=_mm_getcsr();
@@ -431,7 +483,7 @@ public:
         for (auto* c=head;c;c=c->next) {
             if (result.errors && !c->cleanup && !(c->end && open)) continue;
             if (c->draw && !result.first) result.first=Stamp();
-            if (c->track_vertex && !outer && sample_alpha<0) active_vertex=&file;
+            if ((c->track_vertex || c->run==Phase_Block::Run) && !outer && sample_alpha<0) active_vertex=&file;
             else if (active_vertex) Invalidate_Vertex();
             if (c->phase_start) bindings.Begin(result.phase);
             const auto hr=c->run(*this,c,device);
@@ -515,9 +567,11 @@ inline bool Tape::Phase::Close() noexcept {
     ++stats.offered;
     if (nested) { ++stats.nested; return false; }
     auto* first=before ? before->next : tape->head;
-    unsigned mesh_count=0;
+    unsigned mesh_count=0,length=0;
     for (auto* c=first;c;c=c->next) {
-        if (c->phase_start || c->phase_end || (!c->track_vertex && !c->sorted_state)) {
+        ++length;
+        if (c==tape->world.before || c==tape->world.through || c->phase_start || c->phase_end ||
+            (!c->track_vertex && !c->sorted_state)) {
             std::fprintf(stderr,"Fork phase rejection serial=%llu pass=%u meshes=%u expected=%u command=%s\n",
                          serial,index,mesh_count,expected,reason[0] ? reason : "untyped_run");
             ++stats.unknown;
@@ -530,8 +584,29 @@ inline bool Tape::Phase::Close() noexcept {
         ++stats.biased;
         stats.near_meshes+=mesh_count;
     }
-    first->phase_start=true;
-    tape->last->phase_end=true;
+    // Install only after the full interval fits. A saturated optional
+    // arena keeps the original ordered commands and binding boundaries.
+    auto& blocks=tape->result.blocks;
+    const auto saved=tape->optional_used;
+    auto* block=tape->Optional<Phase_Block>();
+    auto** steps=block ? tape->Optional<Command*>(length) : nullptr;
+    if (steps) {
+        unsigned at=0;
+        for (auto* c=first;c;c=c->next) steps[at++]=c;
+        block->steps=steps;
+        block->length=length;
+        block->run=Phase_Block::Run;
+        block->destroy=Phase_Block::Release;
+        if (before) before->next=block;
+        else tape->head=block;
+        tape->last=block;
+        ++blocks.compiled;
+    } else {
+        tape->optional_used=saved;
+        first->phase_start=true;
+        tape->last->phase_end=true;
+        ++blocks.capacity;
+    }
     ++stats.closed;
     stats.expected+=mesh_count;
     return true;

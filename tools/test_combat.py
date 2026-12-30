@@ -1144,6 +1144,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_rep
                 from tick_assets import opaque_coverage, register_coverage
                 print('Opaque worker groups', opaque_coverage(gameplay), flush=True)
                 print('Shader CPU replay', register_coverage(gameplay), flush=True)
+                from phase_blocks import validate as validate_blocks
+                print('Opaque phase blocks', validate_blocks(gameplay), flush=True)
                 from shader_channels import validate, validate_packed
                 print('Variable shader layouts', validate(gameplay), flush=True)
                 print('Packed alternate layouts', validate_packed(gameplay), flush=True)
