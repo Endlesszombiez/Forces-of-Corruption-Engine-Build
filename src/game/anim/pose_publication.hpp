@@ -53,6 +53,8 @@ struct Directory {
         unsigned first=0,count=0;
         Playback playback{};
         bool quantized=false;
+        std::uintptr_t backing=0;
+        Bone_Matrix zero{};
     };
     struct Child {
         graphics::tick_transforms::Key key;
@@ -65,10 +67,16 @@ struct Directory {
     struct Clip { Playback playback; unsigned tracks,first; };
     Clip clips[2048];
     unsigned heads[8192];
+    // Direct-mapped ACT receipts. A collision simply loses eligibility.
+    Id committed[8192];
+    Id& Receipt(const void* skeleton) noexcept {
+        return committed[Bucket(reinterpret_cast<std::uintptr_t>(skeleton)>>4)];
+    }
     Model models[Batch::model_limit];
     Rig rigs[2048];
     void Clear() noexcept {
         used=0;
+        std::memset(committed,0,sizeof committed);
         std::memset(heads,0,sizeof heads);
         std::memset(rigs,0,sizeof rigs);
         std::memset(clips,0,sizeof clips);
@@ -85,6 +93,8 @@ struct Result {
     const Bone_Matrix* palette=nullptr;
     bool verify=false;
     const std::uint8_t* visibility=nullptr;
+    Id* receipt=nullptr;
+    Id root=0;
     explicit operator bool() const noexcept { return world!=nullptr; }
     // The evaluator installs these rows before invoking any attachment
     // callbacks. Preserve the root palette row and all nonvisibility bits.
@@ -105,6 +115,7 @@ struct Result {
             auto& f=s.Flags.First[i];
             f=static_cast<std::uint8_t>((f&~4u)|((visibility ? unsigned(visibility[i-1]) : f&1u)<<2));
         }
+        if (receipt) *receipt=root;
     }
 };
 class Publication {
@@ -239,6 +250,10 @@ public:
         if (i==Batch::model_limit) { ++stats.capacity; return; }
         auto& head=directory->heads[Directory::Bucket(id)];
         directory->models[i]={id,reinterpret_cast<std::uintptr_t>(s),ptr,rig.index,head};
+        auto& entry=directory->models[i];
+        entry.backing=reinterpret_cast<std::uintptr_t>(s->Matrices[1].First);
+        // Row zero is authored storage. The worker never computes it.
+        std::memcpy(&entry.zero,s->Matrices[1].First,sizeof entry.zero);
         building->first[i]=Samples::limit;
         head=i+1;
     }
@@ -315,6 +330,49 @@ public:
         submitted=lease->Submit();
         if (!submitted) std::fprintf(stderr,"Fork skeleton fallback sync=%u reason=submit\n",sync);
     }
+    void Revoke(const void* skeleton) noexcept {
+        if (submitted) directory->Receipt(skeleton)=0;
+    }
+    // After both collections, before any effect dispatch. Copy directly
+    // into the frame arena. Neither directory nor lease survives in a task.
+    enum class Skin { Ready, Inactive, Unpaid, Changed, Playback, Rows };
+    template<class Model>
+    Skin Copy_Palette(const Model& model,void* destination) noexcept {
+        using namespace graphics::tick_transforms;
+        const auto* s=model.Skeleton;
+        if (!submitted || serial!=publication_serial || !rendering || !s || !destination)
+            return Skin::Inactive;
+        const auto* table=rendering->Current();
+        const auto id=directory->Receipt(s);
+        if (!table || !id) return Skin::Unpaid;
+        const auto* root=table->Find(Key::Read(model.Transform,model.Parent));
+        if (!root || id!=root->id || std::memcmp(model.Transform,root->current,48)) return Skin::Changed;
+        const auto i=directory->Find(id);
+        if (i==Batch::model_limit) return Skin::Unpaid;
+        const auto& m=directory->models[i];
+        if ((model.Flags[0]&0x20) || m.skeleton!=reinterpret_cast<std::uintptr_t>(s) ||
+            m.constants!=reinterpret_cast<std::uintptr_t>(s->Constants) ||
+            m.backing!=reinterpret_cast<std::uintptr_t>(s->Matrices[1].First) ||
+            !Supported(*s)) return Skin::Changed;
+        if (model.ClipB || model.Mode!=unsigned(bool(m.playback.clip)) ||
+            bool(model.ClipA)!=bool(m.playback.clip) ||
+            m.playback.clip!=Token(reinterpret_cast<std::uintptr_t>(model.ClipA)) ||
+            (m.playback.clip && (m.playback.generation!=Pose_Session::Generation() ||
+                m.playback.frame!=std::bit_cast<unsigned>(model.FrameA)))) return Skin::Playback;
+        const auto* packet=lease->Poll();
+        if (!packet) return Skin::Unpaid;
+        const auto& batch=*packet->data;
+        const auto* rows=batch.Palette(i);
+        const auto* c=s->Constants;
+        if (!rows || !batch.Matches(m.rig,unsigned(s->Count),c->Parents.First,c->Local.First,c->Inverse_Bind.First) ||
+            std::memcmp(batch.World(i),root->current,48)) return Skin::Changed;
+        const auto bytes=(s->Count-1)*sizeof(Bone_Matrix);
+        const auto* live=s->Matrices[1].First;
+        if (std::memcmp(&m.zero,live,sizeof m.zero) || std::memcmp(rows+1,live+1,bytes)) return Skin::Rows;
+        std::memcpy(destination,&m.zero,sizeof m.zero);
+        std::memcpy(static_cast<std::byte*>(destination)+sizeof m.zero,rows+1,bytes);
+        return Skin::Ready;
+    }
     bool Checking() const noexcept { return verify && submitted; }
     // Consume the result synchronously before any further ABI callback.
     Result Lookup(const Skeleton& s,const float* root,const void* clip=nullptr,float time=0) noexcept {
@@ -366,9 +424,9 @@ public:
         if (clip) {
             ++stats.adopted;
             stats.rows+=2u*(unsigned(s.Count)-1);
-            return {world,batch.Palette(i),verify,packet->samples->visibility+packet->first[i]};
+            return {world,batch.Palette(i),verify,packet->samples->visibility+packet->first[i],&directory->Receipt(&s),id};
         }
-        return {world,batch.Palette(i),verify};
+        return {world,batch.Palette(i),verify,nullptr,&directory->Receipt(&s),id};
     }
 };
 inline thread_local Publication publication;

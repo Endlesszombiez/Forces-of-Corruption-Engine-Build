@@ -1,4 +1,5 @@
 #include "skeleton.hpp"
+#include "pose_publication.hpp"
 #include "game/render/asset_loading.hpp"
 #include "game/chunk/chunk_reader.hpp"
 #include "game/render/render_statistics.hpp"
@@ -67,6 +68,7 @@ void Resize_Skeleton_Constants(void* object,std::int32_t requested){
  std::swap(c.Names,next.Names);std::swap(c.Parents,next.Parents);std::swap(c.Lengths,next.Lengths);std::swap(c.Local,next.Local);std::swap(c.Inverse_Bind,next.Inverse_Bind);
 }
 void Read_Skeleton_Bone(void* object,std::int32_t index,void* input){
+ poses::publication.Revoke(object);
  auto& s=*static_cast<Skeleton*>(object);auto& r=*static_cast<ChunkReaderClass*>(input);Require(index>=0&&index<s.Count);Validate(s);auto& c=*s.Constants;
  Require(Vector_Count(c.Names)>static_cast<unsigned>(index)&&Vector_Count(c.Lengths)>static_cast<unsigned>(index));
  std::string name;Require(r.Open_Chunk());{Chunk chunk{r};Require(r.Cur_Chunk_Id()==0x203&&r.Read_String(&name,nullptr));chunk.Close();}
@@ -80,6 +82,7 @@ void Read_Skeleton_Bone(void* object,std::int32_t index,void* input){
  s.Flags.First[index]=static_cast<std::uint8_t>((s.Flags.First[index]&0x86)|(enabled!=0)|(kind<<3));Identity(c.Inverse_Bind.First[index]);for(auto& m:s.Matrices)Identity(m.First[index]);
 }
 void Update_Skeleton_Bind_Pose(void* object){
+ poses::publication.Revoke(object);
  auto& s=*static_cast<Skeleton*>(object);Validate(s);if(s.Count)Identity(s.Matrices[0].First[0]);
  for(int i=1;i<s.Count;++i){Compose(s.Matrices[0].First[i],s.Matrices[0].First[s.Constants->Parents.First[i]],s.Constants->Local.First[i]);Compose(s.Matrices[1].First[i],s.Matrices[0].First[i],s.Constants->Inverse_Bind.First[i]);auto& f=s.Flags.First[i];f=static_cast<std::uint8_t>((f&~4u)|((f&1u)<<2));}
  auto* counter=graphics::Statistics_Field<float,0x24>()+graphics::Statistics().Index*12;*counter+=static_cast<float>(s.Count);
@@ -94,6 +97,7 @@ HRESULT Load_Skeleton(Skeleton& target,ChunkReaderClass& r) noexcept {
   while(Remaining(r)){Require(r.Open_Chunk());Chunk chunk{r};chunk.Close();}
   Update_Skeleton_Bind_Pose(&next);for(int i=1;i<next.Count;++i)Inverse(next.Matrices[0].First[i],next.Constants->Inverse_Bind.First[i]);
   for(int i=0;i<next.Count;++i)if(next.Flags.First[i]&0x78)++next.Constants->Animated;
+  poses::publication.Revoke(&target);
   Swap(target,next);return S_OK;
  }catch(const Invalid&){return HRESULT_FROM_WIN32(ERROR_BAD_FORMAT);}catch(const std::bad_alloc&){return E_OUTOFMEMORY;}catch(...){return E_FAIL;}
 }

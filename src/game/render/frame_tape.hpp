@@ -99,6 +99,11 @@ public:
         unsigned samples=0,quads=0,interpolated=0,billboards=0;
         unsigned retimed_worlds=0,retimed_quads=0;
         unsigned shared_uploads=0,shared_bytes=0,shared_quads=0;
+        struct Skin {
+            unsigned attempts=0,unbound=0,layout=0,overwritten=0,capacity=0,recorded=0;
+            unsigned draws=0,bones=0,unique=0,replayed=0,roots=0,root_only=0;
+            long long first=0,last=0;
+        } skin;
         unsigned asset_bindings=0,asset_draws=0,tick_bindings=0,tick_draws=0;
         unsigned view_meshes=0,view_poses=0,view_moved=0;
         unsigned pose_draws=0,pose_endpoints=0;

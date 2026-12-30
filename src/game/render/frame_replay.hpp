@@ -622,6 +622,11 @@ void Complete(const char* reason) noexcept {
     if (r.vs.requested) std::fprintf(stderr,
         "Fork vertex file serial=%llu requested=%u submitted=%u skipped=%u trimmed=%u registers=%u written=%u errors=%u\n",
         t.serial,r.vs.requested,r.vs.submitted,r.vs.skipped,r.vs.trimmed,r.vs.registers,r.vs.written,r.errors);
+    const auto& sk=r.skin;
+    if (sk.attempts || sk.draws) std::fprintf(stderr,
+        "Fork skin draws serial=%llu attempts=%u unbound=%u layout=%u overwritten=%u capacity=%u recorded=%u draws=%u bones=%u unique=%u replayed=%u roots=%u root_only=%u first=%lld last=%lld errors=%u\n",
+        t.serial,sk.attempts,sk.unbound,sk.layout,sk.overwritten,sk.capacity,sk.recorded,
+        sk.draws,sk.bones,sk.unique,sk.replayed,sk.roots,sk.root_only,sk.first,sk.last,r.errors);
     if (r.tick_bindings) std::fprintf(stderr,"Fork tick bindings serial=%llu shared=%u submitted=%u\n",
         t.serial,r.tick_bindings,r.tick_draws);
     if (r.asset_bindings || r.asset_draws) std::fprintf(stderr,"Fork geometry bindings serial=%llu shared=%u submitted=%u meshes=%u errors=%u\n",

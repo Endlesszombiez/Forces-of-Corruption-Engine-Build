@@ -462,7 +462,35 @@ void Attachments(Scene& scene) {
             CHECK(caught);
             pose.flags[1]&=~4;
         }
+        using Skin=poses::Publication::Skin;
+        Bone_Matrix copy[3]{};
+        const auto copy_skin=[&] { return publication.Copy_Palette(model,copy); };
+        CHECK(copy_skin()==Skin::Unpaid);
         result.Commit(pose.s);
+        model.Flags[0]|=0x20;
+        CHECK(copy_skin()==Skin::Changed);
+        model.Flags[0]&=~0x20;
+        CHECK(copy_skin()==Skin::Ready && !std::memcmp(copy,pose.palette,sizeof copy));
+        ++model.FrameA;
+        CHECK(copy_skin()==Skin::Playback);
+        --model.FrameA;
+        for (auto& row:pose.palette) {
+            row.Row[1][2]=-0.f;
+            CHECK(copy_skin()==Skin::Rows);
+            row.Row[1][2]=0.f;
+        }
+        CHECK(!std::memcmp(copy,pose.palette,sizeof copy));
+        auto original=pose.s.Matrices[1];
+        pose.s.Matrices[1]={copy,copy+3,copy+3};
+        CHECK(copy_skin()==Skin::Changed);
+        pose.s.Matrices[1]=original;
+        model.Transform[3]+=1;
+        CHECK(copy_skin()==Skin::Changed);
+        model.Transform[3]-=1;
+        publication.Revoke(&pose.s);
+        CHECK(copy_skin()==Skin::Unpaid);
+        result.Commit(pose.s);
+        CHECK(copy_skin()==Skin::Ready);
         CHECK(Same(pose.world[2],164) && Same(pose.palette[2],154));
         CHECK((pose.flags[1]&4)==0 && (pose.flags[2]&4)==4);
         eval.Bind(child.Transform,&model,bone,pose.world[2].Row[0],ordinal);
@@ -475,6 +503,7 @@ void Attachments(Scene& scene) {
         ++playback.frame;
         CHECK(!Matches_Playback(key.matrix,playback));
         Pose_Session::Invalidate();
+        CHECK(copy_skin()==Skin::Playback);
         CHECK(!publication.Lookup(pose.s,root,&clip,.25f));
     }
     mesh_table.store(old_table);

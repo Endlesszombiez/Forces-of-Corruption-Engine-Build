@@ -17,6 +17,8 @@
 #include "material_frame.hpp"
 #include "hierarchy_model.hpp"
 #include "tick_attachments.hpp"
+#include "game/anim/pose_publication.hpp"
+#include "skin_program.hpp"
 #include "tick_assets.hpp"
 #include "renderable_mesh.hpp"
 #include "mesh_packet.hpp"
@@ -185,10 +187,15 @@ void mesh_inputs::Seal(mesh_inputs::Frame& inputs,materials::Frame& materials,Re
         return skeleton && skeleton==task.Material && skeleton->Count>0 &&
             tick_attachments::Count(skeleton->Matrices[1])>=unsigned(skeleton->Count);
     };
+    auto copy_skin=[](const Mesh_Render_Task& task,void* destination) noexcept {
+        const auto* child=static_cast<const Renderable*>(task.Base.Task);
+        const auto* model=static_cast<const Hierarchy_Model*>(child->Parent);
+        return unsigned(animation::poses::publication.Copy_Palette(*model,destination));
+    };
     auto writer=groups.Open(&context);
     if (!inputs.Seal(context,Mesh_Task_Table,serial,trusted,
                      HD_Units_Active() ? nullptr : model::Vertex_Declaration,
-                     [&](void*& renderer,unsigned hint) noexcept { materials.Bind(renderer,serial,hint); },batches,&writer))
+                     [&](void*& renderer,unsigned hint) noexcept { materials.Bind(renderer,serial,hint); },batches,&writer,copy_skin))
         std::fprintf(stderr,"Fork mesh inputs unavailable serial=%llu reason=capacity\n",serial);
     else groups.Publish(writer);
 }
@@ -547,6 +554,72 @@ std::uintptr_t Draw_Mesh_Level(void* object,std::uint8_t snapshot) {
     frames::Barrier("synchronous_mesh");
     return Draw_Level(object,snapshot,false);
 }
+// Unlike a rigid draw, the prefix is an authored gather of bone rows.
+// The arena owns the palette, gather and remaining registers through GPU
+// retirement. The same immutable command works on replay and translated views.
+struct Skin_Draw {
+    frames::Mesh mesh;
+    skin_program::Program program;
+    HRESULT operator()(IDirect3DDevice9* device) const noexcept {
+        alignas(16) float registers[4*255];
+        const auto total=mesh.low+mesh.high_count;
+        if (total>255 || !program.Expand(mesh.constants,mesh.low,registers)) return D3DERR_INVALIDCALL;
+        const unsigned prefix=program.count*3;
+        if (total>prefix) std::memcpy(registers+4*prefix,mesh.constants+4*prefix,(total-prefix)*16);
+        const auto hr=mesh.Submit(device,registers);
+        if (SUCCEEDED(hr) && frames::Tape::executing) {
+            auto& stats=frames::Tape::executing->skin;
+            ++stats.draws;
+            stats.replayed+=frames::sample_result!=nullptr;
+            stats.roots+=program.roots;
+            stats.bones+=program.count-program.roots;
+            stats.unique+=program.unique-unsigned(program.roots!=0);
+            if (program.count==program.roots) ++stats.root_only;
+            else if (!frames::sample_result) {
+                // Only fresh draws containing a computed row can witness overlap.
+                stats.last=frames::Stamp();
+                if (!stats.first) stats.first=stats.last;
+            }
+        }
+        return hr;
+    }
+};
+static bool Record_Skin(frames::Tape& tape,frames::Mesh& mesh,const mesh_inputs::Local& input,
+                        const float* native,float* storage) noexcept {
+    auto& stats=tape.result.skin;
+    ++stats.attempts;
+    auto* binding=skin_inputs::Binding::active;
+    if (!binding || !binding->written || !binding->Matches(input.skeleton,input.indices) ||
+        binding->source.Rows!=input.pool->matrices+input.palette.first ||
+        binding->indices.Values!=input.pool->indices+input.palette.offset) {
+        ++stats.unbound;
+        return false;
+    }
+    const auto& range=input.palette;
+    const auto total=mesh.low+mesh.high_count;
+    if (total>255 || range.count>85 || 3*range.count>mesh.low ||
+        (mesh.high_count && mesh.high_first<mesh.low)) {
+        ++stats.layout;
+        return false;
+    }
+    skin_program::Program program;
+    if (!program.Pack(binding->source.Rows,range.rows,binding->indices.Values,range.count,
+                      native,mesh.low,storage)) {
+        ++stats.overwritten;
+        return false;
+    }
+    const auto prefix=3*range.count;
+    if (mesh.low>prefix) std::memcpy(storage+4*prefix,native+4*prefix,(mesh.low-prefix)*16);
+    if (mesh.high_count) std::memcpy(storage+4*mesh.low,native+4*mesh.high_first,mesh.high_count*16);
+    Skin_Draw draw{std::move(mesh),program};
+    if (tape.Store("DrawMesh",std::move(draw))) {
+        ++stats.recorded;
+        return true;
+    }
+    mesh=std::move(draw.mesh);
+    ++stats.capacity;
+    return false;
+}
 // Consume existing cache updates exactly once. The legacy narrow mesh queue
 // and full-scene capture are mutually exclusive. Reserve before touching
 // bindings so an unsupported range can take the ordinary path intact.
@@ -595,6 +668,11 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
     if (shared && tape.tick_geometry.get()==input->page) {
         mesh.paid=true;
         ++tape.result.tick_bindings;
+    }
+    if (!pose && input && input->palette.paid &&
+        Record_Skin(tape,mesh,*input,bindings.constants,reinterpret_cast<float*>(storage))) {
+        result=S_OK;
+        return true;
     }
     // Moving sources get first refusal on their own immutable register
     // packet. The adjacent template cannot supersede a complete independent

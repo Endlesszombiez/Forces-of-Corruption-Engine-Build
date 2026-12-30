@@ -348,7 +348,8 @@ static HRESULT Apply_Bindings(void* owner,void* context_a,void* context_b,materi
         for(std::size_t i=0;bindings.First!=bindings.Last&&i<static_cast<std::size_t>(bindings.Last-bindings.First);++i){const auto hr=bindings.First[i]->Apply(owner);if(FAILED(hr))return hr;}
         if(auto* handle=Field<void*>(owner,0xa8)){
             const auto count=Field<unsigned>(owner,0xa4);
-            if(alternate_bindings){std::int32_t copied=0;auto* data=Copy_Indexed_Transforms(&Transforms(),&copied);if(!data||copied<0||copied>85)return D3DERR_INVALIDCALL;leaf::Cache_Vertex_Shader_Constants(0,data,static_cast<unsigned>(copied*3));}
+            if(alternate_bindings){std::int32_t copied=0;auto* data=Copy_Indexed_Transforms(&Transforms(),&copied);if(!data||copied<0||copied>85)return D3DERR_INVALIDCALL;leaf::Cache_Vertex_Shader_Constants(0,data,static_cast<unsigned>(copied*3));
+                skin_inputs::Binding::Wrote(Transforms(),copied);}
             else {auto* pointers=Transform_Pointers(&Transforms());if(!pointers||count>256)return D3DERR_INVALIDCALL;const auto hr=Slot<HRESULT(*)(void*,void*,const void*,unsigned)>(effect,42)(effect,handle,pointers,count);if(FAILED(hr))return hr;}
         }
     }

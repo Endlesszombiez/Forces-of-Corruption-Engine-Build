@@ -57,7 +57,7 @@ class Frame {
     unsigned singles=0,single_recorded=0;
     unsigned long long serial=0;
     skin_inputs::Builder builder;
-    unsigned skin_reads=0,skin_misses=0;
+    unsigned skin_reads=0,skin_misses=0,skin_sources[6]{};
     unsigned pinned=0,uses=0,bypass=0,invalid=0,disabled=0;
     // Hold the typed owner through ACT task cleanup even if an early
     // prefix flush retires the source tape inside a native callback.
@@ -153,6 +153,9 @@ public:
         if (serial && (builder.tasks || skin_misses))
             std::fprintf(stderr,"Fork skin inputs serial=%llu tasks=%u shared=%u rows=%u indices=%u reads=%u misses=%u\n",
                          serial,builder.tasks,builder.shared,builder.rows,builder.indices,skin_reads,skin_misses);
+        if (serial && builder.tasks) std::fprintf(stderr,
+            "Fork skin source serial=%llu paid=%u inactive=%u unpaid=%u changed=%u playback=%u rows=%u\n",
+            serial,skin_sources[0],skin_sources[1],skin_sources[2],skin_sources[3],skin_sources[4],skin_sources[5]);
         if (serial) std::fprintf(stderr,"Fork geometry inputs serial=%llu pinned=%u levels=%u uses=%u bypass=%u invalid=%u disabled=%u\n",
                                  serial,pinned+shared,storage->levels.used,uses,bypass,invalid,disabled);
         if (tick) std::fprintf(stderr,"Fork tick geometry serial=%llu hits=%u distinct=%u misses=%u\n",
@@ -191,7 +194,7 @@ public:
     template<class Bind=std::nullptr_t,class Capture=std::nullptr_t>
     bool Seal(Render_Task_Context& context,const void* table,unsigned long long id,
               Check trusted=nullptr,Layout layout=nullptr,Bind bind=nullptr,const mesh_batch::Index* batches=nullptr,
-              Capture capture=nullptr) noexcept {
+              Capture capture=nullptr,unsigned (*copy_skin)(const Mesh_Render_Task&,void*) noexcept=nullptr) noexcept {
         if (storage || !table) return false;
         std::uint64_t total=0;
         for (auto& list:context.Lists) total+=list.Count;
@@ -248,8 +251,13 @@ public:
                     const bool valid=trusted && trusted(task);
                     auto& pool=storage->pool;
                     if (valid && !pool) pool.reset(new(std::nothrow) skin_inputs::Pool);
+                    auto copy=[&](void* out) noexcept {
+                        const auto reason=copy_skin ? copy_skin(task,out) : 1u;
+                        ++skin_sources[reason];
+                        return !reason;
+                    };
                     if (!valid || !pool ||
-                        !builder.Add(*pool,*static_cast<skin_inputs::Source*>(task.Material),*indices,palette)) {
+                        !builder.Add(*pool,*static_cast<skin_inputs::Source*>(task.Material),*indices,palette,copy)) {
                         ++skipped;
                         ++skin_misses;
                         continue;

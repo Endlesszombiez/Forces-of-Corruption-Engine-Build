@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <type_traits>
 
 namespace engine::graphics::skin_inputs {
 // ABI views used by both ordinary D3DX and alternate register binding.
@@ -14,6 +15,7 @@ static_assert(offsetof(Source,Rows)==0x40 && offsetof(Indices,Values)==8 && offs
 // indices and the unused-looking row zero are part of the authored data.
 struct Range {
     unsigned first=0,rows=0,offset=0,count=0;
+    bool paid=false;
 };
 struct Pool {
     static constexpr unsigned row_limit=32768,index_limit=65536;
@@ -25,7 +27,8 @@ struct Builder {
     const Source* last=nullptr;
     const void* prior_rows=nullptr;
     Range prior{};
-    bool Add(Pool& pool,const Source& source,const Indices& list,Range& result) noexcept {
+    template<class Copy=std::nullptr_t>
+    bool Add(Pool& pool,const Source& source,const Indices& list,Range& result,Copy copy=nullptr) noexcept {
         if (!source.Rows || source.Count<=0 || source.Count>256 ||
             !list.Values || list.Count<=0 || list.Count>256 ||
             unsigned(list.Count)>list.Capacity || unsigned(list.Count)>Pool::index_limit-indices) return false;
@@ -38,9 +41,10 @@ struct Builder {
         if (!reuse && n>Pool::row_limit-rows) return false;
         result={reuse ? prior.first : rows,n,indices,unsigned(list.Count)};
         if (!reuse) {
-            std::memcpy(pool.matrices+rows,source.Rows,n*48);
+            if constexpr (!std::is_same_v<Copy,std::nullptr_t>) result.paid=copy(pool.matrices+rows);
+            if (!result.paid) std::memcpy(pool.matrices+rows,source.Rows,n*48);
             rows+=n;
-        } else ++shared;
+        } else { ++shared; result.paid=prior.paid; }
         std::memcpy(pool.indices+indices,list.Values,list.Count*sizeof(std::int32_t));
         indices+=list.Count;
         ++tasks;
@@ -64,6 +68,13 @@ struct Binding {
     Source source{};
     Indices indices{};
     unsigned* reads;
+    bool written=false;
+    static void Wrote(const Transform_State& state,int count) noexcept {
+        auto* b=active;
+        if (b && b->bound==&state)
+            b->written=state.Use_Indices && b->Matches(state.Context,state.Other_Context) &&
+                       count>0 && b->indices.Count==count;
+    }
     Binding(Pool* pool,Range range,const void* owner,const void* list,unsigned* counter) noexcept :
         skeleton(owner),mesh(list),reads(counter) {
         if (outer) {
@@ -100,6 +111,7 @@ struct Binding {
             state.Other_Context=saved_indices;
             state.Use_Indices=saved_use;
             state.Dirty_Transforms=1;
+            outer->written=false;
         }
         active=outer;
     }

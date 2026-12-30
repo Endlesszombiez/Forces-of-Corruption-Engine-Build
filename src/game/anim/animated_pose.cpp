@@ -31,6 +31,7 @@ void Compose_Bone_Scalar(const Bone_Matrix* parent,const Bone_Matrix* local,Bone
 }
 }
 void Evaluate_Animated_Skeleton(void* self,std::uintptr_t,const void* root,void* animation,float time) {
+    poses::publication.Revoke(self);
     auto* skeleton=static_cast<Skeleton*>(self); const auto* transform=static_cast<const Bone_Matrix*>(root);
     if(skeleton->Count<0) throw std::invalid_argument("Negative bone count");
     if(!skeleton->Count) return;
@@ -136,6 +137,7 @@ void Compose_Skeleton_Scalar(const Bone_Matrix& parent, const Bone_Matrix& local
 }
 }
 float Evaluate_Static_Skeleton(void* self, std::uintptr_t, const float* root) {
+    poses::publication.Revoke(self);
     auto* skeleton = static_cast<Skeleton*>(self);
     if(skeleton->Count<0) throw std::invalid_argument("Negative bone count");
     if(!skeleton->Count) return *(graphics::Statistics_Field<float,0x24>()+graphics::Statistics().Index*12);
@@ -195,6 +197,7 @@ void Compose_Blended_Scalar(const Bone_Matrix& parent,const Bone_Matrix& local,B
 
 }
 void* Evaluate_Blended_Skeleton(void* self,std::uintptr_t,const float* root,void* clipA,float frameA,void* clipB,float frameB,float blend) {
+    poses::publication.Revoke(self);
     auto* state=static_cast<Skeleton*>(self);
     if(state->Count<0) throw std::invalid_argument("Negative bone count");
     if(!state->Count) return graphics::Statistics_Field<float,0x24>();
