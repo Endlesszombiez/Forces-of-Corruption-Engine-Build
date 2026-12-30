@@ -30,8 +30,12 @@ void Test() {
         work.Begin(owner.get(),7,ix);
         if (round) foundation::testing::Fail_Allocation_After(0);
         for (unsigned i=0;i<2048;++i) {
-            auto* row=static_cast<Mesh_Render_Task*>(Arena::Allocate(owner.get(),matrix,0,1,true,part));
+            const bool indexed=i%2==0;
+            auto* row=static_cast<Mesh_Render_Task*>(Arena::Allocate(owner.get(),indexed ? matrix : nullptr,
+                                                                     0,1,true,indexed ? part : nullptr,true));
             CHECK(row);
+            auto slots=Arena::Lookup(owner.get(),row,7,ix.get());
+            CHECK(slots.geometry==unsigned(indexed) && slots.material==unsigned(indexed));
             row->Base.VTable=&native;
             row->Base.Flags=i;
             auto reused=pool.Attach(list,*row,invalidate);

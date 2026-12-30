@@ -29,7 +29,7 @@ static_assert(offsetof(Extra_Pass,Effect)==0x28);
 struct Free_Task {void operator()(void* p)const noexcept{if(!mesh_batch::Arena::Retire(p))foundation::Deallocate(p);}};
 void Submit(Renderable_Mesh& model,Render_Task_Context& context,alD3dMesh* mesh,alD3dEffectInstance* effect,int phase,bool counters,unsigned ordinal,const mesh_batch::Part* route){
  if(phase<0||phase>=12)throw std::out_of_range("Mesh render phase");
- auto* row=mesh_batch::Arena::Allocate(&context,model.Transform,ordinal,unsigned(model.Submeshes.Count),counters,route);
+ auto* row=mesh_batch::Arena::Allocate(&context,model.Transform,ordinal,unsigned(model.Submeshes.Count),counters,route,phase!=8 && phase!=11);
  std::unique_ptr<void,Free_Task> task(row?row:foundation::Allocate(0x80));
  Construct_Mesh_Task_With_Rows(task.get(),&context,&model,reinterpret_cast<std::uintptr_t>(mesh),effect,
                                &model.World_Bounds,route ? model.Transform : nullptr);

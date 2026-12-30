@@ -51,7 +51,7 @@ def gameplay_assets(log):
     return after
 
 
-def batches(log):
+def batches(log, *, check_dense=False):
     """Require exact task retirement and indexed matches in both camera views."""
     from analyze_scene_reuse import fields
     from analyze_view_snapshot import VIEW
@@ -78,6 +78,19 @@ def batches(log):
             row = fields(line)
             require(row['serial'] not in routes, f'Duplicate route proof {line}')
             routes[row['serial']] = row
+    dense = {}
+    if check_dense:
+        pattern = schema('dense buckets', 'serial tracked recycled sealed geometry effects cleanup misses')
+        for line in log.splitlines():
+            if line.startswith('Fork dense buckets'):
+                require(pattern.fullmatch(line), f'Invalid mesh bucket proof {line}')
+                row = fields(line)
+                serial = row['serial']
+                require(serial not in dense and serial in traces['mesh arena']
+                        and 0 < row['tracked'] <= traces['mesh arena'][serial]['issued']
+                        and max(row[k] for k in ('recycled', 'sealed', 'geometry', 'effects', 'cleanup')) <= row['tracked'],
+                        f'Unbalanced mesh bucket {serial}')
+                dense[serial] = row
     arena = traces['mesh arena']
     require(routes.keys() == arena.keys(), 'Missing or orphaned mesh route evidence')
     leases = traces['tick lease']
@@ -100,7 +113,7 @@ def batches(log):
         receipt = traces['tick bindings'].get(serial)
         if routes[serial]['tasks'] and g and m and receipt and receipt['shared'] == receipt['submitted'] > 0:
             used.add(serial)
-    pairs = 0
+    pairs = dense_pairs = 0
     for line in log.splitlines():
         if not VIEW.fullmatch(line):
             continue
@@ -110,14 +123,23 @@ def batches(log):
             require(leases[src]['sequence'] == leases[dst]['sequence'] and
                     leases[src]['sync'] == leases[dst]['sync'] == row['sync'], f'Wrong paid pair {dst}')
             pairs += 1
+            if check_dense and all(n in dense and all(dense[n][k] for k in
+                    ('recycled', 'sealed', 'geometry', 'effects', 'cleanup')) for n in (src, dst)):
+                dense_pairs += 1
     require(pairs, 'No matching pair of indexed source and view draws')
-    return dict(pairs=pairs, tasks=sum(r['issued'] for r in arena.values()),
+    result = dict(pairs=pairs, tasks=sum(r['issued'] for r in arena.values()),
                 overflow=sum(r['overflow'] for r in arena.values()),
                 unmatched=sum(r['unmatched'] for r in arena.values()),
                 geometry=sum(r['direct'] for r in geometry.values()),
                 material=sum(r['direct'] for r in material.values()),
                 routes={key: sum(r[key] for r in routes.values())
                         for key in ('accepted', 'tasks', 'dirty', 'missing', 'changed')})
+    if check_dense:
+        require(dense_pairs, 'No dense mesh processing in a verified paid view pair')
+        result['dense'] = {k: sum(r[k] for r in dense.values()) for k in
+                           ('tracked', 'recycled', 'sealed', 'geometry', 'effects', 'cleanup', 'misses')}
+        result['dense']['pairs'] = dense_pairs
+    return result
 
 
 def coverage(log):

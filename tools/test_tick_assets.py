@@ -133,6 +133,14 @@ class TickAssets(unittest.TestCase):
                        f'Fork indexed material serial={serial} direct=3\n')
         self.assertEqual(batches(report), dict(pairs=1, tasks=10, overflow=0, unmatched=2, geometry=10, material=6,
                                                routes=dict(accepted=4, tasks=8, dirty=2, missing=0, changed=0)))
+        dense = ('Fork dense buckets serial=1 tracked=5 recycled=3 sealed=4 geometry=3 effects=3 cleanup=3 misses=1\n')
+        combined = report + dense + dense.replace('serial=1', 'serial=2')
+        self.assertEqual(batches(combined, check_dense=True)['dense'],
+                         dict(pairs=1, tracked=10, recycled=6, sealed=8, geometry=6, effects=6, cleanup=6, misses=2))
+        for change in ('', dense * 2, dense.replace('effects=3', 'effects=0'), dense.replace('tracked=5', 'tracked=6'),
+                       dense.replace('serial=1', 'serial=7'), dense.replace('sealed=4', 'sealed=6')):
+            with self.assertRaises(RuntimeError):
+                batches(combined.replace(dense, change), check_dense=True)
         route = next(l for l in report.splitlines(keepends=True) if l.startswith('Fork mesh routes '))
         for change in ('', route*2, route.replace('tasks=4', 'tasks=6'), route.replace('tasks=4', 'tasks=0'),
                        route.replace('accepted=2', 'accepted=0'), route.replace('serial=1', 'serial=3')):

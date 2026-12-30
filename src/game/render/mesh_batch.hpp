@@ -94,6 +94,7 @@ class Arena {
     struct Storage {
         alignas(16) Mesh_Render_Task tasks[capacity];
         Slots hints[capacity];
+        bool live[capacity];
         std::uint16_t order[12][capacity];
     };
     static inline thread_local std::unique_ptr<Storage> spare;
@@ -143,16 +144,23 @@ public:
         return parts;
     }
     static void* Allocate(const void* owner,const void* matrix,unsigned ordinal,unsigned count,bool primary,
-                          const Part* route=nullptr) noexcept {
+                          const Part* route=nullptr,bool allow_unindexed=false) noexcept {
         auto* a=current;
         if (!a || a->context!=owner) return nullptr;
         if (a->issued==capacity) { ++a->overflow; return nullptr; }
         auto slots=route ? route->slots : a->index->Find(matrix,ordinal,count);
         if (route) ++a->issued_parts;
-        if (!slots.geometry) { ++a->unmatched; return nullptr; }
+        if (!slots.geometry) {
+            ++a->unmatched;
+            // A native opaque task needs storage even if a new attachment
+            // has no published asset. No slots or material handles inferred.
+            if (!allow_unindexed) return nullptr;
+            slots={};
+        }
         if (!primary) slots.material=0;
         const auto i=a->issued++;
         a->storage->hints[i]=slots;
+        a->storage->live[i]=true;
         auto& task=a->storage->tasks[i];
         task={};
         return &task;
@@ -171,7 +179,7 @@ public:
         auto* a=current;
         if (!a || a->context!=&owner || phase>=12 || phase==8 || phase==11) return;
         const auto i=a->Position(task);
-        if (i==capacity || !a->storage->hints[i].geometry) return;
+        if (i==capacity || !a->storage->live[i]) return;
         auto& row=a->storage->tasks[i];
         if (!a->table) a->table=row.Base.VTable;
         auto& n=a->sizes[phase];
@@ -198,7 +206,7 @@ public:
             const auto i=result.order[j];
             auto& task=data.tasks[i];
             auto* node=reinterpret_cast<Render_Context_Node*>(task.Base.Link);
-            if (!data.hints[i].geometry || task.Base.VTable!=a->table || !node ||
+            if (!data.live[i] || task.Base.VTable!=a->table || !node ||
                 prior->Prev!=node || node->Next!=prior || node->Links[0] ||
                 node->Links[1]!=&task || node->Links[2]!=&list ||
                 (use==Use::Geometry && (task.Base.Pending || task.Base.Status))) return miss();
@@ -225,9 +233,9 @@ public:
         if (!a) return false;
         const auto i=a->Position(task);
         if (i==capacity) return false;
-        auto& slots=a->storage->hints[i];
-        if (slots.geometry) {
-            slots={};
+        if (a->storage->live[i]) {
+            a->storage->live[i]=false;
+            a->storage->hints[i]={};
             ++a->retired;
         }
         return true;
