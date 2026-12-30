@@ -158,6 +158,18 @@ struct Reduction {
 using Queue=jobs::Snapshot_Queue<Reduction,2>;
 inline thread_local Queue queue;
 
+// Simulation-owned attachment endpoints. The pose worker sees numeric
+// skeletons only. These two ACT tables retain no scene or worker pointers.
+// Bind admits a row only after the ABI's actual attachment write agrees.
+struct Prepared_Children {
+    Table rows;
+    unsigned ordinal[Table::limit];
+    bool bound[Table::limit];
+    Id staged_by[Table::limit];
+    void Clear() noexcept { rows.Clear(); }
+};
+constexpr Id prepared_tag=Id{1}<<61;
+
 struct Journal {
     // Two outstanding packets can pin a source and a result each. The
     // newest published table and a private inline destination never wait.
@@ -182,6 +194,37 @@ struct Journal {
     static constexpr unsigned tail_limit=2048;
     Setter tail[tail_limit];
     Table late[2];
+    static constexpr unsigned invalid_slot=~1u;
+    unsigned late_slot[2][Table::limit];
+    // Legacy endpoints bridge a late worker only for the same attachment.
+    const Table* Previous(const Key& key,unsigned slot) const noexcept {
+        if (prior_children) {
+            const auto& p=*prior_children;
+            const auto i=p.rows.Index(key.matrix);
+            if (i!=Table::limit && p.bound[i] && p.ordinal[i]==slot && p.rows.keys[i]==key)
+                return &p.rows;
+        }
+        if (!last) return nullptr;
+        const auto i=last->Index(key.matrix);
+        return i!=Table::limit && late_slot[last==late+1][i]==slot && last->keys[i]==key ? last : nullptr;
+    }
+    std::unique_ptr<Prepared_Children> children[2];
+    Prepared_Children* prepared=nullptr;
+    const Prepared_Children* prior_children=nullptr;
+    void Rotate_Children(bool consecutive) noexcept {
+        prior_children=consecutive ? prepared : nullptr;
+        prepared=nullptr;
+    }
+    Prepared_Children* Output_Children() noexcept {
+        if (!prepared) {
+            auto& slot=children[prior_children && prior_children==children[0].get()];
+            if (!slot) slot.reset(new(std::nothrow) Prepared_Children);
+            if (!slot) return nullptr;
+            prepared=slot.get();
+            prepared->Clear();
+        }
+        return prepared;
+    }
     Table* evaluated=nullptr;
     const Table* last=nullptr;
     std::uintptr_t mode=0;
@@ -366,6 +409,7 @@ public:
         j.epoch=generation;
         j.sync=sync;
         j.step=after;
+        j.Rotate_Children(previous!=nullptr);
         j.last=previous ? j.evaluated : nullptr;
         j.evaluated=&j.late[j.last==j.late];
         j.evaluated->Clear();
@@ -381,6 +425,20 @@ public:
 inline const Table* Published(std::uintptr_t mode,Id epoch,unsigned sync) noexcept {
     if (!journal || journal->mode!=mode || journal->epoch!=epoch || journal->sync!=sync) return nullptr;
     return journal->published.get();
+}
+inline void Revoke(Id matrix) noexcept {
+    auto* children=journal && journal->published ? journal->prepared : nullptr;
+    if (!children) return;
+    const auto i=children->rows.Index(matrix);
+    if (i!=Table::limit) children->bound[i]=false;
+}
+inline const Value* Prepared(const Key& key,unsigned ordinal) noexcept {
+    const auto* children=journal && journal->published ? journal->prepared : nullptr;
+    if (!children) return nullptr;
+    const auto i=children->rows.Index(key.matrix);
+    if (i==Table::limit || !children->bound[i] || children->ordinal[i]!=ordinal ||
+        children->rows.keys[i]!=key) return nullptr;
+    return &children->rows.values[i];
 }
 inline const Value* Evaluated(Key key) noexcept {
     const auto& table=*journal->evaluated;
@@ -433,10 +491,11 @@ class Binding {
     const void* parent;
     const void* layer;
     int bone;
+    const unsigned ordinal;
     Key child{};
 public:
-    Binding(const void* ctx,const void* model,const void* scene,const void* item,int index) noexcept :
-        context(ctx),object(item),parent(model),layer(scene),bone(index) {
+    Binding(const void* ctx,const void* model,const void* scene,const void* item,int index,unsigned slot=~0u) noexcept :
+        context(ctx),object(item),parent(model),layer(scene),bone(index),ordinal(slot) {
         binding=nullptr;
         if (!frame || !item || !model || !ctx) return;
         child=Key::Read(reinterpret_cast<const float*>(static_cast<const std::byte*>(item)+0x38),model);
@@ -447,6 +506,7 @@ public:
     static bool Applies(const void* ctx,const void* item) noexcept {
         return binding && binding->frame==rendering && binding->context==ctx && binding->object==item;
     }
+    unsigned Ordinal() const noexcept { return ordinal; }
     // Validate at the mesh task's actual slot-12 read, after child callbacks.
     // No model callback, key or bone array is handed to a worker.
     bool Qualify(Key& key,std::uintptr_t scene,const Table& table) const noexcept {
@@ -463,6 +523,8 @@ public:
 class Evaluation;
 inline thread_local Evaluation* evaluation=nullptr;
 class Evaluation {
+    inline static thread_local Id sequence=0;
+    const Id serial=++sequence;
     Evaluation* outer=evaluation;
     Render* frame=rendering;
     const float* rows;
@@ -500,15 +562,69 @@ public:
         const auto* value=table ? table->Find(e->key) : nullptr;
         return value && value->id==e->root && value->current==selected ? e->root : 0;
     }
-    void Bind(const float* child,const void* parent,int bone,const float* computed) const noexcept {
-        if (!root || frame!=rendering || !frame->Current()) return;
+    // Called only from a validated Lookup before any attachment callbacks.
+    // Take a value copy of the worker result, never a pointer to its lease.
+    static bool Stage(const Key& child,unsigned ordinal,const float* world) noexcept {
+        const auto* e=evaluation;
+        if (!e || e->frame!=rendering || !rendering || !rendering->Current() ||
+            !child.root || child.root!=e->root || child.parent_birth!=e->key.birth ||
+            child.parent!=Token(reinterpret_cast<std::uintptr_t>(e->rows)-0x38)) return false;
+        auto* out=journal->Output_Children();
+        if (!out) return false;
+        const auto* prior=e->continuous ? journal->Previous(child,ordinal) : nullptr;
+        // Multiple evaluations may observe this same immutable product.
+        // Never overwrite an earlier row with a different binding.
+        const auto i=out->rows.Index(child.matrix);
+        if (i!=Table::limit) {
+            out->bound[i]=false;
+            if (out->ordinal[i]!=ordinal || out->rows.keys[i]!=child ||
+                std::memcmp(out->rows.values[i].current,world,48)) return false;
+            out->staged_by[i]=e->serial;
+            return true;
+        }
+        const auto* value=out->rows.Write(child,world,prior,next_id);
+        if (!value) return false;
+        const auto index=value-out->rows.values;
+        out->rows.values[index].id|=prepared_tag;
+        out->ordinal[index]=ordinal;
+        out->staged_by[index]=e->serial;
+        out->bound[index]=false;
+        return true;
+    }
+    void Bind(const float* child,const void* parent,int bone,const float* computed,unsigned ordinal=~0u) const noexcept {
+        if (!frame || frame!=rendering || !frame->Current()) return;
         auto k=Key::Read(child,parent);
-        if (k.parent_birth!=key.birth || reinterpret_cast<std::uintptr_t>(parent)+0x38!=reinterpret_cast<std::uintptr_t>(rows)) return;
+        if (!root || !computed) { Revoke(k.matrix); return; }
+        if (k.parent_birth!=key.birth || reinterpret_cast<std::uintptr_t>(parent)+0x38!=reinterpret_cast<std::uintptr_t>(rows)) {
+            Revoke(k.matrix);
+            return;
+        }
         k.root=root;
         k.bone=bone;
+        bool conflict=false;
+        if (auto* product=journal->prepared) {
+            const auto i=product->rows.Index(k.matrix);
+            if (i!=Table::limit) {
+                conflict=product->staged_by[i]==serial;
+                product->bound[i]=false;
+                if (product->staged_by[i]==serial && product->rows.keys[i]==k &&
+                    product->ordinal[i]==ordinal &&
+                    !std::memcmp(product->rows.values[i].current,computed,48)) {
+                    product->bound[i]=true;
+                    ++frame->children;
+                    return;
+                }
+            }
+        }
         // Child rows are world-space. A parent cut also cuts children,
         // even with an unchanged parent identity and attachment bone.
-        journal->evaluated->Write(k,computed,journal->last,next_id,false,!continuous);
+        auto& j=*journal;
+        const auto* prior=continuous ? j.Previous(k,ordinal) : nullptr;
+        if (const auto* v=j.evaluated->Write(k,computed,prior,next_id,false,!continuous)) {
+            const auto i=v-j.evaluated->values;
+            j.late_slot[j.evaluated==j.late+1][i]=conflict ? Journal::invalid_slot : ordinal;
+            j.evaluated->values[i].id&=~prepared_tag;
+        }
         ++frame->children;
     }
 };

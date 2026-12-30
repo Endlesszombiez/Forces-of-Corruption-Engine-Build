@@ -448,6 +448,17 @@ struct Snapshot {
     }
 };
 
+// Count each successful world submission once on the packet that drew it.
+// Tag 101 identifies the static child subset of tick-published poses.
+template<class Stats> inline void Record_World_Draw(Stats& stats,rigid::Id id) noexcept {
+    ++stats.world_draws;
+    if (id>>63) {
+        ++stats.tick_worlds;
+        if constexpr (requires { stats.attachment_draws; })
+            stats.attachment_draws+=(id>>61)==5;
+    } else if (id>>62) ++stats.derived_worlds;
+}
+
 struct Draw {
     frames::Mesh mesh;
     const Snapshot* pose;
@@ -461,9 +472,7 @@ struct Draw {
                 auto& stats=*pose->result;
                 ++stats.source_draws;
                 stats.object_draws+=pose->output.payload!=nullptr;
-                ++stats.world_draws;
-                if (pose->endpoints.id>>63) ++stats.tick_worlds;
-                else if (pose->endpoints.id>>62) ++stats.derived_worlds;
+                Record_World_Draw(stats,pose->endpoints.id);
             }
             return hr;
         }
@@ -498,10 +507,8 @@ struct Draw {
         if (changes.count && pose->channels && pose->channels->Matches(mesh,pose->semantics) && SUCCEEDED(hr))
             ++stats.channels.retimed;
         if (rebuilt && SUCCEEDED(hr)) {
-            ++stats.world_draws;
             if (changes.count) ++stats.retimed_worlds;
-            if (pose->endpoints.id>>63) ++stats.tick_worlds;
-            else if (pose->endpoints.id>>62) ++stats.derived_worlds;
+            Record_World_Draw(stats,pose->endpoints.id);
         }
         return hr;
     }

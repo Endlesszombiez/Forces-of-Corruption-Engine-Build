@@ -60,10 +60,12 @@ void Update_Hierarchy_Pose(void* self,std::uintptr_t pass_rdx,std::uintptr_t pas
     object->Flags&=0xdf;
     for(std::uint32_t i=0;i<static_cast<std::uint64_t>(object->Attachments.Last-object->Attachments.First);++i) {
         auto& record=object->Attachments.First[i];auto* child=record.Object;std::int32_t bone=record.Bone;
-        if (tick_transforms::rendering && !(child->Type_Flags&2) &&
-            bone>=0 && bone<object->Skeleton->Count && !(object->Skeleton->Flags.First[bone]&0x78))
+        if (tick_transforms::rendering) {
+            const bool eligible=!(child->Type_Flags&2) && bone>=0 && bone<object->Skeleton->Count &&
+                !(object->Skeleton->Flags.First[bone]&0x78);
             publication.Bind(reinterpret_cast<const float*>(reinterpret_cast<const std::byte*>(child)+0x38),
-                self,bone,object->Skeleton->Matrices[0].First[bone].Row[0]);
+                self,bone,eligible ? object->Skeleton->Matrices[0].First[bone].Row[0] : nullptr,i);
+        }
         // signature from call site 0x14012c915: rcx child, rdx transform; r8 is slot-address scratch.
         reinterpret_cast<void(*)(void*,const animation::Bone_Matrix*)>(child->Vtable[11])(child,object->Skeleton->Matrices[0].First+bone);
         if(!bone) {

@@ -193,9 +193,7 @@ struct Mapped_Draw {
             ++stats.mapped_draws;
             ++stats.source_draws;
             ++stats.object_draws;
-            ++stats.world_draws;
-            if (pair.id>>63) ++stats.tick_worlds;
-            else if (pair.id>>62) ++stats.derived_worlds;
+            Record_World_Draw(stats,pair.id);
         }
         return hr;
     }

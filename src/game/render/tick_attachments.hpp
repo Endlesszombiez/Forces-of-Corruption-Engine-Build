@@ -37,6 +37,30 @@ inline std::size_t Count(const Array& a) noexcept {
     return (last-first)/sizeof(T);
 }
 
+// Revalidate numeric worker endpoints after any application-thread
+// callbacks. Never invoke a model, mesh or skeleton method from here.
+template<class Model>
+bool Static_Binding(const Model& model,unsigned index,int bone,const void* object) noexcept {
+    if (!object || model.Mode || model.ClipA || model.ClipB || (model.Flags[1]&2u) ||
+        index>=Count(model.Children)) return false;
+    const auto& link=model.Children.First[index];
+    const auto* s=model.Skeleton;
+    if (link.Object!=object || link.Bone!=bone || link.Object->Parent!=&model ||
+        (link.Object->Flags[1]&(2u|8u)) || !s || s->Animation || !s->Constants ||
+        s->Count<2 || unsigned(s->Count)>bone_limit || unsigned(bone)>=unsigned(s->Count) ||
+        Count(s->Flags)<unsigned(s->Count) || Count(s->Constants->Parents)<unsigned(s->Count)) return false;
+    void** table;
+    std::memcpy(&table,object,sizeof table);
+    if (!table || table!=collision_children::mesh_table.load(std::memory_order_relaxed)) return false;
+    for (;;) {
+        if (s->Flags.First[bone]&~5u) return false;
+        if (!bone) return true;
+        const int parent=s->Constants->Parents.First[bone];
+        if (parent>=bone) return false;
+        bone=parent;
+    }
+}
+
 // At the paid boundary take final already-evaluated world rows, including
 // animated models with no pending update. Never run a lazy evaluator here.
 // Validate the whole chain, since a parent can be camera-facing too.

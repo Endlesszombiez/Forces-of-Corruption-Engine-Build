@@ -22,12 +22,25 @@ struct Packet {
     }
 };
 struct Directory {
-    struct Model { Id id; std::uintptr_t skeleton,constants; unsigned rig,next; };
+    struct Model {
+        Id id;
+        std::uintptr_t skeleton,constants;
+        unsigned rig,next;
+        unsigned first=0,count=0;
+    };
+    struct Child {
+        graphics::tick_transforms::Key key;
+        unsigned ordinal;
+    };
+    static constexpr unsigned limit=graphics::tick_transforms::Table::limit;
+    Child children[limit];
+    unsigned used=0;
     struct Rig { std::uintptr_t address; unsigned index; };
     unsigned heads[8192];
     Model models[Batch::model_limit];
     Rig rigs[2048];
     void Clear() noexcept {
+        used=0;
         std::memset(heads,0,sizeof heads);
         std::memset(rigs,0,sizeof rigs);
     }
@@ -75,7 +88,18 @@ class Publication {
     bool verify=false,submitted=false;
     struct Counts {
         unsigned count,bones,rigs,unsupported,capacity,late,missing,changed,invalid,used,products;
+        unsigned candidates,staged,rejected,overflow,callbacks,clipped,relative,active,custom,detached,offset;
     } stats{};
+    static bool Passive(const Skeleton& s,unsigned bone) noexcept {
+        if (bone>=unsigned(s.Count)) return false;
+        for (;;) {
+            if (s.Flags.First[bone]&~5u) return false;
+            if (!bone) return true;
+            const unsigned parent=s.Constants->Parents.First[bone];
+            if (parent>=bone) return false;
+            bone=parent;
+        }
+    }
     static bool Supported(const Skeleton& s) noexcept {
         using graphics::tick_attachments::Count;
         if (!s.Constants || s.Animation || s.Count<2 || s.Count>256) return false;
@@ -89,6 +113,10 @@ class Publication {
 public:
     void Invalidate() noexcept {
         if (lease) {
+            if (stats.count)
+                std::fprintf(stderr,"Fork static attachments sync=%u candidates=%u staged=%u rejected=%u overflow=%u callbacks=%u clipped=%u relative=%u active=%u custom=%u detached=%u offset=%u\n",
+                    sync,stats.candidates,stats.staged,stats.rejected,stats.overflow,stats.callbacks,
+                    stats.clipped,stats.relative,stats.active,stats.custom,stats.detached,stats.offset);
             const auto* end=submitted ? lease->Poll() : nullptr;
             std::fprintf(stderr,"Fork skeleton batch sync=%u models=%u bones=%u rigs=%u sent=%u used=%u products=%u checked=%u unsupported=%u capacity=%u late=%u missing=%u changed=%u invalid=%u worker_ns=%lld\n",
                 sync,stats.count,stats.bones,stats.rigs,unsigned(submitted),stats.used,stats.products,
@@ -146,6 +174,44 @@ public:
         directory->models[i]={id,reinterpret_cast<std::uintptr_t>(s),ptr,rig.index,head};
         head=i+1;
     }
+    // Bind the paid hierarchy to numeric worker output. No raw scene
+    // pointer, ABI callback or task address is sent to the pose worker.
+    template<class Model>
+    void Capture_Model(Id id,const Model& model) noexcept {
+        if (!input || !id) return;
+        const unsigned index=input->count;
+        Capture(id,model.Skeleton,model.Transform);
+        if (input->count==index) return;
+        if (model.Mode || model.ClipA || model.ClipB) { ++stats.clipped; return; }
+        if (model.Flags[1]&2u) { ++stats.relative; return; }
+        // Before_Render still runs synchronously on ACT. It may change
+        // the model, so only propose endpoints here. At each mesh task
+        // recheck the actual parent, slot, bone, generation and matrix.
+        stats.callbacks+=model.Before_Render!=nullptr;
+        const auto n=graphics::tick_attachments::Count(model.Children);
+        const auto mesh=graphics::collision_children::mesh_table.load(std::memory_order_relaxed);
+        if (!mesh || !n || n>graphics::tick_attachments::child_limit) return;
+        auto& entry=directory->models[index];
+        entry.first=directory->used;
+        for (unsigned ordinal=0;ordinal<n;++ordinal) {
+            const auto& link=model.Children.First[ordinal];
+            const auto* child=link.Object;
+            if (!child || !Passive(*model.Skeleton,unsigned(link.Bone))) { ++stats.active; continue; }
+            void** table;
+            std::memcpy(&table,static_cast<const void*>(child),sizeof table);
+            if (table!=mesh) { ++stats.custom; continue; }
+            if (child->Parent!=&model) { ++stats.detached; continue; }
+            if (child->Flags[1]&(2u|8u)) { ++stats.offset; continue; }
+            if (directory->used==Directory::limit) { ++stats.overflow; break; }
+            auto key=graphics::tick_transforms::Key::Read(child->Transform,&model);
+            if (!key.matrix) continue;
+            key.root=id;
+            key.bone=link.Bone;
+            directory->children[directory->used++]={key,ordinal};
+            ++entry.count;
+            ++stats.candidates;
+        }
+    }
     void Publish() noexcept {
         if (!input) return;
         stats.count=input->count;
@@ -179,6 +245,16 @@ public:
                            s.Constants->Local.First,s.Constants->Inverse_Bind.First)) {
             ++stats.changed;
             return {};
+        }
+        // The world rows belong to the simulation's sealed rig batch.
+        // Stage them before Commit writes to ABI storage and callbacks
+        // can mutate the hierarchy. Only exact matching binds admit them.
+        for (unsigned k=0;k<model.count;++k) {
+            const auto& child=directory->children[model.first+k];
+            const auto bone=unsigned(child.key.bone);
+            if (Passive(s,bone) && graphics::tick_transforms::Evaluation::Stage(
+                    child.key,child.ordinal,world[bone].Row[0])) ++stats.staged;
+            else ++stats.rejected;
         }
         ++stats.used;
         stats.products+=2u*(unsigned(s.Count)-1);

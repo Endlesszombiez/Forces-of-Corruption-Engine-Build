@@ -263,6 +263,155 @@ void Lifetime(Scene& scene) {
     result.Commit(a.s);
     a.CheckPose(10);
 }
+
+// Both identities use the native transform offset. No hierarchy or child
+// method is callable, including when the attachment cannot be adopted.
+struct Mesh_Stub {
+    void** Table;
+    const void* Parent;
+    unsigned char Flags[3]{};
+    std::byte padding[0x25]{};
+    float Transform[12]{};
+};
+struct Attachment_Stub { int Bone; Mesh_Stub* Object; };
+struct Hierarchy_Stub {
+    void** Table;
+    const void* Parent;
+    unsigned char Flags[3]{0x20};
+    std::byte padding[0x25]{};
+    float Transform[12]{};
+    engine::animation::Skeleton* Skeleton=nullptr;
+    struct List { Attachment_Stub *First,*Last,*End; } Children{};
+    int Mode=0;
+    void *Before_Render=nullptr,*ClipA=nullptr,*ClipB=nullptr;
+};
+static_assert(offsetof(Mesh_Stub,Transform)==0x38 && offsetof(Hierarchy_Stub,Transform)==0x38);
+
+void Attachments(Scene& scene) {
+    using engine::graphics::collision_children::mesh_table;
+    auto& pose=scene.a;
+    pose.flags[0]=pose.flags[1]=pose.flags[2]=1;
+    void* table[1]{};
+    auto* old_table=mesh_table.exchange(table);
+    Hierarchy_Stub model{table,scene.layer};
+    model.Skeleton=&pose.s;
+    Mesh_Stub other{table,&model},child{table,&model};
+    Attachment_Stub links[]={{1,&other},{2,&child}};
+    model.Children={links,links+2,links+2};
+    constexpr int bone=2;
+    constexpr unsigned ordinal=1;
+    enum class Case { Paid, Cut, Recycled, Reordered, Override, Reset, Reevaluate, Skip, Late, Verify };
+    auto step=[&](unsigned sync,float x,float prior,Case test) -> Id {
+        const auto root=At(x);
+        std::memcpy(model.Transform,&root,sizeof root);
+        Id id;
+        {
+            Tick tick(&scene.mode,scene.epoch,sync,sync-1,true);
+            publication.Begin(sync,test==Case::Verify);
+            // A changed root seen only by the final walk breaks continuity.
+            if (test!=Case::Cut) tick.Write(model.Transform,scene.layer);
+            id=tick.Root(model.Transform,scene.layer);
+            CHECK(id);
+            publication.Capture_Model(id,model);
+            CHECK(tick.Publish(&scene.mode,scene.epoch,sync,sync));
+            publication.Publish();
+        }
+        Render render(&scene.mode,scene.epoch,sync);
+        CHECK(render.Current());
+        Evaluation eval(model.Transform,scene.layer);
+        const auto* paid=Evaluation::Select(model.Transform);
+        CHECK(Evaluation::Selected(paid)==id);
+        if (test==Case::Late || test==Case::Verify) {
+            pose.world[0]=At(x);
+            pose.world[1]=At(x+4);
+            pose.world[2]=At(x+11);
+            pose.palette[1]=At(x+2);
+            pose.palette[2]=At(x+1);
+        }
+        if (test!=Case::Late) Await(pose.s,paid).Commit(pose.s);
+        CHECK(Same(pose.world[bone],x+11));
+        if (test==Case::Recycled) engine::graphics::motion::Created(child.Transform);
+        auto key=Key::Read(child.Transform,&model);
+        key.root=id;
+        key.bone=bone;
+        CHECK(!Prepared(key,ordinal));
+        const unsigned index=test==Case::Reordered ? 0u : ordinal;
+        if (test==Case::Override) pose.world[bone]=At(-72);
+        const auto* rows=pose.world[bone].Row[0];
+        eval.Bind(child.Transform,&model,bone,rows,index);
+        std::memcpy(child.Transform,rows,sizeof child.Transform);
+        CHECK(!Prepared(key,0));
+        const auto* value=Prepared(key,ordinal);
+        if (test==Case::Recycled || test==Case::Reordered || test==Case::Override) {
+            CHECK(!value);
+            return 0;
+        }
+        if (test==Case::Late) {
+            CHECK(!value);
+            value=journal->evaluated->Find(key);
+            CHECK(value && (value->id>>61)==4);
+        } else CHECK(value && (value->id>>61)==5);
+        const auto from=At(prior+11),to=At(x+11);
+        CHECK(!std::memcmp(value->previous,&from,sizeof from));
+        CHECK(!std::memcmp(value->current,&to,sizeof to));
+        auto stale=key;
+        ++stale.parent_birth;
+        CHECK(!Prepared(stale,ordinal));
+        stale=key;
+        ++stale.root;
+        CHECK(!Prepared(stale,ordinal));
+        stale=key;
+        --stale.bone;
+        CHECK(!Prepared(stale,ordinal));
+        const auto identity=value->id;
+        if (test==Case::Reevaluate) {
+            Evaluation later(model.Transform,scene.layer);
+            CHECK(Evaluation::Select(model.Transform)==paid);
+            // No pose lookup during this evaluation, despite equal rows.
+            later.Bind(child.Transform,&model,bone,rows,index);
+            CHECK(!Prepared(key,ordinal) && journal->evaluated->Find(key));
+            Await(pose.s,paid).Commit(pose.s);
+            later.Bind(child.Transform,&model,bone,rows,index);
+            CHECK(Prepared(key,ordinal)==value);
+        }
+        if (test==Case::Skip) {
+            Evaluation again(model.Transform,scene.layer);
+            CHECK(Evaluation::Select(model.Transform)==paid);
+            pose.flags[1]|=8;
+            Await(pose.s,paid).Commit(pose.s);
+            again.Bind(child.Transform,&model,bone,nullptr,index);
+            CHECK(!Prepared(key,ordinal));
+            pose.flags[1]&=~8;
+        }
+        if (test==Case::Reset) {
+            publication.Reset();
+            Reset();
+            CHECK(!render.Current() && !Prepared(key,ordinal));
+        }
+        return identity;
+    };
+    const auto first=step(10,10,10,Case::Paid);
+    CHECK(step(11,20,10,Case::Paid)==first);
+    step(12,60,60,Case::Cut);
+    step(13,70,60,Case::Reset);
+    step(14,80,80,Case::Paid);
+    step(15,90,80,Case::Recycled);
+    step(16,100,90,Case::Reordered);
+    step(17,110,100,Case::Override);
+    step(18,120,120,Case::Reevaluate);
+    model.Before_Render=&other;
+    using engine::graphics::tick_attachments::Static_Binding;
+    CHECK(Static_Binding(model,ordinal,bone,&child));
+    CHECK(!Static_Binding(model,0,bone,&child));
+    pose.flags[1]|=8;
+    CHECK(!Static_Binding(model,ordinal,bone,&child));
+    pose.flags[1]&=~8;
+    step(19,130,120,Case::Late);
+    step(20,140,130,Case::Verify);
+    step(21,150,140,Case::Skip);
+    step(22,160,160,Case::Paid);
+    mesh_table.store(old_table);
+}
 }
 
 int main() {
@@ -271,8 +420,9 @@ int main() {
     Revalidation(scene);
     Verification(scene);
     Lifetime(scene);
+    Attachments(scene);
     publication.Reset();
     Drain();
     CHECK(!writer && !rendering && !evaluation);
-    std::puts("Verified static pose adoption, visibility, rig changes, lifetime, reentry and reset");
+    std::puts("Verified static pose adoption, paid attachments, visibility, rig changes, lifetime, reentry and reset");
 }

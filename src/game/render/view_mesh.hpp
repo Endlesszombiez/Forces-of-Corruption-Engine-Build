@@ -130,9 +130,7 @@ struct View_Draw {
         if (camera) {
             const auto& base=*source->pose;
             ++stats.view_poses;
-            ++stats.world_draws;
-            if (base.endpoints.id>>63) ++stats.tick_worlds;
-            else if (base.endpoints.id>>62) ++stats.derived_worlds;
+            Record_World_Draw(stats,base.endpoints.id);
             if (moving) {
                 ++stats.view_moved;
                 if (at) output->Observe(base.endpoints.id,target.row,at);
@@ -278,10 +276,8 @@ struct Projected_View {
             stats.channels.moved+=moved;
         }
         ++stats.view_poses;
-        ++stats.world_draws;
         const auto id=native.source->pose->endpoints.id;
-        if (id>>63) ++stats.tick_worlds;
-        else if (id>>62) ++stats.derived_worlds;
+        Record_World_Draw(stats,id);
         if (moved) {
             ++stats.projected_moved;
             ++stats.view_moved;
@@ -542,10 +538,8 @@ struct Mapped_View {
         }
         ++stats.mapped_view_draws;
         ++stats.view_poses;
-        ++stats.world_draws;
         const auto id=source->pair.id;
-        if (id>>63) ++stats.tick_worlds;
-        else if (id>>62) ++stats.derived_worlds;
+        Record_World_Draw(stats,id);
         if (moving) {
             ++stats.mapped_view_moved;
             ++stats.view_moved;

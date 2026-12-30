@@ -737,6 +737,8 @@ void Complete(const char* reason) noexcept {
         if (!veto) q.available=&slot;
         else std::fprintf(stderr,"Fork scene miss sync=%u serial=%llu reason=%s\n",sync,serial,veto);
     }
+    if (r.attachment_draws) std::fprintf(stderr,"Fork attachment draws sync=%u serial=%llu count=%u\n",
+        sync,serial,r.attachment_draws);
     std::fprintf(stderr,"Fork replay sync=%u serial=%llu mode=%s draws=%u commands=%u bytes=%zu queued=%lld start=%lld first_draw=%lld last_draw=%lld end=%lld wait=%lld status=%ld errors=%u producer=%u consumer=%u inside=%u sample=%lld cpu=%llu generation=%llu baseline=%lld present_id=%u quads=%u moved=%u meshes=%u other_meshes=%u adopted=%zu billboards=%u worlds=%u rejected_worlds=%u tick_worlds=%u optional=%zu derived_worlds=%u\n",
         sync,serial,q.worker ? "worker" : "inline",draws,commands,bytes,queued,r.start,r.first,r.final,r.end,
         waited,static_cast<long>(status),r.errors,producer,r.thread,inside,sample,r.cycles,generation,baseline,present_id,r.quads,r.interpolated,meshes,legacy_meshes,adopted,r.billboards,r.world_draws,r.world_rejected,r.tick_worlds,optional_used,r.derived_worlds);

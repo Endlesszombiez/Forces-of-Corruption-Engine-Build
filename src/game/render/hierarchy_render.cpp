@@ -488,7 +488,16 @@ void Queue_Hierarchy(void* self, void* context, std::uintptr_t pass_r8, std::uin
     }
     for (std::uint32_t i = 0; i < static_cast<std::uint64_t>(model->BindingsLast - model->BindingsFirst); ++i) {
         void* object = model->BindingsFirst[i].Object;
-        tick_transforms::Binding binding(context,self,model->Metadata,object,model->BindingsFirst[i].Index);
+        const auto bone=model->BindingsFirst[i].Index;
+        tick_transforms::Binding binding(context,self,model->Metadata,object,bone,i);
+        // BeforeRender and modifiers have completed. They can change a
+        // previously evaluated attachment without making its root dirty.
+        if (object && tick_transforms::rendering && tick_transforms::journal &&
+            tick_transforms::journal->prepared && tick_attachments::Known(self)) {
+            const auto& current=*static_cast<const Hierarchy_Model*>(self);
+            if (!tick_attachments::Static_Binding(current,i,bone,object))
+                tick_transforms::Revoke(tick_transforms::Token(reinterpret_cast<std::uintptr_t>(object)+0x38));
+        }
         if (mesh_table && materials::Table::Read(object)==mesh_table &&
             Queue_Published_Mesh(*static_cast<Renderable_Mesh*>(object),context,
                                  *static_cast<Hierarchy_Model*>(self),i)) continue;

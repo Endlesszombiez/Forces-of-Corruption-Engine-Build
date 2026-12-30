@@ -50,9 +50,7 @@ struct Pose_Draw {
         if (!Expand(upload)) return D3DERR_INVALIDCALL;
         const auto status=mesh.Submit(device,upload);
         if (SUCCEEDED(status)) {
-            ++result->world_draws;
-            if (id>>63) ++result->tick_worlds;
-            else if (id>>62) ++result->derived_worlds;
+            Record_World_Draw(*result,id);
             ++result->pose_draws;
             if (alpha==1.f) {
                 ++result->pose_endpoints;

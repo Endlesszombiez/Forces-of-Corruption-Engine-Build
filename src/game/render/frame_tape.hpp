@@ -125,7 +125,7 @@ public:
         unsigned mapped_view_expected=0,mapped_view_draws=0,mapped_view_moved=0,mapped_view_fallback=0;
         unsigned mapped_candidates=0,mapped_unmatched=0,mapped_rejected=0,mapped_capacity=0;
         unsigned long long endpoint_id=0;
-        unsigned world_draws=0,world_rejected=0,tick_worlds=0,derived_worlds=0;
+        unsigned world_draws=0,world_rejected=0,tick_worlds=0,derived_worlds=0,attachment_draws=0;
     } result;
     inline static thread_local Result* executing=nullptr;
     template<class Device>
