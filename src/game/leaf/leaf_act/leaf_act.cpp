@@ -719,6 +719,8 @@ void Add_Workshop_Shader_Paths_ACT(void* self,const void* identifier) {
         if(mod->Id!=id)continue;
         const std::string root(mod->Path.c_str(),mod->Path.Size);
         FileClass::Add_Priority_Data_Root(root);
+        if (engine::development::Background() && engine::development::Environment("EAW_FORK_CAMPAIGN_COHORT")=="1")
+            std::fprintf(stderr,"Fork campaign Workshop root: id=%llu\n",static_cast<unsigned long long>(id));
         engine::graphics::Add_Effect_Search_Path((root+"DATA\\ART\\SHADERS\\").c_str());
         engine::graphics::Add_Effect_Search_Path((root+"DATA\\ART\\SHADERS\\TERRAIN\\").c_str());return;
     }

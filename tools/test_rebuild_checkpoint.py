@@ -56,7 +56,10 @@ def archive():
 
 
 def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_terms=None, bindings=False,
-             projection=None, leg=None, scout=None):
+             projection=None, leg=None, scout=None, cohort=None, mod=None):
+    if cohort or mod:
+        require(cohort and re.fullmatch(r'[A-Z0-9_]+', cohort) and (mod is None or mod in MODS)
+                and not scout and not leg and fixed_step and digest(exe) == sha, 'Invalid campaign cohort')
     if scout:
         legacy = (saved and scout in ('rollback', 'arrival') and not fixed_step
                   and sha == retained('20261229T142119Z')[1])
@@ -98,6 +101,11 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
             leg.configure(env, saved)
     else:
         env.update(EAW_FORK_DRAG_FLEET='1', EAW_FORK_SAVE_GAME='1')
+    if cohort:
+        env.pop('EAW_FORK_CLICK_PLANETS')
+        env.pop('EAW_FORK_SELECT_PLANETS')
+        env.pop('EAW_FORK_DRAG_FLEET', None)
+        env.update(EAW_FORK_CAMPAIGN=cohort, EAW_FORK_POSTBATTLE_SAVE='1', EAW_FORK_CAMPAIGN_COHORT='1')
     if scout:
         env.pop('EAW_FORK_CLICK_PLANETS')
         env.pop('EAW_FORK_DRAG_FLEET', None)
@@ -124,18 +132,21 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
     info.wShowWindow = subprocess.SW_HIDE
     log = profile / 'campaign.log'
     print(role, log, flush=True)
+    command = [exe, 'WINDOWED', 'SCREENWIDTH=1280', 'SCREENHEIGHT=720', 'FPSCAP=60']
+    if mod:
+        command.append('STEAMMOD=' + MODS[mod])
     with log.open('wb') as out:
-        proc = subprocess.Popen([exe, 'WINDOWED', 'SCREENWIDTH=1280', 'SCREENHEIGHT=720', 'FPSCAP=60'],
+        proc = subprocess.Popen(command,
                                 cwd=exe.parent, env=env, startupinfo=info, stdout=out, stderr=subprocess.STDOUT,
                                 creationflags=subprocess.CREATE_NO_WINDOW)
         try:
-            until = time.monotonic() + (300 if scout == 'idle' and not saved else 150)
+            until = time.monotonic() + (300 if mod or (scout == 'idle' and not saved) else 150)
             while proc.poll() is None and time.monotonic() < until:
                 time.sleep(.25)
                 report = log.read_text(errors='replace')
                 if 'probe failed' in report or 'UNRESOLVED' in report:
                     break
-                if scout and saved:
+                if (cohort or scout) and saved:
                     if (scout == 'travel' and 'Fork save dialog complete:' not in report or
                             scout == 'arrival' and 'Fork arrival reload complete: fresh=1 ' not in report or
                             'Fork postbattle reload complete: fresh=1 ' not in report):
@@ -164,6 +175,12 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
             and 'background=1' in report and 'UNRESOLVED' not in report and 'probe failed' not in report
             and '[exit] result=0 steam=1' in verbose and 'missing=0' in verbose
             and not any(s in verbose for s in ('[guard]', '[crash]', 'sync_error=1', '[lua error]')), log)
+    if cohort:
+        require(f'Fork campaign begin: name={cohort};' in report and 'Fork campaign initialized: players=' in report
+                and 'Galactic_Spawn_Unit -- Create returned NULL' not in verbose
+                and 'Steam Workshop query timed out' not in report, log)
+        if mod:
+            require(f'Fork campaign Workshop root: id={MODS[mod]}\n' in report, 'Workshop selection missing')
     if threat_terms and threat_terms != '1':
         threat_coverage(report.partition('Fork load state restored:')[2] if saved else report, threat_terms)
     if type_index:
@@ -177,7 +194,7 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
         require(match and 0 <= int(match[2]) - int(match[1]) <= 5, log)
         frames = re.findall(r'stage=UpdateReturned .*?mode_frame=(\d+)', report[match.end():])
         require(frames and int(frames[-1]) >= int(match[2]) + 20, log)
-        if scout:
+        if cohort or scout:
             require('Fork postbattle reload complete: fresh=1 ' in report, log)
             if scout == 'travel':
                 require('Fork save file verified: native_result=1 metadata_match=1' in report

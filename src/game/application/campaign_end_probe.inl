@@ -24,9 +24,9 @@ void Check_Origin_Role(bool loading) {
         if(!env(key).empty()) throw std::runtime_error("Conflicting Origin checkpoint probe");
 }
 
-bool Origin_Quiet(void* mode) {
+bool Quiet_Campaign_Map(void* mode) {
     if(!mode || *static_cast<void***>(mode)!=engine::modes::Native_Mode_Table(engine::modes::Mode_Kind::Galactic).data() ||
-       *engine::modes::Manager_Field<int,0x50>()!=1 || !story_map_resumed || !Current().Input_Enabled ||
+       *engine::modes::Manager_Field<int,0x50>()!=1 || !Current().Input_Enabled ||
        Current().Active || !Current().Windowed || !engine::ui::Peek_Command_Bar() ||
        engine::ui::Dialog_Input_Activity().Story_Summary || engine::ui::Menu_Dialogs().Campaign_Score ||
        engine::ui::Deferred_Dialog().Active || engine::ui::Dialog_Activity().Battle_End ||
@@ -40,6 +40,10 @@ bool Origin_Quiet(void* mode) {
         !Read<int>(registry,0x490) && Read<int>(registry,0x618)==-1 && state && state->Owner==mode &&
         !state->Enabled && !state->State && !state->Field5c && !state->Awaiting.ActiveCount &&
         state->Id==-1 && !Read<unsigned char>(state,0x79);
+}
+
+bool Origin_Quiet(void* mode) {
+    return story_map_resumed && Quiet_Campaign_Map(mode);
 }
 
 // One reader and one ordinary fleet drag. Stop at the decision unless deployment is enabled.

@@ -6297,6 +6297,11 @@ void Trace_Myrkr_Queues(void* registry,unsigned frame,const char* label){
  }
 }
 
+namespace {
+bool Quiet_Campaign_Map(void* mode);
+#include "campaign_cohort.inl"
+}
+
 void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_write){
  static const bool enabled=engine::development::Background()&&engine::development::Environment("EAW_FORK_SAVE_DIALOG")=="1";
  static const bool jump_restore=enabled&&engine::development::Environment("EAW_FORK_HYPER_JUMP")=="restore";
@@ -6501,6 +6506,15 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
  static const auto transport_request=engine::development::Environment("EAW_FORK_POSTBATTLE_TRANSPORT");
  static unsigned onward_transport=postbattle_travel&&!transport_request.empty()?static_cast<unsigned>(std::stoul(transport_request)):0x3fffffu;
  static unsigned onward_from=0x3fffff,onward_to=0x3fffff,onward_fleet=0x3fffff;
+ if(Campaign_Cohort::Requested()){
+  static bool started=false;
+  if(!started){
+   if(!postbattle||onward||tactical_write||resume_tactical||read_arrival||!postbattle_ids.empty())
+    throw std::runtime_error("Conflicting campaign cohort role");
+   if((fresh_postbattle&&updates<1250)||!Campaign_Cohort::Start(fresh_postbattle))return;
+   started=true;
+  }
+ }
  if(postbattle&&!fresh_postbattle&&postbattle_ids.empty())return;
  static const bool imported=engine::development::Environment("EAW_FORK_RESTORE_EXISTING")=="1";
  // A continuous mission starts as a reader of ForkPostbattle. After
@@ -7513,6 +7527,7 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
   if(!registry||Read<int>(registry,0x478)||Read<int>(registry,0x490)||Read<int>(registry,0x618)!=-1||
      engine::ui::Dialog_Activity().Battle_Load||engine::ui::Dialog_Activity().Battle_End)
    throw std::runtime_error("Postbattle campaign still has a pending conflict");
+  if(Campaign_Cohort::Requested())Campaign_Cohort::Check(registry,saved_units,phase);
   if(escort_leg){
    const auto site_id=arrival_slot?4u:5u;
    if(saved_units.size()!=(arrival_slot?79u:78u)||saved_units[76].Id!=780||
@@ -8956,6 +8971,7 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
   if(Transport_Checkpoint_Enabled())std::fprintf(stderr,"Fork transport checkpoint finished: natural_result=0\n");
  }
  if(stage==6&&updates>=resumed+2){stage=7;std::fprintf(stderr,"Fork save dialog complete: ui_open=1 populated_list=1 escape_close=1 resumed=1 update=%u\n",updates);std::fflush(stderr);}
+ if(Campaign_Cohort::Requested()&&stage==7)return;
  if(continuation_saving&&stage==7){
   std::fprintf(stderr,"Fork continuation save complete: restored_frame=%u saved_frame=%u planet=%u units=%llu update=%u\n",
                restored_frame,saved_frame,campaign_return,static_cast<unsigned long long>(saved_units.size()),updates);

@@ -6,7 +6,7 @@ import tempfile
 
 import scout_generations
 import test_rebuild_checkpoint as t
-from campaign_continuation import scout_snapshot, slot
+from campaign_continuation import campaign_snapshot, slot
 from test_vulkan import require
 
 
@@ -91,7 +91,7 @@ def verify(writer, reader, action):
     root, copy = [path / 'EngineFork/FoC' for path in (writer, reader)]
     sha = slot(root, 'ForkPostbattle')
     require(sha == slot(copy, 'ForkPostbattle'), 'Original slot changed')
-    frame, credits, units = scout_snapshot(root, 'save-probe-state.bin', 2)
+    frame, credits, units = campaign_snapshot(root, 'save-probe-state.bin', 2)
     require((root / 'save-probe-state.bin').read_bytes() == (copy / 'save-probe-state.bin').read_bytes(),
             'Invalid probe record')
     require(units[0][0] == source and units[1][0] == units[1][2] == target and units[1][1] > 0, 'Wrong IDs')
@@ -167,8 +167,8 @@ def verify_arrival(writer, reader, final):
     require(len({slot(root, 'ForkPostbattle') for root in roots}) == 1, 'Original save changed')
     sha = slot(roots[1], 'ForkArrival')
     require(sha == slot(roots[2], 'ForkArrival') != slot(roots[2], 'ForkPostbattle'), 'Arrival save changed')
-    _, _, before = scout_snapshot(roots[0], 'save-probe-state.bin', 2)
-    frame, credits, units = scout_snapshot(roots[1], 'arrival-probe-state.bin', 3)
+    _, _, before = campaign_snapshot(roots[0], 'save-probe-state.bin', 2)
+    frame, credits, units = campaign_snapshot(roots[1], 'arrival-probe-state.bin', 3)
     require((roots[1] / 'arrival-probe-state.bin').read_bytes() == (roots[2] / 'save-probe-state.bin').read_bytes(),
             'Imported arrival observation changed')
     require(frame > verify_order(report, before, units), 'Second save did not advance')

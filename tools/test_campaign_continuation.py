@@ -46,6 +46,22 @@ class Continuation(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 control(bad, 'saved', 5, 8)
 
+    def test_campaign_fleet(self):
+        from test_campaign_cohort import sample
+        units = [(7, 13, 5, 1), (8, 14, 5, 1), (5, 15, 5, 1)]
+        report = ('Fork campaign cohort: phase=resumed fleet=8 planet=5 owner=1 members=1\n'
+                  'Fork postbattle queues: phase=resumed space=0 land=0 active=-1\n'
+                  'Fork postbattle roster: phase=resumed id=7 alive=1 type=13 owner=1 planet=5 parent=8\n'
+                  'Fork postbattle fleet: phase=resumed unit=7 fleet=8 owner=1 orbit=5 registered=1 linked=1\n'
+                  'Fork postbattle roster: phase=resumed id=8 alive=1 type=14 owner=1 planet=5 parent=5\n'
+                  'Fork postbattle roster: phase=resumed id=5 alive=1 type=15 owner=1 planet=5 parent=4194303\n')
+        self.assertEqual(sample(report, 'resumed', units), ('8', '5', '1', '1'))
+        for old, new in [('members=1', 'members=2'), ('planet=5', 'planet=7'), ('parent=5', 'parent=8'),
+                         ('owner=1', 'owner=0'), ('linked=1', 'linked=0'), ('type=13', 'type=15'),
+                         ('active=-1', 'active=0')]:
+            with self.assertRaises(RuntimeError):
+                sample(report.replace(old, new, 1), 'resumed', units)
+
     def test_scout_arrival(self):
         units = [(7, 13, 5, 1), (3, 14, 3, 2), (5, 15, 5, 1)]
         report = ('Fork postbattle queues: phase=loaded space=0 land=0 active=-1\n'

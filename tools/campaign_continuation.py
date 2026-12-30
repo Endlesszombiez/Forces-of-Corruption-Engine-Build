@@ -15,7 +15,7 @@ def slot(root, name):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
-def scout_snapshot(root, name, count):
+def campaign_snapshot(root, name, count):
     path = root / name
     require(path.resolve() == path and path.stat().st_size == 16 * (count + 1), path)
     data = path.read_bytes()
@@ -27,7 +27,7 @@ def scout_snapshot(root, name, count):
 
 
 def scout_survivor(root):
-    _, _, units = scout_snapshot(root, 'save-probe-state.bin', 2)
+    _, _, units = campaign_snapshot(root, 'save-probe-state.bin', 2)
     source, kind, home, owner = units[0]
     require(0 < source < 0x3fffff and kind and home < 0x3fffff and owner >= 0 and home != units[1][0],
             'Expected a surviving scout away from the battlefield')
