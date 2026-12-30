@@ -118,6 +118,20 @@ public:
     // zero-filling the full numeric payload on every offered view.
     Page() noexcept {}
     unsigned Size() const noexcept { return values.Size(); }
+    // Different interface addresses can still name one texture. Hold the
+    // canonical identity through the scan and fail closed on ambiguous QI.
+    bool Excludes_Texture(IUnknown* target) const noexcept {
+        Microsoft::WRL::ComPtr<IUnknown> identity;
+        if (!target || target->QueryInterface(IID_PPV_ARGS(&identity))!=S_OK || !identity) return false;
+        for (unsigned i=0;i<values.Size();++i) {
+            const auto& row=*values.At(i);
+            if (row.bytes || !row.resource) continue;
+            Microsoft::WRL::ComPtr<IUnknown> bound;
+            if (row.resource->QueryInterface(IID_PPV_ARGS(&bound))!=S_OK || !bound ||
+                identity.Get()==bound.Get()) return false;
+        }
+        return true;
+    }
     template<class Resolve>
     Failure Add(unsigned tag,unsigned generation,Inputs list,Resolve resolve,Binding<Resource>& out,
                 unsigned* slot=nullptr) noexcept {

@@ -73,6 +73,28 @@ class ScoutGenerations(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 tactical_snapshots(bad)
 
+    def test_movie_transitions(self):
+        import re
+        from scout_generations import tactical_snapshots
+        from test_endpoint_assets import VALID, PAGE, LEASE
+        from test_frame_overlap import replay as frame
+        end = transition('mode_pop', 'after', 5, 2)
+        first = frame(1, inside=0, sample=0).replace('at=701', 'at=105')
+        for key, value in [('queued', 55), ('start', 65), ('first_draw', 75), ('last_draw', 85), ('end', 100)]:
+            first = re.sub(rf'\b{key}=\d+', f'{key}={value}', first)
+        upload = 'Fork movie upload serial=1 generation=4 width=10 height=10 bytes=400\n'
+        receipt = 'Fork movie transition serial=2 sequence=7 prior=13 revision=14\n'
+        veto = 'Fork scene miss sync=123 serial=1 reason=resource_write\n'
+        prior = LEASE.replace('serial=2', 'serial=1')
+        report = LOAD + VALID.replace(PAGE, PAGE + prior + upload + veto + first + receipt) + end
+        self.assertEqual(tactical_snapshots(report)['movie_transitions'], dict(count=1, draws=1))
+        for old, new in ((upload, ''), (veto, ''), (prior, ''), (receipt, receipt*2), ('prior=13', 'prior=12'),
+                         (prior, prior.replace('sequence=7', 'sequence=6')), ('at=105', 'at=190'),
+                         (first, first.replace('consumer=456', 'consumer=457')),
+                         (first, 'Fork frame storage serial=1 own=10 pinned=10\n'+first)):
+            with self.subTest(old=old), self.assertRaises((ValueError, RuntimeError)):
+                tactical_snapshots(report.replace(old, new, 1))
+
     def test_cycle(self):
         # The last pre-battle frame and last tactical frame complete inside
         # their respective drains. Only the tactical frames prove overlap.

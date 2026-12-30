@@ -62,6 +62,7 @@ struct Channel {
     bool producing=false;
     unsigned frame=0,tick=0,owner=0;
     unsigned submitted=0,reclaimed=0,peak=0,cancelled=0;
+    Tape::Movie_Receipt movie;
     Slot* available=nullptr;
     void Pin_Available_View() noexcept {
         // Keep source data through GPU retirement, even if a later barrier
@@ -132,6 +133,7 @@ struct Channel {
         mesh_lifetime::Ledger::Cancel();
         consumer.Stop();
         pending_display={};
+        movie={};
         Clear_Shadow();
         available=nullptr;
         // Drain dependents first, including on the retry after quarantine.
@@ -288,12 +290,13 @@ bool Before_Frame() noexcept {
 }
 void Invalidate_Window_Output() noexcept {
     // Never release a slot here. A dependent submission may still pin it.
-    if (Enabled()) channel.available=nullptr;
+    if (Enabled()) { channel.available=nullptr; channel.movie={}; }
 }
 bool Before_Display_Change() noexcept {
     if (!channel.real) return true;
     if (!Enabled() || channel.inside || channel.producing || capturing || Has_Open_Uploads()) return false;
     if (awaiting) Complete("display_change");
+    channel.movie={};
     channel.available=nullptr;
     return !awaiting && !channel.exception;
 }
@@ -305,11 +308,13 @@ void Arm(bool eligible,unsigned frame) noexcept {
     if (!eligible || !scene_reuse || (q.available && q.available->tape.frame!=frame))
         q.available=nullptr;
     q.armed=eligible && !q.Lost() && !q.failed && !q.needs_restore;
+    if (!q.armed || q.movie.frame!=frame) q.movie={};
     q.frame=frame;
 }
 void Begin() noexcept {
     auto& q=channel;
     if (!Enabled()) return;
+    auto movie=std::exchange(q.movie,{});
     if (!q.armed) {
         q.available=nullptr;
         return;
@@ -345,6 +350,7 @@ void Begin() noexcept {
         tape.frame=q.frame;
         tape.device=q.real;
         tape.generation=q.generation;
+        tape.previous_movie=std::move(movie);
         if (independent_registers) Prepare_Camera_Order(q.available ? &q.available->tape : nullptr,tape);
         const auto started=Stamp();
         if (!q.baseline(tape,q.real)) {
@@ -426,6 +432,22 @@ static bool Offscreen_Candidate(const Slot& slot,HRESULT status) noexcept {
         t.result.deferred_sources==t.result.source_draws && t.result.object_outputs==t.result.object_draws &&
         t.result.channels.Complete() && t.result.rigid_layouts.Complete() && t.result.independent_expected==t.result.independent_draws &&
         t.result.mapped_expected==t.result.mapped_draws;
+}
+// This never makes the old range available. Only an independent,
+// successful primary with exactly one classified suffix write can
+// authorize rechecking its paid descriptors on the next display.
+static Tape::Movie_Receipt Completed_Movie(const Slot& slot,HRESULT status) noexcept {
+    const auto& t=slot.tape;
+    if (!t.movie_command || !t.result.movie_written || status!=S_OK || !channel.worker ||
+        !channel.joined || channel.failed || channel.needs_restore || channel.owner!=GetCurrentThreadId() ||
+        !slot.busy || !slot.done || !slot.issued || !slot.acquired || slot.Dependent() ||
+        t.device!=channel.real || t.generation!=channel.generation || !t.serial || !t.paid_sequence ||
+        t.producer!=channel.owner || !t.result.thread || t.result.thread==t.producer || t.result.errors ||
+        t.begins!=1 || t.ends!=1 || t.malformed || t.offer || t.rejected || t.endpoint_only ||
+        !t.world.through || !t.world.meshes || !t.tick_geometry || !t.tick_material ||
+        !resource_revision || t.revision+1!=resource_revision || !display_updates.Closed() ||
+        Has_Open_Uploads()) return {};
+    return {t.tick_geometry,t.tick_material,t.device,t.generation,t.serial,resource_revision,t.paid_sequence,t.frame};
 }
 static Slot* World_Source(unsigned long long serial,float alpha,bool translated,bool whole=false) noexcept {
     auto& q=channel;
@@ -838,6 +860,7 @@ void Complete(const char* reason) noexcept {
         std::fprintf(stderr,"Fork body sample sync=%u source=%llu serial=%llu prefix=%u world=%u suffix=%u uploads=%u frame_draws=%u applied=%u status=%ld\n",
             sync,source,serial,b.prefix,t.source->world.draws,b.suffix,b.uploads,draws,unsigned(t.body.applied),static_cast<long>(status));
     }
+    q.movie=Completed_Movie(slot,status);
     if (Offscreen_Candidate(slot,status)) {
         slot.offscreen=true;
         q.available=&slot;

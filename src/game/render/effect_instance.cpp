@@ -242,6 +242,10 @@ std::shared_ptr<void> New_Tick_Page() noexcept {
     catch (const std::bad_alloc&) { return {}; }
 }
 
+bool Excludes_Texture(const void* page,IUnknown* target) noexcept {
+    return page && static_cast<const Material_Page*>(page)->Excludes_Texture(target);
+}
+
 unsigned Publish_Tick_List(void* page,const void* renderer,unsigned& slot) noexcept {
     slot=0;
     if (!page || !instance.Matches(renderer)) return 0;

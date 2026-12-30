@@ -25,6 +25,7 @@
 #include <windows.h>
 #include <d3d9.h>
 #include "game/render/frame_tape.hpp"
+#include "game/render/material_frame.hpp"
 #include "game/ui/command_bar_runtime.hpp"
 #include "game/video/hud_hint.hpp"
 #include <wrl/client.h>
@@ -201,7 +202,8 @@ bool Record_Bar_Frame_PT(void* texture,void* bink,unsigned width,unsigned height
     }))return false;
     using Copy=std::int32_t(*)(void*,void*,std::int32_t,std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t);
     (*reimpl::at<Copy>(reimpl::Import::bink2w64_BinkCopyToBuffer))(bink,pixels,source.Pitch,rows,0,0,5);
-    ++frames::resource_revision;
+    tape->Movie_Write(tape->paid_sequence && tape->tick_material && tape->world.through &&
+        engine::graphics::materials::Excludes_Texture(tape->tick_material.get(),target.Get()));
     if(audit)std::fprintf(stderr,"Fork movie upload serial=%llu generation=%llu width=%u height=%u bytes=%zu\n",
                  tape->serial,tape->generation,width,height,bytes);
     return true;

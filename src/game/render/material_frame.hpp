@@ -4,6 +4,8 @@
 #include <cstdint>
 #include <memory>
 
+struct IUnknown;
+
 namespace engine::graphics::programs { class Program; }
 namespace engine::graphics::materials {
 // Match the precise native table without calling mod callbacks during Seal.
@@ -28,6 +30,9 @@ inline Table instance,effect,texture2d,cube,d3dx,mesh_asset;
 // and texture pins. No effect instances, parameter handles or task pointers.
 std::shared_ptr<void> New_Tick_Page() noexcept;
 unsigned Publish_Tick_List(void* page,const void* renderer,unsigned& slot) noexcept;
+
+// Check the immutable tick catalogue before accepting a pixel-only write.
+bool Excludes_Texture(const void* page,IUnknown* target) noexcept;
 
 // ACT-only references into the sealed material arena. The graphics
 // thread sees only the resulting device state and independently pinned mesh.

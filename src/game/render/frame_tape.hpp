@@ -91,6 +91,7 @@ public:
     struct Result {
         long long start=0,first=0,final=0,end=0;
         unsigned thread=0,errors=0;
+        bool movie_written=false;
         Vertex_Registers::Stats vs{};
         Pass_Bindings::Counts phase{},sampled_phase{};
         struct Blocks {
@@ -254,6 +255,35 @@ public:
     bool view_open=false;
     // Single-use endpoint pages belong to this display only. Close ACT
     // lookups after task drainage, keep the pins until the GPU retires.
+    // Only ACT uses this receipt. It conveys no commands, pixels or
+    // ownership of a previous display, even if that slot has retired.
+    struct Movie_Receipt {
+        std::weak_ptr<void> geometry,material;
+        IDirect3DDevice9* device=nullptr;
+        unsigned long long generation=0,serial=0,revision=0,sequence=0;
+        unsigned frame=0;
+        bool Matches(const Tape& dest,unsigned long long paid,unsigned long long before,
+                     const std::shared_ptr<void>& mesh,const std::shared_ptr<void>& values) const noexcept {
+            if (!serial || serial+1!=dest.serial || !dest.serial || frame!=dest.frame ||
+                generation!=dest.generation || device!=dest.device || !sequence || sequence!=paid ||
+                !revision || revision!=resource_revision || before+1!=revision) return false;
+            const auto same=[](const auto& weak,const auto& page) {
+                return page && !weak.owner_before(page) && !page.owner_before(weak) && weak.lock()==page;
+            };
+            return same(geometry,mesh) && same(material,values);
+        }
+    } previous_movie;
+    Command* movie_command=nullptr;
+    unsigned long long paid_sequence=0;
+    // The caller just appended the owned upload and checked the target
+    // against every pinned texture in the paid material catalogue.
+    void Movie_Write(bool disjoint) noexcept {
+        movie_command=disjoint && !movie_command && paid_sequence && revision==resource_revision &&
+            display_updates.Closed() && begins==1 && !ends && !source && !view_source && !offer &&
+            !endpoint_only && !rejected && world.before && world.through && last!=world.through &&
+            tick_geometry && tick_material ? last : nullptr;
+        ++resource_revision;
+    }
     bool endpoint_only=false,endpoint_open=false;
     bool Endpoint_Assets() const noexcept {
         return share_assets && endpoint_only && endpoint_open && tick_geometry && tick_material &&
@@ -463,6 +493,9 @@ public:
         tick_material.reset();
         geometry_page.reset();
         material_page.reset();
+        previous_movie={};
+        movie_command=nullptr;
+        paid_sequence=0;
         view_open=endpoint_open=endpoint_only=false;
         borrowed={};
         visibility=nullptr;
@@ -659,6 +692,7 @@ public:
             else if (active_vertex) Invalidate_Vertex();
             if (c->phase_start) bindings.Begin(result.phase);
             const auto hr=c->run(*this,c,device);
+            if (c==movie_command) result.movie_written=hr==S_OK;
             if (Pass_Bindings::active && c->track_vertex && SUCCEEDED(hr)) {
                 auto& p=result.phase;
                 p.last=Stamp();

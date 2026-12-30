@@ -629,10 +629,14 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
        key.mode!=rigid::mode_key || key.count!=members.Renderables.Count || rigid::fraction!=1.f ? "scene" :
        frames::Has_Open_Uploads() || mesh_inputs::Frame::Active() ||
        !mesh_batch::Arena::Active(&context) ? "collection" :
-       tick.assets.Begin_Endpoint(tape,{key.scene,key.generation,tick.membership,key.birth});
+       tick.assets.Begin_Endpoint(tape,{key.scene,key.generation,tick.membership,key.birth},tick.sequence);
    attached=!miss;
    if (miss) std::fprintf(stderr,"Fork endpoint unavailable serial=%llu reason=%s\n",tape.serial,miss);
   }
+  if (attached) tape.paid_sequence=tick.sequence;
+  if (attached && tape.endpoint_only && tick.assets.revision!=tape.revision)
+   std::fprintf(stderr,"Fork movie transition serial=%llu sequence=%llu prior=%llu revision=%llu\n",
+                tape.serial,tick.sequence,tick.assets.revision,tape.revision);
   if (attached)
    std::fprintf(stderr,"Fork tick lease serial=%llu sequence=%llu sync=%u generation=%llu\n",
                 tape.serial,tick.sequence,tape.frame,tape.generation);

@@ -46,16 +46,20 @@ struct Paid_Assets {
     }
     // An endpoint has no source range and must not create one. The
     // caller has rechecked the live tick and scene after collection.
-    const char* Begin_Endpoint(Tape& t,Asset_Scene expected) const noexcept {
+    const char* Begin_Endpoint(Tape& t,Asset_Scene expected,unsigned long long sequence=0) const noexcept {
         if (!share_assets || !t.serial || t.frame!=sync || !expected.layer || scene!=expected)
             return "identity";
         if (!device || device!=t.device || !generation || generation!=t.generation) return "device";
-        if (!geometry || !material || revision!=resource_revision) return "resources";
+        if (!geometry || !material || (revision!=resource_revision &&
+            !t.previous_movie.Matches(t,sequence,revision,geometry,material))) return "resources";
         if (!display_updates.Closed()) return "mapping";
         if (t.begins!=1 || t.ends || t.malformed || t.rejected || t.source || t.view_source ||
             t.offer || t.world.before || t.endpoint_only || t.tick_geometry || t.tick_material ||
             t.geometry_page || t.material_page) return "tape";
-        t.revision=revision;
+        // Only this fresh endpoint may cross the completed disjoint
+        // write. Preserve both source and paid revisions for all reuse.
+        t.revision=resource_revision;
+        t.previous_movie={};
         t.tick_geometry=geometry;
         t.tick_material=material;
         t.endpoint_only=t.endpoint_open=true;

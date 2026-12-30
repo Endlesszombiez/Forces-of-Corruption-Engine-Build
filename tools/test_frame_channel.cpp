@@ -285,6 +285,90 @@ static void Check_Offscreen(Marker& marker) {
     offscreen_worlds=scene_reuse=false;
 }
 
+static void Check_Movie_Transition(Marker& marker) {
+    const auto prior=resource_revision;
+    const auto sharing=std::exchange(share_assets,true);
+    const auto joined=std::exchange(channel.joined,true);
+    auto src=std::make_unique<Slot>();
+    auto dst=std::make_unique<Tape>();
+    auto& a=src->tape;
+    auto& b=*dst;
+    src->done=&marker;
+    src->acquired=src->busy=src->issued=true;
+    Paid_Assets paid;
+    paid.sync=a.frame=b.frame=98;
+    paid.scene={29,3,73,8};
+    paid.generation=a.generation=b.generation=channel.generation;
+    paid.device=a.device=b.device=channel.real;
+    paid.revision=resource_revision;
+    paid.geometry=std::make_shared<int>(1);
+    paid.material=std::make_shared<int>(2);
+    a.producer=owner;
+    a.controls=_mm_getcsr();
+    a.serial=61;
+    b.serial=62;
+    b.begins=1;
+    assert(a.Init(4096));
+    auto ok=[](IDirect3DDevice9*) noexcept { return S_OK; };
+    assert(a.Push("BeginScene",ok));
+    a.Start_World(.25f);
+    assert(paid.Attach(a));
+    a.paid_sequence=945;
+    assert(a.Push("DrawMesh",ok));
+    a.Close_World();
+    assert(a.Push("MovieUpload",ok));
+    a.Movie_Write(true);
+    assert(a.Push("EndScene",ok));
+    assert(!Completed_Movie(*src,S_OK).serial);
+    std::thread worker([&] { a.Execute(); });
+    worker.join();
+    auto receipt=[&]{ return Completed_Movie(*src,S_OK); };
+    assert(receipt().serial==61 && !Completed_Movie(*src,S_PRESENT_OCCLUDED).serial);
+    channel.joined=false; assert(!receipt().serial); channel.joined=true;
+    src->issued=false; assert(!receipt().serial); src->issued=true;
+    a.source=&b; assert(!receipt().serial); a.source=nullptr;
+    a.view_source=&b; assert(!receipt().serial); a.view_source=nullptr;
+    ++a.result.errors; assert(!receipt().serial); --a.result.errors;
+    ++resource_revision; assert(!receipt().serial); --resource_revision;
+    display_updates.Begin(&marker);
+    assert(!receipt().serial);
+    display_updates.End(&marker,S_OK);
+    b.previous_movie=receipt();
+    assert(!paid.Attach(b) && !a.Publishing_Assets() && !Offscreen_Candidate(*src,S_PRESENT_OCCLUDED));
+    assert(paid.Begin_Endpoint(b,paid.scene,946));
+    auto reject=[&] {
+        assert(paid.Begin_Endpoint(b,paid.scene,945));
+        assert(!b.endpoint_only && !b.tick_geometry && !b.tick_material);
+    };
+    ++b.serial; reject(); --b.serial;
+    ++b.frame; reject(); --b.frame;
+    ++b.generation; reject(); --b.generation;
+    ++resource_revision; reject(); --resource_revision;
+    auto page=paid.geometry;
+    paid.geometry=std::shared_ptr<void>(page.get(),[](void*){});
+    reject();
+    paid.geometry=page;
+    page=std::exchange(paid.material,std::make_shared<int>(2));
+    reject();
+    paid.material=page;
+    a.Movie_Write(true);
+    assert(!receipt().serial && !a.movie_command);
+    resource_revision=prior+1;
+    a.Clear();
+    assert(!a.paid_sequence && !a.movie_command && !a.result.movie_written);
+    assert(!paid.Begin_Endpoint(b,paid.scene,945));
+    assert(b.Endpoint_Assets() && !b.previous_movie.serial && b.revision==prior+1 &&
+        paid.revision==prior && !b.Publishing_Assets() && !b.View_Assets());
+    b.Close_Endpoint(62);
+    b.Clear();
+    reject();
+    b.Movie_Write(false);
+    assert(!b.movie_command && resource_revision==prior+2);
+    resource_revision=prior;
+    channel.joined=joined;
+    share_assets=sharing;
+}
+
 static void Check_Endpoint_Attachment(Marker& marker) {
     Tape tape;
     tape.serial=72;
@@ -746,6 +830,7 @@ int main() {
     Check_Resample();
     Check_Body();
     Check_Offscreen(markers[0]);
+    Check_Movie_Transition(markers[0]);
     Check_Translated_Views(markers);
     Check_Device_Inputs(markers[0]);
     Check_Display_Admission(markers);

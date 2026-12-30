@@ -21,7 +21,66 @@ struct Resource {
 };
 struct Numeric { Instance_Parameter base; unsigned words[4]; };
 
+namespace {
+struct Texture_View final : IUnknown {
+    IUnknown* identity=this;
+    HRESULT result=S_OK;
+    ULONG refs=1;
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid,void** out) noexcept override {
+        *out=nullptr;
+        if (iid!=__uuidof(IUnknown)) return E_NOINTERFACE;
+        if (result==S_OK && identity) {
+            identity->AddRef();
+            *out=identity;
+        }
+        return result;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() noexcept override { return ++refs; }
+    ULONG STDMETHODCALLTYPE Release() noexcept override { assert(refs); return --refs; }
+};
+
+void Texture_Exclusion() {
+    Texture_View movie,other,alias;
+    alias.identity=&movie;
+    {
+        materials::Page<5,4,IUnknown> page;
+        assert(!page.Excludes_Texture(nullptr));
+        assert(page.Excludes_Texture(&movie));
+        Numeric number{};
+        number.base.Methods=Instance_Parameter_Table(Instance_Parameter_Kind::Float);
+        Instance_Texture_Parameter empty{},first{},last{};
+        empty.Base.Methods=first.Base.Methods=last.Base.Methods=
+            Instance_Parameter_Table(Instance_Parameter_Kind::Texture);
+        first.Texture=static_cast<IUnknown*>(&other);
+        last.Texture=static_cast<IUnknown*>(&alias);
+        Instance_Parameter* items[]={&number.base,&empty.Base,&first.Base,&first.Base,&last.Base};
+        auto resolve=[](void* p,IUnknown*& resource) { resource=static_cast<IUnknown*>(p); return true; };
+        void* handles[5]{};
+        materials::Binding<IUnknown> out{nullptr,handles,0};
+        const game_stl::Vector<Instance_Parameter*> prefix{items,items+4,items+5};
+        const game_stl::Vector<Instance_Parameter*> tail{items+4,items+5,items+5};
+        assert(page.Add(1,1,prefix,resolve,out)==materials::Failure::None);
+        assert(page.Excludes_Texture(&movie) && !page.Excludes_Texture(&other));
+        movie.result=E_NOINTERFACE;
+        assert(!page.Excludes_Texture(&movie));
+        movie.result=S_OK;
+        other.result=E_FAIL;
+        assert(!page.Excludes_Texture(&movie));
+        other.result=S_OK;
+        other.identity=nullptr;
+        assert(!page.Excludes_Texture(&movie));
+        other.identity=&other;
+        assert(page.Add(2,1,tail,resolve,out)==materials::Failure::None);
+        last.Texture=nullptr; // Use only the immutable pin, even after a wrapper changes.
+        assert(!page.Excludes_Texture(&movie));
+        assert(movie.refs==1 && other.refs==3 && alias.refs==2);
+    }
+    assert(movie.refs==1 && other.refs==1 && alias.refs==1);
+}
+}
+
 int main() {
+    Texture_Exclusion();
     materials::Table type;
     int a,b;
     void* first=&a;

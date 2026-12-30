@@ -107,6 +107,61 @@ def verify(report: str) -> dict:
     return _lifecycle(report)
 
 
+def movie_transitions(report: str) -> dict:
+    """Verify disjoint uploads and fresh endpoints across adjacent displays."""
+    from analyze_scene_reuse import fields
+    from test_vulkan import require
+    from endpoint_assets import ENDPOINT, LEASE, DRAW
+    pattern = re.compile(r'Fork movie transition serial=(\d+) sequence=(\d+) prior=(\d+) revision=(\d+)')
+    write = re.compile(r'Fork scene miss sync=(\d+) serial=(\d+) reason=resource_write')
+    issued, changed, pinned, drawn = set(), set(), set(), set()
+    transfers, leases, endpoints, frames, displays = {}, {}, {}, {}, {}
+    for line in report.splitlines():
+        if line.startswith('Fork movie transition'):
+            m = pattern.fullmatch(line)
+            require(m, 'Malformed movie transition')
+            n, sequence, before, after = map(int, m.groups())
+            require(n > 1 and n not in transfers and n not in leases and sequence and
+                    (n-1, frames.get(n-1, {}).get('sync')) in changed and n-1 in issued and
+                    0 < after == before + 1 < 2**64, 'Unexpected upload revision or order')
+            transfers[n] = sequence
+        elif line.startswith('Fork movie upload '):
+            row = fields(line)
+            require(row['serial'] not in frames, 'Late movie command')
+            issued.add(row['serial'])
+        elif m := write.fullmatch(line):
+            changed.add((int(m[2]), int(m[1])))
+        elif line.startswith('Fork frame storage '):
+            pinned.add(fields(line)['serial'])
+        elif LEASE.fullmatch(line) or ENDPOINT.fullmatch(line) or FRAME.fullmatch(line) or PRESENT.fullmatch(line):
+            row = fields(line)
+            table = (leases if line.startswith('Fork tick lease ') else endpoints if line.startswith('Fork endpoint ')
+                     else displays if line.startswith('Fork present ') else frames)
+            key = row['id'] if table is displays else row['serial']
+            require(key not in table, 'Duplicate movie frame identity')
+            table[key] = row
+        elif DRAW.fullmatch(line):
+            drawn.add(fields(line)['serial'])
+    if transfers:
+        uploads(report)
+    for n, sequence in transfers.items():
+        a, b = frames.get(n-1), frames.get(n)
+        src, dst = leases.get(n-1), endpoints.get(n)
+        require(src and dst and a and b and n-1 not in pinned and n not in pinned and n-1 not in endpoints
+                and sequence == src['sequence'] == dst['sequence'] and leases.get(n) == dst
+                and src['sync'] == dst['sync'] == a['sync'] == b['sync']
+                and src['generation'] == dst['generation'] == a['generation'] == b['generation']
+                and a['mode'] == b['mode'] == 'worker' and not a['errors'] and not b['errors']
+                and a['producer'] == b['producer'] and a['consumer'] == b['consumer'] != a['producer']
+                and not a['status'] and not b['status'] and a['present_id']+1 == b['present_id'],
+                f'Unverified movie transition {n}')
+        p, q = displays.get(a['present_id']), displays.get(b['present_id'])
+        require(p and q and not p['status'] and not q['status'] and p['sync'] == q['sync'] == a['sync']
+                and 0 < a['queued'] <= a['start'] <= a['first_draw'] <= a['last_draw'] <= a['end']
+                <= p['at'] <= b['queued'] <= b['end'] <= q['at'], f'Unordered movie transition {n}')
+    return dict(count=len(transfers), draws=len(transfers.keys() & drawn))
+
+
 def tactical_snapshots(report: str) -> dict:
     """Join endpoint receipts only inside the verified battle generation."""
     from endpoint_assets import coverage
@@ -118,11 +173,14 @@ def tactical_snapshots(report: str) -> dict:
     (begin, _, generation), (end, _, after) = events
     require(generation and after == generation + 1, 'Unverified tactical generation')
     for i, line in enumerate(lines):
-        if line.startswith(('Fork endpoint ', 'Fork tick assets ', 'Fork tick lease ', 'Fork removal collection ')):
+        if line.startswith(('Fork endpoint ', 'Fork tick assets ', 'Fork tick lease ', 'Fork removal collection ',
+                            'Fork movie transition')):
             require(begin < i < end, 'Tactical publication outside battle')
             if line.startswith(('Fork endpoint assets ', 'Fork tick assets ', 'Fork tick lease ')):
                 require(f' generation={generation} ' in line + ' ', 'Wrong tactical asset generation')
-    return coverage('\n'.join(lines[begin+1:end]))
+    battle = '\n'.join(lines[begin+1:end])
+    movies = movie_transitions(battle)
+    return dict(coverage(battle), movie_transitions=movies)
 
 
 def cycle(report: str) -> dict:
