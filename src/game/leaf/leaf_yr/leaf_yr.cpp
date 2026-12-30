@@ -21,6 +21,8 @@
 #include "game/simulation/auto_resolve.hpp"
 #include "game/foundation/type_directory.hpp"
 #include "game/modes/manager.hpp"
+#include "game/modes/mode_vectors.hpp"
+#include "game/simulation/frame_synchronizer.hpp"
 #include "game/foundation/singleton_registry.hpp"
 #include "game/signals/runtime.hpp"
 #include "game/platform/steam_callbacks.hpp"
@@ -810,7 +812,12 @@ bool Evaluate_Victory_YR(void* self,void* conditions,I32 kind,I32 player) {
   }
   case 15:case 22: {
    if(Victory_Mode_Kind_YR()!=2)break;Point origin={0,0,0};auto* objects=Filter_Victory_Objects_YR(Active_Victory_Mode_YR()->Objects,0x5c,-1,player,origin);
-   ObjectList copy;copy.Vtable=reimpl::at<void>(0x140800488);copy.Data=nullptr;copy.Count=0;copy.Capacity=objects->Capacity;
+   // A scheduled station replacement can enter this query during removal.
+   // Keep an independent list across nested lookups, with the native ABI table.
+   ObjectList copy{};
+   engine::modes::Install_Vector_Table(&copy,engine::modes::Vector_Kind::Object_Pointers);
+   copy.Capacity=objects->Capacity;
+   const I32 candidates=objects->Count;
    const I32 capacity=Dynamic_Capacity_YR(copy.Capacity);
    if(capacity!=0){copy.Data=Allocate_Dynamic_Objects_YR(copy.Capacity,capacity);copy.Count=objects->Count;
     copy.Capacity=(copy.Capacity&0x80000000u)|(static_cast<U32>(capacity)&0x7fffffffu);
@@ -823,7 +830,12 @@ bool Evaluate_Victory_YR(void* self,void* conditions,I32 kind,I32 player) {
    else if(!owner->Human){passed=true;
     for(I32 j=0;j<Victory_Player_Count_YR()&&passed;++j){auto* other=Victory_Player_YR(j);if(other&&other->Human)for(I32 k=0;k<copy.Count;++k)if(copy.Data[k]&&Child_Id_Lookup_Then_Flag_Clear(copy.Data[k],other,0)){passed=false;break;}}
    }
-   Free_Dynamic_Objects_YR(copy);break;
+   const I32 survivors=copy.Count;
+   Free_Dynamic_Objects_YR(copy);
+   if(engine::development::Background() && engine::simulation::Peek_Synchronizer())
+    std::fprintf(stderr,"Fork space victory query sync=%u kind=%d player=%d candidates=%d survivors=%d passed=%u\n",
+                 *engine::simulation::Synchronizer_Field<U32>(),kind,player,candidates,survivors,unsigned(passed));
+   break;
   }
   case 16:passed=true;clearCompleted=true;break;
   case 17: {

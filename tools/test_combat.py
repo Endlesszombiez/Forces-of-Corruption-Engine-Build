@@ -878,7 +878,28 @@ def verify_dxvk_replay(report, driver, *, campaign=False, galactic=False, campai
     return dict(replays=len(gameplay), acquired=len(matched), queued=len(matched & results))
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_replay=False, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False, transparent_pass=None, wait_for_contact=False, rigid_runs=False, offscreen_worlds=False, offscreen_views=False, share_assets=False, independent_registers=False, tick_assets=False):
+def station_evidence(play, loops):
+    # No changes to gameplay or the close/timeout policy. Observe the original
+    # stock production event and successful progress beyond the faulting tick.
+    before, marker, after = loops.partition('produced ES_LEVEL_TWO_STARBASE_UPGRADE at SKIRMISH_EMPIRE_STAR_BASE_1.')
+    if not marker:
+        return None
+    earlier = re.findall(r'mode=space frame=\d+ sync=(\d+)', before)
+    later = re.search(r'mode=space frame=\d+ sync=(\d+)', after)
+    if not earlier or not later:
+        return None
+    ticks = set(map(int, re.findall(r'^Fork tick interval sync=(\d+) ', play, re.M)))
+    for match in re.finditer(r'^Fork space victory query sync=(\d+) kind=22 player=(\d+) '
+                             r'candidates=(\d+) survivors=(\d+) passed=([01])$', play, re.M):
+        sync, player, candidates, survivors, passed = map(int, match.groups())
+        if (int(earlier[-1]) < sync <= int(later[1]) + 3 and survivors <= candidates
+                and all(t in ticks for t in range(sync, sync + 91))):
+            return dict(sync=sync, through=sync + 90, player=player, candidates=candidates,
+                        survivors=survivors, passed=passed)
+    return None
+
+
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_replay=False, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False, transparent_pass=None, wait_for_contact=False, rigid_runs=False, offscreen_worlds=False, offscreen_views=False, share_assets=False, independent_registers=False, tick_assets=False, station_upgrade=False):
     require(not wait_for_contact or release_camera, 'Contact check requires camera release')
     require(not offscreen_views or (offscreen_worlds and release_camera),
             'Offscreen views require offscreen worlds and camera release')
@@ -1068,6 +1089,9 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_rep
                     print('Released combat camera at', frame, flush=True)
                 if release_camera and (released_at is None or frame < released_at + 360):
                     continue
+                if station_upgrade:
+                    if not station_evidence(play, loops):
+                        continue
                 # Wait past the floating label's lifetime, including on a fast simulation.
                 awards = re.search(r"\[bounty\] .*credits=[1-9]\d* .*label=1", loops)
                 settled = awards and len(re.findall(r"mode=space frame=\d+", loops[awards.end():])) >= 3
@@ -1091,6 +1115,10 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_rep
             and "[exit] result=0 steam=1" in verbose and "missing=0" in verbose
             and not any(s in verbose for s in ("[guard]", "[crash]", "sync_error=1")), log)
     gameplay = report.partition("Skirmish battle ready:")[2]
+    if station_upgrade:
+        proof = station_evidence(gameplay, verbose.rpartition('[battle] EventReturned')[2])
+        require(proof, f'No verified station upgrade and subsequent victory query in {log}')
+        print('Station replacement', proof, flush=True)
     if dxvk_replay:
         print('Vulkan gameplay presentations', verify_dxvk_replay(report, driver_log.read_text(errors='replace')),
               flush=True)
