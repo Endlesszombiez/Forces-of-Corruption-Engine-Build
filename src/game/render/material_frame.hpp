@@ -22,6 +22,15 @@ struct Table {
 };
 inline Table instance,effect,texture2d,cube,d3dx;
 
+// ACT-only references into the sealed material arena. The graphics
+// thread sees only the resulting device state and independently pinned mesh.
+bool Rigid_Material(const void* renderer,const void* asset) noexcept;
+struct Run {
+    void* previous=nullptr;
+    unsigned inherited=0;
+    unsigned Begin(void* renderer,void* context,void* constants);
+};
+
 class Frame {
     struct Storage;
     Storage* storage=nullptr;

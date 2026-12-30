@@ -155,6 +155,13 @@ void Process_Sorted_Effect_Tasks(void* self,void* context) {
             run.in_pass=SUCCEEDED(status);
             Mesh_Pass draws(self,p->Last-p->First);
             for(std::uint32_t i=0;i<static_cast<std::uint64_t>(p->Last-p->First);++i) {
+                if (run.in_pass && frames::Recording() && submission::mode==submission::Mode::Off) {
+                    const unsigned taken=Draw_Rigid_Run(p->First+i,p->Last,self,context);
+                    if (taken) {
+                        i+=taken-1;
+                        continue;
+                    }
+                }
                 void* item=p->First[i];
                 draws.Before(item,p->Last-p->First-i);
                 (*reinterpret_cast<void(** const*)(void*,void*)>(item))[2](item,context);

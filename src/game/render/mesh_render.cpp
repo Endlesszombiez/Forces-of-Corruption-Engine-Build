@@ -1,5 +1,8 @@
 #include "game/render/draw_scope.hpp"
 #include "mesh_submission.hpp"
+#include "effect_object.hpp"
+#include "effect_bindings.hpp"
+#include "game/application/development_session.hpp"
 #include "mesh_lifetime.hpp"
 #include "frame_handoff.hpp"
 #include "view_mesh.hpp"
@@ -122,9 +125,10 @@ void* Construct_Mesh_Render_Task(void* self, void* context, void* renderable, st
 static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferred,
                                  const mesh_world::Capture* pose=nullptr,
                                  IDirect3DVertexDeclaration9* pinned=nullptr);
-std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pass_r8,std::uintptr_t pass_r9) {
+template<bool Sealed>
+static std::uintptr_t Render_Mesh(void* self,void* argument,std::uintptr_t pass_r8,std::uintptr_t pass_r9,
+                                  const mesh_inputs::Local* frozen,materials::Run* run) {
     auto* p=static_cast<Task_Draw_Layout*>(self);
-    const auto* frozen=mesh_inputs::Frame::Resolve(self,p->Matrix);
     // A nested draw masks the outer palette from its first callback.
     skin_inputs::Binding palette(frozen ? frozen->pool : nullptr,
         frozen ? frozen->palette : skin_inputs::Range{},frozen ? frozen->skeleton : nullptr,
@@ -133,15 +137,17 @@ std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pa
     if (mesh_lifetime::active && frames::capturing && rigid::active && rigid::active->Main_Pass()) {
         // Only the task's own renderable can supply the lifetime witness.
         // Save its identity before any effect callback can release it.
-        const auto* task=static_cast<const Mesh_Task_Layout*>(self);
-        const auto object=reinterpret_cast<std::uintptr_t>(task->Renderable);
         if (frozen) ticket=frozen->ticket;
-        else if (object && object+offsetof(Renderable,Transform)==reinterpret_cast<std::uintptr_t>(task->Geometry))
-            ticket=mesh_lifetime::active->Observe(task->Renderable);
+        else {
+            const auto* task=static_cast<const Mesh_Task_Layout*>(self);
+            const auto object=reinterpret_cast<std::uintptr_t>(task->Renderable);
+            if (object && object+offsetof(Renderable,Transform)==reinterpret_cast<std::uintptr_t>(task->Geometry))
+                ticket=mesh_lifetime::active->Observe(task->Renderable);
+        }
     }
     // Signature from call site 14015e1c1: RCX and untouched entry RDX/R8/R9; AL tested.
     using Test=std::uint8_t(*)(void*,void*,std::uintptr_t,std::uintptr_t);
-    auto snapshot=(*static_cast<Test**>(p->Renderer))[7](p->Renderer,argument,pass_r8,pass_r9);
+    const std::uint8_t snapshot=Sealed ? 0 : (*static_cast<Test**>(p->Renderer))[7](p->Renderer,argument,pass_r8,pass_r9);
     // Three RIP loads at 14015e1cb/d7/e3, checked as the 3x4 identity matrix.
     constexpr std::uint32_t identity[12]={0x3f800000,0,0,0,0,0x3f800000,0,0,0,0,0x3f800000,0};
     std::uint32_t sampled[12];
@@ -187,10 +193,11 @@ std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pa
     pose.observe=motion_check::active && rigid::active && rigid::active->Main_Pass();
     // Signature from call site 14015e22c: RCX renderer, RDX argument, R8 self, EAX count.
     using Count=std::int32_t(*)(void*,void*,void*);
-    const auto count=(*static_cast<Count**>(p->Renderer))[8](p->Renderer,argument,self);
+    const auto count=Sealed ? int(run->Begin(p->Renderer,argument,self)) :
+        (*static_cast<Count**>(p->Renderer))[8](p->Renderer,argument,self);
     for(std::int32_t i=0;i<count;++i) {
         // Signature from call sites 14015e249/261: slot 9 RCX+EDX index, slot 10 RCX only.
-        (*static_cast<void(***)(void*,std::int32_t)>(p->Renderer))[9](p->Renderer,i);
+        if constexpr (!Sealed) (*static_cast<void(***)(void*,std::int32_t)>(p->Renderer))[9](p->Renderer,i);
         auto* tape=ticket.id && !snapshot ? frames::capturing : nullptr;
         const auto draws=tape ? tape->draws : 0u,meshes=tape ? tape->meshes : 0u;
         if (geometry) ++*frozen->uses;
@@ -203,11 +210,82 @@ std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pa
         if (!i && !status && changed && sampled_id && motion_check::active && rigid::active && !submission::active &&
             !(frames::capturing && frames::capturing->view_source))
             rigid::active->Observe_Mesh(sampled_id,sampled);
-        (*static_cast<void(***)(void*)>(p->Renderer))[10](p->Renderer);
+        if constexpr (!Sealed) (*static_cast<void(***)(void*)>(p->Renderer))[10](p->Renderer);
     }
     // Signature from tail call 14015e285: RAX forwarded, other integer positions volatile/don't-care.
     using End=std::uintptr_t(*)(void*,std::uintptr_t,std::uintptr_t,std::uintptr_t);
+    if constexpr (Sealed) return 0;
     return (*static_cast<End**>(p->Renderer))[11](p->Renderer,0,0,0);
+}
+std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pass_r8,std::uintptr_t pass_r9) {
+    const auto* task=static_cast<const Task_Draw_Layout*>(self);
+    return Render_Mesh<false>(self,argument,pass_r8,pass_r9,mesh_inputs::Frame::Resolve(self,task->Matrix),nullptr);
+}
+
+// Collect a bounded, consecutive part of the current sorted pass. All task
+// reads finish before the first binding. The descriptors remain local to ACT.
+// Capture_Mesh independently pins geometry and emits an ordered DrawMesh for
+// each draw, with its own timestamps and lifetime ticket. No task, proxy,
+// transform context or effect object is passed to the graphics thread.
+unsigned Draw_Rigid_Run(void** first,void** last,void* effect,void* context) {
+    auto* frame=mesh_inputs::Frame::Current(frames::Serial());
+    if (!frame || last-first<2 || submission::active || submission::recording ||
+        !*Alternate_Effect_Bindings_Storage() || !materials::effect.Matches(effect)) return 0;
+    static const bool enabled=[]() noexcept {
+        try { return development::Background() && development::Environment("EAW_FORK_RIGID_RUNS")=="1"; }
+        catch (...) { return false; }
+    }();
+    auto& asset=*static_cast<alD3dEffect*>(effect);
+    if (!enabled || !asset.Lod || asset.CPU_Skinning || asset.Software_Processing || asset.Cache ||
+        !asset.Technique || !materials::d3dx.Matches(asset.Effect)) return 0;
+    struct Entry {
+        Task_Draw_Layout draw;
+        const mesh_inputs::Local* input;
+    } entries[32];
+    auto** const list=asset.Cached.First;
+    unsigned count=0;
+    while (count<32 && first+count!=last) {
+        const auto* task=static_cast<const Mesh_Render_Task*>(first[count]);
+        if (!task || task->Base.VTable!=Mesh_Task_Table) break;
+        const auto* input=frame->Inspect(*task);
+        if (!input || input->pool || !input->geometry ||
+            input->geometry->key!=reinterpret_cast<std::uintptr_t>(task->Mesh) ||
+            !materials::Rigid_Material(task->Base.Context,effect)) break;
+        auto& e=entries[count++];
+        // Only light scale and wind bend read the task ABI (2c..4b).
+        // The other operands already reside in the sealed frame arenas.
+        e.input=input;
+        e.draw.Renderer=task->Base.Context;
+        e.draw.Irradiance=static_cast<const float*>(task->Base.SelectedContext);
+        e.draw.Matrix=task->Matrix;
+        e.draw.Mesh=task->Mesh;
+        e.draw.Context=task->Material;
+        std::memcpy(e.draw.Gap20+0xc,reinterpret_cast<const std::byte*>(task)+0x2c,32);
+    }
+    if (count<2) return 0;
+    const auto serial=frames::Serial();
+    materials::Run run;
+    unsigned taken=0,commands=0;
+    while (taken<count && serial==frames::Serial() && *Alternate_Effect_Bindings_Storage()) {
+        auto& e=entries[taken];
+        // A nested binding can replace or reorder the remainder. Check
+        // the live queue only on ACT and leave its new suffix to dispatch.
+        if (asset.Cached.First!=list || asset.Cached.Last!=last ||
+            reinterpret_cast<std::uintptr_t>(first[taken])!=e.input->task) break;
+        const auto* task=static_cast<const Mesh_Render_Task*>(first[taken]);
+        if (task->Base.VTable!=Mesh_Task_Table || frame->Inspect(*task)!=e.input ||
+            task->Mesh!=e.draw.Mesh || task->Material!=e.draw.Context || task->Base.Context!=e.draw.Renderer ||
+            std::memcmp(e.draw.Gap20+0xc,reinterpret_cast<const std::byte*>(task)+0x2c,32) ||
+            !materials::Rigid_Material(e.draw.Renderer,effect)) break;
+        const auto start=frames::capturing->meshes;
+        Render_Mesh<true>(&e.draw,context,0,0,e.input,&run);
+        ++taken;
+        if (serial!=frames::Serial() || frames::capturing->meshes!=start+1) break;
+        ++commands;
+    }
+    // A synchronous barrier can consume the prefix. Never reissue it.
+    frame->Batch(taken,commands,run.inherited,commands!=count);
+    return taken;
 }
 std::uintptr_t Draw_Mesh_Level(void* object,std::uint8_t snapshot) {
     frames::Barrier("synchronous_mesh");

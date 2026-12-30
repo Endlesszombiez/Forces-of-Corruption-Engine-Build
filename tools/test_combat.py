@@ -280,7 +280,7 @@ def camera_contact(play):
         int(tracked) >= 4 and 0 < int(nearby) <= int(moved) for _, tracked, moved, nearby in rows) >= 12
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False, transparent_pass=None, wait_for_contact=False):
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False, transparent_pass=None, wait_for_contact=False, rigid_runs=False):
     require(not wait_for_contact or release_camera, 'Contact check requires camera release')
     if verify_visibility:
         require(scene_reuse, 'Visibility verification requires the snapshot path')
@@ -353,6 +353,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
         env.setdefault('EAW_FORK_FRAME_METRICS', '1')
     if scene_reuse:
         env.update(EAW_FORK_SCENE_REUSE='1', EAW_FORK_FRAME_METRICS='regions')
+        if rigid_runs:
+            env['EAW_FORK_RIGID_RUNS'] = '1'
         if transparent_pass:
             env['EAW_FORK_TRANSPARENT_PASS'] = transparent_pass
         if verify_visibility:
@@ -475,6 +477,20 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
                                    for total, retired, cancelled, peak, unresolved in retirement)
                 and 'Fork graphics shutdown: registered=0 device_refs=0' in report, f'Unverified frame retirement in {log}')
         print('Retirement', retirement, flush=True)
+        if rigid_runs:
+            runs = [tuple(map(int, row)) for row in re.findall(
+                r'^Fork rigid runs serial=(\d+) groups=(\d+) tasks=(\d+) recorded=(\d+) inherited=(\d+) cut=(\d+)$',
+                gameplay, re.M)]
+            completed = set(map(int, re.findall(
+                r'^Fork replay sync=\d+ serial=(\d+) mode=worker .*? status=0 errors=0 ', gameplay, re.M)))
+            observed = [row for row in runs if row[0] in completed]
+            require(any(row[4] for row in observed)
+                    and all(groups > 0 and tasks >= 2*groups and tasks == recorded
+                            and inherited <= tasks-groups and not cut
+                            for _, groups, tasks, recorded, inherited, cut in runs),
+                    f'Incomplete rigid runs in {log}')
+            print('Rigid runs on completed worker frames', len(observed),
+                  'groups/tasks/recorded/inherited/cuts', [sum(col) for col in list(zip(*observed))[1:]], flush=True)
         if transparent_pass:
             print('Transparent passes', transparent_coverage(gameplay, transparent_pass), flush=True)
         if verify_visibility:

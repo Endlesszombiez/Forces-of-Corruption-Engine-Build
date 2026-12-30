@@ -31,6 +31,7 @@ struct Local {
     Geometry* geometry=nullptr;
     unsigned* uses=nullptr;
     unsigned* bypass=nullptr;
+    bool lit=false;
 };
 class Frame {
     static constexpr unsigned limit=8192;
@@ -46,6 +47,7 @@ class Frame {
     Frame* outer=nullptr;
     std::unique_ptr<Storage> storage;
     unsigned count=0,draws=0,skipped=0,lights=0;
+    unsigned runs=0,batched=0,recorded=0,retained=0,cut=0;
     unsigned long long serial=0;
     skin_inputs::Builder builder;
     unsigned skin_reads=0,skin_misses=0;
@@ -63,6 +65,9 @@ public:
                          serial,builder.tasks,builder.shared,builder.rows,builder.indices,skin_reads,skin_misses);
         if (serial) std::fprintf(stderr,"Fork geometry inputs serial=%llu pinned=%u levels=%u uses=%u bypass=%u invalid=%u disabled=%u\n",
                                  serial,pinned,storage->levels.used,uses,bypass,invalid,disabled);
+        if (serial && (runs || cut)) std::fprintf(stderr,
+            "Fork rigid runs serial=%llu groups=%u tasks=%u recorded=%u inherited=%u cut=%u\n",
+            serial,runs,batched,recorded,retained,cut);
         for (unsigned i=0;i<pinned;++i) storage->geometry[i].Release();
         storage->levels.used=0;
         if (!spare) spare=std::move(storage);
@@ -150,6 +155,7 @@ public:
                 if (base->SelectedContext) {
                     std::memcpy(value.lighting,base->SelectedContext,sizeof value.lighting);
                     base->SelectedContext=value.lighting;
+                    local.lit=true;
                     ++lights;
                 }
                 task.Matrix=value.matrix;
@@ -157,6 +163,31 @@ public:
             }
         }
         return true;
+    }
+    static Frame* Current(unsigned long long id) noexcept {
+        return current && id && current->serial==id ? current : nullptr;
+    }
+    // Only accept redirects made by this exact Seal. Never follow a
+    // replacement matrix or lighting pointer, even within the same frame.
+    const Local* Inspect(const Mesh_Render_Task& task) const noexcept {
+        const auto offset=reinterpret_cast<std::uintptr_t>(task.Matrix)-
+                          reinterpret_cast<std::uintptr_t>(storage->data);
+        if (offset>=sizeof(Values)*count || offset%sizeof(Values)) return nullptr;
+        const auto index=offset/sizeof(Values);
+        const auto& item=storage->local[index];
+        const auto& value=storage->data[index];
+        if (item.task!=reinterpret_cast<std::uintptr_t>(&task) ||
+            task.Base.SelectedContext!=(item.lit ? value.lighting : nullptr) ||
+            task.Base.Argument!=value.bounds) return nullptr;
+        return &item;
+    }
+    void Batch(unsigned taken,unsigned commands,unsigned inherited,bool stopped) noexcept {
+        draws+=taken;
+        batched+=taken;
+        recorded+=commands;
+        retained+=inherited;
+        cut+=stopped;
+        ++runs;
     }
     static const Local* Resolve(const void* task,const void* matrix) noexcept {
         const auto address=reinterpret_cast<std::uintptr_t>(matrix);

@@ -67,6 +67,21 @@ public:
     }
 };
 
+// Within one open effect pass only. Compare the complete ordered write
+// sequence, including duplicate handles, texture identities and float bits.
+// The caller must have successfully applied it to this effect generation.
+template<class Resource>
+bool Same(const Record<Resource>* a,const Record<Resource>* b,unsigned count) noexcept {
+    for (unsigned i=0;i<count;++i) {
+        if (!a[i].handle || a[i].handle!=b[i].handle || a[i].bytes!=b[i].bytes ||
+            a[i].hash!=b[i].hash) return false;
+        if (a[i].bytes) {
+            if (a[i].bytes>sizeof a[i].data || std::memcmp(a[i].data,b[i].data,a[i].bytes)) return false;
+        } else if (a[i].resource.Get()!=b[i].resource.Get()) return false;
+    }
+    return true;
+}
+
 template<class Resource,class Lookup,class Numeric,class Texture>
 void Apply(Record<Resource>* first,unsigned count,bool refresh,Lookup lookup,Numeric numeric,Texture texture) {
     if (refresh) for (unsigned i=0;i<count;++i) first[i].handle=lookup(first[i].hash);

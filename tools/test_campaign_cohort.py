@@ -57,17 +57,44 @@ def verify(writer, reader):
           'fleet/planet/owner/count', cohort, flush=True)
 
 
+def compatibility(game, previous, current, options):
+    """Use native writers on both builds. Check every reader on disposable copies."""
+    require(previous[1] != current[1], 'Identical builds cannot demonstrate rollback')
+    def stage(package, donor=None):
+        t.idle()
+        with tempfile.TemporaryDirectory(dir=t.BUILD, prefix='rebuild-install-') as private:
+            exe = t.stage_install(game, Path(private), *package)
+            profile = t.campaign(exe, package[1], donor, **options)
+        require((profile / 'package.txt').read_text().strip() == package[1], 'Unexpected package')
+        if donor:
+            verify(donor, profile)
+        return profile
+
+    old = stage(previous)
+    new = stage(current)
+    for direction, package, donor in [('upgrade', current, old), ('roundtrip', current, new),
+                                      ('rollback', previous, new)]:
+        print(direction, donor.name, 'on', package[1], flush=True)
+        stage(package, donor)
+    t.idle()
+    require(t.archive() == current, 'Build changed during campaign runs')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('game', type=Path)
     parser.add_argument('campaign')
     parser.add_argument('--mod', choices=tuple(t.MODS))
+    parser.add_argument('--previous', help='Compare a retained cohort-capable build in both directions')
     args = parser.parse_args()
     t.idle()
     package = t.archive()
+    options = dict(fixed_step=True, cohort=args.campaign, mod=args.mod)
+    if args.previous:
+        compatibility(args.game, t.retained(args.previous), package, options)
+        return
     with tempfile.TemporaryDirectory(dir=t.BUILD, prefix='rebuild-install-') as private:
         exe = t.stage_install(args.game, Path(private), *package)
-        options = dict(fixed_step=True, cohort=args.campaign, mod=args.mod)
         writer = t.campaign(exe, package[1], **options)
         reader = t.campaign(exe, package[1], writer, **options)
         verify(writer, reader)

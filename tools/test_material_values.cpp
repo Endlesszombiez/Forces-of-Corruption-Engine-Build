@@ -74,6 +74,23 @@ int main() {
     }
     assert(texture.refs==2 && cube.refs==2 && values.Size()==9);
     assert(values.Copy(list,resolve)==Fail::Capacity);
+    {
+        materials::Values<9,Resource> copy;
+        assert(copy.Copy(list,resolve)==Fail::None);
+        auto* a=values.At(0);
+        auto* b=copy.At(0);
+        assert(materials::Same(a,b,9));
+        b[8].data[2]^=std::byte{1};
+        assert(!materials::Same(a,b,9));
+        b[8].data[2]^=std::byte{1};
+        b[7].resource=&cube;
+        assert(!materials::Same(a,b,9));
+        b[7].resource.Reset();
+        b[1].handle=nullptr;
+        assert(!materials::Same(a,b,9));
+        b[1].handle=a[1].handle;
+        assert(materials::Same(a,b,9));
+    }
     std::memset(numeric,0,sizeof numeric);
     std::memset(items,0,sizeof items);
     diffuse.Texture=sky.Texture=nullptr;

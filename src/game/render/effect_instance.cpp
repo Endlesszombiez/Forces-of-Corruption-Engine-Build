@@ -91,6 +91,7 @@ std::uint32_t alD3dEffectInstance::Begin(void* a,void* b) {
 
 namespace engine::graphics::materials {
 namespace {
+Table proxy_type;
 struct Proxy final : alD3dEffectInstance {
     Value* first;
     unsigned count;
@@ -127,6 +128,62 @@ bool Read_Texture(void* object,IDirect3DBaseTexture9*& resource) noexcept {
     else return false;
     return true;
 }
+}
+
+bool Rigid_Material(const void* renderer,const void* asset) noexcept {
+    if (!proxy_type.Matches(renderer)) return false;
+    const auto& proxy=*static_cast<const Proxy*>(renderer);
+    const auto* bound=proxy.Effect;
+    return bound && bound==asset && proxy.original==bound->Effect &&
+        proxy.technique==bound->Technique && proxy.Cached_Generation==bound->File_Generation;
+}
+// Even two identical authored lists can alias an engine parameter or
+// contain repeated handles. Require the actual D3DX pass state to agree
+// before omitting writes. A failed getter always takes the original path.
+static bool Still_Bound(const Proxy& p,IUnknown* raw) {
+    for (unsigned i=0;i<p.count;++i) {
+        const auto& v=p.first[i];
+        if (v.bytes) {
+            alignas(16) std::byte data[16]{};
+            if (v.bytes>sizeof data || Slot<HRESULT(*)(void*,void*,void*,unsigned)>(raw,21)(
+                    raw,v.handle,data,v.bytes)!=S_OK || std::memcmp(data,v.data,v.bytes)) return false;
+        } else {
+            Microsoft::WRL::ComPtr<IDirect3DBaseTexture9> texture;
+            if (Slot<HRESULT(*)(void*,void*,IDirect3DBaseTexture9**)>(raw,53)(
+                    raw,v.handle,texture.GetAddressOf())!=S_OK || texture.Get()!=v.resource.Get()) return false;
+        }
+    }
+    return true;
+}
+
+unsigned Run::Begin(void* renderer,void* context,void* constants) {
+    auto& p=*static_cast<Proxy*>(renderer);
+    auto* prior=static_cast<const Proxy*>(previous);
+    previous=nullptr;
+    auto* asset=p.Effect;
+    auto* raw=asset->Effect;
+    ++*p.applied;
+    bool clean=true;
+    if (prior && p.count && prior->count==p.count &&
+        Same(prior->first,p.first,p.count) && Still_Bound(p,raw)) {
+        ++inherited;
+    } else {
+        for (unsigned i=0;i<p.count;++i) {
+            const auto& v=p.first[i];
+            const auto hr=v.bytes
+                ? Slot<HRESULT(*)(void*,void*,const void*,unsigned)>(raw,20)(raw,v.handle,v.data,v.bytes)
+                : Slot<HRESULT(*)(void*,void*,void*)>(raw,52)(raw,v.handle,v.resource.Get());
+            clean&=hr==S_OK;
+        }
+    }
+    if (FAILED(Apply_Effect_Bindings(asset,context,constants))) return 0;
+    // Binding code can replace an effect. Commit only through the current
+    // interface, as in Begin_Bound_Effect, and cut inheritance on reload.
+    auto* current=asset->Effect;
+    if (!current) return 0;
+    if (Slot<HRESULT(*)(void*)>(current,65)(current)==S_OK && clean &&
+        current==raw && Rigid_Material(renderer,asset)) previous=renderer;
+    return 1;
 }
 
 struct Frame::Storage {
@@ -175,6 +232,7 @@ struct Frame::Storage {
           default: ++unknown; return;
         }
         auto& target=entries[count].emplace();
+        if (!count) proxy_type.Register(&target);
         target.Phase=source.Phase;
         target.Processing=source.Processing;
         target.Key_Hash=source.Key_Hash;

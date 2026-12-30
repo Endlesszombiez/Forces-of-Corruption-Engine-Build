@@ -261,6 +261,7 @@ def main():
     parser.add_argument('--frame-replay', choices=('inline', 'worker'),
                         help='Check full-frame replay in normal-speed D3D9 space combat')
     parser.add_argument('--transparent-pass', choices=TRANSPARENT_MODES)
+    parser.add_argument('--rigid-runs', action='store_true')
     parser.add_argument('--scene-reuse', action='store_true',
                         help='Verify visible retiming of a reused stock space snapshot')
     parser.add_argument('--draw-carry', action='store_true')
@@ -279,6 +280,8 @@ def main():
     args = parser.parse_args()
     if args.continue_campaign and (args.only != 'campaign' or args.cross_load or args.skirmish != 'base'):
         parser.error('--continue-campaign requires --only campaign on stock FoC')
+    if args.rigid_runs and not (args.scene_reuse and args.rigid_frames):
+        parser.error('--rigid-runs requires --scene-reuse and --rigid-frames')
     if args.transparent_pass and not args.scene_reuse:
         parser.error('--transparent-pass requires --scene-reuse')
     if args.verify_visibility and not args.scene_reuse:
@@ -312,6 +315,7 @@ def main():
                            aim=args.aim, type_index=args.type_index, threat_terms=args.threat_terms,
                            frame_replay=args.frame_replay if kind == 'space' else None,
                            scene_reuse=args.scene_reuse and kind == 'space',
+                           rigid_runs=args.rigid_runs and kind == 'space',
                            transparent_pass=args.transparent_pass if kind == 'space' else None,
                            verify_visibility=args.verify_visibility and kind == 'space',
                            release_camera=args.release_camera and kind == 'space',

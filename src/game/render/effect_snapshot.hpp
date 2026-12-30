@@ -1,11 +1,13 @@
 #pragma once
 #include "game/threading/snapshot_work.hpp"
 #include "quad_snapshot.hpp"
+#include <bit>
 #include <chrono>
 #include <cstring>
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <new>
 
 namespace engine::graphics::effects {
 using Clock=std::chrono::steady_clock;
@@ -14,53 +16,85 @@ using Clock=std::chrono::steady_clock;
 // producer leaves the scene. Successive draws of the same tick may use
 // the last tick's packet, never a partially prepared or older one.
 struct Packet {
-    static constexpr unsigned Limit=32768, Slots=2*Limit;
+    static constexpr unsigned Limit=262144, Slots=2*Limit, PageSize=4096;
+    static_assert(std::has_single_bit(Limit) && Limit%PageSize==0);
     struct Sample { Id id; Point point; };
-    struct Storage { Sample samples[Limit]; unsigned indices[Slots]; };
+    // Retain the high-water allocation only until the timeline drains.
+    // The producer never relocates or copies samples as the scene grows.
+    struct Storage {
+        std::unique_ptr<Sample[]> pages[Limit/PageSize];
+        std::unique_ptr<unsigned[]> indices;
+        unsigned capacity=0;
+        const Sample& At(unsigned i) const noexcept {
+            return pages[i/PageSize][i%PageSize];
+        }
+    };
     std::unique_ptr<Storage> data;
     Id epoch=0;
     unsigned tick=0,count=0,overflow=0;
+    unsigned mask=0;
     Clock::time_point start{},end{};
     bool Open(Id generation,unsigned step) noexcept {
         if (!data) data.reset(new(std::nothrow) Storage);
-        count=overflow=0;
+        count=overflow=mask=0;
         epoch=generation;
         tick=step;
         return data!=nullptr;
     }
     bool Append(Id id,Point p) noexcept {
-        if (count>=Limit || !id) {++overflow;return false;}
-        data->samples[count++]={id,p};
+        // Once a page fails, drop the rest without retrying each draw.
+        if (overflow || count>=Limit || !id || !data) {++overflow;return false;}
+        auto& page=data->pages[count/PageSize];
+        if (!page) {
+            page.reset(new(std::nothrow) Sample[PageSize]);
+            if (!page) {++overflow;return false;}
+        }
+        page[count%PageSize]={id,p};
+        ++count;
         return true;
     }
     static unsigned Hash(Id id) noexcept {
-        return unsigned((id*0x9e3779b97f4a7c15ULL)>>48);
+        return unsigned((id*0x9e3779b97f4a7c15ULL)>>32);
     }
+    bool Ready() const noexcept {return mask!=0;}
     void Prepare() noexcept {
         start=Clock::now();
-        std::memset(data->indices,0,sizeof data->indices);
+        mask=0;
+        if (!count || overflow) return;
+        // Size by sample count, including duplicate IDs. At most half the
+        // active table is occupied, so an unsuccessful probe always ends.
+        const unsigned size=std::bit_ceil(2u*count);
+        if (size>data->capacity) {
+            auto* larger=new(std::nothrow) unsigned[size];
+            if (!larger) return;
+            data->indices.reset(larger);
+            data->capacity=size;
+        }
+        std::memset(data->indices.get(),0,size*sizeof(unsigned));
         for (unsigned i=0;i<count;++i) {
-            const auto& s=data->samples[i];
-            unsigned slot=Hash(s.id);
+            const auto& s=data->At(i);
+            unsigned slot=Hash(s.id)&(size-1);
             for (;;) {
                 auto& link=data->indices[slot];
                 if (!link) {link=i+1;break;}
-                const auto& first=data->samples[(link&0x7fffffff)-1];
+                const auto& first=data->At((link&0x7fffffff)-1);
                 if (first.id==s.id) {
                     if (!(first.point==s.point)) link|=0x80000000;
                     break;
                 }
-                slot=(slot+1)&(Slots-1);
+                slot=(slot+1)&(size-1);
             }
         }
+        mask=size-1;
         end=Clock::now();
     }
     const Point* Find(Id id) const noexcept {
-        unsigned slot=Hash(id);
+        if (!Ready()) return nullptr;
+        unsigned slot=Hash(id)&mask;
         while (auto link=data->indices[slot]) {
-            const auto& s=data->samples[(link&0x7fffffff)-1];
+            const auto& s=data->At((link&0x7fffffff)-1);
             if (s.id==id) return link&0x80000000 ? nullptr : &s.point;
-            slot=(slot+1)&(Slots-1);
+            slot=(slot+1)&mask;
         }
         return nullptr;
     }
@@ -88,8 +122,12 @@ public:
                     captured|=pending_epoch[i]==epoch && pending_tick[i]==tick;
                     continue;
                 }
-                if (p->epoch==epoch && p->tick==tick-1) {previous=p;continue;}
-                if (p->epoch==epoch && p->tick==tick) {captured=true;continue;}
+                // Poll signals that the worker returned. An index allocation
+                // failure still completes the job but yields no readable frame.
+                if (p->Ready() && p->epoch==epoch) {
+                    if (p->tick==tick-1) {previous=p;continue;}
+                    if (p->tick==tick) {captured=true;continue;}
+                }
                 pending[i]=false;
             }
             if (free<0) free=i;
