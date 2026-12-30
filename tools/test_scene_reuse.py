@@ -41,6 +41,23 @@ class SceneReuse(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 transparent_coverage(good, policy)
 
+    def test_offscreen(self):
+        from test_combat import offscreen_coverage
+        log = (pair().replace('status=0', 'status=141953144')
+               + 'Fork mapped draws sync=123 serial=1 expected=1 submitted=1\n'
+               + 'Fork offscreen sample sync=123 source=1 serial=2 generation=4 draws=4 mapped=1 fence=1\n'
+               + 'Fork mapped sample sync=123 source=1 serial=2 expected=1 submitted=1 retimed=1\n')
+        self.assertEqual(offscreen_coverage(log), dict(samples=1, mapped=1, retimed=1, overlapping_packets=1))
+        with self.assertRaises(RuntimeError):
+            scene_reuse_coverage(log)
+        for old, new in [('fence=1', 'fence=0'), ('mapped=1', 'mapped=2'), ('retimed=1', 'retimed=0'),
+                         ('generation=4', 'generation=5'), ('expected=1 submitted=1', 'expected=1 submitted=0'),
+                         ('Fork offscreen sample', 'Fork missing sample'),
+                         ('consumer=456', 'consumer=123'), ('source=1', 'source=2'),
+                         ('status=141953144', 'status=0'), ('errors=0', 'errors=1')]:
+            with self.subTest(change=old), self.assertRaises(RuntimeError):
+                offscreen_coverage(log.replace(old, new, 1))
+
     def test_exact_visible_pair(self):
         for worlds, quads in ((1, 0), (0, 1), (1, 1)):
             log = pair(worlds=worlds, quads=quads)

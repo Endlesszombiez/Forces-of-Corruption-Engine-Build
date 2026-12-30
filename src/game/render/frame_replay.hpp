@@ -20,7 +20,7 @@ using Microsoft::WRL::ComPtr;
 struct Slot {
     Tape tape;
     frame_state_detail::Starting_State entry;
-    bool acquired=false;
+    bool acquired=false,offscreen=false;
     ComPtr<IDirect3DQuery9> done;
     bool busy=false,issued=false;
     mesh_lifetime::Proof lifetime;
@@ -65,7 +65,7 @@ struct Channel {
     void Release(Slot& slot,bool lost=false) noexcept {
         if (available==&slot) available=nullptr;
         slot.entry={};
-        slot.acquired=false;
+        slot.acquired=slot.offscreen=false;
         if (slot.busy) {
             if (lost) ++cancelled;
             else ++reclaimed;
@@ -343,7 +343,22 @@ static bool Matches_Recorded_Output(const frame_state_detail::Starting_State& en
     if (shadow.has_scissor) predicted.scissor=shadow.scissor;
     return entry.Same_Output(predicted);
 }
-static Slot* World_Source(unsigned long long serial,float alpha) noexcept {
+// A successful Present remains mandatory on the normal path. In a
+// private hidden test a completed offscreen range may instead be sampled
+// once, only at the same camera and after its GPU marker has signalled.
+static bool Offscreen_Candidate(const Slot& slot,HRESULT status) noexcept {
+    const auto& t=slot.tape;
+    return offscreen_worlds && scene_reuse && channel.worker && status==S_PRESENT_OCCLUDED &&
+        channel.owner==GetCurrentThreadId() && !channel.needs_restore && !channel.failed &&
+        slot.busy && slot.issued && slot.done && !slot.Dependent() && slot.acquired &&
+        t.result.thread && t.result.thread!=channel.owner && !t.result.errors &&
+        t.draws && t.result.samples==t.draws && t.world.draws && t.world.meshes &&
+        t.world.before && t.world.through && !t.rejected && display_updates.Closed() &&
+        t.revision==resource_revision && t.generation==channel.generation && t.device==channel.real &&
+        t.result.deferred_sources==t.result.source_draws && t.result.object_outputs==t.result.object_draws &&
+        t.result.mapped_expected==t.result.mapped_draws;
+}
+static Slot* World_Source(unsigned long long serial,float alpha,bool translated) noexcept {
     auto& q=channel;
     auto* slot=q.available;
     auto* t=capturing;
@@ -365,6 +380,24 @@ static Slot* World_Source(unsigned long long serial,float alpha) noexcept {
         Reject_World("fp_controls");
         return nullptr;
     }
+    if (slot->offscreen) {
+        if (translated || !offscreen_worlds) {
+            Reject_World("offscreen_view");
+            return nullptr;
+        }
+        // Never wait or flush to make a sample eligible. Leave the
+        // reference pinned until the consumer's own fence also retires.
+        const auto ready=slot->Poll(0);
+        if (ready!=S_OK) {
+            q.available=nullptr;
+            if (ready!=S_FALSE) {
+                q.failed=true;
+                q.fault=FAILED(ready) ? ready : E_FAIL;
+            }
+            Reject_World(ready==S_FALSE ? "offscreen_pending" : "offscreen_fence");
+            return nullptr;
+        }
+    }
     if (!Matches_Recorded_Output(slot->entry,t->device)) {
         q.available=nullptr;
         Reject_World("output_change");
@@ -373,12 +406,12 @@ static Slot* World_Source(unsigned long long serial,float alpha) noexcept {
     return slot;
 }
 bool Pin_View(unsigned long long serial,float alpha) noexcept {
-    if (!World_Source(serial,alpha)) return false;
+    if (!World_Source(serial,alpha,true)) return false;
     channel.Pin_Available_View();
     return true;
 }
 bool Reuse_World(unsigned long long serial,float alpha) noexcept {
-    auto* slot=World_Source(serial,alpha);
+    auto* slot=World_Source(serial,alpha,false);
     if (!slot) return false;
     auto* t=capturing;
     const auto& range=slot->tape.world;
@@ -400,6 +433,9 @@ bool Reuse_World(unsigned long long serial,float alpha) noexcept {
         if (restored==D3DERR_DEVICELOST || restored==D3DERR_DEVICENOTRESET) return restored;
         return FAILED(hr) ? hr : restored;
     })) { Reject_World("sample_capacity"); return false; }
+    if (slot->offscreen) std::fprintf(stderr,
+        "Fork offscreen sample sync=%u source=%llu serial=%llu generation=%llu draws=%u mapped=%u fence=1\n",
+        t->frame,serial,t->serial,t->generation,range.draws,slot->tape.result.mapped_draws);
     t->source=&slot->tape;
     t->sampled_serial=serial;
     t->draws+=range.draws;
@@ -581,9 +617,15 @@ void Complete(const char* reason) noexcept {
     if (view_source) std::fprintf(stderr,"Fork view snapshot sync=%u source=%llu serial=%llu present_id=%u meshes=%u poses=%u moved=%u uploads=%u bytes=%u quads=%u points=%u inside=%u first=%lld status=%ld errors=%u\n",
         sync,view_source,serial,present_id,r.view_meshes,r.view_poses,r.view_moved,r.shared_uploads,r.shared_bytes,
         r.shared_quads,points,during,first,static_cast<long>(status),r.errors);
+    if (source && t.source && t.source->result.mapped_draws) std::fprintf(stderr,
+        "Fork mapped sample sync=%u source=%llu serial=%llu expected=%u submitted=%u retimed=%u\n",
+        sync,source,serial,t.source->result.mapped_draws,r.mapped_samples,r.mapped_retimed);
     if (source) std::fprintf(stderr,"Fork resample sync=%u source=%llu serial=%llu present_id=%u worlds=%u quads=%u status=%ld errors=%u\n",
         sync,source,serial,present_id,r.retimed_worlds,r.retimed_quads,static_cast<long>(status),r.errors);
-    if (status==S_OK && !q.failed && generation==q.generation && t.world.through && !slot.Dependent()) {
+    if (Offscreen_Candidate(slot,status)) {
+        slot.offscreen=true;
+        q.available=&slot;
+    } else if (status==S_OK && !q.failed && generation==q.generation && t.world.through && !slot.Dependent()) {
         const char* veto=t.rejected ? t.rejected : !slot.acquired ? "entry_state" :
             (r.deferred_sources!=r.source_draws || r.object_outputs!=r.object_draws || r.mapped_draws!=r.mapped_expected) ? "unwritten_registers" :
             !t.world.meshes ? "no_mesh" : t.revision!=resource_revision ? "resource_write" : nullptr;

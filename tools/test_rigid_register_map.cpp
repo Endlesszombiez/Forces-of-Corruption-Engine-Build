@@ -104,6 +104,7 @@ void Mapped(const Snapshot& base,const Mesh& mesh,const Register_Map& map,
         gfx::frames::sample_alpha=-1.f;
         CHECK(device.draws==1 && device.uploads==6 && !std::memcmp(device.values,source,sizeof source));
         CHECK(!target.world_rejected && target.retimed_worlds==unsigned(SUCCEEDED(hr)));
+        CHECK(target.mapped_samples==target.retimed_worlds && target.mapped_retimed==target.retimed_worlds);
     }
     Device untouched{source,S_OK};
     draw.alpha=1;

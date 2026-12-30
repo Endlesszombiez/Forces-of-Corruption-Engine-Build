@@ -115,7 +115,14 @@ struct Mapped_Draw {
             // on failure. The original template may describe another pose.
             auto view=mesh;
             view.constants=packed;
-            return Draw::Execute(device,view,&pose);
+            auto& sample=*frames::sample_result;
+            const auto before=sample.retimed_worlds;
+            const auto hr=Draw::Execute(device,view,&pose);
+            if (SUCCEEDED(hr)) {
+                ++sample.mapped_samples;
+                sample.mapped_retimed+=sample.retimed_worlds!=before;
+            }
+            return hr;
         }
         const auto hr=mesh.Submit(device,packed);
         if (SUCCEEDED(hr)) {

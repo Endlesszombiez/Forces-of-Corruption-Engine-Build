@@ -18,6 +18,9 @@ bool Enabled() noexcept;
 // Only scheduled local space frames may publish or sample a world range.
 // The owner checks scene identity and effective camera before calling Reuse.
 inline thread_local bool scene_reuse=false;
+// Private verification of a completed offscreen world. Never changes
+// Present status or eligibility for displayed-frame or motion evidence.
+inline thread_local bool offscreen_worlds=false;
 bool Open_World(float alpha) noexcept;
 bool Reuse_World(unsigned long long source,float alpha) noexcept;
 // A translated view still collects its own visible set, sorting, camera

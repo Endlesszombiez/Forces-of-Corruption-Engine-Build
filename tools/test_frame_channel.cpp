@@ -130,6 +130,67 @@ static void Check_Resample() {
     channel.Release(source);
 }
 
+static void Check_Offscreen(Marker& marker) {
+    auto& source=channel.slots[0];
+    auto& destination=channel.slots[1];
+    auto& a=source.tape;
+    auto& b=destination.tape;
+    auto ok=[](IDirect3DDevice9*) noexcept { return S_OK; };
+    scene_reuse=true;
+    a.serial=77;
+    b.serial=78;
+    a.device=b.device=channel.real;
+    a.generation=b.generation=channel.generation;
+    a.frame=b.frame=99;
+    a.controls=b.controls=_mm_getcsr();
+    assert(a.Push("BeginScene",ok));
+    a.Start_World(.2f);
+    assert(a.Push("DrawMesh",ok));
+    a.Close_World();
+    assert(a.Push("EndScene",ok));
+    std::thread consumer([&] { a.Execute(); });
+    consumer.join();
+    source.acquired=true;
+    channel.Retire(source);
+    auto eligible=[&] { return Offscreen_Candidate(source,S_PRESENT_OCCLUDED); };
+    assert(!eligible());
+    offscreen_worlds=true;
+    assert(eligible() && !Offscreen_Candidate(source,S_OK) &&
+           !Offscreen_Candidate(source,D3DERR_DEVICELOST) && !Offscreen_Candidate(source,S_FALSE));
+    a.result.mapped_expected=1;
+    assert(!eligible());
+    a.result.mapped_draws=1;
+    ++a.result.errors;
+    assert(!eligible());
+    --a.result.errors;
+    ++a.generation;
+    assert(!eligible());
+    --a.generation;
+    source.issued=false;
+    assert(!eligible());
+    source.issued=true;
+    assert(eligible());
+    source.offscreen=true;
+    b.begins=1;
+    channel.current=&destination;
+    capturing=&b;
+    channel.available=&source;
+    assert(!Pin_View(77,.5f));
+    assert(!Reuse_World(77,.5f) && !channel.available && !destination.Dependent());
+    marker.ready=true;
+    channel.available=&source;
+    assert(!Pin_View(77,.5f) && channel.available==&source);
+    // Even a signalled event does not supersede output validation.
+    assert(!Reuse_World(77,.5f) && !channel.available && !destination.Dependent());
+    assert(!channel.failed);
+    channel.current=nullptr;
+    capturing=nullptr;
+    channel.Release(destination);
+    channel.Release(source);
+    assert(!source.offscreen && !source.busy);
+    offscreen_worlds=scene_reuse=false;
+}
+
 static void Check_Translated_Views(Marker (&markers)[3]) {
     Camera_Geometry a{};
     a.Transform[0]=a.Transform[5]=a.Transform[10]=1;
@@ -273,6 +334,7 @@ int main() {
     changes.End(&markers[0],E_FAIL);
     assert(!changes.Closed() && changes.version==2);
     Check_Resample();
+    Check_Offscreen(markers[0]);
     Check_Translated_Views(markers);
     Test_Optional_Arena(channel.slots[0].tape,channel.slots[1].tape);
     unsigned retired=0;

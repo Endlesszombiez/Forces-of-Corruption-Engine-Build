@@ -202,6 +202,66 @@ def transparent_coverage(log, policy, start=0, stop=2**32):
     return dict(policy=policy, frames=len(rows), **stats)
 
 
+def offscreen_coverage(log):
+    """CPU submissions from GPU-completed occluded sources. No visual credit."""
+    from analyze_frame_overlap import FRAME, PRESENT
+    replays, presents, sources, mapped, resampled = {}, {}, {}, {}, {}
+    samples = {}
+    for line in log.splitlines():
+        if match := RESAMPLE.fullmatch(line):
+            require(int(match[3]) not in samples, 'Duplicate resample')
+            samples[int(match[3])] = match
+        elif match := FRAME.fullmatch(line):
+            fields = dict(token.split('=', 1) for token in line.split()[2:])
+            serial = int(match[2])
+            require(serial not in replays, 'Duplicate replay')
+            replays[serial] = fields
+        elif match := PRESENT.fullmatch(line):
+            require(match[1] not in presents, 'Duplicate Present')
+            presents[match[1]] = (match[2], match[3])
+        elif line.startswith(('Fork offscreen sample ', 'Fork mapped sample ', 'Fork mapped draws ')):
+            fields = dict(token.split('=', 1) for token in line.split()[2:] if '=' in token)
+            collection = (sources if line.startswith('Fork offscreen') else
+                          mapped if line.startswith('Fork mapped draws') else
+                          resampled)
+            serial = int(fields['serial'])
+            require(serial not in collection, 'Duplicate sample receipt')
+            collection[serial] = fields
+    total = retimed = inside = 0
+    for serial, record in sources.items():
+        source = int(record['source'])
+        first, second = replays.get(source), replays.get(serial)
+        sample = samples.get(serial)
+        require(first and second and sample and source + 1 == serial and source not in samples
+                and record['fence'] == '1' and first['status'] == '141953144'
+                and second['status'] in ('0', '141953144') and int(record['draws']) > 0
+                and record['sync'] == sample[1] == first['sync'] == second['sync']
+                and record['source'] == sample[2] and second['present_id'] == sample[4]
+                and second['status'] == sample[7] and sample[8] == '0'
+                and int(first['present_id']) + 1 == int(second['present_id'])
+                and first['generation'] == record['generation'] == second['generation']
+                and first['producer'] == second['producer'] != first['consumer'] == second['consumer']
+                and all(frame['mode'] == 'worker' and frame['errors'] == '0'
+                        and presents.get(frame['present_id']) == (frame['sync'], frame['status'])
+                        and int(frame['draws']) >= int(record['draws']) for frame in (first, second)),
+                f'Invalid offscreen dependency {serial}')
+        inside += int(second['inside']) > 0
+        if source in mapped or int(record['mapped']):
+            draw, replay = mapped.get(source), resampled.get(serial)
+            require(draw and replay and record['source'] == replay['source']
+                    and draw['sync'] == replay['sync'] == record['sync']
+                    and draw['expected'] == draw['submitted'] == record['mapped']
+                    == replay['expected'] == replay['submitted']
+                    and 0 <= int(replay['retimed']) <= int(sample[5])
+                    and int(replay['retimed']) <= int(record['mapped']) <= int(record['draws']),
+                    f'Invalid offscreen mapped draws {serial}')
+            total += int(record['mapped'])
+            retimed += int(replay['retimed'])
+    if any(frame['status'] == '141953144' for frame in replays.values()):
+        require(sources and total and retimed, 'No compact object motion in offscreen samples')
+    return dict(samples=len(sources), mapped=total, retimed=retimed, overlapping_packets=inside)
+
+
 def scene_reuse_coverage(log):
     """Join independent resample records to the exact stock replay and region traces."""
     from analyze_frame_overlap import FRAME, PRESENT, REGION
@@ -280,8 +340,10 @@ def camera_contact(play):
         int(tracked) >= 4 and 0 < int(nearby) <= int(moved) for _, tracked, moved, nearby in rows) >= 12
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False, transparent_pass=None, wait_for_contact=False, rigid_runs=False):
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False, transparent_pass=None, wait_for_contact=False, rigid_runs=False, offscreen_worlds=False):
     require(not wait_for_contact or release_camera, 'Contact check requires camera release')
+    if offscreen_worlds:
+        require(rigid_runs and verify_visibility, 'Offscreen verification requires rigid runs and visibility checks')
     if verify_visibility:
         require(scene_reuse, 'Visibility verification requires the snapshot path')
     if release_camera:
@@ -353,6 +415,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
         env.setdefault('EAW_FORK_FRAME_METRICS', '1')
     if scene_reuse:
         env.update(EAW_FORK_SCENE_REUSE='1', EAW_FORK_FRAME_METRICS='regions')
+        if offscreen_worlds:
+            env['EAW_FORK_OFFSCREEN_WORLDS'] = '1'
         if rigid_runs:
             env['EAW_FORK_RIGID_RUNS'] = '1'
         if transparent_pass:
@@ -477,6 +541,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
                                    for total, retired, cancelled, peak, unresolved in retirement)
                 and 'Fork graphics shutdown: registered=0 device_refs=0' in report, f'Unverified frame retirement in {log}')
         print('Retirement', retirement, flush=True)
+        if offscreen_worlds:
+            print('Offscreen CPU replay', offscreen_coverage(gameplay), flush=True)
         if rigid_runs:
             runs = [tuple(map(int, row)) for row in re.findall(
                 r'^Fork rigid runs serial=(\d+) groups=(\d+) tasks=(\d+) recorded=(\d+) inherited=(\d+) cut=(\d+)$',
