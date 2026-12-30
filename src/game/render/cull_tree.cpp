@@ -35,8 +35,8 @@ int Register_Cull_Tree_Registry_Exit(){return std::atexit(Destroy_Cull_Tree_Regi
 Cull_Tree::Cull_Tree(){Construct_Cull_Tree(this);}Cull_Tree::~Cull_Tree() noexcept(false){Destroy_Cull_Tree(this);}
 void* Initialize_Cull_Node_Bank(void* p){for(unsigned i=0;i<3;++i)std::memset(static_cast<std::byte*>(p)+i*0x50,0,74);return p;}
 void* Delete_Cull_Node_Bank(void* p,std::uint32_t flags){auto* nodes=static_cast<Node*>(p);for(int i=2;i>=0;--i)if(nodes[i].Entries.First)game_stl::Free_Storage(&nodes[i].Entries);if(flags&1)foundation::Deallocate_Sized(p,0xf0);return p;}
-void* Construct_Cull_Tree(void* p){auto& tree=*static_cast<Cull_Tree*>(p);tree.Table=Cull_Tree_Table();tree.Results=nullptr;auto* bank=Allocate_Bank();try{Append(&Cull_Tree_Registry(),p);}catch(...){Free_Bank(bank);throw;}tree.Root=bank;tree.Count=0;tree.Depth=0;tree.Dirty=0;tree.Relocations=0;tree.Threshold=500;tree.Time=0;tree.Diagnostics=0;return p;}
-void Clear_Cull_Tree(void* p){auto& tree=*static_cast<Cull_Tree*>(p);tree.Results=nullptr;Flatten_Cull_Tree(tree.Root);for(auto** it=tree.Root->Entries.First;it!=tree.Root->Entries.Last;++it){Unlink(*it);foundation::Deallocate_Sized(*it,0x48);--Cull_Statistics().Entries;}tree.Root->Entries.Last=tree.Root->Entries.First;tree.Count=0;tree.Depth=0;}
+void* Construct_Cull_Tree(void* p){if(rays::active)rays::active->field.Reset();auto& tree=*static_cast<Cull_Tree*>(p);tree.Table=Cull_Tree_Table();tree.Results=nullptr;auto* bank=Allocate_Bank();try{Append(&Cull_Tree_Registry(),p);}catch(...){Free_Bank(bank);throw;}tree.Root=bank;tree.Count=0;tree.Depth=0;tree.Dirty=0;tree.Relocations=0;tree.Threshold=500;tree.Time=0;tree.Diagnostics=0;return p;}
+void Clear_Cull_Tree(void* p){if(rays::active)rays::active->field.Reset();auto& tree=*static_cast<Cull_Tree*>(p);tree.Results=nullptr;Flatten_Cull_Tree(tree.Root);for(auto** it=tree.Root->Entries.First;it!=tree.Root->Entries.Last;++it){Unlink(*it);foundation::Deallocate_Sized(*it,0x48);--Cull_Statistics().Entries;}tree.Root->Entries.Last=tree.Root->Entries.First;tree.Count=0;tree.Depth=0;}
 void Destroy_Cull_Tree(void* p){auto& tree=*static_cast<Cull_Tree*>(p);tree.Table=Cull_Tree_Table();auto& registry=Cull_Tree_Registry();for(auto** it=registry.First;it!=registry.Last;++it)if(*it==p){std::memmove(it,it+1,std::size_t(registry.Last-it-1)*8);--registry.Last;break;}Clear_Cull_Tree(p);Delete_Cull_Node_Bank(tree.Root,1);tree.Table=Cull_System_Table();}
 void* Delete_Cull_Tree(void* p,std::uint32_t flags){if(flags&2){auto* header=static_cast<std::uint64_t*>(p)-1;auto count=*header;auto* end=static_cast<Cull_Tree*>(p)+count;while(count--)Destroy_Cull_Tree(--end);if(flags&1)foundation::Deallocate_Sized(header,*header*0x38+8);return header;}Destroy_Cull_Tree(p);if(flags&1)foundation::Deallocate_Sized(p,0x38);return p;}
 void* Delete_Cull_System(void* p,std::uint32_t flags){*static_cast<void***>(p)=Cull_System_Table();if(flags&1)foundation::Deallocate_Sized(p,0x10);return p;}
@@ -55,6 +55,7 @@ void Insert_Cull_Node_Entry(void* p,void* e){
  try{
   Union_Cull_Box(node.Bounds,entry->Bounds);entry->Index=static_cast<unsigned>(node.Entries.size());
   Append(&node.Entries,entry);appended=true;entry->Node=p;
+  if (rays::active) rays::active->field.Changed(entry->System,entry->Bounds);
   using Flag=std::uint8_t(*)(void*);
   if(reinterpret_cast<Flag>((*static_cast<void***>(entry->System))[3])(entry->System))Cull_Bounds_Reporter_Storage()(&node,entry);
  }catch(...){
@@ -72,6 +73,7 @@ void Relocate_Cull_Entry(void* p,void* e,const void* box){
  auto& tree=*static_cast<Cull_Tree*>(p);auto* entry=static_cast<Entry*>(e);auto* old_node=static_cast<Node*>(entry->Node);
  float old_bounds[6];std::memcpy(old_bounds,entry->Bounds,24);std::memcpy(entry->Bounds,box,24);
  if(!old_node||Classify_Cull_Box(old_node,box)==2){
+  if (rays::active) rays::active->field.Changed(entry->System,entry->Bounds);
   if (rays::active && old_node) rays::active->Move(old_node,entry->Index,entry->Bounds);
   return;
  }
@@ -85,7 +87,10 @@ void Relocate_Cull_Entry(void* p,void* e,const void* box){
   const auto last=static_cast<unsigned>(old_node->Entries.size());
   *old_node->Entries.Last++=displaced;displaced->Index=last;
   old_node->Entries.First[old_index]=entry;entry->Index=old_index;entry->Node=old_node;
-  std::memcpy(entry->Bounds,old_bounds,24);throw;
+  std::memcpy(entry->Bounds,old_bounds,24);
+  // An insertion reporter may have seeded the field while detached.
+  if (rays::active) rays::active->field.Changed(entry->System,entry->Bounds);
+  throw;
  }
  ++Cull_Statistics().Changes;++tree.Relocations;
  if(static_cast<std::int32_t>(tree.Relocations*5u)>static_cast<std::int32_t>(tree.Count))tree.Dirty=1;

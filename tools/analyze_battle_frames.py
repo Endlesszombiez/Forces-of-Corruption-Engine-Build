@@ -197,6 +197,29 @@ def workload(rows, *, per_draw=False):
     return result
 
 
+def occupancy_summary(log, verify, start=0, stop=2**32-1):
+    fields = 'trees indexed entries changes samples bypass rejected checked'.split()
+    totals = dict.fromkeys(fields, 0)
+    expected = [(int(t), int(n)) for t, n in re.findall(
+        r'^Fork rays sync=(\d+) queries=\d+ trees=(\d+) ', log, re.M) if start <= int(t) <= stop]
+    reports = []
+    for match in re.finditer(r'^Fork occupancy (.*)$', log, re.M):
+        row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', match[1])}
+        tick = row.pop('sync')
+        if not start <= tick <= stop:
+            continue
+        if (row.keys() != totals.keys() or row['rejected'] + row['bypass'] > row['trees']
+                or row['samples'] > row['trees'] or row['indexed'] > row['samples']
+                or row['checked'] != (row['rejected'] if verify else 0)):
+            raise ValueError('Invalid projectile occupancy counters')
+        reports.append((tick, row['trees']))
+        for field in fields:
+            totals[field] += row[field]
+    if reports != expected or not totals['entries'] or not totals['rejected']:
+        raise ValueError('Missing projectile field coverage')
+    return totals
+
+
 def ray_summary(log, start=0, stop=2**32-1):
     fields = 'queries trees nodes scalar packed accepted rebuilt reused moved verified'.split()
     totals = dict.fromkeys(fields, 0)

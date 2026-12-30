@@ -196,7 +196,7 @@ def main():
     parser.add_argument('--draw-carry', action='store_true')
     parser.add_argument('--catch-up', action='store_true')
     parser.add_argument('--authored-mips', choices=('1', 'verify'))
-    parser.add_argument('--rays', choices=('packed', 'verify'))
+    parser.add_argument('--rays', choices=('packed', 'verify', 'grid', 'grid-verify'))
     parser.add_argument('--projection', choices=('packed', 'verify'))
     parser.add_argument('--pose-bank', choices=('packed', 'verify'))
     parser.add_argument('--aim', choices=('verify', 'arc', '0', '1'))

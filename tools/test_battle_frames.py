@@ -111,6 +111,20 @@ class BattleFrames(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ray_summary(re.sub(bad.split('=')[0]+r'=\d+', bad, row))
 
+    def test_projectile_field(self):
+        from analyze_battle_frames import occupancy_summary
+        rays = 'Fork rays sync=20 queries=6 trees=16 nodes=2\n'
+        field = ('Fork occupancy sync=20 trees=16 indexed=2 entries=4 changes=1 '
+                 'samples=6 bypass=1 rejected=11 checked=11\n')
+        self.assertEqual(occupancy_summary(rays + field, True)['rejected'], 11)
+        self.assertEqual(occupancy_summary(rays + field.replace('checked=11', 'checked=0'),
+                                           False)['entries'], 4)
+        for bad in ('', field + field, field.replace('checked=11', 'checked=10'),
+                    field.replace('trees=16', 'trees=15'), field.replace('sync=20', 'sync=21'),
+                    field.replace('bypass=1', 'bypass=6')):
+            with self.assertRaises(ValueError):
+                occupancy_summary(rays + bad, True)
+
     def test_work_profile(self):
         a = 'Fork work sync=20 goals=500 goals_calls=10 select=300 select_calls=1\n'
         b = 'Fork work sync=21 goals=200 goals_calls=1 select=0 select_calls=0\n'

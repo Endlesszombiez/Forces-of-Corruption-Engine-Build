@@ -1328,9 +1328,13 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                     const auto ray_mode=engine::development::Background() ?
                         engine::development::Environment("EAW_FORK_RAYS") : "";
                     std::unique_ptr<engine::graphics::rays::Index<>> ray_index;
-                    if (ray_mode=="packed" || ray_mode=="verify") {
+                    const bool spatial_rays=ray_mode=="grid" || ray_mode=="grid-verify";
+                    if (ray_mode=="packed" || ray_mode=="verify" || spatial_rays) {
                         ray_index.reset(new(std::nothrow) engine::graphics::rays::Index<>);
-                        if (ray_index) ray_index->verify=ray_mode=="verify";
+                        if (ray_index) {
+                            ray_index->verify=ray_mode=="verify" || ray_mode=="grid-verify";
+                            ray_index->field.enabled=spatial_rays;
+                        }
                     }
                     const bool census=measure_scale && engine::development::Environment("EAW_FORK_POPULATION")=="1";
                     const bool rigid_frames = fixed_step &&

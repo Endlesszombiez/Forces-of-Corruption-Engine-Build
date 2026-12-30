@@ -482,7 +482,10 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
         from analyze_battle_frames import ray_summary
         coverage = ray_summary(gameplay)
         require(coverage['queries'], f'No projectile collision queries in {log}')
-        if rays == 'verify':
+        if rays in ('grid', 'grid-verify'):
+            from analyze_battle_frames import occupancy_summary
+            print('Projectile field', occupancy_summary(gameplay, rays == 'grid-verify'))
+        if rays in ('verify', 'grid-verify'):
             require(coverage['packed'] == coverage['verified'], 'Unverified collision candidates')
         print('Projectile collision', coverage)
     if pose_bank:

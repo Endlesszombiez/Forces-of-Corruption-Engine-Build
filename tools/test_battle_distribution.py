@@ -459,7 +459,11 @@ def play(exe, folder, args, workers, warm):
         stats['rays'] = coverage
         print('Projectile collision', coverage, flush=True)
         require(coverage['packed'] and coverage['reused'], 'No packed ray reuse')
-        if args.rays == 'verify':
+        if args.rays in ('grid', 'grid-verify'):
+            from analyze_battle_frames import occupancy_summary
+            stats['occupancy'] = occupancy_summary(raw, args.rays == 'grid-verify', 500, args.stop)
+            print('Projectile field', stats['occupancy'], flush=True)
+        if args.rays in ('verify', 'grid-verify'):
             require(coverage['packed'] == coverage['verified'], 'Unverified collision candidates')
     if args.pose_bank:
         from test_combat import pose_coverage
@@ -606,7 +610,7 @@ def main():
     parser.add_argument('--behaviors', action='store_true')
     parser.add_argument('--work-profile', action='store_true')
     parser.add_argument('--authored-mips', choices=('1', 'verify'))
-    parser.add_argument('--rays', choices=('packed', 'verify'))
+    parser.add_argument('--rays', choices=('packed', 'verify', 'grid', 'grid-verify'))
     parser.add_argument('--projection', choices=('packed', 'verify'))
     parser.add_argument('--pose-bank', choices=('packed', 'verify'))
     parser.add_argument('--bindings', nargs='?', const='1', choices=('1', 'literal', 'verify', 'index', 'verify-index'))

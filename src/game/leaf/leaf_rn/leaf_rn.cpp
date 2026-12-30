@@ -1,5 +1,5 @@
 #include "game/leaf/leaf_l/flag_value_positive.hpp"
-#include "game/render/cull_queries.hpp"
+#include "game/render/cull_tree.hpp"
 #include "game/render/ray_packets.hpp"
 #include "game/simulation/work_profile.hpp"
 #include <optional>
@@ -787,6 +787,7 @@ void* Find_First_Collidable_RN(void* self,std::int32_t player,const float* start
         QueryRayRN ray;
         engine::graphics::Segment_Box_Test test;
         engine::graphics::rays::Ray lanes;
+        engine::simulation::Projectile_Field::Query occupancy;
         explicit Prepared(const QueryRayRN& value)
             : ray(value), test(reinterpret_cast<const float*>(&ray)), lanes(reinterpret_cast<const float*>(&ray)) {}
     };
@@ -800,7 +801,8 @@ void* Find_First_Collidable_RN(void* self,std::int32_t player,const float* start
         if (hit) *hit=nullptr;
         CollisionQueryRN query;
         query.Result=result; query.Hit=nullptr; query.Flag=0; query.Mask=mask;
-        auto* list=&static_cast<CollisionRegistryRN*>(self)->Lists[entry->Id];
+        auto* lists=static_cast<CollisionRegistryRN*>(self)->Lists;
+        auto* list=&lists[entry->Id];
         QueryRayRN ray;
         if (packets) {
             // Recheck both endpoints after a callback. The intersection
@@ -810,7 +812,28 @@ void* Find_First_Collidable_RN(void* self,std::int32_t player,const float* start
                 ready.emplace(ray);
             }
             query.Ray=ray=ready->ray;
+            // Preserve opponent order and shared result heads. Earlier hit
+            // callbacks may have moved another team or replaced the registry.
+            static_assert(sizeof(*list)==engine::simulation::Projectile_Field::stride);
+            bool empty=false;
+            if (packets->field.enabled) {
+                const auto* tree=reinterpret_cast<const engine::graphics::Cull_Query_Owner*>(list);
+                if (tree->Table==engine::graphics::Cull_Tree_Table())
+                    empty=packets->field.Empty(ready->occupancy,reinterpret_cast<const float*>(&ray),
+                                               lists,unsigned(entry->Id),*tree->Root);
+                else ++packets->field.stats.bypass;
+            }
+            if (empty && !packets->verify) {
+                list->Head=nullptr;
+                ++packets->stats.trees;
+                ++engine::graphics::Cull_Statistics().Ray_Queries;
+                continue;
+            }
             engine::graphics::Build_Projectile_Chain(list,ready->test,ready->lanes);
+            if (empty) {
+                if (list->Head) throw std::logic_error("Projectile field missed a collision candidate");
+                ++packets->field.stats.checked;
+            }
         } else {
             engine::graphics::Set_Query_Segment(&query.Ray,start,finish);
             engine::graphics::Set_Query_Segment(&ray,start,finish);

@@ -1,5 +1,6 @@
 #pragma once
 #include "segment_box.hpp"
+#include "game/simulation/projectile_field.hpp"
 #include <bit>
 #include <cstdint>
 #include <cstdio>
@@ -91,10 +92,11 @@ class Index {
     }
 public:
     Stats stats{};
+    simulation::Projectile_Field field;
     bool verify=false;
     Index() noexcept { Clear(); }
     Index(const Index&)=delete;
-    void Clear() noexcept { for (auto& row:rows) row.key=0; }
+    void Clear() noexcept { field.Reset(); for (auto& row:rows) row.key=0; }
     void Invalidate(const void* node) noexcept {
         const auto key=reinterpret_cast<std::uintptr_t>(node);
         auto& row=Find(key);
@@ -160,6 +162,7 @@ public:
         if (index) {
             index->Clear();
             index->stats={};
+            index->field.stats={};
         }
     }
     Phase(const Phase&)=delete;
@@ -168,6 +171,11 @@ public:
             const auto& s=active->stats;
             std::fprintf(stderr,"Fork rays sync=%u queries=%u trees=%u nodes=%u scalar=%u packed=%u accepted=%u rebuilt=%u reused=%u moved=%u verified=%u\n",
                 sync,s.queries,s.trees,s.nodes,s.scalar,s.packed,s.accepted,s.rebuilt,s.reused,s.moved,s.verified);
+            if (active->field.enabled) {
+                const auto& f=active->field.stats;
+                std::fprintf(stderr,"Fork occupancy sync=%u trees=%u indexed=%u entries=%u changes=%u samples=%u bypass=%u rejected=%u checked=%u\n",
+                    sync,s.trees,f.indexed,f.entries,f.changes,f.samples,f.bypass,f.rejected,f.checked);
+            }
         }
         active=previous;
         if (active) active->Clear();
