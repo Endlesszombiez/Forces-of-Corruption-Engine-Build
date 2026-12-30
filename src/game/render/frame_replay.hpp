@@ -40,6 +40,10 @@ struct Slot {
 struct Channel {
     IDirect3DDevice9* real=nullptr;
     bool worker=false,armed=false,failed=false,inside=false;
+    // Lost event queries are cancelled only on confirmed device loss. They
+    // suspend recording until the owner restores every registered resource.
+    // Other failures remain sticky across reset.
+    bool needs_restore=false;
     // Remains set after a recording barrier until the outer ACQ producer
     // closes. A prefix flush can leave the native scene open.
     bool producing=false;
@@ -130,8 +134,9 @@ struct Channel {
                 }
                 if (hr!=S_OK) {
                     s.lifetime={};
-                    failed=true;
                     const bool lost=hr==D3DERR_DEVICELOST || hr==D3DERR_DEVICENOTRESET;
+                    if (lost) needs_restore=true;
+                    else failed=true;
                     std::fprintf(stderr,"Fork fallback sync=%u reason=%s\n",s.tape.frame,
                         lost ? "gpu_drain_device_lost" : hr==S_FALSE ? "gpu_drain_timeout" : "gpu_drain_error");
                     if (!lost) continue;
@@ -196,7 +201,7 @@ IDirect3DDevice9* Attach(IDirect3DDevice9* real,bool worker) noexcept {
     if (worker && GetEnvironmentVariableW(L"EAW_FORK_MESH_LIFETIME",trace,2)==1 && trace[0]==L'1')
         q.lifetimes.reset(new(std::nothrow) mesh_lifetime::Ledger);
     else q.lifetimes.reset();
-    q.failed=false;
+    q.failed=q.needs_restore=false;
     return wrapped;
 }
 bool Drain(const char* why) noexcept {
@@ -207,6 +212,16 @@ bool Drain(const char* why) noexcept {
     q.Stop();
     for (const auto& s:q.slots) if (s.busy) return false;
     return true;
+}
+void Resources_Restored() noexcept {
+    auto& q=channel;
+    if (!Enabled() || !q.needs_restore || q.failed || q.exception || FAILED(q.fault) ||
+        q.current || q.available || q.producing || capturing || awaiting || q.submitted ||
+        Has_Open_Uploads()) return;
+    for (const auto& slot:q.slots)
+        if (slot.busy || slot.done || slot.Dependent()) return;
+    q.needs_restore=false;
+    std::fprintf(stderr,"Fork graphics resources restored generation=%llu owner=%u\n",q.generation,q.owner);
 }
 void Detach() noexcept {
     if (!Enabled()) return;
@@ -240,7 +255,7 @@ void Arm(bool eligible,unsigned frame) noexcept {
     Complete("next_frame");
     if (!eligible || !scene_reuse || (q.available && q.available->tape.frame!=frame))
         q.available=nullptr;
-    q.armed=eligible && !q.failed;
+    q.armed=eligible && !q.failed && !q.needs_restore;
     q.frame=frame;
 }
 void Begin() noexcept {

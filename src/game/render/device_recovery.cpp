@@ -85,6 +85,7 @@ HRESULT Reset_Render_Device(Effect_Reset_Policy policy) {
   static_cast<IDirect3DSwapChain9*>((*engine::graphics::Current_Window_Field<Window_Record*>())->Chain)->GetBackBuffer(0,D3DBACKBUFFER_TYPE_MONO,&surface);
   device()->SetRenderTarget(0,surface);if(surface)surface->Release();
  }
+ frames::Resources_Restored();
  return 0;
 }
 }

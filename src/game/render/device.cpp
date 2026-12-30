@@ -62,7 +62,7 @@ struct Generation_Trace {
             reason ? reason : "unknown",phase,q.generation,q.serial,GetCurrentThreadId(),q.owner,
             unsigned(q.real!=nullptr),unsigned(q.worker),q.submitted,q.reclaimed,q.cancelled,
             q.submitted-q.reclaimed-q.cancelled,busy,unsigned(awaiting),unsigned(q.producing),
-            unsigned(capturing!=nullptr),unsigned(Has_Open_Uploads()),unsigned(q.failed),
+            unsigned(capturing!=nullptr),unsigned(Has_Open_Uploads()),unsigned(q.failed||q.needs_restore),
             static_cast<long>(q.fault),unsigned(bool(q.exception)),unsigned(drained),unsigned(complete));
         std::fflush(stderr);
         (void)_set_doserrno(saved_doserrno);

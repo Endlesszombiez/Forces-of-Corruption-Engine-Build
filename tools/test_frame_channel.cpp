@@ -26,7 +26,7 @@ using namespace engine::graphics;
 using namespace engine::graphics::frames;
 struct Marker final:IDirect3DQuery9 {
     ULONG refs=1;
-    bool ready=true,broken=false,immediate=false;
+    bool ready=true,broken=false,immediate=false,lost=false;
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID,void**) override { return E_NOINTERFACE; }
     ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
     ULONG STDMETHODCALLTYPE Release() override { return --refs; }
@@ -34,7 +34,7 @@ struct Marker final:IDirect3DQuery9 {
     D3DQUERYTYPE STDMETHODCALLTYPE GetType() override { return D3DQUERYTYPE_EVENT; }
     DWORD STDMETHODCALLTYPE GetDataSize() override { return sizeof(BOOL); }
     HRESULT STDMETHODCALLTYPE Issue(DWORD) override { if (broken) return E_FAIL; ready=immediate; return S_OK; }
-    HRESULT STDMETHODCALLTYPE GetData(void*,DWORD,DWORD) override { return ready ? S_OK : S_FALSE; }
+    HRESULT STDMETHODCALLTYPE GetData(void*,DWORD,DWORD) override { return lost ? D3DERR_DEVICELOST : ready ? S_OK : S_FALSE; }
 };
 struct Lifetime {
     unsigned& retired;
@@ -407,7 +407,48 @@ int main() {
     markers[0].broken=false;
     markers[0].immediate=true;
     assert(Drain("retry") && retired==4);
+    // Reproduce device loss during the owner drain. Ordinary drains and
+    // non-owner notifications cannot resume submission. A fresh generation
+    // must create its own query and cannot replay the cancelled packet.
+    Resources_Restored();
+    assert(channel.failed);
     channel.failed=false;
+    const auto prior=channel.generation;
+    channel.slots[0].done=&markers[0];
+    Arm(true,9);
+    Begin();
+    assert(Recording());
+    Record("BeginScene",ok);
+    Record("DrawPrimitive",ok);
+    Record("EndScene",ok);
+    assert(Seal());
+    Complete("before_loss");
+    markers[0].lost=true;
+    assert(Drain("lost") && !channel.failed && channel.needs_restore);
+    assert(markers[0].refs==1 && channel.generation>prior && !channel.submitted);
+    assert(Drain("nested_reset"));
+    Arm(true,10);
+    Begin();
+    assert(!Recording() && channel.needs_restore);
+    std::thread foreign([]{ Resources_Restored(); });
+    foreign.join();
+    assert(channel.needs_restore);
+    channel.fault=E_FAIL;
+    Resources_Restored();
+    assert(channel.needs_restore && Consume_Failure()==E_FAIL);
+    markers[0].lost=false;
+    Resources_Restored();
+    assert(!channel.needs_restore && !channel.failed);
+    channel.slots[0].done=&markers[0];
+    Arm(true,11);
+    Begin();
+    assert(Recording() && capturing->generation==channel.generation);
+    Record("BeginScene",ok);
+    Record("DrawPrimitive",ok);
+    Record("EndScene",ok);
+    assert(Seal());
+    Complete("restored");
+    assert(Drain("after_restore") && markers[0].refs==1 && !channel.failed);
     assert(Check_Submission(S_OK)==S_OK && !channel.failed);
     assert(Check_Submission(E_FAIL)==E_FAIL && channel.failed);
     assert(Check_Submission(D3DERR_DEVICELOST)==D3DERR_DEVICELOST);
