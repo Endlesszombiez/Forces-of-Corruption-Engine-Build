@@ -1,5 +1,5 @@
 #pragma once
-#include "camera_geometry.hpp"
+#include "shadow_fit.hpp"
 #include "polygon_geometry.hpp"
 namespace engine::graphics {
 void* Copy_Camera_State(void*,const void*);

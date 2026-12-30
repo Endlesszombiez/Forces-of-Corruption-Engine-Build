@@ -35,12 +35,78 @@ void Resize_Polygons(void* p,std::uint64_t count){
  if(count>size){std::memset(values.First+size,0,(count-size)*sizeof(Polygon_Record));values.Last=values.First+count;}
 }
 void Destroy_Polygons(void* p) noexcept{auto& values=*static_cast<Polygon_List*>(p);for(auto* it=values.First;it!=values.Last;++it)Destroy(*it);if(values.First)game_stl::Free_Storage(&values);}
+namespace {
+template<class Face>
+void Fill_Quads(const float* b,float z,Face face){
+ const float xs[]={b[0]-b[3],b[0]+b[3]},ys[]={b[1]-b[4],b[1]+b[4]},zs[]={0,150,b[2]-b[5],z};
+ for(unsigned i=0;i<4;++i){
+  auto* points=face(i);
+  for(unsigned j=0;j<4;++j)points[j]={xs[j==0||j==3?0:1],ys[j<2?0:1],zs[i]};
+ }
+}
+
+// Input and output may not alias. Callers reserve two points per input edge.
+Polygon_Point* Clip_Edges(const Polygon_Point* input,std::uint64_t count,const float* plane,
+                          Polygon_Point* output) noexcept {
+ for(std::uint64_t i=0;i<count;++i){
+  const auto a=input[i],b=input[(i+1)%count];
+  const float nx=plane[0],ny=plane[1],nz=plane[2],d=plane[3];
+  const bool inside_a=!(((nx*a.X+ny*a.Y)+nz*a.Z)-d>=0.f),inside_b=!(((nx*b.X+ny*b.Y)+nz*b.Z)-d>=0.f);
+  if(inside_a!=inside_b){
+   const float denominator=((b.X-a.X)*nx+(b.Y-a.Y)*ny)+(b.Z-a.Z)*nz;
+   float t=0;
+   if(std::fabs(denominator)>=.0001f)t=(((nx*d-a.X)*nx+(ny*d-a.Y)*ny)+(nz*d-a.Z)*nz)/denominator;
+   const float remaining=1.f-t;
+   *output++={b.X*t+a.X*remaining,b.Y*t+a.Y*remaining,b.Z*t+a.Z*remaining};
+  }
+  if(inside_b)*output++=b;
+ }
+ return output;
+}
+}
 void Build_Fitting_Polygons(void* p,const void* box,const void* height){
  auto& polygons=*static_cast<Polygon_List*>(p);const auto* b=static_cast<const float*>(box);const float z=static_cast<const float*>(height)[2];
  // Normal callers own four records. Ensure four even for the original's
  // unsafe one-record special case, before any point vectors are accessed.
- Resize_Polygons(p,4);const float xs[]={b[0]-b[3],b[0]+b[3]},ys[]={b[1]-b[4],b[1]+b[4]},zs[]={0,150,b[2]-b[5],z};
- for(unsigned i=0;i<4;++i){auto& polygon=polygons.First[i];Reserve(polygon.Points,4);polygon.Points.Last=polygon.Points.First;polygon.Auxiliary.Last=polygon.Auxiliary.First;for(unsigned j=0;j<4;++j)Append(polygon.Points,{xs[j==0||j==3?0:1],ys[j<2?0:1],zs[i]});}
+ Resize_Polygons(p,4);
+ Fill_Quads(b,z,[&](unsigned i){
+  auto& polygon=polygons.First[i];
+  Reserve(polygon.Points,4);
+  polygon.Points.Last=polygon.Points.First+4;
+  polygon.Auxiliary.Last=polygon.Auxiliary.First;
+  return polygon.Points.First;
+ });
+}
+void Build_Shadow_Quads(Shadow_Polygons& data,const float* box,const float* height) noexcept {
+ Fill_Quads(box,height[2],[&](unsigned i) noexcept {data.counts[i]=4;return data.points[i];});
+}
+void Clip_Shadow_Quads(Shadow_Polygons& data,const void* raw) noexcept {
+ const auto& frustum=*static_cast<const Camera_Frustum*>(raw);
+ Polygon_Point scratch[Shadow_Polygons::capacity];
+ // The four independent faces never interact. Alternating buffers for six
+ // planes puts each final polygon back in its owning packet without a copy.
+ for(unsigned i=0;i<4;++i){
+  auto* input=data.points[i];
+  auto* output=scratch;
+  unsigned count=4;
+  for(const auto& plane:frustum.Planes){
+   count=static_cast<unsigned>(Clip_Edges(input,count,plane,output)-output);
+   std::swap(input,output);
+  }
+  data.counts[i]=count;
+ }
+}
+void Copy_Shadow_Quads(Polygon_List& polygons,const Shadow_Polygons& data){
+ Resize_Polygons(&polygons,4);
+ for(unsigned i=0;i<4;++i){
+  auto& polygon=polygons.First[i];
+  auto& points=polygon.Points;
+  const unsigned n=data.counts[i];
+  Reserve(points,n);
+  if(n)std::memcpy(points.First,data.points[i],n*sizeof(Polygon_Point));
+  points.Last=n ? points.First+n : points.First;
+  polygon.Auxiliary.Last=polygon.Auxiliary.First;
+ }
 }
 void Build_Frustum_Faces(void* p,const void* f){
  auto& polygons=*static_cast<Polygon_List*>(p);const auto& frustum=*static_cast<const Camera_Frustum*>(f);Resize_Polygons(p,6);
@@ -53,11 +119,7 @@ void Clip_Polygon(void* p,const float* plane){
  // explicitly at the registered exit entry; no executable TLS guard or data.
  Reserve(scratch,(std::max)(count,std::uint64_t{32}));scratch.Last=scratch.First+count;if(count)std::memcpy(scratch.First,polygon.First,count*12);
  Owned_Points output;if(count>std::numeric_limits<std::size_t>::max()/24)throw std::bad_array_new_length();Reserve(output.Values,count*2);
- for(std::uint64_t i=0;i<count;++i){const auto a=scratch.First[i],b=scratch.First[(i+1)%count];const float nx=plane[0],ny=plane[1],nz=plane[2],d=plane[3];
-  const bool inside_a=!(((nx*a.X+ny*a.Y)+nz*a.Z)-d>=0.f),inside_b=!(((nx*b.X+ny*b.Y)+nz*b.Z)-d>=0.f);
-  if(inside_a!=inside_b){const float denominator=((b.X-a.X)*nx+(b.Y-a.Y)*ny)+(b.Z-a.Z)*nz;float t=0;if(std::fabs(denominator)>=.0001f)t=(((nx*d-a.X)*nx+(ny*d-a.Y)*ny)+(nz*d-a.Z)*nz)/denominator;const float remaining=1.f-t;Append(output.Values,{b.X*t+a.X*remaining,b.Y*t+a.Y*remaining,b.Z*t+a.Z*remaining});}
-  if(inside_b)Append(output.Values,b);
- }
+ output.Values.Last=Clip_Edges(scratch.First,count,plane,output.Values.First);
  std::swap(polygon,output.Values);
 }
 void Clip_Polygons_To_Frustum(void* p,const void* f){auto& polygons=*static_cast<Polygon_List*>(p);const auto& frustum=*static_cast<const Camera_Frustum*>(f);for(const auto& plane:frustum.Planes)for(auto* it=polygons.First;it!=polygons.Last;++it)Clip_Polygon(&it->Points,plane);}

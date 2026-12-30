@@ -1,4 +1,5 @@
 #include "game/simulation/type_index.hpp"
+#include "game/application/development_session.hpp"
 #include <memory_resource>
 #include <vector>
 #include "game/saves/damage_tick.hpp"
@@ -1568,6 +1569,10 @@ bool Start_Tactical_Construction_ZY(void* self,void* input,void* requestedType,s
         if(sound)Play_Object_SFX_XJ(audio::Primary_Sound_Manager_Field<void,0x0>(),sound,building,0,0);
     }
     Debug_Printf_RZ("%s: Tactical construction of '%s' is underway\012",source->Type->Name.c_str(),building->Type->Name.c_str());
+    if(engine::development::Background() && !engine::development::Environment("EAW_FORK_SKIRMISH_SEED").empty())
+        std::fprintf(stderr,"Fork construction frame=%d owner=%d source=%s building=%s position=%.2f,%.2f,%.2f\n",
+            runtime?runtime->Frame:-1,owner,source->Type->Name.c_str(),building->Type->Name.c_str(),
+            position.Position.X,position.Position.Y,position.Position.Z);
     state->Progress=0;state->Cooldown=0;return true;
 }
 REIMPL_REPLACE(0x14042dbd0,leaf::Start_Tactical_Construction_ZY);

@@ -686,7 +686,7 @@ inline HRESULT Tape::Resample(const Tape& previous,float alpha,bool whole) noexc
     const auto& range=whole ? previous.body.range : previous.world;
     if (whole && (previous.body.open || previous.body.veto || previous.body.sampled ||
         previous.source || previous.view_source || previous.serial+1!=serial ||
-        !previous.world.through || !previous.world.draws || !previous.body.suffix ||
+        !previous.world.before || !previous.world.through || !previous.world.draws || !previous.body.suffix ||
         range.draws!=previous.draws || range.draws!=previous.result.samples)) return D3DERR_INVALIDCALL;
     if (sample_result || !range.before || !range.through || !range.draws ||
         previous.device!=device || previous.generation!=generation || previous.frame!=frame ||

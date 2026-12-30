@@ -281,7 +281,7 @@ void Probe_Menu_Input() {
     static const auto request = engine::development::Environment("EAW_FORK_MENU_INPUT");
     if (request.empty()) return;
     enum class Step { Start, Options, Mods, ModSelect, ModReturn, Enhancements, Settings, Keyboard, ResizeBack, GameplayOpen, GameplayChanged, GameplayDefaults,
-                      GameplayCancel, GameplayReopen, GameplayAccept, GameplaySaved, Load, LoadCancel, Multiplayer, Tutorial, TutorialGame, Single, Staging, Factions, CustomHard, SelectMode, Advanced, AdvancedReturn, Battle, Fighting, Combat, Campaign, Easy, Hard, Cancel, Back, Galaxy, PauseTest, Credits, Escape, Return, Done };
+                      GameplayCancel, GameplayReopen, GameplayAccept, GameplaySaved, Load, LoadCancel, Multiplayer, Tutorial, TutorialGame, Single, Staging, Factions, CustomHard, SelectMode, Advanced, AdvancedReturn, Battle, Fighting, Combat, CombatOrder, Campaign, Easy, Hard, Cancel, Back, Galaxy, PauseTest, Credits, Escape, Return, Done };
     static Step step = Step::Start;
     static Menu_Settings before_gameplay{};
     static ULONGLONG due = 0, started = 0;
@@ -1238,11 +1238,45 @@ void Probe_Menu_Input() {
         step = engine::development::Environment("EAW_FORK_COMBAT")=="1" ? Step::Combat : Step::Done;
         return;
     }
-    case Step::Combat: {
-        // Use the player's select-all command only after the actual skirmish starts.
+    case Step::Combat:
+    case Step::CombatOrder: {
+        static const bool matched=request=="space" && engine::development::Current().Installed &&
+            engine::development::Current().ID.starts_with("check-base-space-") &&
+            !engine::development::Environment("EAW_FORK_SKIRMISH_SEED").empty() &&
+            engine::development::Environment("EAW_FORK_FOLLOW_COMBAT")=="1";
+        // The menu fade timer is unrelated to live combat. Recheck actual
+        // input eligibility every pump and leave ordinary probes unchanged.
+        if (matched) due=0;
         const auto* mode = *engine::modes::Manager_Field<const unsigned char*, 0x38>();
         if (!mode || !Current().Input_Enabled || *reinterpret_cast<const int*>(mode + 0x10) < 75) return;
         Require_Menu(engine::development::Current().ID.starts_with("check-"), "Combat probe requires a private profile");
+        const auto sync=*engine::simulation::Synchronizer_Field<unsigned,0>();
+        if (matched && sync<100) return;
+        if (matched && step==Step::CombatOrder) {
+            // Same minimap input and active-profile tether as test_combat.
+            // Dispatch on simulation boundaries instead of polling a log.
+            static unsigned next=0;
+            constexpr unsigned schedule[]={360,366,374,380,383};
+            if (sync<schedule[next]) return;
+            const auto window=Current().Window;
+            RECT area{};
+            Require_Menu(!IsWindowVisible(window) && (GetWindowLongPtrW(window,GWL_EXSTYLE)&WS_EX_NOACTIVATE) &&
+                GetClientRect(window,&area) && area.right==1280 && area.bottom==720 &&
+                *engine::modes::Manager_Field<int,0x20>()==3 && lobby.Replay_Path.empty(),
+                "Matched orders require the private local space fixture");
+            auto* bindings=player_profile::Global().KeySettings.Storage();
+            Require_Menu(bindings->Vector && bindings->ActiveCount>0x4d,"Missing matched tether binding");
+            const auto key=bindings->Vector[0x4d].Keycode;
+            Require_Menu(key && key<256 && leaf::Find_Key_Binding_BZ(bindings,key)==0x4d,"Matched tether conflict");
+            const auto point=MAKELPARAM(156,561);
+            const UINT messages[]={WM_MOUSEMOVE,WM_RBUTTONDOWN,WM_RBUTTONUP,WM_KEYDOWN,WM_KEYUP};
+            const WPARAM buttons[]={0,MK_RBUTTON,0,WPARAM(key),WPARAM(key)};
+            const LPARAM arguments[]={point,point,point,1,0xc0000001};
+            Require_Menu(PostMessageW(window,messages[next],buttons[next],arguments[next])!=0,"Matched input failed");
+            std::fprintf(stderr,"Fork matched input step=%u sync=%u\n",next,sync);
+            if (++next==5) step=Step::Done;
+            return;
+        }
         // Some maps bring in the starting fleet after the camera flyby.
         if (!leaf::Select_All_Command_XN()) {
             due = GetTickCount64() + 500;
@@ -1257,7 +1291,7 @@ void Probe_Menu_Input() {
         }
         std::fprintf(stderr, "Combat units selected\n");
         std::fflush(stderr);
-        step = Step::Done;
+        step = matched ? Step::CombatOrder : Step::Done;
         return;
     }
     case Step::Campaign: {

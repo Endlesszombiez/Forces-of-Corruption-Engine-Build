@@ -342,6 +342,10 @@ def main():
     parser.add_argument('--camera-frames', action='store_true')
     parser.add_argument('--verify-visibility', action='store_true',
                         help='Compare worker visibility to the native traversal in stock space combat')
+    parser.add_argument('--shadow-frames', choices=('verify', 'worker'),
+                        help='Predict translated shadow fitting and both shadow callback lists on a worker')
+    parser.add_argument('--match-skirmish', metavar='SUFFIX',
+                        help='Repeat the initial seed of a private stock Geonosis fixture, without replaying orders')
     parser.add_argument('--station-upgrade', action='store_true',
                         help='Require a real stock station upgrade, victory query and subsequent ticks')
     parser.add_argument('--wait-for-contact', action='store_true',
@@ -405,6 +409,12 @@ def main():
         parser.error('--transparent-pass requires --scene-reuse')
     if args.verify_visibility and not args.scene_reuse:
         parser.error('--verify-visibility needs --scene-reuse')
+    if args.shadow_frames and not (args.only == 'space' and args.independent_registers and args.verify_visibility
+                                   and args.camera_frames and args.tick_assets):
+        parser.error('--shadow-frames requires translated stock space with verified visibility, independent registers and tick assets')
+    if args.match_skirmish is not None and not (args.only == 'space' and args.scene_reuse and args.follow_combat
+                                                and re.fullmatch(r'[a-z0-9_]{8}', args.match_skirmish)):
+        parser.error('--match-skirmish requires a stock space scene with camera follow and a private fixture suffix')
     if args.station_upgrade and not (args.only == 'space' and args.skirmish == 'base'
                                      and args.fixed_step and args.frame_replay == 'worker'):
         parser.error('--station-upgrade requires a stock space battle with the fixed worker clock')
@@ -447,6 +457,7 @@ def main():
                            verify_visibility=args.verify_visibility and kind == 'space',
                            release_camera=args.release_camera and kind == 'space',
                            station_upgrade=args.station_upgrade, body_frames=args.body_frames,
+                           match_skirmish=args.match_skirmish, shadow_frames=args.shadow_frames,
                            wait_for_contact=args.wait_for_contact and kind == 'space',
                            draw_carry=args.draw_carry and kind == 'space',
                            draw_clock=args.draw_clock and kind == 'space', catch_up=args.catch_up and kind == 'space',

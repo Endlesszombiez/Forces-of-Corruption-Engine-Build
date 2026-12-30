@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import struct
 import tempfile
 import time
 
@@ -899,7 +900,43 @@ def station_evidence(play, loops):
     return None
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_replay=False, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False, transparent_pass=None, wait_for_contact=False, rigid_runs=False, offscreen_worlds=False, offscreen_views=False, share_assets=False, independent_registers=False, tick_assets=False, station_upgrade=False, body_frames=False):
+def skirmish_header(data):
+    """Read only the native TO recorder's local Geonosis header and event ticks."""
+    def chunks(blob, fmt):
+        offset = 0
+        while offset < len(blob):
+            size = struct.calcsize(fmt)
+            require(len(blob) - offset >= size, 'Short recording header')
+            tag, length = struct.unpack_from(fmt, blob, offset)
+            offset += size
+            end = offset + (length & 0x7fffffff)
+            require(end <= len(blob), 'Short recording chunk')
+            yield tag, blob[offset:end]
+            offset = end
+
+    outer = list(chunks(data, '<II'))
+    require(len(outer) == 1 and outer[0][0] == 0, 'Unexpected recording')
+    parts = list(chunks(outer[0][1], '<II'))
+    require([tag for tag, _ in parts] == [0x32, 0x33, 0x34, 0x35], 'Unexpected recording chunks')
+    fields = list(chunks(parts[0][1], '<BB'))
+    require([tag for tag, _ in fields] == [100, 101, 116, 117, 118] +
+            ([102, 103, 104, 105, 106, 107, 108, 109, 119, 110, 111, 112, 113, 114, 115] * 2)
+            and fields[0][1] == b'.\\Data\\Art\\Maps\\_MP_SPACE_GEONOSIS.TED\0'
+            and [len(value) for _, value in fields[1:5]] == [4, 1, 4, 36], 'Expected stock Geonosis pair')
+    seed = int.from_bytes(fields[3][1], 'little')
+    ticks = parts[3][1]
+    require(len(ticks) >= 4 and len(ticks) == 4 + 4 * int.from_bytes(ticks[:4], 'little'), 'Bad event list')
+    return seed, fields[:1] + fields[2:], [v for v, in struct.iter_unpack('<I', ticks[4:])]
+
+
+def recorded_skirmish(folder):
+    files = list((folder / 'EngineFork/FoC/writes').rglob('corruption/temp.rec'))
+    require(len(files) == 1 and files[0].resolve().is_relative_to(folder.resolve())
+            and files[0].stat().st_size <= 1048576, 'Expected one private recording')
+    return skirmish_header(files[0].read_bytes())
+
+
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_replay=False, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False, transparent_pass=None, wait_for_contact=False, rigid_runs=False, offscreen_worlds=False, offscreen_views=False, share_assets=False, independent_registers=False, tick_assets=False, station_upgrade=False, body_frames=False, match_skirmish=None, shadow_frames=None):
     if body_frames:
         require(independent_registers and dxvk_replay and tick_assets and share_assets and rigid_runs,
                 'Body frames require independent registers, DXVK replay, paid shared assets and rigid runs')
@@ -938,6 +975,18 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_rep
     env = {k: v for k, v in os.environ.items() if not k.startswith(("EAW_FORK_", "EAW_DEV_", "DXVK_"))}
     env.update(LOCALAPPDATA=str(folder), EAW_DEV_BACKGROUND="1", EAW_FORK_MOUSE_INPUT="1",
                EAW_FORK_MENU_INPUT=case, EAW_FORK_COMBAT="1", EAW_FORK_CAPTURE_FRAME="600")
+    if shadow_frames:
+        require(shadow_frames in ('verify', 'worker') and independent_registers and scene_reuse
+                and verify_visibility and tick_assets and camera_frames, 'Need translated, verified stock space')
+        env['EAW_FORK_SHADOW_FRAMES'] = shadow_frames
+    if match_skirmish is not None:
+        require(scene_reuse and follow_combat and re.fullmatch(r'[a-z0-9_]{8}', match_skirmish),
+                'Expected a private stock space fixture suffix')
+        donor = build / ('check-base-space-' + match_skirmish)
+        require(donor.resolve().parent == build.resolve(), 'Recording outside build tree')
+        seed, header, donor_ticks = recorded_skirmish(donor)
+        env['EAW_FORK_SKIRMISH_SEED'] = str(seed)
+        print('Live skirmish seed', seed, 'donor', match_skirmish, 'event ticks', donor_ticks, flush=True)
     if authored_mips:
         env['EAW_FORK_AUTHORED_MIPS'] = authored_mips
     if rays:
@@ -1063,17 +1112,21 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_rep
                         target = (82, 553) if kind == "space" else (157, 648)
                     else:
                         target = (156, 561) if kind == "space" else (142, 678)
-                    move(proc, report, *target)
+                    if match_skirmish is None:
+                        move(proc, report, *target)
+                    elif 'Fork matched input step=4 ' not in play:
+                        continue
                     if follow_combat:
                         # Read the active profile's own tether binding.
                         # Keep normal speed throughout combat.
                         match = re.search(r'Fork combat camera binding=(\d+)', play)
                         require(match, 'No native tether binding')
-                        win, window = fixture_window(proc, report)
                         key = int(match[1])
-                        require(win.PostMessageW(window, 0x100, key, 1), 'Camera key down failed')
-                        time.sleep(.1)
-                        require(win.PostMessageW(window, 0x101, key, 0xc0000001), 'Camera key up failed')
+                        if match_skirmish is None:
+                            win, window = fixture_window(proc, report)
+                            require(win.PostMessageW(window, 0x100, key, 1), 'Camera key down failed')
+                            time.sleep(.1)
+                            require(win.PostMessageW(window, 0x101, key, 0xc0000001), 'Camera key up failed')
                     moved = True
                     start_move = frame
                 if mod in MODS and moved and start_move and frame >= start_move + 450:
@@ -1082,6 +1135,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_rep
                 hits = [hit for hit in IMPACT.findall(play) if hit[1] != hit[2]]
                 kills = sum(float(before) > 0 >= float(after) for *_, before, after in hits)
                 if release_camera and moved and hits and released_at is None and frame >= int(hits[0][0]) + 360:
+                    if match_skirmish is not None and frame < 1680:
+                        continue
                     if wait_for_contact and not camera_contact(play):
                         continue
                     # Use the same profile binding to untether while combat is visible.
@@ -1120,6 +1175,15 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_rep
             and "[exit] result=0 steam=1" in verbose and "missing=0" in verbose
             and not any(s in verbose for s in ("[guard]", "[crash]", "sync_error=1")), log)
     gameplay = report.partition("Skirmish battle ready:")[2]
+    if match_skirmish is not None:
+        actual, recorded, ticks = recorded_skirmish(folder)
+        require(actual == seed and header == recorded and
+                re.findall(r'Fork live skirmish seed=(\d+)', report) == [str(seed)], 'Live skirmish seed or roster mismatch')
+        posted = re.findall(r'Fork matched input step=(\d+) sync=(\d+)', gameplay)
+        require(posted == [(str(i), str(v)) for i, v in enumerate((360, 366, 374, 380, 383))]
+                and len(ticks) == 2 and 99 <= ticks[0] <= 103 and 372 <= ticks[1] <= 376,
+                f'Unexpected scheduled orders {posted}, actual event ticks {ticks}')
+        print('Verified live seed, map, options and roster. Event ticks', ticks, 'same as donor', ticks == donor_ticks, flush=True)
     if station_upgrade:
         proof = station_evidence(gameplay, verbose.rpartition('[battle] EventReturned')[2])
         require(proof, f'No verified station upgrade and subsequent victory query in {log}')
@@ -1158,6 +1222,9 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_rep
                 if verify_visibility:
                     from camera_orders import validate as validate_camera
                     print('Worker camera orders', validate_camera(gameplay), flush=True)
+                if shadow_frames:
+                    from shadow_orders import validate as validate_shadow
+                    print('Worker shadow orders', validate_shadow(gameplay, verify=shadow_frames == 'verify'), flush=True)
                 print('Translated phase programs', validate_programs(gameplay), flush=True)
                 print('Translated mesh slots', validate_slots(gameplay, require_projected=True, require_layouts=True), flush=True)
                 from shader_channels import validate, validate_packed

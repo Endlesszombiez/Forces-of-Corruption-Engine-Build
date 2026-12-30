@@ -101,6 +101,10 @@ struct World_Key {
  unsigned long long generation,serial,membership;
  unsigned sync,birth,count,flags;
  Camera_Geometry view;
+ // A prediction only. The next extraction checks the actual queued bounds
+ // after every main-pass callback, even on an identical membership revision.
+ Renderable_Bounds shadow_bounds{};
+ bool shadow_valid=false;
  rigid::Matrix start{};
  unsigned long long translated_track=0;
  Scene_Defaults defaults;
@@ -118,6 +122,81 @@ struct World_Key {
  }
 };
 thread_local World_Key published{};
+struct Shadow_Sample {
+ visibility::Shadow_Queue::Lease lease;
+ unsigned long long serial=0;
+ long long collection=0;
+ const visibility::View_Request* orders=nullptr;
+ bool verify=false;
+ void Miss(const char* reason) const noexcept {
+  std::fprintf(stderr,"Fork shadow fallback serial=%llu reason=%s\n",serial,reason);
+ }
+ void Start(const frames::Tape* to,const World_Key& key,const Camera_Geometry& initial,
+            const Light_Vector3& direction) {
+  if (!frames::independent_registers || !to || to!=frames::capturing || !to->view_open || !to->view_source) return;
+  static const auto mode=development::Background() ? development::Environment("EAW_FORK_SHADOW_FRAMES") : "";
+  if (mode!="verify" && mode!="worker") return;
+  verify=mode=="verify";
+  serial=to->serial;
+  const auto& from=*to->view_source;
+  if (!key.shadow_valid) return Miss("disabled");
+  if (!from.visibility || from.serial+1!=serial || from.generation!=to->generation ||
+      from.frame!=to->frame || from.device!=to->device || from.result.errors ||
+      ((from.controls^_mm_getcsr())&~63u)) return Miss("source");
+  auto& pool=visibility::shadows;
+  if (!pool) pool.reset(new(std::nothrow) visibility::Shadow_Queue);
+  auto* job=pool ? lease.Acquire(*pool) : nullptr;
+  if (!job) return Miss("capacity");
+  auto& view=job->view;
+  view.snapshot=std::static_pointer_cast<const visibility::Snapshot>(from.Pin_Visibility());
+  if (!view.snapshot) return Miss("snapshot");
+  view.source=from.serial;
+  view.serial=serial;
+  view.frame=to->frame;
+  view.generation=to->generation;
+  auto& fit=job->fit;
+  fit.initial=initial;
+  fit.view=key.view;
+  fit.distance=Shadow_Distance();
+  std::memcpy(fit.bounds,&key.shadow_bounds,sizeof fit.bounds);
+  std::memcpy(fit.direction,&direction,sizeof fit.direction);
+  view.queued=frames::Stamp();
+  if (!lease.Submit()) { view.snapshot.reset(); return Miss("submit"); }
+  collection=frames::Stamp();
+ }
+ bool Fit(Camera_Geometry& target,const Light_Vector3& direction,const Renderable_Bounds& bounds,
+          const void* view,const frames::Tape* to) {
+  auto native=[&]{return view && Fit_Camera_To_Box(&target,&direction.X,&bounds,view,0);};
+  if (!collection) return native();
+  const auto* done=lease.Poll();
+  const auto collected=frames::Stamp();
+  if (!done) { Miss("late"); return native(); }
+  const auto& request=done->view;
+  request.snapshot.reset();
+  const auto& fit=done->fit;
+  const auto* from=to && to==frames::capturing && to->serial==serial && to->view_open ? to->view_source : nullptr;
+  const float distance=Shadow_Distance();
+  const char* miss=!from || request.source!=from->serial || request.serial!=serial ||
+      request.generation!=to->generation || request.frame!=to->frame ||
+      !request.end || !request.thread || request.thread==GetCurrentThreadId() ? "generation" :
+      ((request.controls^_mm_getcsr())&~63u) ? "controls" :
+      std::memcmp(&bounds,fit.bounds,sizeof fit.bounds) ? "bounds" :
+      std::memcmp(&target,&fit.initial,sizeof target) || !view || std::memcmp(view,&fit.view,sizeof fit.view) ? "camera" :
+      std::memcmp(&direction,fit.direction,sizeof fit.direction) || std::memcmp(&distance,&fit.distance,sizeof distance) ?
+      "lighting" : nullptr;
+  if (miss) { Miss(miss); return native(); }
+  if (verify) {
+   const auto actual=native();
+   if (!fit.Matches(actual,target)) { Miss("mismatch"); return actual; }
+  } else fit.Publish();
+  target=fit.output;
+  orders=&request;
+  std::fprintf(stderr,"Fork shadow fit source=%llu serial=%llu sync=%u generation=%llu thread=%u queued=%lld started=%lld classified=%lld end=%lld collect=%lld collected=%lld fits=%u checked=%u\n",
+   request.source,serial,request.frame,request.generation,request.thread,request.queued,done->started,request.start,
+   request.end,collection,collected,unsigned(fit.fits),unsigned(verify));
+  return fit.fits;
+ }
+};
 struct World_Sample {
  frames::Tape* packet=nullptr;
  // This scope may consume a paid CPU publication without offering a new
@@ -267,6 +346,8 @@ struct World_Sample {
      packet->scene_view=lasers::View::Copy(key.view);
      packet->view_identity=key.translated_track;
      packet->view_epoch=key.generation;
+     key.shadow_bounds=published.shadow_bounds;
+     key.shadow_valid=published.shadow_valid;
      published={};
      return false; // Fresh camera, visibility, shadow fitting and callbacks.
     }
@@ -356,7 +437,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  }
  *Lighting_Field<float,0x140a704d8>()=scene.Time;const float clock[]={scene.Time,scene.Time,scene.Time,scene.Time};std::memcpy(Lighting_Field<void,0x140a701f0>(),clock,sizeof clock);
  Stage_Light_Context(members.Light);auto& light=*reinterpret_cast<Light_Context*>(members.Light);context.QueueB[context.QueueB_Count++]=light.Coefficients;
- Camera_Geometry fitted;leaf::Construct_Float_Defaults_KJ(&fitted);const auto direction=light.Directions[0];
+ Camera_Geometry fitted{};leaf::Construct_Float_Defaults_KJ(&fitted);const auto direction=light.Directions[0];
  if(flags&6){Initialize_Render_Context_Defaults(&context.Defaults);*reinterpret_cast<std::uint16_t*>(context.Defaults.Storage)=0;Set_Render_Context_Flags(&context,0x12b);}
  else{std::memcpy(&context.Defaults,&scene.Defaults,sizeof scene.Defaults);Set_Render_Context_Flags(&context,0xbbf);}
  // Shadow fitting temporarily replaces Context. Derive its volume from
@@ -374,17 +455,40 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  if (sample.collection && sample.collection==frames::capturing && frames::tick_assets &&
      paid.membership==sample.key.membership && paid.Owns(&scene,rigid::epoch,sample.collection->frame,sample.key.birth))
   batch.Begin(&context,sample.collection->serial,paid.assets.batches);
+ // A mode transition can clear the camera in a collection callback.
+ // Do not fit the old visual copy, publish a partial range, or render a
+ // shadow list into a scene that has lost its view.
+ const auto lost_camera=[&] {
+  if (scene.Camera) return false;
+  published={};
+  if (auto* t=frames::capturing; t && t==sample.packet && t->serial==sample.key.serial) {
+   frames::Reject_World("camera_cleared");
+   t->Reject_Reuse("camera_cleared");
+   if (t->offer) t->Close_World();
+   t->view_open=false;
+  }
+  context.Context=nullptr;
+  Clear_Render_Tasks(&context);
+  context.QueueB[--context.QueueB_Count]=nullptr;
+  Drain_Scene_Pending(p);
+  return true;
+ };
  Retirement_Watch watch(sample.retiring);
  if(scene.Terrain)terrain(scene.Terrain,&context);
+ if (lost_camera()) return;
  Renderable_Bounds bounds; // Original leaves this unwritten when Submit==false.
  if(members.Submit){
+  Shadow_Sample prediction;
+  prediction.Start(sample.collection,sample.key,fitted,direction);
   {
    Draw_Profile::Span collect(Draw_Profile::Collect);
    visibility::Collection visibility_scope(p,&context,members.Static_Tree,members.Dynamic_Tree,sample.collection,
        rigid::epoch,sample.key.membership,sample.key.birth);
    if (sample.key.translated_track) visibility_scope.source_order=sample.observed;
-   Slot<void(*)(void*,void*)>(p,8)(p,&context);Accumulate_Queued_Task_Bounds(&context,bounds.Center);
+   Slot<void(*)(void*,void*)>(p,8)(p,&context);
+   if (scene.Camera) Accumulate_Queued_Task_Bounds(&context,bounds.Center);
   }
+  if (lost_camera()) return;
   if(scene.Terrain){
    float t[6];Terrain_Height_Bounds(scene.Terrain,t);float bottom=t[2]-t[5],old=bounds.Center[2]-bounds.Extent[2];
    if(bottom>old){bottom=Max(old,bottom);const float top=Min((t[5]+t[2])*1.5f,bounds.Extent[2]+bounds.Center[2]);
@@ -392,8 +496,31 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
     bounds.Center[2]=(top+bottom)*.5f;bounds.Extent[2]=std::fabs(top-bottom)*.5f;
    }
   }
-  if(members.Fit_Camera&&!(context.Enabled&6)){Draw_Profile::Span shadow(Draw_Profile::Shadow);const bool fit=Fit_Camera_To_Box(&fitted,&direction.X,&bounds,view(),0);if(members.Fit_Camera&&fit&&!(context.Enabled&6)){context.Context=&fitted;Set_Render_Context_Flags(&context,0x40);Slot<void(*)(void*,void*)>(p,8)(p,&context);}}
+  if(members.Fit_Camera&&!(context.Enabled&6)){
+   Draw_Profile::Span shadow(Draw_Profile::Shadow);
+   sample.key.shadow_bounds=bounds;
+   sample.key.shadow_valid=true;
+   const bool fit=prediction.Fit(fitted,direction,bounds,view(),sample.collection);
+   if(members.Fit_Camera&&fit&&!(context.Enabled&6)){
+    context.Context=&fitted;
+    Set_Render_Context_Flags(&context,0x40);
+    if (prediction.orders && sample.collection==frames::capturing && Membership_Revision(p)==sample.key.membership &&
+        rigid::epoch==sample.key.generation && motion::Scene_Birth(scene.Transform)==sample.key.birth) {
+     visibility::Collection order(p,&context,members.Static_Tree,members.Dynamic_Tree,sample.collection,
+                                 rigid::epoch,sample.key.membership,sample.key.birth);
+     order.shadow=prediction.orders;
+     Slot<void(*)(void*,void*)>(p,8)(p,&context);
+     if (!order.visited) prediction.Miss("dispatch");
+     else if (order.visited==1)
+      std::fprintf(stderr,"Fork shadow miss serial=%llu tree=1 reason=dispatch\n",prediction.serial);
+    } else {
+     if (prediction.orders) prediction.Miss("membership");
+     Slot<void(*)(void*,void*)>(p,8)(p,&context);
+    }
+   }
+  } else if (prediction.collection) prediction.Miss("settings");
  }
+ if (lost_camera()) return;
  Camera_Geometry debug;leaf::Construct_Float_Defaults_KJ(&debug);
  if(members.Debug_Camera){Build_Scene_Debug_Camera(debug,*static_cast<Camera_Geometry*>(scene.Camera),debug_height);context.Context=&debug;Set_Fog_Enable(0);}else context.Context=view();
  opaque::Work groups;
@@ -412,7 +539,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  sample.Check_Tasks(context);
  Render_Queued_Passes(&context,0xbff,quality,groups);Clear_Render_Tasks(&context);
  sample.Close(scene,members);
- if(members.Debug_Camera){
+ if(members.Debug_Camera && scene.Camera){
   constexpr std::uint32_t identity[]={0x3f800000,0,0,0,0,0x3f800000,0,0,0,0,0x3f800000,0};leaf::Set_Matrix_And_Enable_SQ(identity);leaf::Apply_Camera_Range_TD(&debug);
   Fit_Camera_To_Box(&fitted,&direction.X,&bounds,scene.Camera,1);
   if(members.Static_Tree){Box_Vectors boxes;Classify_Cull_Owner_Frustum(members.Static_Tree,static_cast<Camera_Geometry*>(scene.Camera)->Frustum,&boxes.Full,&boxes.Partial);Draw_Boxes(boxes.Full,0,255,255);Draw_Boxes(boxes.Partial,255,0,255);}

@@ -4,6 +4,7 @@
 #include "frustum_range.hpp"
 #include "frame_tape.hpp"
 #include "tick_assets.hpp"
+#include "shadow_fit.hpp"
 #include <cstdio>
 #include <optional>
 #include "game/threading/snapshot_work.hpp"
@@ -487,6 +488,22 @@ struct View_Queue {
 };
 inline thread_local View_Queue requests;
 
+// This queue never delays the primary order request. It owns the fit
+// inputs and only a numeric visibility pin, including during teardown.
+struct Shadow_Request {
+    Shadow_Fit fit;
+    View_Request view;
+    long long started;
+    void Prepare() noexcept {
+        started=frames::Stamp();
+        fit.Prepare();
+        view.camera=fit.output;
+        view.Prepare();
+    }
+};
+using Shadow_Queue=jobs::Snapshot_Queue<Shadow_Request,2>;
+inline thread_local std::unique_ptr<Shadow_Queue> shadows;
+
 struct Publication {
     frames::Paid_Assets assets,prior_assets;
     using Queue=jobs::Snapshot_Queue<Tick_Packet,2>;
@@ -548,6 +565,7 @@ struct Publication {
         queue.Reset();
         local.reset();
         requests.Reset();
+        if (shadows) shadows->Reset();
         previous={};
     }
     bool Publish(const void* scene,unsigned long long generation,unsigned frame,
@@ -606,6 +624,7 @@ struct Collection {
     unsigned birth;
     bool tick=false,after_drain=false;
     Observed_Order* source_order=nullptr;
+    const View_Request* shadow=nullptr;
     Collection(const void* layer,const void* ctx,const void* fixed,const void* dynamic,
                const frames::Tape* tape,unsigned long long generation=0,
                unsigned long long revision=0,unsigned created=0) noexcept
@@ -634,7 +653,8 @@ struct Collection {
             destination!=frames::capturing || (!tick && !destination->view_open)) return false;
         const auto index=visited++;
         const auto miss=[&](const char* why){
-            std::fprintf(stderr,"Fork visibility miss serial=%llu tree=%u reason=%s\n",destination->serial,index,why);
+            std::fprintf(stderr,"Fork %s miss serial=%llu tree=%u reason=%s\n",
+                         shadow ? "shadow" : "visibility",destination->serial,index,why);
             return false;
         };
         const Snapshot* packet=nullptr;
@@ -665,11 +685,19 @@ struct Collection {
         Tree::Selection selected_stats{};
         const auto* directory=tick ? (!after_drain && ticks.mutation==Cull_Mutation ? ticks.local.get() : nullptr) :
             (previous.Matches(*from,scene,epoch,revision,birth) ? previous.local.get() : nullptr);
-        const bool direct=directory && exact && directory[index].Resolve(tree,owner,selected);
+        const bool direct=!shadow && directory && exact && directory[index].Resolve(tree,owner,selected);
         const unsigned* order=direct ? tree.order : nullptr;
         const View_Request* worker=nullptr;
         const char* fallback=nullptr;
-        if (!tick && !exact) {
+        if (shadow) {
+            if (tick || !directory) return miss("shadow_revision");
+            const auto* list=shadow->Match(*from,*destination,index,planes);
+            if (!list) return miss("shadow_planes");
+            order=list->order;
+            selected_stats=list->stats;
+            if (!directory[index].Bind(tree,owner,selected,order,selected_stats.count))
+                return miss("shadow_order");
+        } else if (!tick && !exact) {
             // The endpoint was only a prediction. Evaluate the requested
             // planes against immutable numeric inputs before rebinding on ACT.
             if (!directory) return miss("view_revision");
@@ -712,6 +740,13 @@ struct Collection {
                 std::fprintf(stderr,"Fork visibility mismatch serial=%llu tree=%u\n",destination->serial,index);
                 return miss("mismatch");
             }
+        }
+        if (shadow) {
+            owner.Results=nullptr;
+            callbacks.Seal(count,&owner);
+            std::fprintf(stderr,"Fork shadow order source=%llu serial=%llu tree=%u visible=%u thread=%u bound=%lld checked=%u\n",
+                         from->serial,destination->serial,index,count,shadow->thread,frames::Stamp(),unsigned(check));
+            return true;
         }
         if (source_order && destination->offer && tick) source_order[index].Read(owner,selected,count);
         if (worker) std::fprintf(stderr,

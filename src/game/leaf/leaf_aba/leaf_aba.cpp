@@ -1,5 +1,6 @@
 #include "game/ai/scoring_stat.hpp"
 #include <stdexcept>
+#include <charconv>
 #include "game/ui/campaign_score.hpp"
 #include "game/leaf/leaf_iz/leaf_api_iz.hpp"
 #include "game/ui/staging_menu.hpp"
@@ -804,6 +805,27 @@ REIMPL_REPLACE(0x1406f9e60,leaf::Update_Energy_Weapon_ABA);
 }
 
 namespace {
+// Only the private live local skirmish fixture may repeat another run's
+// initial seed. No recorded orders, saved state or network inputs are read.
+std::uint32_t Local_Skirmish_Seed_ABA(std::uint32_t game_type) {
+    using namespace engine;
+    const auto& session=development::Current();
+    const auto& menu=ui::Skirmish();
+    if (game_type==3 && menu.Space && menu.Mode==3 && !menu.Custom && menu.Replay_Path.empty() &&
+        development::Background() && session.Installed && application::Current().Windowed &&
+        session.ID.starts_with("check-base-space-") && development::Environment("EAW_FORK_MENU_INPUT")=="space" &&
+        development::Environment("EAW_FORK_COMBAT")=="1" && !*modes::Manager_Field<std::uint8_t,0xe8>()) {
+        const auto value=development::Environment("EAW_FORK_SKIRMISH_SEED");
+        std::uint32_t seed=0;
+        const auto end=value.data()+value.size();
+        const auto parsed=std::from_chars(value.data(),end,seed);
+        if (parsed.ec==std::errc{} && parsed.ptr==end) {
+            std::fprintf(stderr,"Fork live skirmish seed=%u\n",seed);
+            return seed;
+        }
+    }
+    return leaf::Query_Perf_Counter_Low();
+}
 struct Campaign_Map_ABA {std::uint8_t Pad[0x50]; void* Valid; std::uint8_t Pad58[8]; game_stl::WString Planet;};
 static_assert(offsetof(Campaign_Map_ABA,Valid)==0x50);
 static_assert(offsetof(Campaign_Map_ABA,Planet)==0x60);
@@ -826,7 +848,7 @@ void Restart_Campaign_Battle_ABA() {
     map.Pointer=nullptr;game_stl::Construct_Empty(&map);
     const auto* name=player_profile::Field<game_stl::String>(engine::ui::Skirmish().Space?&PlayerProfileClass::LastInternetMapSpace:&PlayerProfileClass::LastInternetMapLand);
     Assign_String_TA(&map,Text_ABA(*name),name->Size);
-    *engine::modes::Manager_Field<std::uint32_t,0xe0>()=!engine::ui::Skirmish().Replay_Path.empty()?Resolve_Changed_Name_CB(events::Scheduled_Field<void,0x0>(),&engine::ui::Skirmish().Replay_Path):Query_Perf_Counter_Low();
+    *engine::modes::Manager_Field<std::uint32_t,0xe0>()=!engine::ui::Skirmish().Replay_Path.empty()?Resolve_Changed_Name_CB(events::Scheduled_Field<void,0x0>(),&engine::ui::Skirmish().Replay_Path):Local_Skirmish_Seed_ABA(gameType);
     auto* record=static_cast<Campaign_Map_ABA*>(Find_Named_Record_KL(engine::maps::Get(),&map));
     game_stl::WString planet;
     planet.Pointer=nullptr;planet.Size=0;planet.Capacity=7;
