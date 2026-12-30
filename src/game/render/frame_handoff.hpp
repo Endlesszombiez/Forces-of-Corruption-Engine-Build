@@ -26,6 +26,7 @@ bool Reuse_World(unsigned long long source,float alpha) noexcept;
 // A translated view still collects its own visible set, sorting, camera
 // state and draw commands. Its sole dependency is the pinned source data.
 bool Pin_View(unsigned long long source,float alpha) noexcept;
+void Prepare_Camera_Order(const Tape* source,const Tape& destination) noexcept;
 inline bool Translated_View(const Camera_Geometry& a,const Camera_Geometry& b) noexcept {
     // Projection, clip configuration, viewport and all lens fields must
     // agree. The two frusta are derived anew from the translated eye.

@@ -11,6 +11,9 @@ HRESULT Advance_Render_Frame_Time() { return S_OK; }
 std::uint32_t frame_metrics::Current_Id() noexcept { return 1; }
 void frame_metrics::Finish() noexcept {}
 bool frames::Has_Open_Uploads() noexcept { return false; }
+void frames::Prepare_Camera_Order(const Tape*,const Tape&) noexcept {
+    assert(false && "Camera scheduling disabled in mesh lifetime fixture");
+}
 }
 using namespace engine::graphics;
 using namespace engine::graphics::frames;

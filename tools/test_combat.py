@@ -1147,6 +1147,9 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_rep
                 from phase_blocks import validate as validate_blocks, validate_programs, validate_slots, validate_order
                 print('Opaque phase blocks', validate_blocks(gameplay), flush=True)
                 print('Opaque section order', validate_order(gameplay), flush=True)
+                if verify_visibility:
+                    from camera_orders import validate as validate_camera
+                    print('Worker camera orders', validate_camera(gameplay), flush=True)
                 print('Translated phase programs', validate_programs(gameplay), flush=True)
                 print('Translated mesh slots', validate_slots(gameplay, require_projected=True, require_layouts=True), flush=True)
                 from shader_channels import validate, validate_packed

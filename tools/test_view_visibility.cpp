@@ -428,7 +428,26 @@ int main() {
             assert(!left);
             return true;
         };
-        assert(moved(4,n) && moved(100,0));
+        auto request=camera;
+        const auto shifted=Frustum(4);
+        std::memcpy(request.Frustum,&shifted,sizeof shifted);
+        assert(requests.Start(translated,target,request));
+        const auto deadline=GetTickCount64()+5000;
+        while (!requests.lease->Poll() && GetTickCount64()<deadline) Sleep(1);
+        const auto* prepared=requests.Poll();
+        assert(prepared && !prepared->snapshot && prepared->thread!=GetCurrentThreadId());
+        assert(prepared->Match(translated,target,0,&shifted)->stats.count==n);
+        assert(prepared->Match(translated,target,1,&b)->stats.count==0);
+        assert(!prepared->Match(translated,target,0,&a));
+        ++target.generation;
+        assert(!prepared->Match(translated,target,0,&shifted));
+        --target.generation;
+        ++target.serial;
+        assert(!prepared->Match(translated,target,0,&shifted));
+        --target.serial;
+        previous.requested.reset();
+        assert(moved(4,n) && !previous.requested);
+        assert(moved(100,0) && previous.requested);
         packet.execution_controls^=0x2000;
         assert(!check());
         packet.execution_controls^=0x2000;
@@ -443,7 +462,22 @@ int main() {
         assert(!check());
         --f->entries[0].Bounds[0];
         target.view_source=nullptr;
+        // Deliberately delay a reader until after Clear and overwrite the
+        // whole replacement arena. Only the numeric input should survive.
+        auto delayed=std::make_unique<View_Request>();
+        delayed->snapshot=std::static_pointer_cast<const Snapshot>(translated.Pin_Visibility());
+        std::weak_ptr<const Snapshot> token=delayed->snapshot;
+        delayed->camera=request;
+        requests.Reset();
+        assert(!requests.lease);
         translated.Clear();
+        auto* replacement=translated.Optional<std::byte>(1024*1024);
+        assert(replacement && !token.expired() && !translated.Pin_Visibility());
+        std::memset(replacement,0xee,1024*1024);
+        delayed->Prepare();
+        delayed->snapshot.reset();
+        assert(token.expired() && delayed->lists[0].valid && delayed->lists[0].stats.count==n);
+        for (unsigned i=0;i<n;++i) assert(delayed->lists[0].order[i]==i);
     }
     target.view_open=false;
     target.view_source=nullptr;

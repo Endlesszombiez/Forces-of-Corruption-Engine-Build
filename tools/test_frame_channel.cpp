@@ -22,6 +22,12 @@ HRESULT Advance_Render_Frame_Time() {
 std::uint32_t frame_metrics::Current_Id() noexcept { return presents+1; }
 void frame_metrics::Finish() noexcept {}
 bool frames::Has_Open_Uploads() noexcept { return false; }
+static unsigned camera_offers=0;
+void frames::Prepare_Camera_Order(const Tape*,const Tape& destination) noexcept {
+    assert(GetCurrentThreadId()==owner && destination.producer==owner);
+    assert(!capturing && destination.serial && destination.frame==702);
+    ++camera_offers;
+}
 }
 using namespace engine::graphics;
 using namespace engine::graphics::frames;
@@ -426,7 +432,10 @@ static void Check_Display_Admission(Marker (&markers)[3]) {
     display_updates.End(&markers[0],S_OK);
     for (bool dependent:{false,true}) {
         Arm(true,702);
+        independent_registers=dependent;
         Begin();
+        independent_registers=false;
+        assert(camera_offers==unsigned(dependent));
         assert(Recording() && q.current && !q.current->Dependent());
         if (dependent) capturing->view_source=&q.slots[2].tape;
         unsigned returned=0;

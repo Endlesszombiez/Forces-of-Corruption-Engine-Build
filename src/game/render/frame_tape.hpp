@@ -72,7 +72,7 @@ class Tape {
             action(std::move(fn)) {}
     };
     std::unique_ptr<std::byte[]> storage;
-    std::unique_ptr<std::byte[]> optional_storage;
+    std::shared_ptr<std::byte[]> optional_storage;
     Command* head=nullptr;
     Command* last=nullptr;
     // Only extend an uninterrupted typed pass at the exact tail. World
@@ -242,6 +242,12 @@ public:
         return old;
     }
     const void* visibility=nullptr;
+    // Only the frozen visibility slice is readable through this alias.
+    // Clear detaches a still-pinned arena before resetting the bump cursor.
+    std::shared_ptr<const void> Pin_Visibility() const noexcept {
+        if (!visibility || !optional_storage) return {};
+        return {optional_storage,visibility};
+    }
     void *upload_index=nullptr,*mesh_index=nullptr,*view_camera=nullptr,*pose_camera=nullptr;
     // Per-destination accounting only. Reusing the same source range twice
     // transfers twice the bytes, but pins only one copy of that payload.
@@ -311,7 +317,10 @@ public:
         constexpr std::size_t capacity=1024*1024;
         auto at=(optional_used+15)&~std::size_t(15);
         if (!count || at>capacity || count>(capacity-at)/sizeof(T)) return nullptr;
-        if (!optional_storage) optional_storage.reset(new(std::nothrow) std::byte[capacity]);
+        if (!optional_storage) {
+            try { optional_storage=std::make_shared_for_overwrite<std::byte[]>(capacity); }
+            catch (const std::bad_alloc&) { return nullptr; }
+        }
         if (!optional_storage) return nullptr;
         auto* value=::new(optional_storage.get()+at) T[count]{};
         optional_used=at+sizeof(T)*count;
@@ -406,6 +415,7 @@ public:
         view_open=false;
         borrowed={};
         visibility=nullptr;
+        if (optional_storage.use_count()>1) optional_storage.reset();
         upload_index=mesh_index=view_camera=pose_camera=nullptr;
         sampled_serial=0;
         rejected=nullptr;

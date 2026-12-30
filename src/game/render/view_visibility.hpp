@@ -413,6 +413,80 @@ struct Tick_Packet : Snapshot {
                        trees[1].Copy(*this,b.Root,m,camera.FullFrustum,local ? local[1].Begin(b) : nullptr);
     }
 };
+// One intermediate camera can request both callback orders from the last
+// completed graphics packet. No directory, live camera or device on this job.
+// Only ACT releases the arena, after acquiring the completion flag or
+// recycling the slot. Late requests can outlive Clear without racing it.
+struct View_Request {
+    mutable std::shared_ptr<const Snapshot> snapshot;
+    Camera_Geometry camera;
+    unsigned long long source,serial,generation;
+    unsigned frame,thread,controls;
+    long long queued,start,end;
+    struct List {
+        unsigned order[Tree::limit];
+        Tree::Selection stats;
+        bool valid;
+    } lists[2];
+    void Prepare() noexcept {
+        start=frames::Stamp();
+        thread=GetCurrentThreadId();
+        controls=_mm_getcsr();
+        for (unsigned i=0;i<2;++i) {
+            auto& list=lists[i];
+            list.valid=snapshot && snapshot->trees[i].Requested(
+                i ? camera.FullFrustum : camera.Frustum,list.order,Tree::limit,list.stats);
+        }
+        end=frames::Stamp();
+    }
+    const List* Match(const frames::Tape& from,const frames::Tape& to,unsigned index,
+                      const void* planes) const noexcept {
+        if (index>=2 || !planes || !lists[index].valid || !end ||
+            source!=from.serial || serial!=to.serial || source+1!=serial ||
+            generation!=to.generation || generation!=from.generation ||
+            frame!=to.frame || frame!=from.frame || !thread || thread==GetCurrentThreadId() ||
+            ((controls^_mm_getcsr())&~63u)) return nullptr;
+        const auto* expected=index ? camera.FullFrustum : camera.Frustum;
+        constexpr auto offset=offsetof(Camera_Frustum,Planes);
+        return std::memcmp(expected+offset,static_cast<const std::byte*>(planes)+offset,
+                           sizeof(Camera_Frustum::Planes)) ? nullptr : lists+index;
+    }
+};
+struct View_Queue {
+    using Queue=jobs::Snapshot_Queue<View_Request,2>;
+    Queue queue;
+    std::optional<Queue::Lease> lease;
+    const View_Request* Poll() const noexcept {
+        const auto* done=lease ? lease->Poll() : nullptr;
+        if (done) done->snapshot.reset();
+        return done;
+    }
+    void Reset() noexcept {
+        lease.reset();
+        queue.Reset();
+    }
+    bool Start(const frames::Tape& from,const frames::Tape& to,const Camera_Geometry& camera) noexcept {
+        lease.reset();
+        if (!from.visibility || from.serial+1!=to.serial || from.frame!=to.frame ||
+            from.generation!=to.generation || from.device!=to.device || from.result.errors ||
+            ((from.controls^_mm_getcsr())&~63u)) return false;
+        auto* job=lease.emplace().Acquire(queue);
+        if (!job) { lease.reset(); return false; }
+        job->snapshot=std::static_pointer_cast<const Snapshot>(from.Pin_Visibility());
+        job->camera=camera;
+        job->source=from.serial;
+        job->serial=to.serial;
+        job->generation=to.generation;
+        job->frame=to.frame;
+        job->queued=frames::Stamp();
+        if (job->snapshot && lease->Submit()) return true;
+        job->snapshot.reset();
+        lease.reset();
+        return false;
+    }
+};
+inline thread_local View_Queue requests;
+
 struct Publication {
     frames::Paid_Assets assets,prior_assets;
     using Queue=jobs::Snapshot_Queue<Tick_Packet,2>;
@@ -473,6 +547,7 @@ struct Publication {
         Invalidate();
         queue.Reset();
         local.reset();
+        requests.Reset();
         previous={};
     }
     bool Publish(const void* scene,unsigned long long generation,unsigned frame,
@@ -592,15 +667,26 @@ struct Collection {
             (previous.Matches(*from,scene,epoch,revision,birth) ? previous.local.get() : nullptr);
         const bool direct=directory && exact && directory[index].Resolve(tree,owner,selected);
         const unsigned* order=direct ? tree.order : nullptr;
+        const View_Request* worker=nullptr;
+        const char* fallback=nullptr;
         if (!tick && !exact) {
             // The endpoint was only a prediction. Evaluate the requested
             // planes against immutable numeric inputs before rebinding on ACT.
             if (!directory) return miss("view_revision");
-            if (!previous.requested) previous.requested.reset(new(std::nothrow) unsigned[Tree::limit]);
-            if (!previous.requested) return miss("order_capacity");
-            if (!tree.Requested(planes,previous.requested.get(),Tree::limit,selected_stats))
-                return miss("view_planes");
-            order=previous.requested.get();
+            const auto* ready=requests.Poll();
+            const auto* list=ready ? ready->Match(*from,*destination,index,planes) : nullptr;
+            if (list) {
+                worker=ready;
+                order=list->order;
+                selected_stats=list->stats;
+            } else {
+                fallback=!requests.lease ? "absent" : !ready ? "late" : "changed";
+                if (!previous.requested) previous.requested.reset(new(std::nothrow) unsigned[Tree::limit]);
+                if (!previous.requested) return miss("order_capacity");
+                if (!tree.Requested(planes,previous.requested.get(),Tree::limit,selected_stats))
+                    return miss("view_planes");
+                order=previous.requested.get();
+            }
             if (!directory[index].Bind(tree,owner,selected,order,selected_stats.count))
                 return miss("view_order");
         } else if (direct) {
@@ -628,6 +714,12 @@ struct Collection {
             }
         }
         if (source_order && destination->offer && tick) source_order[index].Read(owner,selected,count);
+        if (worker) std::fprintf(stderr,
+            "Fork camera order source=%llu serial=%llu tree=%u visible=%u thread=%u queued=%lld start=%lld end=%lld bound=%lld checked=%u\n",
+            from->serial,destination->serial,index,count,worker->thread,worker->queued,worker->start,worker->end,
+            frames::Stamp(),unsigned(check));
+        else if (fallback && frames::independent_registers) std::fprintf(stderr,
+            "Fork camera fallback source=%llu serial=%llu tree=%u reason=%s\n",from->serial,destination->serial,index,fallback);
         if (!tick && (direct || order)) {
             const auto& original=packet->observed[index];
             std::fprintf(stderr,"Fork requested order source=%llu serial=%llu tree=%u exact=%u known=%u same=%u visible=%u checked=%u\n",

@@ -100,6 +100,7 @@ struct World_Key {
  unsigned long long generation,serial,membership;
  unsigned sync,birth,count,flags;
  Camera_Geometry view;
+ rigid::Matrix start{};
  unsigned long long translated_track=0;
  Scene_Defaults defaults;
  Render_Feature_State features;
@@ -231,9 +232,8 @@ struct World_Sample {
   if (rigid::camera_frames && rigid::history) {
    // At alpha one Visual_Camera uses the live endpoint. Check the same
    // history for a continuous translation without modifying the camera.
-   rigid::Matrix start;
    const auto& views=rigid::history->views;
-   if (translated || (rigid::fraction==1.f && views.Translate(0.f,start)))
+   if ((translated || rigid::fraction==1.f) && views.Translate(0.f,key.start))
     key.translated_track=views.Identity();
   }
   key.defaults=scene.Defaults;
@@ -418,6 +418,30 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  }
  context.QueueB[context.QueueB_Count]=nullptr;--context.QueueB_Count;sample.Drain(scene,members);
 }
+}
+// Start before the device baseline, clear, sky and scene callbacks. The
+// source has completed on graphics. The camera is a prediction only.
+// Bind compares the planes again after all preceding owner callbacks.
+void frames::Prepare_Camera_Order(const Tape* from,const Tape& to) noexcept {
+ auto& work=visibility::requests;
+ work.lease.reset();
+ if (!from || !from->visibility || !published.translated_track || published.serial!=from->serial ||
+     published.sync!=to.frame || published.generation!=rigid::epoch || !rigid::camera_frames ||
+     published.mode!=rigid::mode_key || rigid::fraction<0 || rigid::fraction>=1 ||
+     published.view.HasClip || published.view.Orthographic) return;
+ const auto& snapshot=*static_cast<const visibility::Snapshot*>(from->visibility);
+ if (!snapshot.end || snapshot.thread!=from->result.thread ||
+     ((snapshot.execution_controls^_mm_getcsr())&~63u)) return;
+ Camera_Geometry camera=published.view;
+ const auto& end=snapshot.trees[0].view.Transform;
+ for (unsigned i=0;i<3;++i) {
+  const auto* start=published.start.row+4*i;
+  if (std::memcmp(start,end[i],3*sizeof(float))) return;
+  camera.Transform[4*i+3]=start[3]+(end[i][3]-start[3])*rigid::fraction;
+ }
+ leaf::Update_Camera_Frusta_QP(&camera);
+ if (!work.Start(*from,to,camera))
+  std::fprintf(stderr,"Fork camera unavailable source=%llu serial=%llu reason=submission\n",from->serial,to.serial);
 }
 void Render_Simple_Scene(void* p,std::uint32_t flags,const Scene_Frame_Options& options){
  Frame(p,flags,options.Shader_Level,[&](void* t,void* c){if(static_cast<Render_Task_Context*>(c)->Enabled&1)Submit_Visible_Terrain(static_cast<Terrain_Source*>(t)->Renderer,c,options.Terrain);},options.Debug_Height);

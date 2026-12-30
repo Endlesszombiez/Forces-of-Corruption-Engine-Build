@@ -341,6 +341,7 @@ void Begin() noexcept {
         tape.frame=q.frame;
         tape.device=q.real;
         tape.generation=q.generation;
+        if (independent_registers) Prepare_Camera_Order(q.available ? &q.available->tape : nullptr,tape);
         const auto started=Stamp();
         if (!q.baseline(tape,q.real)) {
             tape.Clear();
