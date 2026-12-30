@@ -148,7 +148,7 @@ def opaque_coverage(log):
     from analyze_view_snapshot import VIEW
     from collections import Counter
 
-    counts = 'sealed offered attempts accepted groups tasks sorted busy unsupported late invalid changed capacity local closed'
+    counts = 'sealed offered attempts accepted groups tasks sorted busy unsupported late invalid changed capacity local closed phase skin material technique registry'
     batches, buckets, states, frames, views, leases = {}, {}, {}, {}, {}, {}
     records = (
         ('opaque groups', schema('opaque groups', 'serial thread ' + counts), batches),
@@ -184,6 +184,7 @@ def opaque_coverage(log):
                 and row['attempts'] == sum(row[k] for k in ('accepted', 'late', 'invalid', 'changed', 'capacity'))
                 and row['accepted'] <= row['groups'] <= row['tasks']
                 and row['closed'] <= row['local'] <= row['tasks']
+                and sum(row[k] for k in ('local', 'phase', 'skin', 'material', 'technique', 'registry')) == row['tasks']
                 and row['sorted'] <= row['groups'] and row['accepted'] * 2 <= row['tasks']
                 and bool(row['accepted']) == bool(row['tasks']) == bool(row['thread']),
                 f'Invalid opaque counts {n}')

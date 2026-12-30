@@ -101,10 +101,13 @@ struct Prepared_Groups {
         // No callbacks or allocation during preflight or installation.
         // Rebuild the original per-effect insertion order. Earlier effect
         // callbacks may inspect later arrays before their actual sort.
-        bool local=phase!=6 && Postprocess().Pending.Last==Postprocess().Pending.First;
+        const bool ordinary=phase!=6 && Postprocess().Pending.Last==Postprocess().Pending.First;
+        bool local[opaque::Packet::group_limit];
+        unsigned private_tasks=0,phase_tasks=0,material=0,skin=0,technique=0;
         for (unsigned i=0;i<s.groups;++i) {
             const auto& g=p->groups[s.start+i];
             alD3dEffect* target=nullptr;
+            bool eligible=ordinary;
             for (unsigned k=0;k<g.count;++k) {
                 const auto ordinal=p->members[g.first+k];
                 auto* renderer=bucket[ordinal-s.first].Base.Context;
@@ -114,8 +117,8 @@ struct Prepared_Groups {
                     ++stats.changed;
                     return false;
                 }
-                if (local && (!Known_Mesh_Task(bucket[ordinal-s.first]) ||
-                    !materials::Rigid_Material(renderer,effect))) local=false;
+                if (eligible && (!Known_Mesh_Task(bucket[ordinal-s.first]) ||
+                    !materials::Rigid_Material(renderer,effect))) eligible=false;
                 target=effect;
             }
             auto& range=target->Cached;
@@ -123,22 +126,35 @@ struct Prepared_Groups {
                 ++stats.capacity;
                 return false;
             }
-            if (local && (!materials::effect.Matches(target) || !materials::d3dx.Matches(target->Effect) ||
-                !target->Technique || target->CPU_Skinning || target->Software_Processing || target->Cache))
-                local=false;
+            local[i]=eligible && materials::effect.Matches(target) && materials::d3dx.Matches(target->Effect) &&
+                target->Technique && !target->CPU_Skinning && !target->Software_Processing && !target->Cache;
+            if (local[i]) private_tasks+=g.count;
+            else if (!ordinary) phase_tasks+=g.count;
+            else if (!eligible) material+=g.count;
+            else if (target->Cache || target->CPU_Skinning) skin+=g.count;
+            else technique+=g.count;
             effects[i]=target;
         }
-        if (local) {
+        // Mixed phases can have both skinned and rigid effects. Every
+        // effect owns a separate list. Validate the complete phase first,
+        // then reserve eligible ranges before exposing native siblings.
+        if (private_tasks) {
             for (unsigned i=0;i<s.groups;++i) {
+                if (!local[i]) continue;
                 const auto& g=p->groups[s.start+i];
                 auto** first=dispatch.Reserve(effects[i]->Cached,g.count);
                 if (!first) { ++stats.invalid; return false; }
                 for (unsigned k=0;k<g.count;++k)
                     first[k]=&bucket[p->members[g.first+k]-s.first];
             }
-            if (Registered()) stats.local+=s.count;
-            else dispatch.Materialize();
-        } else for (unsigned i=0;i<s.groups;++i) {
+            if (Registered()) stats.local+=private_tasks;
+            else {
+                stats.registry+=private_tasks;
+                dispatch.Materialize();
+            }
+        }
+        for (unsigned i=0;i<s.groups;++i) {
+            if (local[i]) continue;
             const auto& g=p->groups[s.start+i];
             auto& range=effects[i]->Cached;
             for (unsigned k=0;k<g.count;++k)
@@ -150,6 +166,10 @@ struct Prepared_Groups {
         section=&s;
         stats.thread=p->thread;
         ++stats.accepted;
+        stats.phase+=phase_tasks;
+        stats.skin+=skin;
+        stats.material+=material;
+        stats.technique+=technique;
         stats.groups+=s.groups;
         stats.tasks+=s.count;
         return true;

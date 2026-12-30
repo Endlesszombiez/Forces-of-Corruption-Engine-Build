@@ -626,9 +626,10 @@ void Complete(const char* reason) noexcept {
             packed.states,r.state_applied,r.state_borrowed,r.state_bytes,r.state_pins,packed.state_fallback);
     const auto& groups=r.opaque;
     if (groups.offered || groups.busy || groups.unsupported) std::fprintf(stderr,
-        "Fork opaque groups serial=%llu thread=%u sealed=%u offered=%u attempts=%u accepted=%u groups=%u tasks=%u sorted=%u busy=%u unsupported=%u late=%u invalid=%u changed=%u capacity=%u local=%u closed=%u\n",
+        "Fork opaque groups serial=%llu thread=%u sealed=%u offered=%u attempts=%u accepted=%u groups=%u tasks=%u sorted=%u busy=%u unsupported=%u late=%u invalid=%u changed=%u capacity=%u local=%u closed=%u phase=%u skin=%u material=%u technique=%u registry=%u\n",
         serial,groups.thread,groups.sealed,groups.offered,groups.attempts,groups.accepted,groups.groups,groups.tasks,
-        groups.sorted,groups.busy,groups.unsupported,groups.late,groups.invalid,groups.changed,groups.capacity,groups.local,groups.closed);
+        groups.sorted,groups.busy,groups.unsupported,groups.late,groups.invalid,groups.changed,groups.capacity,
+        groups.local,groups.closed,groups.phase,groups.skin,groups.material,groups.technique,groups.registry);
     if (r.projected_planned) std::fprintf(stderr,
         "Fork projected view sync=%u source=%llu serial=%llu planned=%u submitted=%u exact=%u moved=%u fallback=%u first=%lld\n",
         sync,view_source,serial,r.projected_planned,r.projected_submitted,r.projected_exact,r.projected_moved,

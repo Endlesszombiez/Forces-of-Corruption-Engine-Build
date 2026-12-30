@@ -89,6 +89,7 @@ public:
         struct Opaque {
             unsigned thread=0,sealed=0,offered=0,attempts=0,accepted=0,groups=0,tasks=0,sorted=0;
             unsigned busy=0,unsupported=0,late=0,invalid=0,changed=0,capacity=0,local=0,closed=0;
+            unsigned phase=0,skin=0,material=0,technique=0,registry=0;
         } opaque;
         unsigned order_saved=0,order_reused=0,order_changed=0,order_missed=0;
         unsigned state_applied=0,state_borrowed=0,state_bytes=0,state_pins=0;

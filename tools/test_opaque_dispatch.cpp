@@ -103,6 +103,32 @@ void Restore_During_Draw() {
     Expect(b,{});
 }
 
+void Mixed() {
+    Group a,b,c;
+    Dispatch d;
+    Fill(d,a,{2,1});
+    Fill(d,c,{7,6,5});
+    CHECK(d.Visit(a.native) && d.Visit(b.native) && d.Visit(c.native) && d.Activate());
+    // Native siblings are installed after all local preflight, before
+    // entering the registry loop. They can cause a reentrant append.
+    *b.native.Last++=&tasks[4];
+    Range current{a.native},native{b.native},pending{c.native};
+    CHECK(current.Local() && pending.Local() && !native.Local());
+    std::swap(current.First()[0],current.First()[1]);
+    Expect(current,{1,2});
+    current.Clear();
+    Expect(native,{4});
+    Dispatch::Restore();
+    *b.native.Last++=&tasks[3];
+    Expect(current,{});
+    Expect(native,{4,3});
+    Expect(pending,{7,6,5});
+    CHECK(!pending.Local() && !current.Local());
+    pending.Clear();
+    native.Clear();
+    CHECK(!a.native.size() && !b.native.size() && !c.native.size());
+}
+
 void Fallback() {
     Group a,b,untouched;
     Dispatch d;
@@ -218,6 +244,7 @@ void Unwind() {
 
 int main() {
     Restore_During_Draw();
+    Mixed();
     Fallback();
     Admission();
     Limits();
