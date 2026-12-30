@@ -29,6 +29,7 @@ struct Capture {
     bool observe=false,grouped=false;
     // ACT verification receipt. Never copied into a snapshot.
     mutable const Draw* placed=nullptr;
+    mutable bool channels=false;
     Object_Inputs inputs{};
     unsigned long long serial=frames::Serial();
 
@@ -86,6 +87,21 @@ struct Snapshot {
         unsigned registers,lanes;
         bool transpose,ambiguous;
     };
+    // Reserved on ACT, written only by the first graphics submission.
+    // A dependent tape can see it only after that submission has joined.
+    // Locations index the immutable source payload, never a device cache.
+    struct Channels {
+        Binding slots[5]{};
+        const float* payload=nullptr;
+        unsigned low=0,first=0,high=0,mask=0;
+        bool valid=false;
+
+        bool Matches(const frames::Mesh& mesh,unsigned semantics) const noexcept {
+            return valid && mask==semantics && payload==mesh.constants && low==mesh.low &&
+                high==mesh.high_count && first==mesh.high_first;
+        }
+    };
+    Channels* channels=nullptr;
     struct Changes {
         Binding written[5];
         rigid::Matrix target;
@@ -200,6 +216,17 @@ struct Snapshot {
             !storage || storage!=mesh.constants || mesh.low>255 || mesh.high_count>255-mesh.low ||
             (mesh.high_count && (mesh.high_first<mesh.low || mesh.high_first>255-mesh.high_count)) ||
             ((_mm_getcsr()^tape.controls)&~63u)) return;
+        // Different shader masks can need multiple matrices, a partial
+        // world matrix, or an object-space vector. Leave the ABI reference
+        // intact. All interpolation, inversion and layout work belongs to
+        // the graphics owner, including on the first view.
+        if (capture.channels && capture.grouped && (semantics&(Clip|World_View)) &&
+            !(semantics&~(Supported|Eye|Light)) &&
+            (!mesh.high_count || (mesh.high_first>=72 && mesh.high_first>=mesh.low)) &&
+            (channels=tape.Optional<Channels>())) {
+            ++tape.result.channels.planned;
+            return;
+        }
         rigid::Matrix target;
         if (!endpoints.Interpolate(alpha,target) || std::memcmp(&target,&sampled,sizeof target)) return;
         float reference[3][16];
@@ -264,6 +291,73 @@ struct Snapshot {
         }
         return true;
     }
+    // Resolve a complete, non-overlapping set of dynamic bindings from the
+    // actual shader upload. A translated draw must independently prove its
+    // own positions and widths against the first view. On failure the
+    // caller can still use the untouched, fully owned native data.
+    bool Resolve(const frames::Mesh& mesh,const rigid::Matrix& rows,const void* camera,
+                 const Object_Inputs& values,Channels& layout,float* packed,
+                 const frames::Mesh* original=nullptr,bool* changed=nullptr) const noexcept {
+        if (!(semantics&(Clip|World_View)) || (semantics&~(Supported|Eye|Light)) ||
+            !mesh.constants || mesh.low>255 || mesh.high_count>255-mesh.low ||
+            (mesh.high_count && (mesh.high_first<72 || mesh.high_first<mesh.low ||
+             mesh.high_first>255-mesh.high_count))) return false;
+        if (original && (!channels || !channels->Matches(*original,semantics) || !original->constants ||
+            original->low!=mesh.low || original->high_first!=mesh.high_first ||
+            original->high_count!=mesh.high_count)) return false;
+        float world[3][16],eye[4],light[4];
+        Project(rows,camera,projection,semantics,world);
+        if (semantics&(Eye|Light)) {
+            Snapshot vectors{};
+            vectors.semantics=semantics;
+            vectors.inputs=values;
+            if (!vectors.Object_Vectors(world[0],eye,light)) return false;
+        }
+        float* output_values[]={world[0],world[1],world[2],eye,light};
+        bool different=false;
+        for (unsigned i=0;i<5;++i) {
+            if (!(semantics&(1u<<i))) continue;
+            auto& b=layout.slots[i];
+            auto* data=output_values[i];
+            if (i<3) {
+                if (!Locate(mesh,data,b,i==0) || b.ambiguous) return false;
+                if (b.transpose) math::Matrix_Transpose(data,data);
+            } else if (!Locate_Vector(mesh,data,i==3 ? 4u : values.light_lanes,b)) return false;
+            for (unsigned j=0;j<i;++j) {
+                const auto& prior=layout.slots[j];
+                if (prior.registers && prior.offset<b.offset+b.registers && b.offset<prior.offset+prior.registers)
+                    return false;
+            }
+            if (original) {
+                const auto& prior=channels->slots[i];
+                if (prior.offset!=b.offset || prior.registers!=b.registers || prior.lanes!=b.lanes ||
+                    prior.transpose!=b.transpose) return false;
+            }
+            for (unsigned lane=0;lane<b.lanes;++lane) {
+                if (!std::isfinite(data[lane])) return false;
+                if (original && (i==1 || i==2))
+                    different|=data[lane]!=original->constants[4*b.offset+lane];
+            }
+            if (std::memcmp(mesh.constants+4*b.offset,data,4*b.lanes)) return false;
+        }
+        if (packed!=mesh.constants)
+            std::memcpy(packed,mesh.constants,16*(mesh.low+mesh.high_count));
+        for (unsigned i=0;i<5;++i) {
+            if (!(semantics&(1u<<i))) continue;
+            const auto& b=layout.slots[i];
+            std::memcpy(packed+4*b.offset,output_values[i],4*b.lanes);
+        }
+        if (!original) {
+            layout.payload=mesh.constants;
+            layout.low=mesh.low;
+            layout.first=mesh.high_first;
+            layout.high=mesh.high_count;
+            layout.mask=semantics;
+        }
+        if (changed) *changed=different;
+        return true;
+    }
+
     // Validate the entire patch before modifying any reference values.
     void Retime(const frames::Mesh& mesh,float* scratch,Binding (&bindings)[5],const float* world,
                 float requested,Changes& changes) const noexcept {
@@ -275,9 +369,12 @@ struct Snapshot {
         Matrices(target,matrices);
         if (semantics&(Eye|Light)) {
             float old_eye[4],old_light[4];
-            if (!Object_Vectors(world,old_eye,old_light) || !Object_Vectors(matrices[0],eye,light)) return;
-            if ((semantics&Eye) && !Locate_Vector(mesh,old_eye,4,bindings[3])) return;
-            if ((semantics&Light) && !Locate_Vector(mesh,old_light,inputs.light_lanes,bindings[4])) return;
+            if (!Object_Vectors(matrices[0],eye,light)) return;
+            if (world) {
+                if (!Object_Vectors(world,old_eye,old_light)) return;
+                if ((semantics&Eye) && !Locate_Vector(mesh,old_eye,4,bindings[3])) return;
+                if ((semantics&Light) && !Locate_Vector(mesh,old_light,inputs.light_lanes,bindings[4])) return;
+            } else if (!channels || !channels->valid) return;
         }
         float* next[]={matrices[0],matrices[1],matrices[2],eye,light};
         bool moved=false;
@@ -315,6 +412,17 @@ struct Snapshot {
         if (alpha>=1) rows=endpoints.current;
         else if (!endpoints.Interpolate(alpha,rows)) return false;
         if (std::memcmp(rows.row,sampled.row,sizeof rows.row)) return false;
+        if (channels && channels->Matches(mesh,semantics)) {
+            // This packet was proved by its first draw. Only the later
+            // sample varies. Keep the original W and all static registers.
+            std::memcpy(scratch,mesh.constants,16*(mesh.low+mesh.high_count));
+            if (alpha<requested && requested<=1.f) {
+                Binding slots[5];
+                std::memcpy(slots,channels->slots,sizeof slots);
+                Retime(mesh,scratch,slots,nullptr,requested,changes);
+            }
+            return true;
+        }
         float reference[3][16];
         Matrices(rows,reference);
         const bool retime=!(semantics&~(Supported|Eye|Light)) && alpha<requested && requested<=1.f;
@@ -361,13 +469,34 @@ struct Draw {
         }
         alignas(16) float scratch[4*255];
         Snapshot::Changes changes;
-        const bool rebuilt=pose->Rebuild(mesh,scratch,frames::sample_alpha,changes);
+        const bool compile=pose->channels && !frames::sample_result;
+        bool rebuilt;
+        if (compile) {
+            auto& output=*pose->channels;
+            output={};
+            rigid::Matrix rows;
+            rebuilt=pose->endpoints.Interpolate(pose->alpha,rows) &&
+                !std::memcmp(&rows,&pose->sampled,sizeof rows) &&
+                pose->Resolve(mesh,rows,pose->view,pose->inputs,output,scratch);
+        } else rebuilt=pose->Rebuild(mesh,scratch,frames::sample_alpha,changes);
         auto& stats=frames::Results(*pose->result);
         if (!rebuilt) ++stats.world_rejected;
         auto hr=mesh.Submit(device,rebuilt ? scratch : nullptr);
         const auto at=changes.count && pose->observe && SUCCEEDED(hr) ? frames::Stamp() : 0;
         if (changes.count) hr=changes.Restore(device,mesh,hr);
         if (at && SUCCEEDED(hr)) frames::Observe_Retimed(pose->endpoints.id,changes.target.row,at);
+        if (compile && SUCCEEDED(hr)) {
+            if (rebuilt) {
+                pose->channels->valid=true;
+                ++stats.channels.exact;
+                stats.channels.matrices+=unsigned(bool(pose->semantics&World))+
+                    unsigned(bool(pose->semantics&World_View))+unsigned(bool(pose->semantics&Clip));
+                stats.channels.eyes+=bool(pose->semantics&Eye);
+                stats.channels.lights+=bool(pose->semantics&Light);
+            } else ++stats.channels.fallback;
+        }
+        if (changes.count && pose->channels && pose->channels->Matches(mesh,pose->semantics) && SUCCEEDED(hr))
+            ++stats.channels.retimed;
         if (rebuilt && SUCCEEDED(hr)) {
             ++stats.world_draws;
             if (changes.count) ++stats.retimed_worlds;

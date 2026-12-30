@@ -189,6 +189,21 @@ struct Projected_View {
         fresh.high_first=mesh.high_first;
         fresh.high_count=mesh.high_count;
         fresh.constants=packed;
+        if (source.channels && source.channels->valid) {
+            // The first submission proved its complete layout before
+            // publication. Only project the new view and resolve its actual
+            // spans. A changed span falls back to the fresh native delta.
+            Snapshot::Channels proof{};
+            bool changed=false;
+            if (!source.Resolve(fresh,target,camera->view,inputs,proof,packed,&mesh,&changed)) return false;
+            bool translated=false,moving=false;
+            for (unsigned i=0;i<3;++i) {
+                translated|=camera->view[12+i]!=source.view[12+i];
+                moving|=target.row[4*i+3]!=source.sampled.row[4*i+3];
+            }
+            moved=translated && moving && changed;
+            return true;
+        }
         const unsigned semantics=source.semantics;
         float prior_matrices[3][16],matrices[3][16],eye[4],light[4],old_eye[4],old_light[4];
         source.Matrices(source.sampled,prior_matrices);
@@ -258,6 +273,10 @@ struct Projected_View {
             return hr;
         }
         ++stats.projected_exact;
+        if (const auto* channels=native.source->pose->channels; channels && channels->valid) {
+            ++stats.channels.translated;
+            stats.channels.moved+=moved;
+        }
         ++stats.view_poses;
         ++stats.world_draws;
         const auto id=native.source->pose->endpoints.id;
@@ -319,7 +338,11 @@ inline bool Record_Independent(frames::Tape& tape,const frames::Mesh& mesh,const
         (mesh.high_count && (mesh.high_first<mesh.low || mesh.high_first>255-mesh.high_count)) ||
         mesh.low+mesh.high_count<=9 || !storage || mesh.constants!=storage ||
         ((_mm_getcsr()^tape.controls)&~63u)) { ++rejected.layout; return false; }
-    if (capture.semantics!=(World|Clip|Eye|Light)) { ++rejected.semantics; return false; }
+    if (capture.semantics!=(World|Clip|Eye|Light)) {
+        ++rejected.semantics;
+        capture.channels=true;
+        return false;
+    }
     if (pair.previous.row[3]==pair.current.row[3] && pair.previous.row[7]==pair.current.row[7] &&
         pair.previous.row[11]==pair.current.row[11]) return false;
     const auto bytes=16*(mesh.low+mesh.high_count);

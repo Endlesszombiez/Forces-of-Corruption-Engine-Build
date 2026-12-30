@@ -1,0 +1,251 @@
+// Standalone x64 C++20. Link src/game/anim/matrix_math.cpp.
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "game/render/view_mesh.hpp"
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+
+namespace {
+namespace gfx=engine::graphics;
+namespace mw=gfx::mesh_world;
+using gfx::frames::Mesh;
+using gfx::frames::Tape;
+using gfx::rigid::Matrix;
+using Upload=std::array<float,80>;
+
+void Check(bool ok,int line) {
+    if (ok) return;
+    std::fprintf(stderr,"Variable channels check failed at line %d\n",line);
+    std::abort();
+}
+#define CHECK(x) Check(bool(x),__LINE__)
+
+// Low c0..7 and high c243..254. Both the inherited high tail and the
+// unrelated fourth component sharing a float3 light must survive a retime.
+struct Device {
+    const Upload& expected;
+    HRESULT status=S_OK;
+    unsigned draws=0,restores=0;
+    float physical[256*4]{};
+    HRESULT SetIndices(IDirect3DIndexBuffer9*) { std::abort(); }
+    HRESULT SetStreamSource(UINT,IDirect3DVertexBuffer9*,UINT,UINT) { std::abort(); }
+    HRESULT SetVertexDeclaration(IDirect3DVertexDeclaration9*) { return S_OK; }
+    HRESULT SetVertexShaderConstantF(UINT first,const float* values,UINT count) {
+        CHECK(count && ((first<8 && count<=8-first) || (first>=243 && first<255 && count<=255-first)));
+        std::memcpy(physical+first*4,values,count*16);
+        restores+=draws!=0;
+        return S_OK;
+    }
+    void Verify(const Upload& data) const {
+        CHECK(!std::memcmp(physical,data.data(),8*16));
+        CHECK(!std::memcmp(physical+4*243,data.data()+32,12*16));
+    }
+    HRESULT DrawIndexedPrimitive(D3DPRIMITIVETYPE,INT,UINT,UINT,UINT,UINT) {
+        CHECK(!draws++);
+        Verify(expected);
+        return status;
+    }
+};
+
+// Independent native reference for a rigid translation. The source and
+// translated view use different eye inputs and different static constants.
+Upload Reference(const mw::Snapshot& p,const Matrix& rows,bool transpose) {
+    Upload data{};
+    for (unsigned i=0;i<data.size();++i) data[i]=float(300+i);
+    const float x=rows.row[3],y=rows.row[7],z=rows.row[11];
+    float world[16],wv[16],clip[16];
+    engine::math::Matrix_Translation(world,x,y,z);
+    engine::math::Matrix_Multiply(wv,world,p.view);
+    engine::math::Matrix_Multiply(clip,wv,p.projection);
+    auto store=[&](unsigned at,const float* matrix,bool flip) {
+        if (flip) engine::math::Matrix_Transpose(data.data()+4*at,matrix);
+        else std::memcpy(data.data()+4*at,matrix,64);
+    };
+    if (p.semantics&mw::World) {
+        if (transpose) std::memcpy(data.data(),rows.row,48);
+        else store(0,world,false);
+    }
+    if (p.semantics&mw::World_View) store(4,wv,!transpose);
+    if (p.semantics&mw::Clip) store(10,clip,transpose);
+    if (p.semantics&mw::Eye) {
+        data[56]=p.inputs.eye[0]-x;
+        data[57]=p.inputs.eye[1]-y;
+        data[58]=p.inputs.eye[2]-z;
+        data[59]=1;
+    }
+    if (p.semantics&mw::Light) {
+        const float a=p.inputs.light[0]-x,b=p.inputs.light[1]-y,c=p.inputs.light[2]-z;
+        const float length=std::sqrt(((a*a+b*b)+c*c)+1);
+        data[60]=a/length;
+        data[61]=b/length;
+        data[62]=c/length;
+        data[63]=p.inputs.light_lanes==4 ? 1/length : -0.f;
+    }
+    return data;
+}
+
+void Projected(const mw::Draw& source,bool transpose,bool corrupt) {
+    auto destination=std::make_unique<Tape>();
+    destination->serial=52;
+    destination->controls=_mm_getcsr();
+    auto fresh=*source.pose;
+    fresh.view[12]-=3;
+    fresh.inputs.eye[0]+=3;
+    CHECK(fresh.endpoints.Interpolate(.75f,fresh.sampled));
+    auto expected=Reference(fresh,fresh.sampled,transpose);
+    expected[79]=-53.f;
+    if (fresh.inputs.light_lanes==3) expected[63]=31.f;
+    if (corrupt) {
+        // The eye still exists and is unique, but moved to another register.
+        std::memcpy(expected.data()+72,expected.data()+56,16);
+        expected[56]+=1.f;
+    }
+    Upload delta{};
+    mw::Projected_View view{{&source,destination.get(),delta.data(),{},false,false}};
+    {
+        mw::Capture capture(&fresh,fresh.endpoints,&fresh.sampled,.75f);
+        capture.serial=destination->serial;
+        capture.observe=capture.grouped=true;
+        capture.semantics=fresh.semantics;
+        capture.inputs=fresh.inputs;
+        CHECK(view.Capture_View(capture,&fresh.sampled,fresh.view,fresh.projection));
+        CHECK(view.native.Pack(expected.data(),delta.data())>0);
+    }
+    Device d{expected};
+    CHECK(view.Submit(&d)==S_OK && d.draws==1);
+    const auto& stats=destination->result;
+    CHECK(stats.projected_submitted==1 && stats.projected_exact==unsigned(!corrupt));
+    CHECK(stats.channels.translated==unsigned(!corrupt) && stats.channels.moved==unsigned(!corrupt));
+    CHECK(stats.projected_fallback==unsigned(corrupt) && stats.projected_moved==unsigned(!corrupt));
+}
+
+enum class Fault { None, Absent, Duplicate, Overlap, Gap, Ambiguous, Fixed };
+void Run(unsigned mask,bool transpose,unsigned lanes,Fault fault=Fault::None) {
+    auto tape=std::make_unique<Tape>();
+    CHECK(tape->Init(4096));
+    tape->serial=51;
+    tape->offer=true;
+    tape->controls=_mm_getcsr();
+    mw::Snapshot pose{};
+    pose.result=&tape->result;
+    pose.endpoints.id=(1ull<<63)|9;
+    pose.endpoints.previous={{1,0,0,2,0,1,0,4,0,0,1,6}};
+    pose.endpoints.current={{1,0,0,6,0,1,0,8,0,0,1,10}};
+    pose.alpha=.25f;
+    CHECK(pose.endpoints.Interpolate(pose.alpha,pose.sampled));
+    pose.inputs={{13,19,31,1},{13,17,23,1},lanes};
+    pose.semantics=mask;
+    engine::math::Matrix_Translation(pose.view,-8,3,6);
+    engine::math::Matrix_Perspective_Fov_RH(pose.projection,1.1f,1.65f,1,1000);
+    if (fault==Fault::Overlap) engine::math::Matrix_Translation(pose.view,0,0,0);
+    if (fault==Fault::Ambiguous) engine::math::Matrix_Translation(pose.view,-3,-5,-7);
+    auto expected=Reference(pose,pose.sampled,transpose);
+    switch (fault) {
+    case Fault::Absent: expected[56]+=1.f; break;
+    case Fault::Duplicate: std::memcpy(expected.data()+64,expected.data()+40,64); break;
+    case Fault::Overlap:
+        // World and World_View can each find a unique range, but it is the same one.
+        for (unsigned i=0;i<16;++i) expected[i]=79.f;
+        break;
+    case Fault::Gap:
+        std::memmove(expected.data()+24,expected.data()+40,64);
+        for (unsigned i=40;i<56;++i) expected[i]=79.f;
+        break;
+    case Fault::Fixed: pose.semantics|=mw::Fixed_Pose; break;
+    default: break;
+    }
+    auto* storage=static_cast<float*>(tape->Space(sizeof expected));
+    CHECK(storage);
+    std::memcpy(storage,expected.data(),sizeof expected);
+    mw::Draw draw{{},&pose};
+    auto& mesh=draw.mesh;
+    mesh.low=8;
+    mesh.high_first=243;
+    mesh.high_count=12;
+    mesh.constants=storage;
+    mesh.paid=true;
+    gfx::frames::capturing=tape.get();
+    {
+        auto pair=pose.endpoints;
+        auto sampled=pose.sampled;
+        mw::Capture capture(&mesh,pair,&sampled,pose.alpha);
+        capture.grouped=capture.channels=true;
+        capture.semantics=pose.semantics;
+        capture.inputs=pose.inputs;
+        pose.Compile_Source(*tape,mesh,capture,storage);
+    }
+    gfx::frames::capturing=nullptr;
+    tape->offer=false;
+    const bool valid=fault==Fault::None;
+    CHECK(bool(pose.channels)==(fault!=Fault::Fixed));
+    if (pose.channels) {
+        CHECK(!pose.channels->valid && tape->result.channels.planned==1);
+        CHECK(!std::memcmp(storage,expected.data(),sizeof expected));
+        Device failed{expected,D3DERR_DEVICELOST};
+        CHECK(mw::Draw::Execute(&failed,mesh,&pose)==D3DERR_DEVICELOST);
+        CHECK(!pose.channels->valid && !tape->result.channels.Complete());
+        CHECK(!std::memcmp(storage,expected.data(),sizeof expected));
+    }
+    Device device{expected};
+    CHECK(mw::Draw::Execute(&device,mesh,&pose)==S_OK && device.draws==1);
+    CHECK(bool(pose.channels && pose.channels->valid)==valid);
+    CHECK(!std::memcmp(storage,expected.data(),sizeof expected));
+    const auto& stats=tape->result.channels;
+    CHECK(stats.Complete() && stats.exact==unsigned(valid));
+    CHECK(stats.fallback==unsigned(!valid && fault!=Fault::Fixed));
+    if (!valid) return;
+    CHECK(stats.eyes==unsigned(bool(mask&mw::Eye)) && stats.lights==unsigned(bool(mask&mw::Light)));
+    CHECK(stats.matrices==unsigned(bool(mask&mw::World))+unsigned(bool(mask&mw::Clip))+
+                          unsigned(bool(mask&mw::World_View)));
+
+    for (float alpha : {.75f,1.f}) {
+        auto target=pose.endpoints.current;
+        if (alpha<1.f) CHECK(pose.endpoints.Interpolate(alpha,target));
+        const auto later=Reference(pose,target,transpose);
+        for (HRESULT status : {HRESULT(S_OK),HRESULT(D3DERR_DEVICELOST)}) {
+            Tape::Result sample{};
+            gfx::frames::sample_alpha=alpha;
+            gfx::frames::sample_result=&sample;
+            Device repeat{later,status};
+            const auto hr=mw::Draw::Execute(&repeat,mesh,&pose);
+            gfx::frames::sample_result=nullptr;
+            gfx::frames::sample_alpha=-1.f;
+            CHECK(hr==status && repeat.draws==1 && repeat.restores>0);
+            CHECK(sample.retimed_worlds==unsigned(SUCCEEDED(hr)));
+            CHECK(sample.channels.retimed==unsigned(SUCCEEDED(hr)));
+            repeat.Verify(expected);
+            CHECK(!std::memcmp(storage,expected.data(),sizeof expected));
+        }
+    }
+    CHECK(!tape->result.retimed_worlds);
+    Projected(draw,transpose,false);
+    if (mask&mw::Eye) Projected(draw,transpose,true);
+}
+}
+
+int main() {
+    for (unsigned camera : {unsigned(mw::Clip),unsigned(mw::World_View),unsigned(mw::Clip|mw::World_View)}) {
+        for (unsigned extras=0;extras<8;++extras) {
+            const unsigned mask=camera | ((extras&1) ? mw::World : 0u) |
+                ((extras&2) ? mw::Eye : 0u) | ((extras&4) ? mw::Light : 0u);
+            if (mask==(mw::World|mw::Clip|mw::Eye|mw::Light)) continue;
+            for (bool transpose : {false,true}) {
+                Run(mask,transpose,(mask&mw::Light) ? 3u : 0u);
+                if (mask&mw::Light) Run(mask,transpose,4);
+            }
+        }
+    }
+    Run(mw::Clip|mw::Eye,true,0,Fault::Absent);
+    Run(mw::Clip,true,0,Fault::Duplicate);
+    Run(mw::World|mw::World_View,true,0,Fault::Overlap);
+    Run(mw::Clip,false,0,Fault::Gap);
+    Run(mw::World_View,false,0,Fault::Ambiguous);
+    Run(mw::Clip,true,0,Fault::Fixed);
+    std::puts("Variable channel layouts, fallback, retime and translated views passed");
+    return 0;
+}

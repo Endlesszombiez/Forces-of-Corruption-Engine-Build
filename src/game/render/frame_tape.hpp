@@ -105,6 +105,11 @@ public:
             unsigned moving=0,private_mesh=0,unsealed=0,program=0,semantics=0;
             unsigned layout=0,pose=0,clip=0,object=0,registers=0,capacity=0;
         } admission;
+        struct Shader_Channels {
+            unsigned planned=0,exact=0,fallback=0,matrices=0,eyes=0,lights=0;
+            unsigned translated=0,moved=0,retimed=0;
+            bool Complete() const noexcept { return planned==exact+fallback; }
+        } channels;
         long long independent_at=0;
         unsigned independent_expected=0,independent_draws=0,independent_views=0,independent_moved=0;
         unsigned mapped_draws=0,mapped_expected=0;

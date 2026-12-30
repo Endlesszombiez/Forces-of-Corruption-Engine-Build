@@ -358,7 +358,7 @@ static bool Offscreen_Candidate(const Slot& slot,HRESULT status) noexcept {
         t.world.before && t.world.through && !t.rejected && display_updates.Closed() &&
         t.revision==resource_revision && t.generation==channel.generation && t.device==channel.real &&
         t.result.deferred_sources==t.result.source_draws && t.result.object_outputs==t.result.object_draws &&
-        t.result.independent_expected==t.result.independent_draws &&
+        t.result.channels.Complete() && t.result.independent_expected==t.result.independent_draws &&
         t.result.mapped_expected==t.result.mapped_draws;
 }
 static Slot* World_Source(unsigned long long serial,float alpha,bool translated) noexcept {
@@ -628,6 +628,11 @@ void Complete(const char* reason) noexcept {
         "Fork projected view sync=%u source=%llu serial=%llu planned=%u submitted=%u exact=%u moved=%u fallback=%u first=%lld\n",
         sync,view_source,serial,r.projected_planned,r.projected_submitted,r.projected_exact,r.projected_moved,
         r.projected_fallback,r.projected_at);
+    const auto& layout=r.channels;
+    if (layout.planned || layout.translated || layout.retimed) std::fprintf(stderr,
+        "Fork shader channels serial=%llu planned=%u exact=%u fallback=%u matrices=%u eyes=%u lights=%u translated=%u moved=%u retimed=%u\n",
+        serial,layout.planned,layout.exact,layout.fallback,layout.matrices,layout.eyes,layout.lights,
+        layout.translated,layout.moved,layout.retimed);
     const auto& admit=r.admission;
     if (admit.moving) std::fprintf(stderr,
         "Fork moving inputs serial=%llu moving=%u private=%u unsealed=%u program=%u semantics=%u layout=%u pose=%u clip=%u object=%u registers=%u capacity=%u packed=%u\n",
@@ -664,7 +669,7 @@ void Complete(const char* reason) noexcept {
     } else if (status==S_OK && !q.failed && generation==q.generation && t.world.through && !slot.Dependent()) {
         const char* veto=t.rejected ? t.rejected : !slot.acquired ? "entry_state" :
             (r.deferred_sources!=r.source_draws || r.object_outputs!=r.object_draws || r.mapped_draws!=r.mapped_expected ||
-             r.independent_expected!=r.independent_draws) ? "unwritten_registers" :
+             !r.channels.Complete() || r.independent_expected!=r.independent_draws) ? "unwritten_registers" :
             !t.world.meshes ? "no_mesh" : t.revision!=resource_revision ? "resource_write" : nullptr;
         if (!veto) q.available=&slot;
         else std::fprintf(stderr,"Fork scene miss sync=%u serial=%llu reason=%s\n",sync,serial,veto);

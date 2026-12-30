@@ -181,9 +181,10 @@ static HRESULT Apply_Parameter(Engine_Parameter_Kind kind,void* handle,void* own
             Slot<HRESULT(*)(void*,void*,const void*,unsigned)>(effect,20)(effect,handle,matrix,64);
         if (capture && (!rigid || FAILED(hr))) capture->semantics|=mesh_world::Fixed_Pose;
         if (rigid && SUCCEEDED(hr)) {
-            if (kind==K::World_View_Projection) capture->semantics|=mesh_world::Clip;
-            if (kind==K::World_View) capture->semantics|=mesh_world::World_View;
-            if (kind==K::World) capture->semantics|=mesh_world::World;
+            const auto channel=kind==K::World_View_Projection ? mesh_world::Clip :
+                kind==K::World_View ? mesh_world::World_View : kind==K::World ? mesh_world::World : 0u;
+            if (capture->semantics&channel) capture->semantics|=mesh_world::Fixed_Pose;
+            capture->semantics|=channel;
         }
         return hr;
     }
