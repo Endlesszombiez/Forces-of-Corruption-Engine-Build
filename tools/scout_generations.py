@@ -107,6 +107,24 @@ def verify(report: str) -> dict:
     return _lifecycle(report)
 
 
+def tactical_snapshots(report: str) -> dict:
+    """Join endpoint receipts only inside the verified battle generation."""
+    from endpoint_assets import coverage
+    from test_vulkan import require
+    lines = report.splitlines()
+    events = [(i, m[1], int(m[3])) for i, line in enumerate(lines)
+              if (m := _TRANSITION.fullmatch(line)) and m[2] == 'after' and m[1] in ('battle_load', 'mode_pop')]
+    require([event[1] for event in events] == ['battle_load', 'mode_pop'], 'Expected a single tactical interval')
+    (begin, _, generation), (end, _, after) = events
+    require(generation and after == generation + 1, 'Unverified tactical generation')
+    for i, line in enumerate(lines):
+        if line.startswith(('Fork endpoint ', 'Fork tick assets ', 'Fork tick lease ', 'Fork removal collection ')):
+            require(begin < i < end, 'Tactical publication outside battle')
+            if line.startswith(('Fork endpoint assets ', 'Fork tick assets ', 'Fork tick lease ')):
+                require(f' generation={generation} ' in line + ' ', 'Wrong tactical asset generation')
+    return coverage('\n'.join(lines[begin+1:end]))
+
+
 def cycle(report: str) -> dict:
     """Join one stock withdrawal's two galactic legs to its verified tactical interval."""
     summary = verify(report)

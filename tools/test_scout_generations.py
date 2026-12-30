@@ -61,6 +61,18 @@ CYCLE = PRE + BATTLE + POST + SHUTDOWN
 
 
 class ScoutGenerations(unittest.TestCase):
+    def test_tactical_snapshots(self):
+        from scout_generations import tactical_snapshots
+        from test_endpoint_assets import VALID, PAGE
+        end = transition('mode_pop', 'after', 5, 2)
+        report = LOAD + VALID + end
+        self.assertEqual(tactical_snapshots(report)['presented'], 1)
+        for bad in (PAGE + report, report + PAGE, report.replace('generation=4', 'generation=6', 1),
+                    report.replace(PAGE, PAGE.replace('generation=4', 'generation=3')),
+                    report.replace(PAGE, ''), report + end, VALID + end, LOAD + VALID):
+            with self.assertRaises(RuntimeError):
+                tactical_snapshots(bad)
+
     def test_cycle(self):
         # The last pre-battle frame and last tactical frame complete inside
         # their respective drains. Only the tactical frames prove overlap.

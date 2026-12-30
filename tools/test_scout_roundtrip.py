@@ -227,8 +227,12 @@ def main():
                          help='Use Vulkan workers across both mode transitions and both current save readers')
     workers.add_argument('--dxvk-replay', action='store_true',
                         help='Verify Vulkan queue results for the stock withdrawal, then load saves on D3D9')
+    parser.add_argument('--snapshot-scene', action='store_true',
+                        help='Verify paid snapshot consumption inside the stock tactical writer')
     parser.add_argument('--rollback', help='Restore both postbattle and arrival saves in this retained build')
     args = parser.parse_args()
+    if args.snapshot_scene and not args.campaign_cycle:
+        parser.error('--snapshot-scene requires --campaign-cycle')
     if args.campaign_cycle and not args.rollback:
         parser.error('--campaign-cycle requires a retained --rollback build')
     if (args.dxvk_replay or args.campaign_cycle or args.rollback) and not args.continue_campaign:
@@ -242,7 +246,8 @@ def main():
     with tempfile.TemporaryDirectory(dir=t.BUILD, prefix='rebuild-install-') as private:
         exe = t.stage_install(args.game, Path(private), *package)
         writer = t.campaign(exe, package[1], fixed_step=True, scout=args.action,
-                            dxvk_replay=args.dxvk_replay, campaign_cycle=args.campaign_cycle)
+                            dxvk_replay=args.dxvk_replay, campaign_cycle=args.campaign_cycle,
+                            snapshot_scene=args.snapshot_scene)
         if args.continue_campaign:
             counts = scout_generations.dispatch((writer / 'campaign.log').read_text(errors='replace'))
             require(counts['modal', True] and counts['scheduled', True], 'Missing cinematic or ordinary worker frames')
@@ -268,6 +273,11 @@ def main():
             require(t.digest(exe) == old[1], 'Changed rollback package')
     t.idle()
     require(t.archive() == package and (not old or t.retained(args.rollback) == old), 'Changed packages')
+    # Run after all four fresh reads. A coverage miss cannot suppress a
+    # rollback check and must still fail this probe.
+    if args.snapshot_scene:
+        print('Tactical snapshots', scout_generations.tactical_snapshots(
+            (writer / 'campaign.log').read_text(errors='replace')), flush=True)
 
 
 if __name__ == '__main__':

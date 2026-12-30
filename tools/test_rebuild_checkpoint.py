@@ -58,7 +58,8 @@ def archive():
 
 def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_terms=None, bindings=False,
              projection=None, leg=None, scout=None, cohort=None, mod=None, merge=False, dxvk_replay=False,
-             galactic_replay=False, campaign_cycle=False):
+             galactic_replay=False, campaign_cycle=False, snapshot_scene=False):
+    require(not snapshot_scene or campaign_cycle, 'Expected a stock campaign cycle for tactical snapshots')
     tactical = scout == 'tactical'
     if tactical:
         import scout_tactical
@@ -185,6 +186,10 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
                        EAW_FORK_WORKERS='4', EAW_FORK_EFFECT_FRAMES='1', EAW_FORK_PARTICLE_STREAM='1',
                        EAW_FORK_SCENE_REUSE='1', EAW_FORK_POSE_BANK='packed', EAW_FORK_TICK_CULL='verify',
                        EAW_FORK_MESH_LIFETIME='1', EAW_FORK_TRANSPARENT_PASS='program')
+            if snapshot_scene:
+                env.update(EAW_FORK_SHARE_ASSETS='1', EAW_FORK_TICK_ASSETS='1',
+                           EAW_FORK_INDEPENDENT_REGISTERS='1', EAW_FORK_RIGID_RUNS='1',
+                           EAW_FORK_SHADOW_FRAMES='verify')
     info = subprocess.STARTUPINFO()
     info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     info.wShowWindow = subprocess.SW_HIDE
