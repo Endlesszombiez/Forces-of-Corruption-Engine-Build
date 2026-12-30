@@ -297,12 +297,51 @@ class SceneReuse(unittest.TestCase):
         from test_combat import verify_dxvk_replay
 
         driver = "Vulkan: Found vkGetInstanceProcAddr\nVK_FORMAT_B8G8R8A8_UNORM\n"
+        acquire = 'Fork vk enqueue id=11 presenter=765 frame=17 status=0\n'
+        result = 'Fork vk result presenter=765 frame=17 status=0\n'
+        ready = 'Skirmish battle ready: map=Geonosis\n'
         report = ("Graphics backend: Vulkan (DXVK)\nScene target: 1280x720 viewport=1280x720\n"
                   "Development D3D CreateDevice: status=0x00000000 adapter=0 flags=0x844 window=1 "
                   "size=1280x720 windowed=1 format=21 multisample=0 quality=0 swap=1\n"
                   "Fork frame device backend=dxvk owner=123 worker=1 attached=1 mesh_worker=0\n"
-                  "Fork retirement generation=2 submitted=1 reclaimed=1 owner=123\n" + replay(1))
-        verify_dxvk_replay(report, driver)
+                  + ready + acquire + replay(1) + "Fork retirement generation=2 submitted=1 reclaimed=1 owner=123\n"
+                  + result)
+        self.assertEqual(verify_dxvk_replay(report, driver), dict(replays=1, acquired=1, queued=1))
+
+        # Results can lag later replays or belong to other frames entirely.
+        # Two presenters can report the same DXVK frame number.
+        other = acquire.replace('id=11', 'id=12').replace('presenter=765', 'presenter=957')
+        other_result = result.replace('presenter=765', 'presenter=957')
+        mixed = report.replace(ready, replay(7) + result.replace('frame=17', 'frame=16') + ready)
+        mixed = mixed.replace(result, other + replay(2) + other_result + result)
+        self.assertEqual(verify_dxvk_replay(mixed, driver), dict(replays=2, acquired=2, queued=2))
+        early = report.replace(result, '').replace(ready, result + ready)
+        for bad in (early, mixed.replace(other_result, ''), mixed.replace(result, ''),
+                    mixed.replace(other, ''), mixed.replace(acquire, ''),
+                    mixed.replace(other, other.replace('presenter=957', 'presenter=765')),
+                    mixed.replace(other, other.replace('id=12', 'id=11')),
+                    mixed.replace('present_id=12', 'present_id=11'),
+                    report.replace(ready, ''), report + ready, report + replay(1),
+                    report + replay(1).splitlines(keepends=True)[1],
+                    report.replace('present_id=11', 'present_id=14'),
+                    report.replace('present id=11 sync=123', 'present id=11 sync=124'),
+                    report.replace('status=0 at=', 'status=1 at='),
+                    report.replace('status=0 errors=0', 'status=1 errors=0'),
+                    report.replace('status=0 errors=0', 'status=0 errors=1'),
+                    report.replace(replay(1), replay(1, legacy=True)),
+                    report.replace(acquire, 'Fork vk skipped id=11\n'),
+                    'Fork vk failure queue=-4\n' + report, report + 'Fork vk failure queue=-4\n'):
+            with self.subTest(report=bad), self.assertRaises(RuntimeError):
+                verify_dxvk_replay(bad, driver)
+        for record in (acquire, result):
+            for replacement in ('', record * 2, record.rstrip() + ' extra=1\n', record.replace('status=0', 'status=-4'),
+                                record.replace('status=0', 'status=1000001003'), record.replace('frame=17', 'frame=18'),
+                                record.replace('presenter=765', 'presenter=100'), record.replace(' frame=17', '')):
+                with self.subTest(record=record, replacement=replacement), self.assertRaises(RuntimeError):
+                    verify_dxvk_replay(report.replace(record, replacement), driver)
+        for token, changed in (('presenter=765', 'presenter=0'), ('frame=17', 'frame=0')):
+            with self.subTest(token=token), self.assertRaises(RuntimeError):
+                verify_dxvk_replay(report.replace(token, changed), driver)
         for token, changed in (("owner=123", "owner=9"), ("worker=1", "worker=0"),
                                ("attached=1", "attached=0"), ("mesh_worker=0", "mesh_worker=1"),
                                ("flags=0x844", "flags=0x840"), ("flags=0x844", "flags=0x44"),

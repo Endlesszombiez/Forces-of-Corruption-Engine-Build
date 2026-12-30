@@ -3,6 +3,7 @@
 // resource references. One graphics thread consumes complete scenes.
 #include "frame_consumer.hpp"
 #include "mesh_lifetime.hpp"
+#include "core/vulkan_present.hpp"
 #include "frame_state.hpp"
 #include "frame_handoff.hpp"
 #include "frame_device.hpp"
@@ -44,6 +45,17 @@ struct Channel {
     // suspend recording until the owner restores every registered resource.
     // Other failures remain sticky across reset.
     bool needs_restore=false;
+    bool (*queue_lost)(IDirect3DDevice9*) noexcept=nullptr;
+    bool terminal=false;
+    bool Lost() noexcept {
+        if (!terminal && real && queue_lost && queue_lost(real)) {
+            terminal=failed=true;
+            available=nullptr;
+            fault=D3DERR_DEVICEREMOVED;
+            std::fprintf(stderr,"Fork vk failure terminal generation=%llu owner=%u\n",generation,owner);
+        }
+        return terminal;
+    }
     // Remains set after a recording barrier until the outer ACQ producer
     // closes. A prefix flush can leave the native scene open.
     bool producing=false;
@@ -125,14 +137,17 @@ struct Channel {
             if (s.busy && s.done) {
                 // An unissued query can still report an old S_OK. Reissue
                 // before polling, quarantine the slot on unproven completion.
-                if (!s.issued) s.issued=s.done->Issue(D3DISSUE_END)==S_OK;
+                if (!Lost() && !s.issued) s.issued=s.done->Issue(D3DISSUE_END)==S_OK;
                 const auto until=GetTickCount64()+2000;
-                auto hr=s.Poll(D3DGETDATA_FLUSH);
-                while (hr==S_FALSE && GetTickCount64()<until) {
+                auto hr=Lost() ? D3DERR_DEVICEREMOVED : s.Poll(D3DGETDATA_FLUSH);
+                while (hr==S_FALSE && !Lost() && GetTickCount64()<until) {
                     Sleep(1);
                     hr=s.Poll(D3DGETDATA_FLUSH);
                 }
-                if (hr!=S_OK) {
+                // DXVK stops accepting GPU work permanently on confirmed
+                // queue loss. A timeout or invalid event alone is insufficient.
+                if (hr!=S_OK && Lost()) Release(s,true);
+                else if (hr!=S_OK) {
                     s.lifetime={};
                     const bool lost=hr==D3DERR_DEVICELOST || hr==D3DERR_DEVICENOTRESET;
                     if (lost) needs_restore=true;
@@ -162,7 +177,26 @@ struct Channel {
 Channel channel;
 }
 bool Enabled() noexcept { return channel.real && channel.owner==GetCurrentThreadId(); }
-HRESULT Consume_Failure() noexcept { return std::exchange(channel.fault,S_OK); }
+HRESULT Consume_Failure() noexcept {
+    if (Enabled() && channel.Lost()) return D3DERR_DEVICEREMOVED;
+    return std::exchange(channel.fault,S_OK);
+}
+std::int32_t Present_Window(std::int32_t (*present)()) {
+    auto& q=channel;
+    if (!Enabled() || !q.queue_lost || !q.inside) return present();
+    if (q.Lost()) return D3DERR_DEVICEREMOVED;
+    vk_receipts::Scope request(frame_metrics::Current_Id());
+    const auto status=present();
+    if (q.Lost()) return D3DERR_DEVICEREMOVED;
+    if (status==S_OK && !request.Accepted()) {
+        // A no-op D3D_OK must not advance motion history or seed a reused view.
+        q.failed=true;
+        q.available=nullptr;
+        std::fprintf(stderr,"Fork vk failure id=%u offers=%u acquire=%d\n",request.id,request.offers,request.acquire);
+        return E_FAIL;
+    }
+    return status;
+}
 HRESULT Check_Submission(HRESULT status) noexcept {
     // A capacity or API barrier may have executed a staged upload on the
     // owner. Pooled unlock runs in a destructor that cannot propagate its
@@ -181,7 +215,8 @@ void Check_Completion() {
 }
 IDirect3DDevice9* Native_Device() noexcept { return channel.real; }
 unsigned long long Device_Generation() noexcept { return channel.generation; }
-IDirect3DDevice9* Attach(IDirect3DDevice9* real,bool worker) noexcept {
+IDirect3DDevice9* Attach(IDirect3DDevice9* real,bool worker,
+                        bool (*lost)(IDirect3DDevice9*) noexcept=nullptr) noexcept {
     auto& q=channel;
     for (auto& slot:q.slots) if (slot.busy) {
         std::fputs("Fork fallback sync=0 reason=gpu_drain_quarantine\n",stderr);
@@ -193,6 +228,8 @@ IDirect3DDevice9* Attach(IDirect3DDevice9* real,bool worker) noexcept {
         return real;
     }
     q.real=real;
+    q.queue_lost=lost;
+    q.terminal=false;
     q.producing=false;
     ++q.generation;
     q.owner=GetCurrentThreadId();
@@ -228,6 +265,7 @@ void Detach() noexcept {
     if (!Enabled()) return;
     Drain("release");
     channel.real=nullptr;
+    channel.queue_lost=nullptr;
 }
 // A legacy splash or loading draw can enter without Capture::Arm.
 // Finish the previous backbuffer before any device test, bind or Clear.
@@ -256,7 +294,7 @@ void Arm(bool eligible,unsigned frame) noexcept {
     Complete("next_frame");
     if (!eligible || !scene_reuse || (q.available && q.available->tape.frame!=frame))
         q.available=nullptr;
-    q.armed=eligible && !q.failed && !q.needs_restore;
+    q.armed=eligible && !q.Lost() && !q.failed && !q.needs_restore;
     q.frame=frame;
 }
 void Begin() noexcept {

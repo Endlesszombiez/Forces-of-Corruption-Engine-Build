@@ -64,6 +64,32 @@ set_source_files_properties("${gen}/dxso_compiler.cpp" PROPERTIES
     INCLUDE_DIRECTORIES "${src}/dxso;${CMAKE_CURRENT_SOURCE_DIR}/src/core")
 list(REMOVE_ITEM vk_sources "${src}/d3d9/d3d9_main.cpp" "${compiler_source}")
 list(APPEND vk_sources "${gen}/dxso_compiler.cpp")
+# Observe the exact acquire and queue results in private replay runs. These
+# are generated copies of the pinned sources, as for the shader change above.
+function(foc_present_receipt unit anchor receipt)
+    set(original "${src}/${unit}.cpp")
+    get_filename_component(name "${unit}" NAME)
+    get_filename_component(folder "${original}" DIRECTORY)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${original}")
+    file(READ "${original}" body)
+    string(FIND "${body}" "${anchor}" first)
+    string(FIND "${body}" "${anchor}" last REVERSE)
+    if(first EQUAL -1 OR NOT first EQUAL last)
+        message(FATAL_ERROR "Review Vulkan presentation receipt in ${unit}")
+    endif()
+    string(REPLACE "${anchor}" "${anchor}\n    ${receipt}" body "${body}")
+    file(CONFIGURE OUTPUT "${gen}/${name}.cpp"
+        CONTENT "#include \"vulkan_present.hpp\"\n${body}" @ONLY)
+    set_source_files_properties("${gen}/${name}.cpp" PROPERTIES
+        INCLUDE_DIRECTORIES "${folder};${CMAKE_CURRENT_SOURCE_DIR}/src/core")
+    list(REMOVE_ITEM vk_sources "${original}")
+    list(APPEND vk_sources "${gen}/${name}.cpp")
+    set(vk_sources "${vk_sources}" PARENT_SCOPE)
+endfunction()
+foc_present_receipt(d3d9/d3d9_swapchain "m_wctx->frameId += 1;"
+    "  ::engine::graphics::vk_receipts::Enqueue(m_wctx->presenter.ptr(), m_wctx->frameId, status);")
+foc_present_receipt(dxvk/dxvk_presenter "m_device->queues().graphics.queueHandle, &info);"
+    "::engine::graphics::vk_receipts::Result(this, frameId, status);")
 add_library(foc_vulkan STATIC ${vk_sources} ${shader_headers} src/core/vulkan_factory.cpp)
 set_target_properties(foc_vulkan PROPERTIES CXX_STANDARD 17)
 target_compile_definitions(foc_vulkan PRIVATE NOMINMAX _WIN32_WINNT=0xa00 DXVK_WSI_WIN32)

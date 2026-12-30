@@ -43,6 +43,7 @@ inline bool Translated_View(const Camera_Geometry& a,const Camera_Geometry& b) n
 }
 void Reject_World(const char* why) noexcept;
 HRESULT Consume_Failure() noexcept;
+std::int32_t Present_Window(std::int32_t (*present)());
 HRESULT Check_Submission(HRESULT status) noexcept;
 void Check_Completion();
 bool Before_Frame() noexcept;

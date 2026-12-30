@@ -93,6 +93,7 @@ IDirect3DDevice9* Device() noexcept { submission::Fence(); return device; }
 REIMPL_REPLACE(0x1401771a0,engine::graphics::Device);
 REIMPL_REPLACE(0x14013f260,engine::graphics::Device);
 IDirect3D9* Create_Vulkan_Api() noexcept;
+bool Vulkan_Queue_Lost(IDirect3DDevice9*) noexcept;
 namespace {
 Microsoft::WRL::ComPtr<IDirect3D9> pending;
 bool vulkan = false, native_4k = false;
@@ -260,7 +261,7 @@ HRESULT Create_Device(UINT adapter,D3DDEVTYPE type,HWND focus,DWORD flags,D3DPRE
     verbose::Log("graphics", "create status=0x%08x size=%ux%u windowed=%d", unsigned(status),
                  parameters->BackBufferWidth, parameters->BackBufferHeight, parameters->Windowed);
     if(SUCCEEDED(status)) {
-        device=replay ? frames::Attach(created,worker) : created;
+        device=replay ? frames::Attach(created,worker,vulkan ? Vulkan_Queue_Lost : nullptr) : created;
         Reset_Device_Cache();
         Bind_Render_Thread();
         if (replay) std::fprintf(stderr,

@@ -664,6 +664,50 @@ int main() {
     assert(Check_Submission(D3DERR_DEVICELOST)==D3DERR_DEVICELOST);
     assert(Check_Submission(E_INVALIDARG)==E_INVALIDARG);
     assert(Consume_Failure()==D3DERR_DEVICELOST && Consume_Failure()==S_OK);
+    // The bundled backend can report D3D_OK without scheduling a present.
+    // Its queue status can also become terminal while event queries remain
+    // pending. Do not rely on the D3D9 reset path or on a stale query.
+    static bool lost=false;
+    channel.failed=false;
+    channel.inside=true;
+    auto skip=[]() -> std::int32_t { return S_OK; };
+    assert(Present_Window(skip)==S_OK); // Native device.
+    channel.queue_lost=[](IDirect3DDevice9*) noexcept { return lost; };
+    assert(Present_Window(skip)==E_FAIL && channel.failed);
+    channel.failed=false;
+    auto submit=[]() -> std::int32_t {
+        vk_receipts::Enqueue(&channel,12,0);
+        return S_OK;
+    };
+    assert(Present_Window(submit)==S_OK && !channel.failed && !vk_receipts::active);
+    assert(Present_Window([]() -> std::int32_t {
+        vk_receipts::Enqueue(&channel,13,0);
+        vk_receipts::Enqueue(&channel,14,0);
+        return S_OK;
+    })==E_FAIL && channel.failed);
+    channel.failed=false;
+    assert(Present_Window([]() -> std::int32_t {
+        vk_receipts::Enqueue(&channel,15,1);
+        return S_OK;
+    })==E_FAIL && channel.failed);
+    channel.inside=channel.failed=false;
+    for (unsigned i=0;i<2;++i) {
+        auto& s=channel.slots[i];
+        s.done=&markers[i];
+        markers[i].ready=false;
+        s.busy=s.issued=true;
+    }
+    channel.slots[1].tape.view_source=&channel.slots[0].tape;
+    channel.submitted=channel.peak=2;
+    lost=true;
+    assert(Drain("terminal") && channel.terminal && channel.failed && !channel.submitted);
+    assert(!channel.slots[1].Dependent() && !channel.slots[0].busy && !channel.slots[1].busy);
+    lost=false;
+    Resources_Restored();
+    assert(Consume_Failure()==D3DERR_DEVICEREMOVED && channel.failed);
+    Arm(true,12);
+    Begin();
+    assert(!Recording());
     Detach();
     assert(retired==4 && !Enabled() && !awaiting);
     for (auto& marker:markers) assert(marker.refs==1);

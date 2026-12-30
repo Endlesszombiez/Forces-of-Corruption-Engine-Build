@@ -804,10 +804,58 @@ def verify_dxvk_replay(report, driver):
     device = re.fullmatch(r'Fork frame device backend=dxvk owner=([1-9]\d*) worker=1 attached=1 mesh_worker=0',
                           devices[0])
     owners = re.findall(r'^Fork retirement .*? owner=(\d+)$', report, re.M)
-    threads = re.findall(r'^Fork replay .*? mode=worker .*? producer=(\d+) consumer=(\d+) ', report, re.M)
-    require(device and owners and threads and set(owners) == {device[1]}
-            and all(p == device[1] and c != p and int(c) for p, c in threads),
-            'Unexpected DXVK owner or missing worker submission')
+    require(device and owners and set(owners) == {device[1]}, 'Unexpected DXVK device or retirement owner')
+    require('Fork vk failure ' not in report, 'Vulkan presentation failure')
+
+    from analyze_frame_overlap import FRAME, PRESENT
+    # Engine IDs are process-wide. DXVK numbers frames per window context, so
+    # only the presenter/frame pair can link an acquire to its async result.
+    enqueue = re.compile(r'Fork vk enqueue id=([1-9][0-9]*) presenter=([1-9][0-9]*) frame=([1-9][0-9]*) status=0')
+    result = re.compile(r'Fork vk result presenter=([1-9][0-9]*) frame=([1-9][0-9]*) status=0')
+    acquired, presented, gameplay = {}, {}, {}
+    offers, results, seen = set(), set(), set()
+    ready = False
+    for line in report.splitlines():
+        if line.startswith('Skirmish battle ready:'):
+            require(not ready, 'Ambiguous DXVK gameplay boundary')
+            ready = True
+        elif 'Fork vk' in line:
+            if match := enqueue.fullmatch(line):
+                pid, presenter, frame = match.groups()
+                key = presenter, frame
+                # The acquire record precedes EmitCs. A result already seen
+                # for this pair cannot belong to this submission.
+                require(pid not in acquired and key not in offers and key not in results,
+                        f'Duplicate or stale Vulkan acquire {line}')
+                acquired[pid] = key
+                offers.add(key)
+            else:
+                match = result.fullmatch(line)
+                require(match and match.groups() not in results, f'Invalid or duplicate Vulkan result {line}')
+                results.add(match.groups())
+        elif line.startswith('Fork replay'):
+            row = FRAME.fullmatch(line)
+            require(row and row[3] == 'worker' and row[15] == device[1] and row[16] != row[15]
+                    and int(row[16]) and row[22] and int(row[22]) and row[22] not in seen,
+                    f'Invalid DXVK worker or repeated replay ID {line}')
+            seen.add(row[22])
+            if ready:
+                require(row[13] == row[14] == '0', f'Unsuccessful DXVK replay {line}')
+                gameplay[row[22]] = row[1]
+        elif line.startswith('Fork present '):
+            row = PRESENT.fullmatch(line)
+            require(row and row[1] not in presented, f'Invalid or duplicate DXVK presentation {line}')
+            presented[row[1]] = row[2], row[3]
+
+    require(gameplay, 'No post-ready DXVK replays')
+    # The queue can lag the final replay. Count only exact gameplay matches,
+    # even if other swapchains or non-replayed frames also reported results.
+    for pid, sync in gameplay.items():
+        require(presented.get(pid) == (sync, '0') and pid in acquired,
+                f'Missing matching DXVK presentation or acquire for replay {pid}')
+        require(acquired[pid] in results, f'Missing Vulkan queue result for replay {pid} at {acquired[pid]}')
+    matched = {acquired[pid] for pid in gameplay}
+    return dict(replays=len(gameplay), acquired=len(matched), queued=len(matched & results))
 
 
 def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_replay=False, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False, transparent_pass=None, wait_for_contact=False, rigid_runs=False, offscreen_worlds=False, offscreen_views=False, share_assets=False, independent_registers=False, tick_assets=False):
@@ -940,6 +988,7 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_rep
                 if "UNRESOLVED" in report or "probe failed" in report:
                     break
                 if dxvk_replay and ('Vulkan unavailable' in report or 'Fork replay failure' in report
+                                    or 'Fork vk failure ' in report
                                     or 'reason=gpu_drain' in report or 'reason=gpu_fence' in report
                                     or (driver_log.exists() and 'VK_ERROR_DEVICE_LOST' in
                                         driver_log.read_text(errors='replace'))):
@@ -1027,7 +1076,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_rep
             and not any(s in verbose for s in ("[guard]", "[crash]", "sync_error=1")), log)
     gameplay = report.partition("Skirmish battle ready:")[2]
     if dxvk_replay:
-        verify_dxvk_replay(report, driver_log.read_text(errors='replace'))
+        print('Vulkan gameplay presentations', verify_dxvk_replay(report, driver_log.read_text(errors='replace')),
+              flush=True)
     if frame_replay:
         from analyze_frame_overlap import accepted, analyze
         require('Fork replay failure' not in report and not re.search(r'Fork fallback sync=\d+ reason=gpu_(?:fence|drain)', report),

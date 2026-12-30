@@ -47,7 +47,8 @@ HRESULT Complete_Render_Frame(){
  if(FAILED(fault)) {
   // Never expose a partial replay as a successful presentation. Resolve
   // device loss only here, after the caller has closed the entire scene.
-  if(auto recover=Recovery()) {
+  // A terminal Vulkan queue requires a new device, never a D3D9 reset.
+  if(auto recover=Recovery();recover && fault!=D3DERR_DEVICEREMOVED) {
    const auto status=recover();
    verbose::Log("graphics","replay recovery fault=0x%08x reset=0x%08x",unsigned(fault),unsigned(status));
   }
@@ -61,7 +62,7 @@ HRESULT Complete_Render_Frame(){
  Capture_Development_Frame(Completed_Render_Frames()+1);
  submission::Report();
  frame_metrics::Before_Present();
- const auto status=Present_Render_Window();
+ const auto status=frames::Present_Window(Present_Render_Window);
  frame_metrics::Presented(status);
  if (verbose::Enabled()) {
   static HRESULT previous = S_OK;
