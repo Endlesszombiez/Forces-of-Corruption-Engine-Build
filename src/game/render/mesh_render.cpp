@@ -13,6 +13,7 @@
 #include "game/leaf/leaf_bn/leaf_api_bn.hpp"
 #include "mesh_render.hpp"
 #include "mesh_inputs.hpp"
+#include "opaque_dispatch.hpp"
 #include "material_frame.hpp"
 #include "hierarchy_model.hpp"
 #include "tick_attachments.hpp"
@@ -173,7 +174,7 @@ static_assert(offsetof(Material_Context, Entries) == 0x28);
 static_assert(offsetof(Material_Context, Index) == 0xb0);
 
 }
-void mesh_inputs::Seal(mesh_inputs::Frame& inputs,materials::Frame& materials,Render_Task_Context& context,unsigned long long serial,const mesh_batch::Index* batches) noexcept {
+void mesh_inputs::Seal(mesh_inputs::Frame& inputs,materials::Frame& materials,Render_Task_Context& context,unsigned long long serial,const mesh_batch::Index* batches,opaque::Work& groups) noexcept {
     auto trusted=[](const Mesh_Render_Task& task) noexcept {
         auto* child=static_cast<const Renderable*>(task.Base.Task);
         void** table;
@@ -184,10 +185,12 @@ void mesh_inputs::Seal(mesh_inputs::Frame& inputs,materials::Frame& materials,Re
         return skeleton && skeleton==task.Material && skeleton->Count>0 &&
             tick_attachments::Count(skeleton->Matrices[1])>=unsigned(skeleton->Count);
     };
+    auto writer=groups.Open(&context);
     if (!inputs.Seal(context,Mesh_Task_Table,serial,trusted,
                      HD_Units_Active() ? nullptr : model::Vertex_Declaration,
-                     [&](void*& renderer,unsigned hint) noexcept { materials.Bind(renderer,serial,hint); },batches))
+                     [&](void*& renderer,unsigned hint) noexcept { materials.Bind(renderer,serial,hint); },batches,&writer))
         std::fprintf(stderr,"Fork mesh inputs unavailable serial=%llu reason=capacity\n",serial);
+    else groups.Publish(writer);
 }
 float* Mesh_Level_Scale() noexcept {static float value=1.0f;return &value;}
 void Bind_Mesh_Transforms(void* self) {
@@ -455,7 +458,10 @@ static const mesh_inputs::Pins* Shared_Pins(const frames::Tape& tape,const mesh_
 // Capture_Mesh uses tape-owned pins and emits an ordered DrawMesh for
 // each draw, with its own timestamps and lifetime ticket. No task, proxy,
 // transform context or effect object is passed to the graphics thread.
-unsigned Draw_Rigid_Run(void** first,void** last,void* effect,void* context) {
+bool Known_Mesh_Task(const Mesh_Render_Task& task) noexcept {
+    return task.Base.VTable==Mesh_Task_Table;
+}
+unsigned Draw_Rigid_Run(void** first,void** last,void* effect,void* context,const opaque::Range& range) {
     auto* frame=mesh_inputs::Frame::Current(frames::Serial());
     if (!frame || last-first<1 || submission::active || submission::recording ||
         !*Alternate_Effect_Bindings_Storage() || !materials::effect.Matches(effect)) return 0;
@@ -476,7 +482,7 @@ unsigned Draw_Rigid_Run(void** first,void** last,void* effect,void* context) {
         Task_Draw_Layout draw;
         const mesh_inputs::Local* input;
     } entries[32];
-    auto** const list=asset.Cached.First;
+    auto** const list=range.First();
     unsigned count=0;
     while (count<32 && first+count!=last) {
         const auto* task=static_cast<const Mesh_Render_Task*>(first[count]);
@@ -514,7 +520,7 @@ unsigned Draw_Rigid_Run(void** first,void** last,void* effect,void* context) {
         auto& e=entries[taken];
         // A nested binding can replace or reorder the remainder. Check
         // the live queue only on ACT and leave its new suffix to dispatch.
-        if (!eligible() || asset.Cached.First!=list || asset.Cached.Last!=last ||
+        if (!eligible() || range.First()!=list || range.Last()!=last ||
             reinterpret_cast<std::uintptr_t>(first[taken])!=e.input->task) break;
         const auto* task=static_cast<const Mesh_Render_Task*>(first[taken]);
         if (task->Base.VTable!=Mesh_Task_Table || frame->Inspect(*task)!=e.input ||

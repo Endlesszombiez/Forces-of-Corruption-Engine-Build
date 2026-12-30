@@ -4,7 +4,7 @@
 #include "mesh_batch.hpp"
 #include "material_frame.hpp"
 #include "depth_packet.hpp"
-#include "opaque_groups.hpp"
+#include "opaque_dispatch.hpp"
 #include <bit>
 #include "frame_tape.hpp"
 #include "transparent_pass.hpp"
@@ -59,7 +59,18 @@ static unsigned Group_Tag(const void* effect) noexcept {
     return unsigned((reinterpret_cast<std::uintptr_t>(effect)*11400714819323198485ull)>>32);
 }
 
+alD3dEffect* Registered_Effect(MultiLinkedListNode* node) noexcept;
 struct Prepared_Groups {
+    opaque::Dispatch dispatch;
+    bool Registered() noexcept {
+        auto& registry=Effect_Cache_Registry();
+        for (auto* n=registry.Sentinel.RingNext;n!=&registry.Sentinel;n=n->RingNext) {
+            auto* item=Registered_Effect(n);
+            if (!item || !dispatch.Visit(item->Cached)) return false;
+        }
+        return dispatch.Activate();
+    }
+
     const opaque::Work* work=nullptr;
     const opaque::Packet* packet=nullptr;
     const opaque::Packet::Section* section=nullptr;
@@ -90,6 +101,7 @@ struct Prepared_Groups {
         // No callbacks or allocation during preflight or installation.
         // Rebuild the original per-effect insertion order. Earlier effect
         // callbacks may inspect later arrays before their actual sort.
+        bool local=phase!=6 && Postprocess().Pending.Last==Postprocess().Pending.First;
         for (unsigned i=0;i<s.groups;++i) {
             const auto& g=p->groups[s.start+i];
             alD3dEffect* target=nullptr;
@@ -102,6 +114,8 @@ struct Prepared_Groups {
                     ++stats.changed;
                     return false;
                 }
+                if (local && (!Known_Mesh_Task(bucket[ordinal-s.first]) ||
+                    !materials::Rigid_Material(renderer,effect))) local=false;
                 target=effect;
             }
             auto& range=target->Cached;
@@ -109,9 +123,22 @@ struct Prepared_Groups {
                 ++stats.capacity;
                 return false;
             }
+            if (local && (!materials::effect.Matches(target) || !materials::d3dx.Matches(target->Effect) ||
+                !target->Technique || target->CPU_Skinning || target->Software_Processing || target->Cache))
+                local=false;
             effects[i]=target;
         }
-        for (unsigned i=0;i<s.groups;++i) {
+        if (local) {
+            for (unsigned i=0;i<s.groups;++i) {
+                const auto& g=p->groups[s.start+i];
+                auto** first=dispatch.Reserve(effects[i]->Cached,g.count);
+                if (!first) { ++stats.invalid; return false; }
+                for (unsigned k=0;k<g.count;++k)
+                    first[k]=&bucket[p->members[g.first+k]-s.first];
+            }
+            if (Registered()) stats.local+=s.count;
+            else dispatch.Materialize();
+        } else for (unsigned i=0;i<s.groups;++i) {
             const auto& g=p->groups[s.start+i];
             auto& range=effects[i]->Cached;
             for (unsigned k=0;k<g.count;++k)
@@ -162,6 +189,7 @@ bool Paid_Effect_Order(void** first,std::ptrdiff_t n,const std::uint8_t* prepare
 // Mesh_Pass has drained, and preserve the original exception if cleanup fails.
 struct Sorted_Effect_Run {
     Key_Processor_XR* effect;
+    opaque::Range& range;
     std::uint8_t previous=*Alternate_Effect_Bindings_Storage();
     bool active=false, in_pass=false;
 
@@ -177,7 +205,7 @@ struct Sorted_Effect_Run {
         if (in_pass) { try { End_Pass(); } catch (...) {} }
         if (active) { try { End(); } catch (...) {} }
         *Alternate_Effect_Bindings_Storage()=previous;
-        effect->Last=effect->First;
+        range.Clear();
     }
 };
 
@@ -247,15 +275,20 @@ public:
 };
 void Render_One_Task(Queued_Render_Task* task,void* context){reinterpret_cast<void(*)(void*,void*)>(task->Vtable[2])(task,context);}
 }
-void Append_Effect_Task(void* effect,std::uint64_t task){foundation::Append_Qword(&static_cast<alD3dEffect*>(effect)->Cached,task);}
+void Append_Effect_Task(void* effect,std::uint64_t task){
+    opaque::Dispatch::Restore();
+    foundation::Append_Qword(&static_cast<alD3dEffect*>(effect)->Cached,task);
+}
 static void Process_Group(void* self,void* context,const Prepared_Groups* groups) {
     auto* p=static_cast<Key_Processor_XR*>(self);
-    if((reinterpret_cast<std::uintptr_t>(p->Last)-reinterpret_cast<std::uintptr_t>(p->First)) & ~std::uintptr_t{7}) {
+    opaque::Range range(static_cast<alD3dEffect*>(self)->Cached);
+    if (range.First()!=range.Last()) {
         frames::Transparent_Pass state(frames::Transparent_Pass::Sorted{});
-        Sorted_Effect_Run run{p};
-        const auto* prepared=groups ? groups->Find(self,p->First,p->Last-p->First) : nullptr;
-        if (!Paid_Effect_Order(p->First,p->Last-p->First,prepared))
-            Sort_Object_Keys(p->First,p->Last,p->Last-p->First,0);
+        Sorted_Effect_Run run{p,range};
+        const auto count=range.Last()-range.First();
+        const auto* prepared=groups ? groups->Find(self,range.First(),count) : nullptr;
+        if (!Paid_Effect_Order(range.First(),count,prepared))
+            Sort_Object_Keys(range.First(),range.Last(),count,0);
         *engine::graphics::Alternate_Effect_Bindings_Storage()=1;
         // Signatures from call sites 0x1401b0442/45b/491/4b5/4ca:
         // RCX receiver throughout; EDX=0,R8D=0 for slot 8, EDX=index for
@@ -265,84 +298,92 @@ static void Process_Group(void* self,void* context,const Prepared_Groups* groups
         for(std::int32_t pass=0;pass<passes;++pass) {
             const auto status=reinterpret_cast<std::int32_t(*)(void*,std::int32_t)>(p->Vtable[9])(p,pass);
             run.in_pass=SUCCEEDED(status);
-            Mesh_Pass draws(self,p->Last-p->First);
-            for(std::uint32_t i=0;i<static_cast<std::uint64_t>(p->Last-p->First);++i) {
+            Mesh_Pass draws(self,range.Last()-range.First());
+            for(std::uint32_t i=0;i<static_cast<std::uint64_t>(range.Last()-range.First());++i) {
                 if (run.in_pass && frames::Recording() && submission::mode==submission::Mode::Off) {
-                    const unsigned taken=Draw_Rigid_Run(p->First+i,p->Last,self,context);
+                    const unsigned taken=Draw_Rigid_Run(range.First()+i,range.Last(),self,context,range);
                     if (taken) {
                         i+=taken-1;
                         continue;
                     }
                 }
-                void* item=p->First[i];
-                draws.Before(item,p->Last-p->First-i);
+                void* item=range.First()[i];
+                draws.Before(item,range.Last()-range.First()-i);
                 (*reinterpret_cast<void(** const*)(void*,void*)>(item))[2](item,context);
             }
             draws.Finish();
             run.End_Pass();
         }
         run.End();
+        if (range.Local() && groups && groups->work && frames::capturing && frames::Serial()==groups->work->serial)
+            frames::capturing->result.opaque.closed+=unsigned(count);
     }
 }
 
 void Process_Sorted_Effect_Tasks(void* self,void* context) {
+    opaque::Dispatch::Restore();
     Process_Group(self,context,nullptr);
 }
-static void Process_Groups(void* context,const Prepared_Groups* groups) {
+static void Process_Groups(void* context,Prepared_Groups* groups) {
     auto& registry=Effect_Cache_Registry();
     try {
         for (auto* node=registry.Sentinel.RingNext;node!=&registry.Sentinel;node=node->RingNext)
             Process_Group(Registered_Effect(node),context,groups);
+        if (groups) groups->dispatch.Discard();
     } catch (...) {
+        if (groups) groups->dispatch.Discard();
         Discard_Sorted_Tasks();
         throw;
     }
 }
 void Process_All_Sorted_Effect_Tasks(void* context) {
+    opaque::Dispatch::Restore();
     Process_Groups(context,nullptr);
 }
 
-void opaque::Work::Start(void* context,unsigned passes) noexcept {
+opaque::Writer opaque::Work::Open(void* context) noexcept {
     using Arena=mesh_batch::Arena;
     auto* t=frames::capturing;
     if (!t || !t->tick_geometry || !t->tick_material || !Arena::Active(context) ||
-        !Render_Features().Sort || !Is_Render_Thread()) return;
+        !Render_Features().Sort || !Is_Render_Thread()) return {nullptr};
     const bool publish=t->Publishing_Assets();
-    if (!publish && !t->View_Assets()) return;
+    if (!publish && !t->View_Assets()) return {nullptr};
     static const bool enabled=[]() noexcept {
         try { return development::Environment("EAW_FORK_WORKERS")!="0"; }
         catch (...) { return false; }
     }();
-    if (!enabled) return;
+    if (!enabled) return {nullptr};
     auto& stats=t->result.opaque;
     auto* packet=lease.Acquire(Jobs());
-    if (!packet) { ++stats.busy; return; }
+    if (!packet) { ++stats.busy; return {nullptr}; }
     packet->Clear();
     packet->sort=publish;
-    unsigned selected=0;
-    for (unsigned phase=0;phase<Packet::phases;++phase) {
-        if (!(passes&(1u<<phase)) || phase==8 || phase==11) continue;
-        const auto bucket=Arena::Ordered(context,phase,Arena::Use::Snapshot);
-        if (!bucket || bucket.size<2) continue;
-        const auto before=packet->used;
-        for (unsigned i=0;i<bucket.size;++i) {
-            auto* renderer=bucket[i].Base.Context;
-            const auto* asset=materials::Native_Group(renderer);
-            if (!asset || !packet->Add(phase,Group_Tag(asset),
-                                      static_cast<alD3dEffectInstance*>(renderer)->Key_Hash)) break;
-        }
-        if (packet->used-before!=bucket.size) {
-            packet->used=before;
-            packet->sections[phase]={};
-            ++stats.unsupported;
-        } else selected|=1u<<phase;
-    }
-    if (!selected) return;
-    if (!lease.Submit()) { ++stats.busy; return; }
-    captured=selected;
     serial=t->serial;
     generation=t->generation;
-    stats.offered=std::popcount(selected);
+    return {packet};
+}
+
+void opaque::Work::Observe(Writer& writer,unsigned ordinal,void* renderer) noexcept {
+    const auto* asset=materials::Native_Group(renderer);
+    if (!asset) { writer.Cancel(); return; }
+    writer.Put(ordinal,Group_Tag(asset),static_cast<alD3dEffectInstance*>(renderer)->Key_Hash);
+}
+
+void opaque::Work::Publish(Writer& writer) noexcept {
+    auto* t=frames::capturing;
+    writer.Cancel();
+    auto* packet=std::exchange(writer.packet,nullptr);
+    if (!t || !packet || t->serial!=serial || t->generation!=generation ||
+        !t->tick_geometry || !t->tick_material ||
+        !(packet->sort ? t->Publishing_Assets() : t->View_Assets()!=nullptr)) return;
+    auto& stats=t->result.opaque;
+    stats.unsupported+=writer.unsupported;
+    if (!writer.mask || !packet->used) return;
+    const auto count=packet->used;
+    if (!lease.Submit()) { ++stats.busy; return; }
+    captured=writer.mask;
+    stats.offered=std::popcount(captured);
+    stats.sealed=count;
 }
 
 void Scene_Depth_Work::Start(void* self, unsigned passes) noexcept {
@@ -486,6 +527,7 @@ static bool Collect_Mesh_Bucket(void* context,void* list,unsigned phase,const op
 }
 
 void Draw_Queued_Bucket(void* context,void* list,bool depth_sorted,Scene_Depth_Work& depth,unsigned pass,opaque::Work& job){
+ opaque::Dispatch::Restore();
  auto& bucket=*static_cast<net::MembershipListLayout*>(list);
             if(depth_sorted) Draw_Depth_Bucket(context,list,&depth,pass);
             else {

@@ -2,6 +2,7 @@
 #include "mesh_render.hpp"
 #include "rigid_parameters.hpp"
 #include "mesh_batch.hpp"
+#include "opaque_groups.hpp"
 #include "mesh_lifetime.hpp"
 #include "skin_inputs.hpp"
 #include "geometry_inputs.hpp"
@@ -187,9 +188,10 @@ public:
     // including unwind and nested renders. No task survives this frame.
     using Check=bool(*)(const Mesh_Render_Task&) noexcept;
     using Layout=IDirect3DVertexDeclaration9*(*)(std::size_t) noexcept;
-    template<class Bind=std::nullptr_t>
+    template<class Bind=std::nullptr_t,class Capture=std::nullptr_t>
     bool Seal(Render_Task_Context& context,const void* table,unsigned long long id,
-              Check trusted=nullptr,Layout layout=nullptr,Bind bind=nullptr,const mesh_batch::Index* batches=nullptr) noexcept {
+              Check trusted=nullptr,Layout layout=nullptr,Bind bind=nullptr,const mesh_batch::Index* batches=nullptr,
+              Capture capture=nullptr) noexcept {
         if (storage || !table) return false;
         std::uint64_t total=0;
         for (auto& list:context.Lists) total+=list.Count;
@@ -220,6 +222,7 @@ public:
         unsigned phase=0;
         for (auto& list:context.Lists) {
             const auto dense=mesh_batch::Arena::Ordered(&context,phase++,mesh_batch::Arena::Use::Seal,id,batches);
+            if constexpr (!std::is_same_v<Capture,std::nullptr_t>) capture->Begin(phase-1,dense.size);
             // The native +0 walk is newest first. Keep proxy interning,
             // ticket allocation and skin budget admission in that order.
             auto* n=list.Sentinel.Next;
@@ -227,6 +230,11 @@ public:
             while (dense ? left!=0 : n!=&list.Sentinel) {
                 auto* base=dense ? &dense[--left].Base : static_cast<Render_Task*>(n->Links[1]);
                 if (!dense) n=n->Next;
+                if constexpr (!std::is_same_v<Capture,std::nullptr_t>) {
+                    // Proxies copy the exact key and effect reference. Take
+                    // the numeric input before any skipped geometry branch.
+                    if (dense && capture->left) opaque::Work::Observe(*capture,left,base->Context);
+                }
                 if (!base || base->VTable!=table) continue;
                 auto& task=*reinterpret_cast<Mesh_Render_Task*>(base);
                 const auto owner=reinterpret_cast<std::uintptr_t>(base->Task);
@@ -325,5 +333,5 @@ public:
         return nullptr;
     }
 };
-void Seal(Frame&,materials::Frame&,Render_Task_Context&,unsigned long long,const mesh_batch::Index*) noexcept;
+void Seal(Frame&,materials::Frame&,Render_Task_Context&,unsigned long long,const mesh_batch::Index*,opaque::Work&) noexcept;
 }

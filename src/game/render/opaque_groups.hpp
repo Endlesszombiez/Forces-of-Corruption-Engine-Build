@@ -104,6 +104,39 @@ private:
     }
 };
 
+// ACT seals the native lists newest first. Reserve a section logically,
+// but commit its forward ordinals only after the entire reverse walk.
+// A failed section occupies no space and cannot leave a partial group.
+struct Writer {
+    Packet* packet;
+    unsigned mask=0,unsupported=0;
+    unsigned phase=0,size=0,left=0;
+    void Cancel() noexcept {
+        unsupported+=left!=0;
+        left=0;
+    }
+    bool Begin(unsigned pass,unsigned count) noexcept {
+        Cancel();
+        if (!packet || count<2 || pass>=Packet::phases || !(0xbffu&(1u<<pass)) ||
+            pass==8 || pass==11 || (packet->used && pass<=packet->last)) return false;
+        if (count>Packet::capacity-packet->used) { ++unsupported; return false; }
+        phase=pass;
+        size=left=count;
+        return true;
+    }
+    bool Put(unsigned ordinal,unsigned tag,unsigned key) noexcept {
+        if (!left || ordinal!=left-1) { Cancel(); return false; }
+        packet->rows[packet->used+ordinal]={tag,key};
+        if (!--left) {
+            packet->sections[phase]={packet->used,size,0,0,false};
+            packet->used+=size;
+            packet->last=phase;
+            mask|=1u<<phase;
+        }
+        return true;
+    }
+};
+
 using Queue=jobs::Snapshot_Queue<Packet,2>;
 inline Queue& Jobs() noexcept {
     static Queue jobs;
@@ -113,6 +146,8 @@ struct Work {
     Queue::Lease lease;
     unsigned long long serial=0,generation=0;
     unsigned captured=0;
-    void Start(void* context,unsigned passes) noexcept;
+    Writer Open(void* context) noexcept;
+    static void Observe(Writer& writer,unsigned ordinal,void* renderer) noexcept;
+    void Publish(Writer& writer) noexcept;
 };
 }

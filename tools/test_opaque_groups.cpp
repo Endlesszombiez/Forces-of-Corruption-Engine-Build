@@ -239,6 +239,87 @@ void Rebind(Packet& p) {
     }
 }
 
+// Seal walks each native list backwards. The worker must see completed
+// batches in forward queue order, with no residue from partial callbacks.
+void Reverse_Capture(Packet& p) {
+    using engine::graphics::opaque::Writer;
+    Writer disabled{nullptr};
+    CHECK(!disabled.Begin(1,2) && !disabled.Put(1,3,4));
+    disabled.Cancel();
+    CHECK(!disabled.mask);
+
+    p.Clear();
+    Writer writer{&p};
+    Rows expected;
+    auto append=[&](unsigned phase,unsigned count) {
+        const unsigned before=p.used,mask=writer.mask;
+        CHECK(writer.Begin(phase,count));
+        for (unsigned i=0;i<count;++i)
+            expected.push_back({phase,0x80000000u+(i%9),i%3 ? i%7 : ~i});
+        for (unsigned i=count;i--;) {
+            const auto& row=expected[before+i];
+            CHECK(writer.Put(i,row.tag,row.key));
+            if (i) CHECK(writer.mask==mask && !p.sections[phase].count);
+        }
+        CHECK(writer.mask==(mask|(1u<<phase)) && p.used==expected.size());
+        CHECK(p.sections[phase].first==before && p.sections[phase].count==count);
+        CHECK(!writer.Put(0,7,7));
+    };
+    CHECK(!writer.Put(0,1,1));
+    for (unsigned phase:{8u,10u,11u,Packet::phases,~0u}) CHECK(!writer.Begin(phase,2));
+    for (unsigned count:{0u,1u,Packet::capacity+1,~0u}) CHECK(!writer.Begin(0,count));
+    CHECK(!writer.mask && !p.used);
+    append(0,2);
+    CHECK(!writer.Begin(0,2));
+
+    CHECK(writer.Begin(1,4) && writer.Put(3,1,99));
+    writer.Cancel();
+    writer.Cancel();
+    CHECK(!writer.Put(2,1,98) && p.used==2 && writer.mask==1);
+    CHECK(writer.Begin(2,4) && writer.Put(3,2,1));
+    CHECK(!writer.Put(3,2,1) && !writer.Put(2,2,2)); // duplicate
+    CHECK(writer.Begin(3,4) && writer.Put(3,3,1));
+    CHECK(!writer.Put(1,3,2) && !writer.Put(2,3,2)); // skipped ordinal
+    CHECK(writer.Begin(4,3) && !writer.Put(0,4,1)); // forward order
+    CHECK(!writer.Put(2,4,1));
+    CHECK(writer.Begin(5,3) && !writer.Put(~0u,5,1));
+    CHECK(writer.Begin(6,3) && writer.Put(2,6,1) && writer.Put(1,6,2));
+    // Missing final ordinal. The next Begin must abandon phase 6.
+    CHECK(p.used==2 && writer.mask==1);
+    append(7,370);
+    CHECK(!writer.Begin(7,2) && !writer.Begin(1,2));
+    CHECK(!writer.Begin(8,2));
+    append(9,45);
+    writer.Cancel();
+    CHECK(writer.mask==((1u<<9)|(1u<<7)|1u));
+    for (unsigned i=0;i<expected.size();++i)
+        CHECK(p.rows[i].tag==expected[i].tag && p.rows[i].key==expected[i].key);
+    p.Prepare();
+    Verify(p,Native(expected));
+}
+
+void Reverse_Capacity(Packet& p) {
+    using engine::graphics::opaque::Writer;
+    p.Clear();
+    Writer writer{&p};
+    Rows full;
+    for (unsigned i=0;i<Packet::capacity;++i)
+        full.push_back({i<Packet::capacity-2 ? 0u : 3u,i%8,i^0x80000000u});
+    CHECK(writer.Begin(0,Packet::capacity-2));
+    for (unsigned i=Packet::capacity-2;i--;) CHECK(writer.Put(i,full[i].tag,full[i].key));
+    CHECK(!writer.Begin(1,3) && !writer.Put(2,0,0));
+    CHECK(writer.Begin(2,2) && writer.Put(1,0,0));
+    writer.Cancel();
+    CHECK(p.used==Packet::capacity-2 && writer.mask==1);
+    CHECK(writer.Begin(3,2));
+    CHECK(writer.Put(1,full.back().tag,full.back().key));
+    const auto& first=full[Packet::capacity-2];
+    CHECK(writer.Put(0,first.tag,first.key));
+    CHECK(!writer.Begin(4,2) && p.used==Packet::capacity && writer.mask==9);
+    p.Prepare();
+    Verify(p,Native(full));
+}
+
 Reference Capture(Queue& queue,Queue::Lease& lease,unsigned seed) {
     auto* input=lease.Acquire(queue);
     CHECK(input && !lease.Poll() && !lease.Acquire(queue));
@@ -280,6 +361,8 @@ int main() {
     auto packet=std::make_unique<Packet>();
     Cases(*packet);
     Rebind(*packet);
+    Reverse_Capture(*packet);
+    Reverse_Capacity(*packet);
     Workers();
     std::puts("Opaque group native order, bounds, recycling and worker checks passed");
     return 0;

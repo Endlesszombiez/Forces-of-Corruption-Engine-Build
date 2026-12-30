@@ -46,15 +46,13 @@ struct Pass_Cleanup {
  ~Pass_Cleanup(){if(Bias){try{Camera.NearScale=Previous_Bias;Update_Camera_Projection(Camera);leaf::Apply_Camera_Range_TD(&Camera);}catch(...){}}Primitive_Render_Queue().Last=Primitive_Render_Queue().First;Reset_Primitive_Pools();*Render_Pass_Active_Field<std::uint8_t>()=0;}
 };
 }
-template<class Quality>void Render_Passes(void* p,std::uint32_t passes,Quality quality){
+template<class Quality>void Render_Passes(void* p,std::uint32_t passes,Quality quality,opaque::Work& groups){
  auto& context=*static_cast<Render_Task_Context*>(p);auto& camera=*static_cast<Camera_Geometry*>(context.Context);
  Pass_Cleanup cleanup{camera};leaf::Apply_Camera_Range_TD(&camera);
  if (shader_jobs::scene) shader_jobs::scene->Submit(p,Transforms().View,Transforms().Projection);
  if (rigid::active) rigid::active->Submit(p,camera);
  // Both camera collections have finished. Geometry fills and earlier
  // passes may still change the live lists, so validate again at use.
- opaque::Work groups;
- groups.Start(p,passes);
  Scene_Depth_Work depth;
  depth.Start(p,passes);
  { Draw_Profile::Span geometry(Draw_Profile::Geometry); Prepare_Queued_Geometry(p,passes); }
@@ -82,8 +80,20 @@ template<class Quality>void Render_Passes(void* p,std::uint32_t passes,Quality q
  if(Render_Features().Distortion&&context.Defaults.Storage[0]&&!Render_Features().Bypass_Distortion)Check(Compose_Distortion());
  if(Render_Features().Bloom&&context.Defaults.Storage[1]){Bloom_Settings settings;std::memcpy(&settings,context.Defaults.Storage+4,sizeof settings);Check(Compose_Bloom(settings));}
 }
-void Render_Queued_Passes(void* p,std::uint32_t passes,int quality){Render_Passes(p,passes,[=](){return quality;});}
-void Render_Queued_Passes(void* p,std::uint32_t passes,int(*quality)()){Render_Passes(p,passes,quality);}
+void Render_Queued_Passes(void* p,std::uint32_t passes,int quality,opaque::Work& groups){
+ Render_Passes(p,passes,[=](){return quality;},groups);
+}
+void Render_Queued_Passes(void* p,std::uint32_t passes,int(*quality)(),opaque::Work& groups){
+ Render_Passes(p,passes,quality,groups);
+}
+void Render_Queued_Passes(void* p,std::uint32_t passes,int quality){
+ opaque::Work empty;
+ Render_Queued_Passes(p,passes,quality,empty);
+}
+void Render_Queued_Passes(void* p,std::uint32_t passes,int(*quality)()){
+ opaque::Work empty;
+ Render_Queued_Passes(p,passes,quality,empty);
+}
 void Render_And_Clear_Queued_Passes(void* context,int shader_level){
  try{Render_Queued_Passes(context,0xbff,shader_level);}catch(...){Clear_Render_Tasks(context);throw;}
  Clear_Render_Tasks(context);

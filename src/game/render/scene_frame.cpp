@@ -393,6 +393,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  }
  Camera_Geometry debug;leaf::Construct_Float_Defaults_KJ(&debug);
  if(members.Debug_Camera){Build_Scene_Debug_Camera(debug,*static_cast<Camera_Geometry*>(scene.Camera),debug_height);context.Context=&debug;Set_Fog_Enable(0);}else context.Context=view();
+ opaque::Work groups;
  if (sample.collection && sample.collection==frames::capturing && rigid::active==&poses) {
   auto& tape=*sample.collection;
   const auto& tick=visibility::ticks;
@@ -403,10 +404,10 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
   if (attached)
    std::fprintf(stderr,"Fork tick lease serial=%llu sequence=%llu sync=%u generation=%llu\n",
                 tape.serial,tick.sequence,tape.frame,tape.generation);
-  mesh_inputs::Seal(inputs,materials,context,tape.serial,attached ? tick.assets.batches.get() : nullptr);
+  mesh_inputs::Seal(inputs,materials,context,tape.serial,attached ? tick.assets.batches.get() : nullptr,groups);
  }
  sample.Check_Tasks(context);
- Render_Queued_Passes(&context,0xbff,quality);Clear_Render_Tasks(&context);
+ Render_Queued_Passes(&context,0xbff,quality,groups);Clear_Render_Tasks(&context);
  sample.Close(scene,members);
  if(members.Debug_Camera){
   constexpr std::uint32_t identity[]={0x3f800000,0,0,0,0,0x3f800000,0,0,0,0,0x3f800000,0};leaf::Set_Matrix_And_Enable_SQ(identity);leaf::Apply_Camera_Range_TD(&debug);

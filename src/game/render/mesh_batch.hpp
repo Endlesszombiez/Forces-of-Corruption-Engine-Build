@@ -174,7 +174,7 @@ public:
         explicit operator bool() const noexcept { return size!=0; }
         Mesh_Render_Task& operator[](unsigned i) const noexcept { return rows[order[i]]; }
     };
-    enum class Use { Seal, Geometry, Effect, Cleanup, Snapshot };
+    enum class Use { Seal, Geometry, Effect, Cleanup };
     static void Track(Render_Task_Context& owner,unsigned phase,void* task,bool reused) noexcept {
         auto* a=current;
         if (!a || a->context!=&owner || phase>=12 || phase==8 || phase==11) return;
@@ -213,7 +213,7 @@ public:
             prior=node;
         }
         if (prior->Prev!=&list.Sentinel || list.Sentinel.Next!=prior) return miss();
-        if (use!=Use::Effect && use!=Use::Snapshot) a->consumed[unsigned(use)]+=result.size;
+        if (use!=Use::Effect) a->consumed[unsigned(use)]+=result.size;
         return result;
     }
     static void Dispatched(unsigned n) noexcept {

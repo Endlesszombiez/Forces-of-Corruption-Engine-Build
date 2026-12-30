@@ -148,7 +148,7 @@ def opaque_coverage(log):
     from analyze_view_snapshot import VIEW
     from collections import Counter
 
-    counts = 'offered attempts accepted groups tasks sorted busy unsupported late invalid changed capacity'
+    counts = 'sealed offered attempts accepted groups tasks sorted busy unsupported late invalid changed capacity local closed'
     batches, buckets, states, frames, views, leases = {}, {}, {}, {}, {}, {}
     records = (
         ('opaque groups', schema('opaque groups', 'serial thread ' + counts), batches),
@@ -176,16 +176,21 @@ def opaque_coverage(log):
                 and frame['producer'] != frame['consumer'] and frame['status'] in (0, 141953144)
                 and frame['generation'] == lease['generation'] and frame['sync'] == lease['sync'],
                 f'Invalid opaque frame {n}')
-        require(row['attempts'] <= row['offered'] <= 10
+        bucket = buckets.get(n)
+        require(row['attempts'] <= row['offered'] <= 9
+                and bool(row['offered']) == bool(row['sealed'])
+                and (not row['offered'] or bucket and row['sealed'] <= bucket['sealed'])
+                and row['tasks'] + 2 * (row['offered'] - row['accepted']) <= row['sealed'] <= 2048
                 and row['attempts'] == sum(row[k] for k in ('accepted', 'late', 'invalid', 'changed', 'capacity'))
                 and row['accepted'] <= row['groups'] <= row['tasks']
+                and row['closed'] <= row['local'] <= row['tasks']
                 and row['sorted'] <= row['groups'] and row['accepted'] * 2 <= row['tasks']
                 and bool(row['accepted']) == bool(row['tasks']) == bool(row['thread']),
                 f'Invalid opaque counts {n}')
         total.update({k: row[k] for k in counts.split()})
         if not row['accepted']:
             continue
-        bucket, state = buckets.get(n), states.get(n)
+        state = states.get(n)
         require(row['thread'] not in (frame['producer'], frame['consumer']) and bucket
                 and row['tasks'] <= min(bucket[k] for k in ('tracked', 'effects', 'cleanup')),
                 f'Unbound opaque tasks {n}')
@@ -200,7 +205,10 @@ def opaque_coverage(log):
                     and all(original[k] == lease[k] for k in ('generation', 'sync', 'sequence')),
                     f'Invalid opaque pair {n}')
             total['pairs'] += 1
+            if row['closed'] and batches[n-1]['closed']:
+                total['local_pairs'] += 1
     require(total['pairs'], 'No translated worker groups paired with worker-sorted source')
+    require(total['local_pairs'], 'No source and translated pair with frame-local effect ranges')
     return dict(total)
 
 
