@@ -53,6 +53,7 @@ struct Device {
         slots[51]=reinterpret_cast<void*>(&Light);
         slots[53]=reinterpret_cast<void*>(&Light_Enable);
         slots[49]=reinterpret_cast<void*>(&Material);
+        slots[65]=reinterpret_cast<void*>(&Texture);
         slots[57]=reinterpret_cast<void*>(&Render);
         slots[82]=reinterpret_cast<void*>(&Draw);
         slots[87]=reinterpret_cast<void*>(&Declaration);
@@ -95,8 +96,12 @@ struct Device {
         return d->Mark('M');
     }
     static HRESULT STDMETHODCALLTYPE Render(Device* d,D3DRENDERSTATETYPE key,DWORD value) {
-        CHECK(key==D3DRS_ZWRITEENABLE && value==1);
-        return d->Mark('R');
+        CHECK(key==D3DRS_ZWRITEENABLE && value<=1);
+        return d->Mark(value ? 'R' : 'X');
+    }
+    static HRESULT STDMETHODCALLTYPE Texture(Device* d,DWORD slot,IDirect3DBaseTexture9* value) {
+        CHECK(slot==1 && value);
+        return d->Mark('T');
     }
     static HRESULT STDMETHODCALLTYPE Indices(Device* d,IDirect3DIndexBuffer9* value) {
         CHECK(value);
@@ -153,7 +158,7 @@ struct Fixture {
         CHECK(tape.Publishing_Assets());
     }
     void Mark(const char* name,char c) {
-        CHECK(tape.Push(name,[c](IDirect3DDevice9* device) noexcept {
+        CHECK(capturing->Push(name,[c](IDirect3DDevice9* device) noexcept {
             return reinterpret_cast<Device*>(device)->Mark(c);
         }));
     }
@@ -168,7 +173,7 @@ struct Fixture {
         mesh.base={int(12+d.count),4};
         mesh.levels=mesh.selected=1;
         d.expected[d.count++]={pins.indices.Get(),pins.stream.Get(),pins.declaration.Get(),stride};
-        CHECK(tape.Push("DrawMesh",[mesh,lifetime](IDirect3DDevice9* device) noexcept {
+        CHECK(capturing->Push("DrawMesh",[mesh,lifetime](IDirect3DDevice9* device) noexcept {
             return mesh.Submit_View(device,mesh.constants,mesh.change_indices,mesh.change_stream);
         }));
     }
@@ -330,6 +335,95 @@ void Replay_Block(bool failure,bool saturated=false) {
     CHECK(f.d.ib[0].refs==1 && f.d.vb[0].refs==1 && f.d.decl[0].refs==1);
 }
 
+enum class View_Change { None, Patch, Truncated, Added, Wrong_Pass, Material, Removed, Fail };
+
+void Translated(View_Change change) {
+    Fixture f;
+    Resource blue,red;
+    const auto record=[&](bool second) {
+        const bool patch=second && (change==View_Change::Patch || change==View_Change::Fail);
+        Tape::Phase phase(capturing,2,second && change==View_Change::Wrong_Pass ? 6 : 5);
+        Pass sorted(Pass::Sorted{});
+        CHECK(Pass::Render(D3DRS_ZWRITEENABLE,1));
+        CHECK(Pass::Texture(1,blue.As<IDirect3DBaseTexture9>()));
+        f.Mesh_Draw(second ? 3 : 0,24,false);
+        if (!second || change!=View_Change::Removed) {
+            // Same prefix, then a different pin and scalar. The new
+            // commands must stay between the two destination draws.
+            CHECK(Pass::Render(D3DRS_ZWRITEENABLE,1));
+            if (!second || change!=View_Change::Truncated) {
+                CHECK(Pass::Texture(1,(patch ? red : blue).As<IDirect3DBaseTexture9>()));
+                CHECK(Pass::Render(D3DRS_ZWRITEENABLE,patch ? 0 : 1));
+            }
+            if (second && change==View_Change::Added) CHECK(Pass::Render(D3DRS_ZWRITEENABLE,0));
+        }
+        f.Mesh_Draw(second ? 3 : 0);
+        CHECK(Pass::Render(D3DRS_ZWRITEENABLE,1)); // cleanup
+        CHECK(phase.Close(Pass::Exact));
+    };
+    record(false);
+    f.tape.Close_World();
+    f.Mark("EndScene",'E');
+    capturing=nullptr;
+    f.tape.Execute();
+    CHECK(!f.tape.result.errors && f.tape.result.phase.meshes==2);
+    CHECK(f.tape.result.phase.states==6 && f.tape.result.phase.inherited==1);
+    CHECK(blue.refs==3 && red.refs==1);
+    const auto original=f.tape.used;
+    auto view=std::make_unique<Tape>();
+    // Reuse the fixture's tape for the source. Stage the view using
+    // the same device and pages, with different geometry in both slots.
+    auto& dst=*view;
+    CHECK(dst.Init(65536));
+    dst.serial=f.tape.serial+1;
+    dst.generation=f.tape.generation;
+    dst.frame=f.tape.frame;
+    dst.controls=f.tape.controls;
+    dst.device=f.tape.device;
+    dst.view_source=&f.tape;
+    dst.view_open=true;
+    dst.tick_geometry=f.tape.tick_geometry;
+    dst.tick_material=change==View_Change::Material ? std::make_shared<unsigned>(9) : f.tape.tick_material;
+    f.d.bound={};
+    f.d.n=f.d.draws=f.d.count=0;
+    capturing=&dst;
+    f.Mark("BeginScene",'B');
+    record(true);
+    dst.view_open=false;
+    f.Mark("EndScene",'E');
+    f.Mark("SetRenderTarget",'C');
+    capturing=nullptr;
+    const bool missing=change==View_Change::Material || change==View_Change::Wrong_Pass;
+    const bool shape=change==View_Change::Removed;
+    const bool matched=!missing && !shape;
+    const auto& p=dst.result.programs;
+    CHECK(p.offered==1 && p.matched==unsigned(matched) && !p.empty);
+    CHECK(p.shape==unsigned(shape) && p.missing==unsigned(missing) && !p.submitted);
+    const bool fail=change==View_Change::Fail;
+    if (fail) f.d.fail='X';
+    dst.Execute();
+    const std::string_view actual(f.d.trace,f.d.n);
+    const std::string_view expected=fail ? "BRTISVDRTXEC" :
+        change==View_Change::Patch ? "BRTISVDRTXDREC" :
+        change==View_Change::Added ? "BRTISVDRRXDREC" :
+        shape ? "BRTISVDDREC" :
+        change==View_Change::Truncated ? "BRTISVDRDREC" : "BRTISVDRRDREC";
+    CHECK(actual==expected && dst.result.errors==unsigned(fail));
+    CHECK(p.submitted==unsigned(matched && !fail));
+    if (matched && !fail) {
+        CHECK(p.meshes==2 && p.first && p.last>=p.first);
+        CHECK(p.states+p.patches==dst.result.phase.states);
+        if (change==View_Change::None) {
+            CHECK(p.states==6 && p.calls==5 && !p.patches && dst.used<original);
+        } else CHECK(p.states==3 && p.calls==3 && p.patches);
+    } else CHECK(!p.meshes && !p.states && !p.first && !p.last);
+    CHECK(f.tape.result.phase.states==6 && !f.tape.result.programs.submitted);
+    dst.Clear();
+    CHECK(blue.refs==3 && red.refs==1);
+    f.tape.Clear();
+    CHECK(blue.refs==1);
+}
+
 void Saturated_Block() {
     Fixture f;
     f.tape.optional_used=1024*1024;
@@ -435,6 +529,9 @@ int main() {
     Replay_Block(false,true);
     Replay_Block(true,true);
     Saturated_Block();
+    for (auto change:{View_Change::None,View_Change::Patch,View_Change::Truncated,View_Change::Added,
+                      View_Change::Wrong_Pass,View_Change::Material,View_Change::Removed,View_Change::Fail})
+        Translated(change);
     Exact_Bindings();
     for (auto reason:{Cut::Empty,Cut::Partial,Cut::Excess,Cut::Generic,Cut::Untracked,
                      Cut::Nested,Cut::Serial,Cut::Detached,Cut::Other_Pass}) Reject(reason);

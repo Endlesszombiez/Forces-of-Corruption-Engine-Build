@@ -64,7 +64,7 @@ struct Channel {
     Slot* available=nullptr;
     void Pin_Available_View() noexcept {
         // Keep source data through GPU retirement, even if a later barrier
-        // executes the captured prefix inline. No old commands are replayed.
+        // executes the captured prefix inline. Only proven ordered state runs may replay.
         current->tape.view_source=&available->tape;
         current->tape.view_open=true;
         available=nullptr;
@@ -653,6 +653,11 @@ void Complete(const char* reason) noexcept {
     if (r.asset_bindings || r.asset_draws) std::fprintf(stderr,"Fork geometry bindings serial=%llu shared=%u submitted=%u meshes=%u errors=%u\n",
         t.serial,r.asset_bindings,r.asset_draws,t.meshes,r.errors);
     const auto view_source=t.view_source ? t.view_source->serial : 0;
+    const auto& programs=r.programs;
+    if (programs.offered) std::fprintf(stderr,
+        "Fork phase programs serial=%llu source=%llu offered=%u missing=%u shape=%u empty=%u matched=%u submitted=%u states=%u calls=%u patches=%u meshes=%u first=%lld last=%lld\n",
+        serial,view_source,programs.offered,programs.missing,programs.shape,programs.empty,programs.matched,
+        programs.submitted,programs.states,programs.calls,programs.patches,programs.meshes,programs.first,programs.last);
     const auto points=t.points;
     unsigned during=0;
     long long first=0;

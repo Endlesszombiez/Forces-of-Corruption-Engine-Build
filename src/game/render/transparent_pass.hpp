@@ -156,6 +156,11 @@ class Transparent_Pass {
         const std::byte* data;
         unsigned size,phase;
         bool resolve;
+        // An exact leading span of a pinned phase needs neither a second
+        // payload nor per-op reference records. After divergence, append
+        // the independently recorded suffix in ordinary native order.
+        unsigned inherited=0;
+        const Run* prior=nullptr;
         Run(const std::byte* begin,unsigned pass,bool optimize) noexcept :
             Command{nullptr,Execute,Release,false,false,false,false},data(begin),size(0),phase(pass),resolve(optimize) {}
         static HRESULT Execute(Tape& out,Command* command,IDirect3DDevice9* device) noexcept {
@@ -166,13 +171,15 @@ class Transparent_Pass {
                 ++r.pass_runs;
                 r.pass_bytes+=unsigned(sizeof(Run))+run.size;
             }
-            for (unsigned offset=0;offset<run.size;) {
-                const auto& op=*reinterpret_cast<const Op*>(run.data+offset);
-                offset+=sizeof(Op);
+            for (unsigned at=0;at<run.inherited+run.size;) {
+                const bool prefix=at<run.inherited;
+                const auto* data=prefix ? run.prior->data+at : run.data+(at-run.inherited);
+                const auto& op=*reinterpret_cast<const Op*>(data);
+                at+=sizeof(Op);
                 if (!run.phase) {
-                    const bool borrowed=op.kind==Kind::Reference;
-                    const auto& state_op=borrowed ? *op.source : op;
+                    const auto& state_op=op.kind==Kind::Reference ? *op.source : op;
                     auto* pass=Pass_Bindings::active;
+                    const bool borrowed=prefix || op.kind==Kind::Reference || (pass && pass->from_program);
                     const auto hr=!pass || state_op.Issue(*pass)
                         ? state_op.Apply(device,reinterpret_cast<const std::byte*>(&state_op+1)) : S_OK;
                     if (FAILED(hr)) return hr;
@@ -182,24 +189,26 @@ class Transparent_Pass {
                         r.state_bytes+=state_op.Extra();
                         r.state_pins+=state_op.Resource() && state_op.pin;
                     }
-                    offset+=op.Extra();
+                    at+=op.Extra();
                     continue;
                 }
+                // Transparent runs never have a pinned prefix.
+                const auto* payload=run.data+at;
                 ++r.pass_ops;
-                if (run.resolve && state.Reuse(op,run.data+offset)) {
+                if (run.resolve && state.Reuse(op,payload)) {
                     ++r.pass_reused;
-                    offset+=op.Extra();
+                    at+=op.Extra();
                     continue;
                 }
                 if (op.Draws() && !r.first) r.first=Stamp();
-                const auto hr=op.Apply(device,run.data+offset);
+                const auto hr=op.Apply(device,payload);
                 if (op.Draws()) {
                     out.Note_Draw(hr);
                     ++r.pass_draws;
                     r.heat_draws+=run.phase==11;
                 }
                 if (FAILED(hr)) return hr;
-                offset+=op.Extra();
+                at+=op.Extra();
             }
             return S_OK;
         }
@@ -223,17 +232,34 @@ class Transparent_Pass {
         auto* p=current;
         auto* t=capturing;
         if (!p || !t || t!=p->tape || t->serial!=p->serial) return false;
+        auto* run=static_cast<Run*>(t->transparent);
+        if (run && !t->Last_Reservation(run->data,run->size)) run=nullptr;
         State_Index* publish=nullptr;
+        const Run* prior=nullptr;
         unsigned slot=0;
         if (!p->phase) {
             // Draws keep their own tape commands, timestamps and failure
             // handling. A state reference never includes a draw or callback.
             if (op.Draws()) return false;
-            slot=State_Index::Slot(op,payload,bytes);
+            if (t->view_source && (!run || (!run->size && run->prior))) {
+                const auto* command=run ? run->prior : Tape::Phase::Prior(*t);
+                if (command && command->sorted_state && command->run==Run::Execute && t->View_Assets()) {
+                    const auto* source=static_cast<const Run*>(command);
+                    const auto at=run ? run->inherited : 0u;
+                    if (!source->prior && !source->phase && at<source->size) {
+                        const auto* candidate=reinterpret_cast<const Op*>(source->data+at);
+                        // Compare only meaningful payload bytes. Stream and
+                        // Boolean constants have unwritten trailing padding.
+                        if (!std::memcmp(candidate,&op,sizeof op) &&
+                            (!bytes || !std::memcmp(candidate+1,payload,bytes))) prior=source;
+                    }
+                }
+            }
+            if (!prior) slot=State_Index::Slot(op,payload,bytes);
             if (t->Publishing_Assets()) {
                 if (!t->state_index) t->state_index=t->Optional<State_Index>();
                 publish=static_cast<State_Index*>(t->state_index);
-            } else if (const auto* old=t->View_Assets(); old && old->state_index &&
+            } else if (const auto* old=t->View_Assets(); !prior && old && old->state_index &&
                        old->tick_geometry==t->tick_geometry && old->tick_material==t->tick_material) {
                 const auto& index=*static_cast<const State_Index*>(old->state_index);
                 if (auto* source=index.Find(slot,op,payload,bytes)) {
@@ -242,12 +268,16 @@ class Transparent_Pass {
                 }
             }
         }
-        auto* run=static_cast<Run*>(t->transparent);
-        if (run && !t->Last_Reservation(run->data,run->size)) run=nullptr;
         const auto total=unsigned(sizeof(Op))+op.Extra();
+        if (prior && run) {
+            run->inherited+=total;
+            ++t->count;
+            ++t->packed.states;
+            return true;
+        }
         // Reserve the whole record before linking or taking a COM pin.
         // A full arena falls through to the normal closure and barrier.
-        auto* cursor=static_cast<std::byte*>(t->Space(total+(run ? 0 : sizeof(Run))));
+        auto* cursor=static_cast<std::byte*>(t->Space((prior ? 0 : total)+(run ? 0 : sizeof(Run))));
         if (!cursor) {
             if (p->phase) ++t->packed.capacity;
             else ++t->packed.state_fallback;
@@ -259,6 +289,14 @@ class Transparent_Pass {
             if (t->last) t->last->next=run;
             else t->head=run;
             t->transparent=t->last=run;
+            Tape::Phase::Advance(*t);
+            if (prior) {
+                run->prior=prior;
+                run->inherited=total;
+                ++t->count;
+                ++t->packed.states;
+                return true;
+            }
             cursor+=sizeof(Run);
         }
         auto* record=::new(cursor) Op(op);
@@ -287,6 +325,12 @@ class Transparent_Pass {
     }
 public:
     static inline thread_local bool enabled=false,resolve_states=false;
+    static bool Exact(const Tape::Command* local,const Tape::Command* original) noexcept {
+        if (!local->sorted_state || !original->sorted_state ||
+            local->run!=Run::Execute || original->run!=Run::Execute) return false;
+        const auto& run=*static_cast<const Run*>(local);
+        return run.prior==original && run.inherited && run.inherited==run.prior->size && !run.size;
+    }
     struct Sorted {};
     explicit Transparent_Pass(Sorted) noexcept : phase(0) {
         const bool active=tape && independent_registers && tape->tick_geometry && tape->tick_material &&

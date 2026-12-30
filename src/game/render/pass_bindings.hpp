@@ -26,6 +26,7 @@ struct Pass_Bindings {
     Slot indices,stream,declaration;
     UINT stride=0;
     Counts* stats=nullptr;
+    bool from_program=false;
     inline static thread_local Pass_Bindings* active=nullptr;
 
     static void Interrupt() noexcept {

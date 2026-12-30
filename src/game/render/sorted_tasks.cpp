@@ -605,7 +605,8 @@ void Draw_Queued_Bucket(void* context,void* list,bool depth_sorted,Scene_Depth_W
                     Process_Groups(context,&groups);
                     if (eligible && recording==frames::capturing && serial==frames::Serial() &&
                         generation==recording->generation) {
-                        if (recording->result.opaque.closed-closed==expected && !pending->size()) phase.Close();
+                        if (recording->result.opaque.closed-closed==expected && !pending->size())
+                            phase.Close(frames::Transparent_Pass::Exact);
                         else {
                             ++recording->result.phase.offered;
                             ++recording->result.phase.partial;
