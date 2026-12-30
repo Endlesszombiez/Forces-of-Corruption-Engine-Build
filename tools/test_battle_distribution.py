@@ -209,6 +209,30 @@ def shader_summary(log, mode, workers):
     return dict(frames=len(frames), jobs=len(jobs), overlap_ns=overlap, hits_and_requests=totals)
 
 
+def pose_batch(raw, policy, mode, start, stop):
+    paid = [int(n) for n in re.findall(r'Fork tick poses sync=(\d+) ', raw) if start <= int(n) <= stop]
+    require(paid == list(range(start, stop + 1)), 'Missing or duplicate paid transform publication')
+    fields = ('sync models bones rigs sent used products checked unsupported capacity late missing '
+              'changed invalid worker_ns').split()
+    pattern = 'Fork skeleton batch ' + ' '.join(k + r'=(\d+)' for k in fields) + r'(?=\r?$)'
+    rows = [dict(zip(fields, map(int, row), strict=True)) for row in re.findall(pattern, raw, re.M)
+            if start <= int(row[0]) <= stop]
+    failures = [int(n) for n in re.findall(r'Fork skeleton fallback sync=(\d+) ', raw)
+                if start <= int(n) <= stop]
+    require(not failures, f'Skeleton queue failures at {failures[:5]}')
+    if policy == 'inline':
+        require(not rows, 'Unexpected skeleton batch in inline control')
+        return dict(policy=policy, ticks=len(paid))
+    require([r['sync'] for r in rows] == paid, 'Missing or duplicate skeleton batch')
+    for r in rows:
+        require(r['models'] <= 4096 and 2 * r['models'] <= r['bones'] <= 65536 and r['rigs'] <= 1024
+                and r['sent'] == int(bool(r['models'])) and (r['sent'] or not (r['used'] or r['worker_ns']))
+                and 2 * r['used'] <= r['products'] <= 510 * r['used'] and not r['products'] % 2
+                and r['checked'] == (r['products'] if mode == 'verify' else 0), f'Invalid skeleton batch {r}')
+    require(any(r['used'] for r in rows), 'No static skeleton worker results consumed')
+    return dict(policy=policy, ticks=len(rows), **{k: sum(r[k] for r in rows) for k in fields[1:]})
+
+
 def transform_reduction(raw, policy, start, stop):
     # Paid ticks are inclusive here, as in the fixed-step debt audit.
     paid = [int(n) for n in re.findall(r'Fork tick poses sync=(\d+) ', raw) if start <= int(n) <= stop]
@@ -274,6 +298,8 @@ def play(exe, folder, args, workers, warm):
         env['EAW_FORK_FRAME_REPLAY'] = args.frame_replay
     if args.scene_reuse:
         env.update(EAW_FORK_SCENE_REUSE='1', EAW_FORK_TICK_CULL='verify')
+        if args.pose_batch:
+            env['EAW_FORK_POSE_BATCH'] = args.pose_batch
         if args.transform_reduction:
             env['EAW_FORK_TRANSFORM_REDUCTION'] = args.transform_reduction
     if args.catch_up:
@@ -398,6 +424,9 @@ def play(exe, folder, args, workers, warm):
         print('Process samples', stats['cpu'], flush=True)
     if args.fixed_step:
         require('fixed_step' in stats, 'No fixed steps in the timed interval')
+    if args.pose_batch:
+        stats['pose_batch'] = pose_batch(raw, args.pose_batch, args.pose_bank, 500, args.stop)
+        print('Skeleton batches', stats['pose_batch'], flush=True)
     if args.transform_reduction:
         stats['transform_reduction'] = transform_reduction(raw, args.transform_reduction, 500, args.stop)
         print('Transform reduction', stats['transform_reduction'], flush=True)
@@ -553,6 +582,8 @@ def main():
                         help='Replay complete frames on hidden D3D9 with normal fixed steps and scheduled draws')
     parser.add_argument('--transform-reduction', choices=('worker', 'inline'),
                         help='Verify the paid transform publisher independently of graphics replay')
+    parser.add_argument('--pose-batch', choices=('worker', 'inline'),
+                        help='Check owned static skeleton batches or their synchronous control')
     parser.add_argument('--scene-reuse', action='store_true',
                         help='Verify fixed-camera worker scene reuse with regions or measure endpoint timing only')
     parser.add_argument('--mesh-submit', choices=('inline', '1'),
@@ -592,6 +623,8 @@ def main():
                         help='Diagnostic rigid motion only, requires normal speed and pixel checks')
     parser.add_argument('--timeout', type=int, default=240)
     args = parser.parse_args()
+    if args.pose_batch and not (args.scene_reuse and args.pose_bank):
+        parser.error('--pose-batch requires --scene-reuse and --pose-bank')
     if args.transform_reduction and not args.scene_reuse:
         parser.error('--transform-reduction requires --scene-reuse')
     require(not args.laser_frames or args.rigid_frames, "Laser geometry requires rigid frames")
@@ -625,6 +658,7 @@ def main():
                 warm=bool(warm), laser_frames=args.laser_frames, effect_frames=args.effect_frames, fixed_step=args.fixed_step, rigid_frames=args.rigid_frames, motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
                 async_depth=args.async_depth, shader_packets=args.shader_packets, mesh_submit=args.mesh_submit,
                 frame_replay=args.frame_replay, scene_reuse=args.scene_reuse, transform_reduction=args.transform_reduction,
+                pose_batch=args.pose_batch,
                 catch_up=args.catch_up, draw_carry=args.draw_carry, pose_bank=args.pose_bank, authored_mips=args.authored_mips, rays=args.rays, projection=args.projection, population=args.population, bindings=args.bindings, work_profile=args.work_profile, behaviors=args.behaviors, threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
                 aim=args.aim, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
                 placement_region=args.placement_region, particle_slots=args.particle_slots, particle_stream=args.particle_stream,

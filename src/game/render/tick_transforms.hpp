@@ -491,6 +491,15 @@ public:
         e->continuous=table->paired[published-table->values];
         return published->current;
     }
+    // A batch is usable only when Select returned this exact paid row in
+    // the current evaluation. Nested renders or resets revoke that right.
+    static Id Selected(const float* selected) noexcept {
+        auto* e=evaluation;
+        if (!e || !e->root || e->frame!=rendering) return 0;
+        const auto* table=rendering->Current();
+        const auto* value=table ? table->Find(e->key) : nullptr;
+        return value && value->id==e->root && value->current==selected ? e->root : 0;
+    }
     void Bind(const float* child,const void* parent,int bone,const float* computed) const noexcept {
         if (!root || frame!=rendering || !frame->Current()) return;
         auto k=Key::Read(child,parent);

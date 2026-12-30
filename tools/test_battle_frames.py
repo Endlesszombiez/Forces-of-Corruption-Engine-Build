@@ -18,6 +18,25 @@ def update(sync, ms):
 
 
 class BattleFrames(unittest.TestCase):
+    def test_pose_batch_coverage(self):
+        from test_battle_distribution import pose_batch
+        paid = 'Fork tick poses sync=9 step=9\n'
+        row = ('Fork skeleton batch sync=9 models=2 bones=12 rigs=1 sent=1 used=1 products=10 checked=10 '
+               'unsupported=0 capacity=0 late=0 missing=0 changed=0 invalid=0 worker_ns=2100\n')
+        log = paid + row
+        self.assertEqual(pose_batch(paid, 'inline', 'verify', 9, 9)['ticks'], 1)
+        self.assertEqual(pose_batch(log, 'worker', 'verify', 9, 9)['products'], 10)
+        for bad in (paid, row, log + row, log.replace('bones=12', 'bones=65537'),
+                    log.replace('sent=1', 'sent=0'), log.replace('checked=10', 'checked=0'),
+                    log.replace('used=1', 'used=0'), log.replace('models=2', 'models=7'),
+                    log + 'Fork skeleton fallback sync=9 reason=busy\n'):
+            with self.assertRaises(RuntimeError):
+                pose_batch(bad, 'worker', 'verify', 9, 9)
+        with self.assertRaises(RuntimeError):
+            pose_batch(log, 'inline', 'verify', 9, 9)
+        with self.assertRaises(RuntimeError):
+            pose_batch(log, 'worker', 'packed', 9, 9)
+
     def test_transform_publication_coverage(self):
         from test_battle_distribution import transform_reduction
         paid = 'Fork tick poses sync=3 step=3\nFork tick poses sync=4 step=4\n'

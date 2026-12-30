@@ -1,4 +1,5 @@
 #include "game/render/frame_handoff.hpp"
+#include "game/anim/pose_publication.hpp"
 #include "game/render/view_visibility.hpp"
 #include "game/render/hierarchy_model.hpp"
 #include "game/render/tick_attachments.hpp"
@@ -1096,9 +1097,10 @@ Game_Mode_ACT* Local_Mode_ACT(I32 submode) {
 }
 Game_Mode_ACT* Local_Space_Battle_ACT() { return Local_Mode_ACT(2); }
 // Same native boundaries as Load_Space_Mode_ACN and Enable_Model_Cull_Trees_UR.
-// No virtual calls during publication. Only the numeric cull hierarchy and
-// endpoint frusta go to the worker. Camera motion after this tick is legal.
-void Publish_Space_Visibility_ACT(Game_Mode_ACT* mode,unsigned frame,engine::graphics::tick_transforms::Tick& transforms) {
+// No virtual calls during publication. Separate workers own the copied
+// rig data and numeric cull trees. Camera motion after this tick is legal.
+void Publish_Space_Visibility_ACT(Game_Mode_ACT* mode,unsigned frame,engine::graphics::tick_transforms::Tick& transforms,
+                                  unsigned pose_batches) {
     using namespace engine::graphics;
     if (!mode || mode->Vtable!=engine::modes::Native_Mode_Table(engine::modes::Mode_Kind::Space).data()) return;
     void* wrapper=nullptr;
@@ -1112,14 +1114,19 @@ void Publish_Space_Visibility_ACT(Game_Mode_ACT* mode,unsigned frame,engine::gra
     if (!scene.Camera || !a || !b || scene.Terrain || members.Debug_Camera || !members.Submit) return;
     // Root history is a simulation product. Build it even if both CPU
     // packets are busy or either spatial tree exceeds the packet budget.
+    if (pose_batches) engine::animation::poses::publication.Begin(frame,pose_batches==2);
     const auto& sentinel=members.Renderables.Sentinel;
     for (auto* node=sentinel.RingNext;node!=&sentinel;node=node->RingNext) {
         const auto* member=static_cast<const MultiLinkedListMember*>(node->Reserved18);
         const auto* object=static_cast<const Renderable*>(member);
         if (!object || object->Parent!=layer) continue;
         const auto root=transforms.Root(object->Transform,layer);
-        if (root && tick_attachments::Known(object))
-            tick_attachments::Observe(*static_cast<const Hierarchy_Model*>(object),root,transforms);
+        if (root && tick_attachments::Known(object)) {
+            const auto& model=*static_cast<const Hierarchy_Model*>(object);
+            if (pose_batches && (model.Flags[0]&0x20) && !model.Mode)
+                engine::animation::poses::publication.Capture(root,model.Skeleton,model.Transform);
+            tick_attachments::Observe(model,root,transforms);
+        }
     }
     visibility::ticks.Publish(layer,rigid::epoch,frame,*a,a->Count,*b,b->Count,
                               *static_cast<const Camera_Geometry*>(scene.Camera),Membership_Revision(layer),
@@ -1332,6 +1339,10 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                         engine::development::Environment("EAW_FORK_SCENE_REUSE")=="1";
                     engine::graphics::visibility::ticks.verify=engine::graphics::frames::scene_reuse &&
                         engine::development::Environment("EAW_FORK_TICK_CULL")=="verify";
+                    const unsigned pose_batches=engine::graphics::frames::scene_reuse &&
+                        engine::animation::Pose_Session::Current() &&
+                        engine::development::Environment("EAW_FORK_POSE_BATCH")!="inline" ?
+                        (pose_mode=="verify" ? 2u : 1u) : 0u;
                     const bool parallel_transforms=engine::graphics::frames::scene_reuse &&
                         engine::development::Environment("EAW_FORK_TRANSFORM_REDUCTION")!="inline";
                     const auto lasers=rigid_frames ? engine::development::Environment("EAW_FORK_LASER_FRAMES") : "";
@@ -1539,6 +1550,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                     return owner && !owner->Tactical_Paused ? owner : nullptr;
                                 };
                                 auto* initial_owner=pose_owner();
+                                if (pose_batches) engine::animation::poses::publication.Invalidate();
                                 if (engine::graphics::frames::scene_reuse)
                                     engine::graphics::visibility::ticks.Invalidate();
                                 engine::graphics::tick_transforms::Tick transforms(initial_owner,
@@ -1626,9 +1638,11 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                     const auto after=final_owner ? U32(final_owner->Frame) : 0;
                                     if (engine::graphics::frames::scene_reuse && engine::graphics::frames::Enabled() &&
                                         transforms.Accepts(final_owner,epoch,sync,after))
-                                        Publish_Space_Visibility_ACT(final_owner,new_frame,transforms);
-                                    if (!transforms.Publish(final_owner,epoch,sync,after))
+                                        Publish_Space_Visibility_ACT(final_owner,new_frame,transforms,pose_batches);
+                                    if (!transforms.Publish(final_owner,epoch,sync,after)) {
                                         engine::graphics::visibility::ticks.Invalidate();
+                                        engine::animation::poses::publication.Invalidate();
+                                    } else if (pose_batches) engine::animation::poses::publication.Publish();
                                 }
                             }
                         }
@@ -1764,6 +1778,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                             }
                         }
                     }while(!engine::application::Current().Quit);
+                    engine::animation::poses::publication.Reset();
                     engine::graphics::tick_transforms::Drain();
                     engine::graphics::visibility::ticks.Reset();
                     engine::graphics::frames::Drain("quit");

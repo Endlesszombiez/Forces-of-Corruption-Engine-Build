@@ -1,4 +1,5 @@
 #include "game/anim/animated_pose.hpp"
+#include "pose_publication.hpp"
 #include "game/render/tick_transforms.hpp"
 #include "game/anim/pose_session.hpp"
 #include "game/anim/animation_math.hpp"
@@ -123,28 +124,32 @@ float Evaluate_Static_Skeleton(void* self, std::uintptr_t, const float* root) {
     if(!skeleton->Count) return *(graphics::Statistics_Field<float,0x24>()+graphics::Statistics().Index*12);
     auto* first = &skeleton->Matrices[0].First[0];
     root=graphics::tick_transforms::Evaluation::Select(root);
-    for (std::size_t i = 0; i < 12; ++i) first->Row[i / 4][i % 4] = root[i];
-    for (std::int32_t i = 1; i < skeleton->Count; ++i) {
-        const auto parent_index = skeleton->Constants->Parents.First[i];
-        if (!skeleton->Animation) {
-            Compose_Skeleton(skeleton->Matrices[0].First[parent_index], skeleton->Constants->Local.First[i], skeleton->Matrices[0].First[i], false);
-            const auto flags = skeleton->Flags.First[i];
-            skeleton->Flags.First[i] = static_cast<std::uint8_t>(flags ^ (((flags << 2) ^ flags) & 4));
-        } else {
-            Bone_Matrix local;
-            // alAnim slots 12/14: alRawAnim 19e780/19eba0 and alQuantizedAnim
-            // 1a0240/1a0570. Arguments (this,joint,float frame[,Bone_Matrix*]); slot14 AL.
-            Slot<void (*)(void*, std::int32_t, float, Bone_Matrix*)>(skeleton->Animation, 12)(skeleton->Animation, i - 1, skeleton->Rate, &local);
-            Compose_Skeleton(skeleton->Matrices[0].First[parent_index], local, skeleton->Matrices[0].First[i], true);
-            const auto enabled = Slot<std::uint8_t (*)(void*, std::int32_t, float)>(skeleton->Animation, 14)(skeleton->Animation, i - 1, skeleton->Rate);
-            skeleton->Flags.First[i] = static_cast<std::uint8_t>(skeleton->Flags.First[i] ^ (((enabled << 2) ^ skeleton->Flags.First[i]) & 4));
+    const auto prepared=poses::publication.Lookup(*skeleton,root);
+    if (!prepared || prepared.verify) {
+        for (std::size_t i = 0; i < 12; ++i) first->Row[i / 4][i % 4] = root[i];
+        for (std::int32_t i = 1; i < skeleton->Count; ++i) {
+            const auto parent_index = skeleton->Constants->Parents.First[i];
+            if (!skeleton->Animation) {
+                Compose_Skeleton(skeleton->Matrices[0].First[parent_index], skeleton->Constants->Local.First[i], skeleton->Matrices[0].First[i], false);
+                const auto flags = skeleton->Flags.First[i];
+                skeleton->Flags.First[i] = static_cast<std::uint8_t>(flags ^ (((flags << 2) ^ flags) & 4));
+            } else {
+                Bone_Matrix local;
+                // alAnim slots 12/14: alRawAnim 19e780/19eba0 and alQuantizedAnim
+                // 1a0240/1a0570. Arguments (this,joint,float frame[,Bone_Matrix*]); slot14 AL.
+                Slot<void (*)(void*, std::int32_t, float, Bone_Matrix*)>(skeleton->Animation, 12)(skeleton->Animation, i - 1, skeleton->Rate, &local);
+                Compose_Skeleton(skeleton->Matrices[0].First[parent_index], local, skeleton->Matrices[0].First[i], true);
+                const auto enabled = Slot<std::uint8_t (*)(void*, std::int32_t, float)>(skeleton->Animation, 14)(skeleton->Animation, i - 1, skeleton->Rate);
+                skeleton->Flags.First[i] = static_cast<std::uint8_t>(skeleton->Flags.First[i] ^ (((enabled << 2) ^ skeleton->Flags.First[i]) & 4));
+            }
+            if (skeleton->Flags.First[i] & 2) {
+                Bone_Matrix local = skeleton->Matrices[0].First[i];
+                multiply_resource_transforms(&local.Row[0][0], &skeleton->Matrices[2].First[i].Row[0][0], &skeleton->Matrices[0].First[i].Row[0][0]);
+            }
+            Compose_Skeleton(skeleton->Matrices[0].First[i], skeleton->Constants->Inverse_Bind.First[i], skeleton->Matrices[1].First[i], true);
         }
-        if (skeleton->Flags.First[i] & 2) {
-            Bone_Matrix local = skeleton->Matrices[0].First[i];
-            multiply_resource_transforms(&local.Row[0][0], &skeleton->Matrices[2].First[i].Row[0][0], &skeleton->Matrices[0].First[i].Row[0][0]);
-        }
-        Compose_Skeleton(skeleton->Matrices[0].First[i], skeleton->Constants->Inverse_Bind.First[i], skeleton->Matrices[1].First[i], true);
     }
+    if (prepared) prepared.Commit(*skeleton);
     auto* counter=graphics::Statistics_Field<float,0x24>()+graphics::Statistics().Index*12;
     *counter+=static_cast<float>(skeleton->Count);
     return *counter;
