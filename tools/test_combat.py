@@ -484,6 +484,13 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
             completed = set(map(int, re.findall(
                 r'^Fork replay sync=\d+ serial=(\d+) mode=worker .*? status=0 errors=0 ', gameplay, re.M)))
             observed = [row for row in runs if row[0] in completed]
+            registers = [tuple(map(int, row)) for row in re.findall(
+                r'^Fork object registers sync=\d+ serial=(\d+) compiled=(\d+) draws=(\d+)$', gameplay, re.M)]
+            grouped = {row[0] for row in observed}
+            materialized = sum(draws for serial, _, draws in registers if serial in grouped)
+            require(materialized and all(compiled == draws for _, compiled, draws in registers),
+                    f'Incomplete object registers or no successful presentation in {log}')
+            print('Complete object uploads on presented worker frames', materialized, flush=True)
             require(any(row[4] for row in observed)
                     and all(groups > 0 and tasks >= 2*groups and tasks == recorded
                             and inherited <= tasks-groups and not cut

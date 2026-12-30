@@ -233,6 +233,54 @@ void Retime_Cases() {
         pose.inputs.light_lanes=lanes;
         object(packed,3,5,7);
         object(later,5,7,9);
+        for (unsigned variant=0;variant<5;++variant) {
+            Tape tape;
+            CHECK(tape.Init(4096));
+            tape.offer=true;
+            tape.serial=11;
+            tape.controls=_mm_getcsr();
+            gfx::frames::capturing=&tape;
+            auto pair=pose.endpoints;
+            auto rows=pose.sampled;
+            mw::Capture capture(&pair,pair,&rows,.25f);
+            capture.grouped=variant!=1;
+            capture.semantics=pose.semantics;
+            capture.inputs=pose.inputs;
+            float expected[48];
+            std::memcpy(expected,packed,sizeof expected);
+            if (variant==2) std::memcpy(expected+36,expected+32,16);
+            if (variant==3) expected[28]+=1;
+            if (variant==4) capture.semantics|=mw::Fixed_Pose;
+            auto* data=static_cast<float*>(tape.Space(sizeof expected));
+            std::memcpy(data,expected,sizeof expected);
+            auto input=mesh;
+            input.constants=data;
+            CHECK(mw::Record(input,capture,&rows,pose.view,pose.projection,data));
+            auto* cmd=static_cast<mw::Library*>(tape.mesh_index)->Find(mesh,&capture);
+            CHECK(cmd && cmd->pose->output.registers==data);
+            CHECK(tape.result.object_outputs==unsigned(!variant));
+            if (!variant) {
+                CHECK(cmd->pose->output.payload==data);
+                if (lanes==3) CHECK(data[35]==371.f);
+                std::memset(data,0xcc,(32+lanes)*sizeof(float));
+            } else CHECK(!std::memcmp(data+16,expected+16,128));
+            pair={}; rows={}; capture.inputs={};
+            gfx::frames::capturing=nullptr;
+            tape.offer=false;
+            Sample_Device gpu{cmd->mesh,expected,S_OK,S_OK};
+            CHECK(cmd->Submit(&gpu)==S_OK && !std::memcmp(data,expected,sizeof expected));
+            CHECK(tape.result.object_draws==unsigned(!variant));
+            if (!variant) {
+                Tape::Result target{};
+                gfx::frames::sample_result=&target;
+                gfx::frames::sample_alpha=.75f;
+                Sample_Device second{cmd->mesh,later,S_OK,S_OK};
+                CHECK(cmd->Submit(&second)==S_OK && target.retimed_worlds==1);
+                second.Verify(expected);
+                gfx::frames::sample_result=nullptr;
+                gfx::frames::sample_alpha=-1.f;
+            }
+        }
         Check_Draw(draw,true);
         source={}; // Drop the first submission's receipts before testing stats isolation.
         run(.75f,later);

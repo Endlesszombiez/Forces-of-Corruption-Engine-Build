@@ -190,6 +190,7 @@ static std::uintptr_t Render_Mesh(void* self,void* argument,std::uintptr_t pass_
     if (owned_skin) palette.Activate(Transforms(),indices);
     else if (!geometry) Bind_Mesh_Transforms_If_Present(p->Mesh);
     mesh_world::Capture pose(sampled_id && interpolate ? self : nullptr,endpoints,sampled,alpha);
+    pose.grouped=Sealed;
     pose.observe=motion_check::active && rigid::active && rigid::active->Main_Pass();
     // Signature from call site 14015e22c: RCX renderer, RDX argument, R8 self, EAX count.
     using Count=std::int32_t(*)(void*,void*,void*);

@@ -25,7 +25,7 @@ struct Capture {
     const void* sampled;
     float alpha;
     unsigned semantics=0;
-    bool observe=false;
+    bool observe=false,grouped=false;
     Object_Inputs inputs{};
     unsigned long long serial=frames::Serial();
 
@@ -143,7 +143,40 @@ struct Snapshot {
         float* registers=nullptr;
         unsigned matrix=0,controls=0;
         bool transpose=false;
+        // Extra destinations are relative to the packed register payload,
+        // never to a live device cache. 255 is outside both legal spans.
+        unsigned char world=255,eye=255,light=255;
+        float* payload=nullptr;
     } output;
+
+    // The common rigid layout uses affine world rows plus a full clip
+    // matrix. Require a unique disjoint location for every object-space
+    // value, preserving W when the light shares a register with a scalar.
+    bool Compile_Object(const frames::Mesh& mesh,const float* world,const Binding& clip,
+                        float* storage) noexcept {
+        if (semantics!=(World|Clip|Eye|Light)) return false;
+        float eye[4],light[4];
+        Binding rows{},e{},l{};
+        if (!Locate(mesh,world,rows,true) || rows.ambiguous || rows.registers!=3 ||
+            !Object_Vectors(world,eye,light) || !Locate_Vector(mesh,eye,4,e) ||
+            !Locate_Vector(mesh,light,inputs.light_lanes,l)) return false;
+        const Binding slots[]={clip,rows,e,l};
+        for (unsigned i=1;i<4;++i) {
+            const auto& a=slots[i];
+            for (unsigned j=0;j<i;++j) {
+                const auto& b=slots[j];
+                if (a.offset<b.offset+b.registers && b.offset<a.offset+a.registers) return false;
+            }
+            for (unsigned j=0;j<a.lanes;++j)
+                if (!std::isfinite(storage[4*a.offset+j])) return false;
+        }
+        output.payload=storage;
+        output.world=static_cast<unsigned char>(rows.offset);
+        output.eye=static_cast<unsigned char>(e.offset);
+        output.light=static_cast<unsigned char>(l.offset);
+        for (auto span:{rows,e,l}) std::memset(storage+4*span.offset,0,span.lanes*sizeof(float));
+        return true;
+    }
 
     static bool Reference(const Capture& capture,const rigid::Matrix& target,const void* view,
                           const void* projection,float (&out)[3][16]) noexcept {
@@ -173,6 +206,8 @@ struct Snapshot {
             if (!(semantics&(1u<<i)) || !Locate(mesh,reference[i],found) || found.ambiguous) continue;
             for (float x:reference[i]) if (!std::isfinite(x)) return;
             output={storage+4*found.offset,unsigned(i),tape.controls,found.transpose};
+            if (capture.grouped && i==2 && Compile_Object(mesh,reference[0],found,storage))
+                ++tape.result.object_outputs;
             std::memset(output.registers,0,64);
             ++tape.result.deferred_sources;
             if (cached) ++tape.result.cached_sources;
@@ -189,6 +224,13 @@ struct Snapshot {
         if (!endpoints.Interpolate(alpha,target) || std::memcmp(&target,&sampled,sizeof target)) return false;
         float matrices[3][16];
         Project(target,view,projection,1u<<output.matrix,matrices);
+        if (output.payload) {
+            float eye[4],light[4];
+            if (!Object_Vectors(matrices[0],eye,light)) return false;
+            std::memcpy(output.payload+4*output.world,target.row,48);
+            std::memcpy(output.payload+4*output.eye,eye,16);
+            std::memcpy(output.payload+4*output.light,light,inputs.light_lanes*sizeof(float));
+        }
         if (output.transpose) math::Matrix_Transpose(output.registers,matrices[output.matrix]);
         else std::memcpy(output.registers,matrices[output.matrix],64);
         return true;
@@ -307,6 +349,7 @@ struct Draw {
             if (SUCCEEDED(hr)) {
                 auto& stats=*pose->result;
                 ++stats.source_draws;
+                stats.object_draws+=pose->output.payload!=nullptr;
                 ++stats.world_draws;
                 if (pose->endpoints.id>>63) ++stats.tick_worlds;
                 else if (pose->endpoints.id>>62) ++stats.derived_worlds;

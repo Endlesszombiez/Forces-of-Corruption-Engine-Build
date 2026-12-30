@@ -85,6 +85,7 @@ public:
         unsigned view_meshes=0,view_poses=0,view_moved=0;
         unsigned pose_draws=0,pose_endpoints=0;
         unsigned deferred_sources=0,cached_sources=0,source_draws=0;
+        unsigned object_outputs=0,object_draws=0;
         unsigned long long endpoint_id=0;
         unsigned world_draws=0,world_rejected=0,tick_worlds=0,derived_worlds=0;
     } result;
