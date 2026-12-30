@@ -102,6 +102,8 @@ public:
         struct Skin {
             unsigned attempts=0,unbound=0,layout=0,overwritten=0,capacity=0,recorded=0;
             unsigned draws=0,bones=0,unique=0,replayed=0,roots=0,root_only=0;
+            unsigned grouped=0,compiled=0,submitted=0,repeated=0,exhausted=0;
+            long long worker_first=0,worker_last=0;
             long long first=0,last=0;
         } skin;
         unsigned asset_bindings=0,asset_draws=0,tick_bindings=0,tick_draws=0;

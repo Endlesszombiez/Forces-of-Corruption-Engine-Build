@@ -2,6 +2,7 @@
 #include "mesh_submission.hpp"
 #include "mesh_render.hpp"
 #include "mesh_batch.hpp"
+#include "mesh_inputs.hpp"
 #include "material_frame.hpp"
 #include "depth_packet.hpp"
 #include "opaque_dispatch.hpp"
@@ -102,12 +103,14 @@ struct Prepared_Groups {
         // Rebuild the original per-effect insertion order. Earlier effect
         // callbacks may inspect later arrays before their actual sort.
         const bool ordinary=phase!=6 && Postprocess().Pending.Last==Postprocess().Pending.First;
+        auto* inputs=mesh_inputs::Frame::Current(job.serial);
         bool local[opaque::Packet::group_limit];
         unsigned private_tasks=0,phase_tasks=0,material=0,skin=0,technique=0;
         for (unsigned i=0;i<s.groups;++i) {
             const auto& g=p->groups[s.start+i];
             alD3dEffect* target=nullptr;
             bool eligible=ordinary;
+            bool prepared=g.gathered && inputs && p->bank;
             for (unsigned k=0;k<g.count;++k) {
                 const auto ordinal=p->members[g.first+k];
                 auto* renderer=bucket[ordinal-s.first].Base.Context;
@@ -119,6 +122,13 @@ struct Prepared_Groups {
                 }
                 if (eligible && (!Known_Mesh_Task(bucket[ordinal-s.first]) ||
                     !materials::Rigid_Material(renderer,effect))) eligible=false;
+                if (prepared && eligible) {
+                    const auto& task=bucket[ordinal-s.first];
+                    const auto* input=inputs->Inspect(task);
+                    prepared=input && input->ordinal==ordinal && input->geometry &&
+                        input->skeleton==task.Material && input->mesh_key==reinterpret_cast<std::uintptr_t>(task.Mesh) &&
+                        p->bank->Lookup(ordinal,input->pool,input->palette);
+                }
                 target=effect;
             }
             auto& range=target->Cached;
@@ -127,7 +137,8 @@ struct Prepared_Groups {
                 return false;
             }
             local[i]=eligible && materials::effect.Matches(target) && materials::d3dx.Matches(target->Effect) &&
-                target->Technique && !target->CPU_Skinning && !target->Software_Processing && !target->Cache;
+                target->Technique && !target->CPU_Skinning && !target->Software_Processing &&
+                (!target->Cache || (target->Lod && prepared));
             if (local[i]) private_tasks+=g.count;
             else if (!ordinary) phase_tasks+=g.count;
             else if (!eligible) material+=g.count;
@@ -164,6 +175,10 @@ struct Prepared_Groups {
         work=&job;
         packet=p;
         section=&s;
+        if (!work->reported) {
+            work->reported=true;
+            t->result.skin.exhausted+=p->exhausted;
+        }
         stats.thread=p->thread;
         ++stats.accepted;
         stats.phase+=phase_tasks;
@@ -321,7 +336,11 @@ static void Process_Group(void* self,void* context,const Prepared_Groups* groups
             Mesh_Pass draws(self,range.Last()-range.First());
             for(std::uint32_t i=0;i<static_cast<std::uint64_t>(range.Last()-range.First());++i) {
                 if (run.in_pass && frames::Recording() && submission::mode==submission::Mode::Off) {
-                    const unsigned taken=Draw_Rigid_Run(range.First()+i,range.Last(),self,context,range);
+                    // A nested device reset can invalidate a published packet.
+                    const auto* job=range.Local() && groups ? groups->work : nullptr;
+                    const auto* ready=job && job->serial==frames::Serial() && frames::capturing &&
+                        job->generation==frames::capturing->generation ? job->lease.Poll() : nullptr;
+                    const unsigned taken=Draw_Opaque_Run(range.First()+i,range.Last(),self,context,range,ready);
                     if (taken) {
                         i+=taken-1;
                         continue;

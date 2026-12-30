@@ -1,5 +1,6 @@
 #pragma once
 #include "transform_state.hpp"
+#include "skin_program.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -54,7 +55,15 @@ struct Builder {
         return true;
     }
 };
+struct Prepared {
+    const skin_program::Program* program=nullptr;
+    const float* expanded=nullptr;
+    const float* packed=nullptr;
+    explicit operator bool() const noexcept { return program!=nullptr; }
+};
 struct Binding {
+    Prepared prepared{};
+    bool gathered=false;
     inline static thread_local Binding* active=nullptr;
     Binding* outer=active;
     Transform_State* bound=nullptr;
@@ -161,6 +170,15 @@ inline std::uint8_t* Copy(Transform_State& state,std::int32_t* count,
     if (draw && state.Use_Indices) Binding::Resolve(source,indices);
     if (indices->Count<0 || indices->Count>256 || !source ||
         (indices->Count && (!indices->Values || !source->Rows))) return nullptr;
+    if (auto* b=Binding::active; draw && b && b->bound==&state && state.Use_Indices &&
+        source==&b->source && indices==&b->indices && b->prepared &&
+        b->prepared.program->count==unsigned(indices->Count) && indices->Count<=85) {
+        // Preserve the ABI scratch lifetime even for an off-thread gather.
+        std::memcpy(output,b->prepared.expanded,indices->Count*48);
+        if (count) *count=indices->Count;
+        b->gathered=true;
+        return output;
+    }
     for (int i=0;i<indices->Count;++i) {
         const auto index=indices->Values[i];
         if (index<0 || index>=source->Count) return nullptr;

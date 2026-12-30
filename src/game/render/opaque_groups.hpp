@@ -1,5 +1,6 @@
 #pragma once
 #include "effect_order.hpp"
+#include "skin_runs.hpp"
 #include "game/threading/snapshot_work.hpp"
 
 namespace engine::graphics::opaque {
@@ -8,8 +9,24 @@ namespace engine::graphics::opaque {
 // can only cause a whole-phase miss during rebind on the producer.
 struct Packet {
     static constexpr unsigned capacity=2048,group_limit=128,phases=12;
-    struct Input { unsigned tag,key; };
-    struct Group { unsigned tag,first,count; };
+    static_assert(capacity==skin_runs::Bank::limit);
+    struct Input { unsigned tag,key; skin_inputs::Range palette{}; };
+    struct Group { unsigned tag,first,count; bool gathered=false; };
+    std::shared_ptr<skin_runs::Bank> bank;
+    bool requested=false;
+    unsigned exhausted=0;
+    void Offer(unsigned id,const std::shared_ptr<skin_inputs::Pool>& pool,skin_inputs::Range range) noexcept {
+        if (!range.paid || !pool || id>=capacity) return;
+        if (!requested) {
+            requested=true;
+            if (!bank) {
+                try { bank=std::make_shared_for_overwrite<skin_runs::Bank>(); }
+                catch (const std::bad_alloc&) { ++exhausted; return; }
+            }
+            bank->source=pool;
+        }
+        if (bank && bank->source==pool) rows[id].palette=range;
+    }
     struct Section {
         unsigned first,count,start,groups;
         bool valid;
@@ -22,7 +39,10 @@ struct Packet {
     unsigned used=0,last=0,thread=0;
     bool sort=true;
     void Clear() noexcept {
-        used=last=thread=0;
+        used=last=thread=exhausted=0;
+        requested=false;
+        if (bank && bank.use_count()>1) bank.reset();
+        if (bank) bank->Clear();
         sort=true;
         for (auto& section:sections) section={};
     }
@@ -85,6 +105,21 @@ private:
         // Translated frames already have a sealed order page. Only compile
         // their group spans. The existing page must still match at use.
         if (sort) for (unsigned i=s.start;i<s.start+s.groups;++i) Sort(groups[i]);
+        if (requested && bank) for (unsigned i=s.start;i<s.start+s.groups;++i) {
+            auto& group=groups[i];
+            // All members must be tick-sourced, even on translated frames.
+            // Use insertion ordinals regardless of later sorting.
+            bool paid=true;
+            for (unsigned j=0;j<group.count;++j)
+                paid &= rows[members[group.first+j]].palette.paid;
+            if (!paid) continue;
+            group.gathered=true;
+            for (unsigned j=0;j<group.count;++j) {
+                const auto id=members[group.first+j];
+                bank->Stage(id,rows[id].palette);
+                if (!bank->Prepare(id)) { group.gathered=false; ++exhausted; break; }
+            }
+        }
         return true;
     }
     void Sort(const Group& group) noexcept {
@@ -146,6 +181,7 @@ struct Work {
     Queue::Lease lease;
     unsigned long long serial=0,generation=0;
     unsigned captured=0;
+    mutable bool reported=false;
     Writer Open(void* context) noexcept;
     static void Observe(Writer& writer,unsigned ordinal,void* renderer) noexcept;
     void Publish(Writer& writer) noexcept;

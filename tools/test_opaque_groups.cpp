@@ -330,6 +330,81 @@ Reference Capture(Queue& queue,Queue::Lease& lease,unsigned seed) {
     return expected; // destroy producer storage before submitting the worker
 }
 
+void Gathered_Groups() {
+    using namespace engine::graphics;
+    auto queue=std::make_unique<Queue>();
+    auto pool=std::make_shared<skin_inputs::Pool>();
+    for (unsigned i=0;i<4;++i)
+        for (unsigned k=0;k<12;++k) pool->matrices[i][k]=float(i*12+k);
+    const int order[]={3,0,3,2};
+    std::memcpy(pool->indices,order,sizeof order);
+    const skin_inputs::Range range{0,4,0,4,true};
+    for (bool sort:{false,true}) {
+        Queue::Lease lease;
+        auto* p=lease.Acquire(*queue);
+        CHECK(p);
+        p->Clear();
+        p->sort=sort;
+        opaque::Writer writer{p};
+        CHECK(writer.Begin(0,4));
+        for (unsigned i=4;i--;) {
+            const auto id=p->used+i;
+            CHECK(writer.Put(i,i%2,7-i));
+            if (i!=3) p->Offer(id,pool,range);
+        }
+        CHECK(lease.Submit());
+        const auto deadline=GetTickCount64()+5000;
+        while (!lease.Poll() && GetTickCount64()<deadline) Sleep(1);
+        const auto* ready=lease.Poll();
+        CHECK(ready && ready->thread!=GetCurrentThreadId() && !ready->exhausted);
+        CHECK(ready->groups[0].gathered && !ready->groups[1].gathered);
+        auto bank=ready->bank;
+        CHECK(bank && bank->source==pool);
+        const auto view=bank->Lookup(2,pool.get(),range);
+        CHECK(view && view.program->unique==3 && view.program->roots==1);
+        CHECK(!bank->Lookup(1,pool.get(),range));
+        auto changed=range;
+        ++changed.offset;
+        CHECK(!bank->Lookup(2,pool.get(),changed));
+        CHECK(!bank->Lookup(2,nullptr,range));
+        queue->Reset();
+        CHECK(!lease.Poll());
+        float restored[48]{};
+        CHECK(view.program->Expand(view.packed,12,restored));
+        CHECK(!std::memcmp(restored,view.expanded,sizeof restored));
+        for (unsigned i=0;i<4;++i)
+            CHECK(!std::memcmp(restored+i*12,pool->matrices[order[i]],48));
+
+        skin_inputs::Source source{};
+        skin_inputs::Indices indices{};
+        Transform_State state{};
+        state.Context=&source;
+        unsigned reads=0;
+        std::uint8_t bytes[256*48]{};
+        int count=0;
+        {
+            skin_inputs::Binding draw(pool.get(),range,&source,&indices,&reads);
+            draw.prepared=view;
+            draw.Activate(state,&indices);
+            CHECK(skin_inputs::Copy(state,&count,bytes,true)==bytes && count==4 && reads==1);
+            CHECK(draw.gathered && !std::memcmp(bytes,restored,sizeof restored));
+        }
+        bank->Clear();
+        bank->source=pool;
+        CHECK(!bank->Lookup(2,pool.get(),range) && !bank->Prepare(2));
+        changed=range;
+        changed.offset=skin_inputs::Pool::index_limit;
+        bank->Stage(0,changed);
+        CHECK(!bank->Prepare(0));
+        bank->Stage(0,range);
+        pool->indices[0]=-1;
+        CHECK(!bank->Prepare(0));
+        pool->indices[0]=3;
+        for (unsigned i=0;i<skin_runs::Bank::capacity/4;++i) CHECK(bank->Prepare(0));
+        CHECK(!bank->Prepare(0) && !bank->Lookup(0,pool.get(),range));
+    }
+}
+
 void Workers() {
     auto queue=std::make_unique<Queue>();
     for (unsigned i=0;i<8;++i) {
@@ -363,6 +438,7 @@ int main() {
     Rebind(*packet);
     Reverse_Capture(*packet);
     Reverse_Capacity(*packet);
+    Gathered_Groups();
     Workers();
     std::puts("Opaque group native order, bounds, recycling and worker checks passed");
     return 0;

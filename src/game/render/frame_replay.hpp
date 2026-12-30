@@ -623,6 +623,9 @@ void Complete(const char* reason) noexcept {
         "Fork vertex file serial=%llu requested=%u submitted=%u skipped=%u trimmed=%u registers=%u written=%u errors=%u\n",
         t.serial,r.vs.requested,r.vs.submitted,r.vs.skipped,r.vs.trimmed,r.vs.registers,r.vs.written,r.errors);
     const auto& sk=r.skin;
+    if (sk.grouped || sk.submitted || sk.repeated || sk.exhausted) std::fprintf(stderr,
+        "Fork skin groups serial=%llu grouped=%u compiled=%u submitted=%u repeated=%u exhausted=%u first=%lld last=%lld errors=%u\n",
+        t.serial,sk.grouped,sk.compiled,sk.submitted,sk.repeated,sk.exhausted,sk.worker_first,sk.worker_last,r.errors);
     if (sk.attempts || sk.draws) std::fprintf(stderr,
         "Fork skin draws serial=%llu attempts=%u unbound=%u layout=%u overwritten=%u capacity=%u recorded=%u draws=%u bones=%u unique=%u replayed=%u roots=%u root_only=%u first=%lld last=%lld errors=%u\n",
         t.serial,sk.attempts,sk.unbound,sk.layout,sk.overwritten,sk.capacity,sk.recorded,

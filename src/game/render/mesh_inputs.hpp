@@ -38,6 +38,7 @@ struct Local {
     unsigned* uses=nullptr;
     unsigned* bypass=nullptr;
     bool lit=false;
+    unsigned ordinal=opaque::Packet::capacity;
 };
 class Frame {
     static constexpr unsigned limit=8192;
@@ -46,7 +47,7 @@ class Frame {
         Local local[limit];
         Geometry geometry[limit];
         Levels levels;
-        std::unique_ptr<skin_inputs::Pool> pool;
+        std::shared_ptr<skin_inputs::Pool> pool;
     };
     inline static thread_local std::unique_ptr<Storage> spare;
     inline static thread_local Frame* current=nullptr;
@@ -55,6 +56,7 @@ class Frame {
     unsigned count=0,draws=0,skipped=0,lights=0;
     unsigned runs=0,batched=0,recorded=0,retained=0,cut=0;
     unsigned singles=0,single_recorded=0;
+    unsigned skin_runs=0,skin_tasks=0,skin_recorded=0,skin_held=0,skin_cut=0;
     unsigned long long serial=0;
     skin_inputs::Builder builder;
     unsigned skin_reads=0,skin_misses=0,skin_sources[6]{};
@@ -169,6 +171,9 @@ public:
             "Fork geometry page serial=%llu bytes=%zu published=%u levels=%u shared=%u borrowed=%u misses=%u allocation=%u\n",
             serial,bytes,publish ? entries+tick_distinct : 0u,
             publish ? levels : 0u,publish ? shared : 0u,publish ? 0u : shared,misses,allocation);
+        if (serial && skin_runs) std::fprintf(stderr,
+            "Fork skin runs serial=%llu groups=%u tasks=%u recorded=%u inherited=%u cut=%u\n",
+            serial,skin_runs,skin_tasks,skin_recorded,skin_held,skin_cut);
         if (serial && singles) std::fprintf(stderr,
             "Fork rigid single serial=%llu tasks=%u recorded=%u cut=%u\n",
             serial,singles,single_recorded,singles-single_recorded);
@@ -216,6 +221,9 @@ public:
             if (!meshes) return true;
         }
         storage=std::move(spare);
+        // A late worker owns the previous numeric snapshot until it retires.
+        // Never rewrite that storage or wait for its job.
+        if (storage && storage->pool.use_count()>1) storage->pool.reset();
         if (!storage) storage.reset(new(std::nothrow) Storage);
         if (!storage) return false;
         outer=current;
@@ -233,10 +241,14 @@ public:
             while (dense ? left!=0 : n!=&list.Sentinel) {
                 auto* base=dense ? &dense[--left].Base : static_cast<Render_Task*>(n->Links[1]);
                 if (!dense) n=n->Next;
+                unsigned ordinal=opaque::Packet::capacity;
                 if constexpr (!std::is_same_v<Capture,std::nullptr_t>) {
                     // Proxies copy the exact key and effect reference. Take
                     // the numeric input before any skipped geometry branch.
-                    if (dense && capture->left) opaque::Work::Observe(*capture,left,base->Context);
+                    if (dense && capture->left) {
+                        ordinal=capture->packet->used+left;
+                        opaque::Work::Observe(*capture,left,base->Context);
+                    }
                 }
                 if (!base || base->VTable!=table) continue;
                 auto& task=*reinterpret_cast<Mesh_Render_Task*>(base);
@@ -250,7 +262,10 @@ public:
                 if (indices->Count) {
                     const bool valid=trusted && trusted(task);
                     auto& pool=storage->pool;
-                    if (valid && !pool) pool.reset(new(std::nothrow) skin_inputs::Pool);
+                    if (valid && !pool) {
+                        try { pool=std::make_shared_for_overwrite<skin_inputs::Pool>(); }
+                        catch (const std::bad_alloc&) {}
+                    }
                     auto copy=[&](void* out) noexcept {
                         const auto reason=copy_skin ? copy_skin(task,out) : 1u;
                         ++skin_sources[reason];
@@ -282,6 +297,12 @@ public:
                     local.uses=&uses;
                     local.bypass=&bypass;
                     if constexpr (!std::is_same_v<Bind,std::nullptr_t>) bind(base->Context,hint.material);
+                    if constexpr (!std::is_same_v<Capture,std::nullptr_t>) {
+                        if (ordinal<opaque::Packet::capacity && palette.paid) {
+                            local.ordinal=ordinal;
+                            capture->packet->Offer(ordinal,storage->pool,palette);
+                        }
+                    }
                 }
                 std::memcpy(value.matrix,task.Matrix,sizeof value.matrix);
                 std::memcpy(value.bounds,base->Argument,sizeof value.bounds);
@@ -313,6 +334,14 @@ public:
             task.Base.SelectedContext!=(item.lit ? value.lighting : nullptr) ||
             task.Base.Argument!=value.bounds) return nullptr;
         return &item;
+    }
+    void Skin_Batch(unsigned taken,unsigned commands,unsigned inherited,bool stopped) noexcept {
+        draws+=taken;
+        skin_tasks+=taken;
+        skin_recorded+=commands;
+        skin_held+=inherited;
+        skin_cut+=stopped;
+        ++skin_runs;
     }
     void Single(bool recorded_command) noexcept {
         ++draws;

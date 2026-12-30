@@ -346,12 +346,14 @@ bool Commit_Check::Compact(frames::Tape& tape,frames::Mesh& mesh,const mesh_worl
 
 template<bool Sealed>
 static std::uintptr_t Render_Mesh(void* self,void* argument,std::uintptr_t pass_r8,std::uintptr_t pass_r9,
-                                  const mesh_inputs::Local* frozen,materials::Run* run,Commit_Check* check=nullptr) {
+                                  const mesh_inputs::Local* frozen,materials::Run* run,Commit_Check* check=nullptr,
+                                  skin_inputs::Prepared prepared={}) {
     auto* p=static_cast<Task_Draw_Layout*>(self);
     // A nested draw masks the outer palette from its first callback.
     skin_inputs::Binding palette(frozen ? frozen->pool : nullptr,
         frozen ? frozen->palette : skin_inputs::Range{},frozen ? frozen->skeleton : nullptr,
         frozen ? frozen->indices : nullptr,frozen ? frozen->reads : nullptr);
+    palette.prepared=prepared;
     mesh_lifetime::Ticket ticket;
     if (mesh_lifetime::active && frames::capturing && rigid::active && rigid::active->Main_Pass()) {
         // Only the task's own renderable can supply the lifetime witness.
@@ -468,7 +470,8 @@ static const mesh_inputs::Pins* Shared_Pins(const frames::Tape& tape,const mesh_
 bool Known_Mesh_Task(const Mesh_Render_Task& task) noexcept {
     return task.Base.VTable==Mesh_Task_Table;
 }
-unsigned Draw_Rigid_Run(void** first,void** last,void* effect,void* context,const opaque::Range& range) {
+unsigned Draw_Opaque_Run(void** first,void** last,void* effect,void* context,
+                         const opaque::Range& range,const opaque::Packet* packet) {
     auto* frame=mesh_inputs::Frame::Current(frames::Serial());
     if (!frame || last-first<1 || submission::active || submission::recording ||
         !*Alternate_Effect_Bindings_Storage() || !materials::effect.Matches(effect)) return 0;
@@ -480,14 +483,23 @@ unsigned Draw_Rigid_Run(void** first,void** last,void* effect,void* context,cons
     const bool allow_single=frames::independent_registers && frames::capturing->tick_geometry &&
                             frames::capturing->tick_material;
     if (!enabled || (!allow_single && last-first<2)) return 0;
+    // Hold the worker output even across a reset during a native effect call.
+    // Only a complete, rebound local group can consume a prepared palette.
+    const auto cache=asset.Cache;
+    std::shared_ptr<const skin_runs::Bank> bank;
+    if (cache) {
+        if (!packet || !range.Local() || !packet->bank) return 0;
+        bank=packet->bank;
+    }
     const auto eligible=[&]() noexcept {
         return materials::effect.Matches(effect) && asset.Lod && !asset.CPU_Skinning &&
-               !asset.Software_Processing && !asset.Cache && asset.Technique && materials::d3dx.Matches(asset.Effect);
+               !asset.Software_Processing && asset.Cache==cache && asset.Technique && materials::d3dx.Matches(asset.Effect);
     };
     if (!eligible()) return 0;
     struct Entry {
         Task_Draw_Layout draw;
         const mesh_inputs::Local* input;
+        skin_inputs::Prepared skin;
     } entries[32];
     auto** const list=range.First();
     unsigned count=0;
@@ -495,10 +507,15 @@ unsigned Draw_Rigid_Run(void** first,void** last,void* effect,void* context,cons
         const auto* task=static_cast<const Mesh_Render_Task*>(first[count]);
         if (!task || task->Base.VTable!=Mesh_Task_Table) break;
         const auto* input=frame->Inspect(*task);
-        if (!input || input->pool || !input->geometry ||
+        if (!input || bool(input->pool)!=bool(bank) || !input->geometry ||
             input->mesh_key!=reinterpret_cast<std::uintptr_t>(task->Mesh) ||
             !materials::Rigid_Material(task->Base.Context,effect)) break;
-        auto& e=entries[count++];
+        auto& e=entries[count];
+        if (bank) {
+            e.skin=bank->Lookup(input->ordinal,input->pool,input->palette);
+            if (!e.skin || input->skeleton!=task->Material) break;
+        }
+        ++count;
         // Only light scale and wind bend read the task ABI (2c..4b).
         // The other operands already reside in the sealed frame arenas.
         e.input=input;
@@ -517,7 +534,7 @@ unsigned Draw_Rigid_Run(void** first,void** last,void* effect,void* context,cons
     const auto serial=frames::Serial();
     materials::Run run;
     materials::Numeric_Run numeric;
-    if (allow_single && count>=3) {
+    if (!bank && allow_single && count>=3) {
         numeric.stats=&frame->numeric;
         run.numeric=&numeric;
     }
@@ -538,14 +555,21 @@ unsigned Draw_Rigid_Run(void** first,void** last,void* effect,void* context,cons
         const auto paid=frames::capturing->result.tick_bindings;
         check.interior=taken+1<count;
         numeric.interior=taken && check.interior;
-        Render_Mesh<true>(&e.draw,context,0,0,e.input,&run,frames::capturing->offer ? &check : nullptr);
+        if (bank) {
+            // Preserve all authored writes before the direct palette upload.
+            run.previous=nullptr;
+            ++frames::capturing->result.skin.grouped;
+        }
+        Render_Mesh<true>(&e.draw,context,0,0,e.input,&run,!bank && frames::capturing->offer ? &check : nullptr,e.skin);
         ++taken;
         if (serial!=frames::Serial() || frames::capturing->meshes!=start+1 ||
             (count==1 && frames::capturing->result.tick_bindings!=paid+1)) break;
         ++commands;
     }
     // A synchronous barrier can consume the prefix. Never reissue it.
-    if (count==1) {
+    if (bank) {
+        frame->Skin_Batch(taken,commands,run.inherited,commands!=count);
+    } else if (count==1) {
         if (taken) frame->Single(commands==1);
     } else frame->Batch(taken,commands,run.inherited,commands!=count);
     return taken;
@@ -560,6 +584,7 @@ std::uintptr_t Draw_Mesh_Level(void* object,std::uint8_t snapshot) {
 struct Skin_Draw {
     frames::Mesh mesh;
     skin_program::Program program;
+    bool worker=false;
     HRESULT operator()(IDirect3DDevice9* device) const noexcept {
         alignas(16) float registers[4*255];
         const auto total=mesh.low+mesh.high_count;
@@ -570,6 +595,10 @@ struct Skin_Draw {
         if (SUCCEEDED(hr) && frames::Tape::executing) {
             auto& stats=frames::Tape::executing->skin;
             ++stats.draws;
+            if (worker) {
+                if (frames::sample_result) ++stats.repeated;
+                else ++stats.submitted;
+            }
             stats.replayed+=frames::sample_result!=nullptr;
             stats.roots+=program.roots;
             stats.bones+=program.count-program.roots;
@@ -578,6 +607,10 @@ struct Skin_Draw {
             else if (!frames::sample_result) {
                 // Only fresh draws containing a computed row can witness overlap.
                 stats.last=frames::Stamp();
+                if (worker) {
+                    stats.worker_last=stats.last;
+                    if (!stats.worker_first) stats.worker_first=stats.last;
+                }
                 if (!stats.first) stats.first=stats.last;
             }
         }
@@ -603,17 +636,40 @@ static bool Record_Skin(frames::Tape& tape,frames::Mesh& mesh,const mesh_inputs:
         return false;
     }
     skin_program::Program program;
-    if (!program.Pack(binding->source.Rows,range.rows,binding->indices.Values,range.count,
-                      native,mesh.low,storage)) {
+    const bool worker=binding->gathered && binding->prepared;
+    if (worker) {
+        // Compare the entire effective prefix after native CommitChanges.
+        const auto& receipt=binding->prepared;
+        if (!native || receipt.program->count!=range.count ||
+            std::memcmp(native,receipt.expanded,48*range.count)) {
+            ++stats.overwritten;
+            return false;
+        }
+        if (frames::offscreen_worlds) {
+            // Verify every effective register against the source independently
+            // of the worker's gather, including duplicate and root slots.
+            for (unsigned i=0;i<range.count;++i) {
+                const auto index=unsigned(binding->indices.Values[i]);
+                if (index>=range.rows || std::memcmp(native+12*i,binding->source.Rows[index],48)) {
+                    ++stats.overwritten;
+                    return false;
+                }
+            }
+        }
+        program=*receipt.program;
+        std::memcpy(storage,receipt.packed,48*program.unique);
+    } else if (!program.Pack(binding->source.Rows,range.rows,binding->indices.Values,range.count,
+                             native,mesh.low,storage)) {
         ++stats.overwritten;
         return false;
     }
     const auto prefix=3*range.count;
     if (mesh.low>prefix) std::memcpy(storage+4*prefix,native+4*prefix,(mesh.low-prefix)*16);
     if (mesh.high_count) std::memcpy(storage+4*mesh.low,native+4*mesh.high_first,mesh.high_count*16);
-    Skin_Draw draw{std::move(mesh),program};
+    Skin_Draw draw{std::move(mesh),program,worker};
     if (tape.Store("DrawMesh",std::move(draw))) {
         ++stats.recorded;
+        stats.compiled+=worker;
         return true;
     }
     mesh=std::move(draw.mesh);
