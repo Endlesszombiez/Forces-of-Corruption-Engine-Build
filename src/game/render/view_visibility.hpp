@@ -395,7 +395,9 @@ struct Tick_Packet : Snapshot {
     // Do not change the optional graphics tape budget for translated views.
     static constexpr unsigned capacity=2*Tree::limit*
         (sizeof(Tree::Node)+sizeof(Tree::Box)+2*sizeof(unsigned));
-    std::unique_ptr<std::byte[]> data;
+    // A shadow job can outlive its tick lease. Only the numeric arena is
+    // pinned. Never recycle its bytes until the last reader has retired.
+    std::shared_ptr<std::byte[]> data;
     unsigned used,controls;
     void Prepare() noexcept { Snapshot::Prepare(true); }
     template<class T> T* Optional(unsigned count) noexcept {
@@ -407,7 +409,10 @@ struct Tick_Packet : Snapshot {
     }
     bool Open(const Cull_Query_Owner& a,unsigned n,const Cull_Query_Owner& b,unsigned m,
               const Camera_Geometry& camera,Directory* local) noexcept {
-        if (!data) data.reset(new(std::nothrow) std::byte[capacity]);
+        if (data.use_count()!=1) {
+            try { data=std::make_shared_for_overwrite<std::byte[]>(capacity); }
+            catch (const std::bad_alloc&) { return false; }
+        }
         used=0;
         controls=_mm_getcsr();
         return data && trees[0].Copy(*this,a.Root,n,camera.Frustum,local ? local[0].Begin(a) : nullptr) &&
@@ -488,9 +493,53 @@ struct View_Queue {
 };
 inline thread_local View_Queue requests;
 
-// This queue never delays the primary order request. It owns the fit
-// inputs and only a numeric visibility pin, including during teardown.
+// The first display of a tick has no previous graphics range to borrow.
+// Share the sealed simulation boxes and topology. Each worker builds its
+// own masks, node states and ordinal lists for the actual light frusta.
+// Revalidate changed branches independently before either callback chain.
+struct Tick_Shadow {
+    mutable std::shared_ptr<const std::byte[]> storage;
+    unsigned long long sequence=0;
+    Tree trees[2]{};
+    struct Scratch {
+        Tree::Node nodes[Tree::limit];
+        unsigned visible[Tree::limit],order[Tree::limit];
+    };
+    std::unique_ptr<Scratch[]> scratch;
+
+    bool Pin(const Tick_Packet& packet,unsigned long long id) noexcept {
+        if (!id || !packet.data || !packet.end || !packet.thread || packet.thread==GetCurrentThreadId() ||
+            ((packet.execution_controls^_mm_getcsr())&~63u)) return false;
+        if (!scratch) scratch.reset(new(std::nothrow) Scratch[2]);
+        if (!scratch) return false;
+        for (unsigned i=0;i<2;++i) {
+            const auto& t=packet.trees[i];
+            if (!t.nodes || !t.size || t.size>Tree::limit || t.count>Tree::limit || (t.count && !t.boxes))
+                return false;
+            trees[i]=t;
+        }
+        storage=packet.data;
+        sequence=id;
+        return true;
+    }
+    void Prepare(const Camera_Geometry& camera) noexcept {
+        for (unsigned i=0;i<2;++i) {
+            auto& t=trees[i];
+            auto& buffers=scratch[i];
+            std::memcpy(buffers.nodes,t.nodes,sizeof(Tree::Node)*t.size);
+            t.nodes=buffers.nodes;
+            t.visible=buffers.visible;
+            t.order=buffers.order;
+            // No classification from the main eye may leak into a node
+            // hidden from this light, even on a partial ACT rebind.
+            for (unsigned j=0;j<t.size;++j) t.nodes[j].state=0;
+            std::memcpy(&t.view,i ? camera.FullFrustum : camera.Frustum,sizeof t.view);
+            t.Classify();
+        }
+    }
+};
 struct Shadow_Request {
+    Tick_Shadow tick;
     Shadow_Fit fit;
     View_Request view;
     long long started;
@@ -498,7 +547,14 @@ struct Shadow_Request {
         started=frames::Stamp();
         fit.Prepare();
         view.camera=fit.output;
-        view.Prepare();
+        if (!tick.sequence) view.Prepare();
+        else {
+            view.start=frames::Stamp();
+            view.thread=GetCurrentThreadId();
+            view.controls=_mm_getcsr();
+            if (fit.fits) tick.Prepare(view.camera);
+            view.end=frames::Stamp();
+        }
     }
 };
 using Shadow_Queue=jobs::Snapshot_Queue<Shadow_Request,2>;
@@ -625,6 +681,7 @@ struct Collection {
     bool tick=false,after_drain=false;
     Observed_Order* source_order=nullptr;
     const View_Request* shadow=nullptr;
+    const Shadow_Request* sun=nullptr;
     Collection(const void* layer,const void* ctx,const void* fixed,const void* dynamic,
                const frames::Tape* tape,unsigned long long generation=0,
                unsigned long long revision=0,unsigned created=0) noexcept
@@ -654,7 +711,7 @@ struct Collection {
         const auto index=visited++;
         const auto miss=[&](const char* why){
             std::fprintf(stderr,"Fork %s miss serial=%llu tree=%u reason=%s\n",
-                         shadow ? "shadow" : "visibility",destination->serial,index,why);
+                         sun ? "sun" : shadow ? "shadow" : "visibility",destination->serial,index,why);
             return false;
         };
         const Snapshot* packet=nullptr;
@@ -665,6 +722,7 @@ struct Collection {
             const auto* ready=ticks.lease->Poll();
             if (!ready) return miss("late");
             if ((ready->controls^_mm_getcsr())&~63u) return miss("controls");
+            if (sun && sun->tick.storage.get()!=ready->data.get()) return miss("sun_storage");
             packet=ready;
         } else {
             if (!from || !from->visibility) return miss("missing");
@@ -675,13 +733,18 @@ struct Collection {
         }
         if (packet->thread==GetCurrentThreadId() || !packet->end) return miss("worker");
         if ((packet->execution_controls^_mm_getcsr())&~63u) return miss("worker_controls");
-        const auto& tree=packet->trees[index];
+        if (sun && (!tick || after_drain || publication!=sun->tick.sequence || !sun->tick.storage ||
+            !sun->fit.fits || sun->view.serial!=destination->serial || sun->view.frame!=destination->frame ||
+            sun->view.generation!=destination->generation || !sun->view.end || !sun->view.thread ||
+            sun->view.thread==GetCurrentThreadId() ||
+            ((sun->view.controls^_mm_getcsr())&~63u))) return miss("sun_generation");
+        const auto& tree=sun ? sun->tick.trees[index] : packet->trees[index];
         auto** selected=callbacks.Reserve(tree.count);
         if (!selected) return miss("dispatch_capacity");
         if (!planes) return miss("planes");
         const bool exact=!std::memcmp(tree.view.Planes,static_cast<const std::byte*>(planes)+offsetof(Camera_Frustum,Planes),
                                       sizeof tree.view.Planes);
-        if (tick && !exact && !tree.range.Contains(planes)) return miss("planes");
+        if (tick && !exact && (sun || !tree.range.Contains(planes))) return miss("planes");
         Tree::Selection selected_stats{};
         const auto* directory=tick ? (!after_drain && ticks.mutation==Cull_Mutation ? ticks.local.get() : nullptr) :
             (previous.Matches(*from,scene,epoch,revision,birth) ? previous.local.get() : nullptr);
@@ -740,6 +803,14 @@ struct Collection {
                 std::fprintf(stderr,"Fork visibility mismatch serial=%llu tree=%u\n",destination->serial,index);
                 return miss("mismatch");
             }
+        }
+        if (sun) {
+            owner.Results=nullptr;
+            callbacks.Seal(count,&owner);
+            std::fprintf(stderr,"Fork sun order sequence=%llu serial=%llu tree=%u visible=%u thread=%u bound=%lld checked=%u reused=%u branches=%u updated=%u\n",
+                         publication,destination->serial,index,count,sun->view.thread,frames::Stamp(),unsigned(check),
+                         selected_stats.reused,selected_stats.branches,selected_stats.updated);
+            return true;
         }
         if (shadow) {
             owner.Results=nullptr;

@@ -1225,6 +1225,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_rep
                 if shadow_frames:
                     from shadow_orders import validate as validate_shadow
                     print('Worker shadow orders', validate_shadow(gameplay, verify=shadow_frames == 'verify'), flush=True)
+                    from tick_shadow_orders import validate as validate_primary
+                    print('Primary shadow orders', validate_primary(gameplay, verify=shadow_frames == 'verify'), flush=True)
                 print('Translated phase programs', validate_programs(gameplay), flush=True)
                 print('Translated mesh slots', validate_slots(gameplay, require_projected=True, require_layouts=True), flush=True)
                 from shader_channels import validate, validate_packed

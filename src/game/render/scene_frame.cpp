@@ -122,35 +122,73 @@ struct World_Key {
  }
 };
 thread_local World_Key published{};
+// The last observed box is only a prediction. A translated display can
+// consume the world pass without erasing this hint for the next tick.
+struct Shadow_Hint {
+ std::uintptr_t scene=0;
+ unsigned long long generation=0;
+ unsigned birth=0,sync=0;
+ Renderable_Bounds bounds{};
+ bool Matches(const World_Key& key) const noexcept {
+  return scene && scene==key.scene && generation==key.generation && birth==key.birth && key.sync-sync<=1;
+ }
+};
+thread_local Shadow_Hint shadow_hint;
 struct Shadow_Sample {
  visibility::Shadow_Queue::Lease lease;
  unsigned long long serial=0;
  long long collection=0;
  const visibility::View_Request* orders=nullptr;
- bool verify=false;
+ const visibility::Shadow_Request* sun=nullptr;
+ unsigned long long sequence=0;
+ bool verify=false,primary=false;
+ ~Shadow_Sample() {
+  // A late job retains the pin until recycling or shutdown.
+  if (primary) if (const auto* done=lease.Poll()) done->tick.storage.reset();
+ }
  void Miss(const char* reason) const noexcept {
-  std::fprintf(stderr,"Fork shadow fallback serial=%llu reason=%s\n",serial,reason);
+  std::fprintf(stderr,"Fork %s fallback serial=%llu reason=%s\n",primary ? "sun" : "shadow",serial,reason);
  }
  void Start(const frames::Tape* to,const World_Key& key,const Camera_Geometry& initial,
             const Light_Vector3& direction) {
-  if (!frames::independent_registers || !to || to!=frames::capturing || !to->view_open || !to->view_source) return;
+  if (!frames::independent_registers || !to || to!=frames::capturing) return;
+  primary=!to->view_source;
+  if (primary ? (!key.serial || !frames::tick_assets || to->source) : !to->view_open) return;
   static const auto mode=development::Background() ? development::Environment("EAW_FORK_SHADOW_FRAMES") : "";
   if (mode!="verify" && mode!="worker") return;
   verify=mode=="verify";
   serial=to->serial;
-  const auto& from=*to->view_source;
-  if (!key.shadow_valid) return Miss("disabled");
-  if (!from.visibility || from.serial+1!=serial || from.generation!=to->generation ||
-      from.frame!=to->frame || from.device!=to->device || from.result.errors ||
-      ((from.controls^_mm_getcsr())&~63u)) return Miss("source");
+  const auto* from=to->view_source;
+  const visibility::Tick_Packet* paid=nullptr;
+  if (primary) {
+   auto& ticks=visibility::ticks;
+   if (!shadow_hint.Matches(key)) return Miss("cold");
+   if (!ticks.lease || !ticks.Owns(reinterpret_cast<const void*>(key.scene),key.generation,to->frame,key.birth) ||
+       ticks.membership!=key.membership) return Miss("publication");
+   paid=ticks.lease->Poll();
+   if (!paid) return Miss("pending");
+   sequence=ticks.sequence;
+  } else {
+   if (!key.shadow_valid) return Miss("disabled");
+   if (!from->visibility || from->serial+1!=serial || from->generation!=to->generation ||
+       from->frame!=to->frame || from->device!=to->device || from->result.errors ||
+       ((from->controls^_mm_getcsr())&~63u)) return Miss("source");
+  }
   auto& pool=visibility::shadows;
   if (!pool) pool.reset(new(std::nothrow) visibility::Shadow_Queue);
   auto* job=pool ? lease.Acquire(*pool) : nullptr;
   if (!job) return Miss("capacity");
   auto& view=job->view;
-  view.snapshot=std::static_pointer_cast<const visibility::Snapshot>(from.Pin_Visibility());
-  if (!view.snapshot) return Miss("snapshot");
-  view.source=from.serial;
+  view.snapshot.reset();
+  job->tick.sequence=0;
+  job->tick.storage.reset();
+  if (primary) {
+   if (!job->tick.Pin(*paid,sequence)) return Miss("pin");
+  } else {
+   view.snapshot=std::static_pointer_cast<const visibility::Snapshot>(from->Pin_Visibility());
+   if (!view.snapshot) return Miss("snapshot");
+  }
+  view.source=primary ? 0 : from->serial;
   view.serial=serial;
   view.frame=to->frame;
   view.generation=to->generation;
@@ -158,10 +196,10 @@ struct Shadow_Sample {
   fit.initial=initial;
   fit.view=key.view;
   fit.distance=Shadow_Distance();
-  std::memcpy(fit.bounds,&key.shadow_bounds,sizeof fit.bounds);
+  std::memcpy(fit.bounds,primary ? &shadow_hint.bounds : &key.shadow_bounds,sizeof fit.bounds);
   std::memcpy(fit.direction,&direction,sizeof fit.direction);
   view.queued=frames::Stamp();
-  if (!lease.Submit()) { view.snapshot.reset(); return Miss("submit"); }
+  if (!lease.Submit()) { view.snapshot.reset(); job->tick.storage.reset(); return Miss("submit"); }
   collection=frames::Stamp();
  }
  bool Fit(Camera_Geometry& target,const Light_Vector3& direction,const Renderable_Bounds& bounds,
@@ -176,7 +214,10 @@ struct Shadow_Sample {
   const auto& fit=done->fit;
   const auto* from=to && to==frames::capturing && to->serial==serial && to->view_open ? to->view_source : nullptr;
   const float distance=Shadow_Distance();
-  const char* miss=!from || request.source!=from->serial || request.serial!=serial ||
+  const bool valid=primary ? to && to==frames::capturing && to->serial==serial && !to->source && !to->view_source &&
+      sequence==visibility::ticks.sequence && sequence==done->tick.sequence && done->tick.storage :
+      from && request.source==from->serial;
+  const char* miss=!valid || request.serial!=serial ||
       request.generation!=to->generation || request.frame!=to->frame ||
       !request.end || !request.thread || request.thread==GetCurrentThreadId() ? "generation" :
       ((request.controls^_mm_getcsr())&~63u) ? "controls" :
@@ -190,9 +231,11 @@ struct Shadow_Sample {
    if (!fit.Matches(actual,target)) { Miss("mismatch"); return actual; }
   } else fit.Publish();
   target=fit.output;
-  orders=&request;
-  std::fprintf(stderr,"Fork shadow fit source=%llu serial=%llu sync=%u generation=%llu thread=%u queued=%lld started=%lld classified=%lld end=%lld collect=%lld collected=%lld fits=%u checked=%u\n",
-   request.source,serial,request.frame,request.generation,request.thread,request.queued,done->started,request.start,
+  if (primary) sun=done;
+  else orders=&request;
+  std::fprintf(stderr,"Fork %s=%llu serial=%llu sync=%u generation=%llu thread=%u queued=%lld started=%lld classified=%lld end=%lld collect=%lld collected=%lld fits=%u checked=%u\n",
+   primary ? "sun fit sequence" : "shadow fit source",primary ? sequence : request.source,
+   serial,request.frame,request.generation,request.thread,request.queued,done->started,request.start,
    request.end,collection,collected,unsigned(fit.fits),unsigned(verify));
   return fit.fits;
  }
@@ -476,7 +519,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  Retirement_Watch watch(sample.retiring);
  if(scene.Terrain)terrain(scene.Terrain,&context);
  if (lost_camera()) return;
- Renderable_Bounds bounds; // Original leaves this unwritten when Submit==false.
+ Renderable_Bounds bounds{}; // A disabled layer can still have a debug camera.
  if(members.Submit){
   Shadow_Sample prediction;
   prediction.Start(sample.collection,sample.key,fitted,direction);
@@ -500,21 +543,25 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
    Draw_Profile::Span shadow(Draw_Profile::Shadow);
    sample.key.shadow_bounds=bounds;
    sample.key.shadow_valid=true;
+   if (prediction.primary && prediction.serial)
+    shadow_hint={sample.key.scene,sample.key.generation,sample.key.birth,sample.key.sync,bounds};
    const bool fit=prediction.Fit(fitted,direction,bounds,view(),sample.collection);
    if(members.Fit_Camera&&fit&&!(context.Enabled&6)){
     context.Context=&fitted;
     Set_Render_Context_Flags(&context,0x40);
-    if (prediction.orders && sample.collection==frames::capturing && Membership_Revision(p)==sample.key.membership &&
+    if ((prediction.orders || prediction.sun) && sample.collection==frames::capturing && Membership_Revision(p)==sample.key.membership &&
         rigid::epoch==sample.key.generation && motion::Scene_Birth(scene.Transform)==sample.key.birth) {
      visibility::Collection order(p,&context,members.Static_Tree,members.Dynamic_Tree,sample.collection,
                                  rigid::epoch,sample.key.membership,sample.key.birth);
      order.shadow=prediction.orders;
+     order.sun=prediction.sun;
      Slot<void(*)(void*,void*)>(p,8)(p,&context);
      if (!order.visited) prediction.Miss("dispatch");
      else if (order.visited==1)
-      std::fprintf(stderr,"Fork shadow miss serial=%llu tree=1 reason=dispatch\n",prediction.serial);
+      std::fprintf(stderr,"Fork %s miss serial=%llu tree=1 reason=dispatch\n",
+                   prediction.sun ? "sun" : "shadow",prediction.serial);
     } else {
-     if (prediction.orders) prediction.Miss("membership");
+     if (prediction.orders || prediction.sun) prediction.Miss("membership");
      Slot<void(*)(void*,void*)>(p,8)(p,&context);
     }
    }

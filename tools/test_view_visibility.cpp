@@ -5,6 +5,7 @@
 #include <cassert>
 #include <limits>
 #include <random>
+#include <thread>
 #include <vector>
 namespace engine::graphics {
 void Prefetch_Spatial_NTA(const void*) noexcept {}
@@ -490,6 +491,63 @@ int main() {
     const auto until=GetTickCount64()+2000;
     while (!ticks.lease->Poll() && GetTickCount64()<until) Sleep(1);
     assert(ticks.lease->Poll());
+    {
+        // A shadow reader must survive publication of the next tick even
+        // when the original queue slot is reused and the directory expires.
+        const auto* paid=ticks.lease->Poll();
+        std::weak_ptr<std::byte[]> token=paid->data;
+        Tick_Shadow delayed;
+        assert(!delayed.Pin(*paid,0) && delayed.Pin(*paid,ticks.sequence));
+        assert(publish_tick(n));
+        const auto deadline=GetTickCount64()+3000;
+        while (!ticks.lease->Poll() && GetTickCount64()<deadline) Sleep(1);
+        assert(ticks.lease->Poll() && !token.expired() && paid==ticks.lease->Poll());
+        assert(paid->data.get()!=delayed.storage.get());
+        std::thread consumer([&] { delayed.Prepare(camera); });
+        consumer.join();
+        assert(delayed.trees[0].accepted==n && !delayed.trees[1].accepted);
+        delayed.storage.reset();
+        assert(token.expired());
+
+        auto job=std::make_unique<Shadow_Request>();
+        assert(job->tick.Pin(*paid,ticks.sequence));
+        job->fit.fits=true;
+        job->view.serial=target.serial;
+        job->view.frame=target.frame;
+        job->view.generation=target.generation;
+        std::thread classify([&] {
+            job->view.thread=GetCurrentThreadId();
+            job->view.controls=_mm_getcsr();
+            job->tick.Prepare(camera);
+            job->view.end=frames::Stamp();
+        });
+        classify.join();
+        auto bind_shadow=[&](const Camera_Frustum& planes) {
+            Collection scope(f.get(),&target,&f->owner,&dynamic,&target,4,9,2);
+            Cull_Dispatch first,second;
+            scope.sun=job.get();
+            if (!scope.Bind(f.get(),&target,&planes,f->owner,first)) return false;
+            unsigned left=n;
+            first.Run([&](void* p){assert(left && p==list[--left]);return 1;});
+            assert(!left);
+            // The second tree is empty. After mutation there is no
+            // reusable branch and the owner must take its normal fallback.
+            assert(scope.Bind(f.get(),&target,&b,dynamic,second)==(ticks.mutation==Cull_Mutation));
+            return true;
+        };
+        assert(bind_shadow(a) && !bind_shadow(b));
+        ++job->tick.sequence;
+        assert(!bind_shadow(a));
+        --job->tick.sequence;
+        ++job->view.generation;
+        assert(!bind_shadow(a));
+        --job->view.generation;
+        ++Cull_Mutation;
+        assert(bind_shadow(a));
+        ticks.mutation=Cull_Mutation;
+        job->tick.storage.reset();
+        assert(!bind_shadow(a));
+    }
     target.offer=false;
     target.source=&source;
     {
