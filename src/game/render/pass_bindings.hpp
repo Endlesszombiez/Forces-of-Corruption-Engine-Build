@@ -7,6 +7,7 @@ struct Pass_Bindings {
     struct Counts {
         unsigned offered=0,closed=0,partial=0,unknown=0,nested=0,expected=0;
         unsigned began=0,ended=0,meshes=0,states=0;
+        unsigned biased=0,near_meshes=0;
         unsigned geometry=0,retained=0,resources=0,inherited=0;
         unsigned first_use=0,conflicts=0;
         long long first=0,last=0;

@@ -102,7 +102,9 @@ struct Prepared_Groups {
         // No callbacks or allocation during preflight or installation.
         // Rebuild the original per-effect insertion order. Earlier effect
         // callbacks may inspect later arrays before their actual sort.
-        const bool ordinary=phase!=6 && Postprocess().Pending.Last==Postprocess().Pending.First;
+        // Phase 6 already has its biased projection installed by Phase_Run's
+        // caller. The range ends before projection reset and background.
+        const bool ordinary=Postprocess().Pending.Last==Postprocess().Pending.First;
         auto* inputs=mesh_inputs::Frame::Current(job.serial);
         bool local[opaque::Packet::group_limit];
         unsigned private_tasks=0,phase_tasks=0,material=0,skin=0,technique=0;
@@ -593,13 +595,16 @@ void Draw_Queued_Bucket(void* context,void* list,bool depth_sorted,Scene_Depth_W
                     }
                     auto* recording=frames::capturing;
                     const auto* section=groups.section;
-                    const bool eligible=recording && section && pass!=6 && !pending->size() &&
+                    const bool eligible=recording && section && !pending->size() &&
                         groups.work==&job && job.serial==recording->serial && job.generation==recording->generation;
                     const auto closed=eligible ? recording->result.opaque.closed : 0u;
                     const auto expected=eligible ? section->count : 0u;
-                    frames::Tape::Phase phase(eligible ? recording : nullptr,expected);
+                    const auto generation=eligible ? recording->generation : 0;
+                    const auto serial=eligible ? recording->serial : 0;
+                    frames::Tape::Phase phase(eligible ? recording : nullptr,expected,pass);
                     Process_Groups(context,&groups);
-                    if (eligible && recording==frames::capturing && job.serial==frames::Serial()) {
+                    if (eligible && recording==frames::capturing && serial==frames::Serial() &&
+                        generation==recording->generation) {
                         if (recording->result.opaque.closed-closed==expected && !pending->size()) phase.Close();
                         else {
                             ++recording->result.phase.offered;

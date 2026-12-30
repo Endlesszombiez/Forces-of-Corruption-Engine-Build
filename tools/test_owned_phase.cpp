@@ -168,6 +168,22 @@ struct Fixture {
     }
 };
 
+void Projection_Boundary() {
+    Fixture f;
+    f.Mark("Bias",'N');
+    {
+        Tape::Phase phase(&f.tape,2,6);
+        f.State();
+        f.Mesh_Draw(0,24,false);
+        f.Mesh_Draw();
+        CHECK(phase.Close());
+    }
+    f.Mark("ResetBias",'X');
+    f.Mesh_Draw();
+    CHECK(f.tape.result.phase.biased==1 && f.tape.result.phase.near_meshes==2);
+    f.Execute("BNRISVDDXISVDEC");
+}
+
 void Exact_Bindings() {
     Fixture f;
     {
@@ -250,6 +266,7 @@ void Failure(char fail,std::string_view expected) {
 
 int main() {
     share_assets=independent_registers=Pass::enabled=true;
+    Projection_Boundary();
     Exact_Bindings();
     for (auto reason:{Cut::Empty,Cut::Partial,Cut::Excess,Cut::Generic,Cut::Untracked,
                      Cut::Nested,Cut::Serial,Cut::Detached,Cut::Other_Pass}) Reject(reason);

@@ -4,6 +4,7 @@
 #include "pass_bindings.hpp"
 #include "vertex_registers.hpp"
 #include <chrono>
+#include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -277,14 +278,21 @@ public:
     // A device barrier can execute any prefix during a native callback.
     class Phase {
         Tape* tape;
-        unsigned expected;
+        unsigned expected,index;
+        char reason[48]{};
         unsigned long long serial=0,generation=0;
         Command* before=nullptr;
         bool nested=false;
         inline static thread_local Phase* open=nullptr;
         Phase* parent=nullptr;
     public:
-        Phase(Tape* t,unsigned count) noexcept : tape(t),expected(count) {
+        static void Unsupported(const Tape& t,const char* method) noexcept {
+            if (!open || open->tape!=&t || open->serial!=t.serial || open->reason[0]) return;
+            // ACT-only rejection detail. Never store borrowed strings on a tape.
+            for (unsigned i=0;i+1<sizeof open->reason && method[i];++i)
+                open->reason[i]=method[i];
+        }
+        Phase(Tape* t,unsigned count,unsigned pass=0) noexcept : tape(t),expected(count),index(pass) {
             if (!t || !independent_registers || !t->tick_geometry || !t->tick_material) {
                 tape=nullptr;
                 return;
@@ -374,6 +382,7 @@ public:
         // Snapshot the opt-in on ACT. A tape can acquire a paid lease
         // partway through recording, after an unrelated scene or overlay.
         item->track_vertex=mesh && independent_registers && tick_geometry;
+        if (!item->track_vertex) Phase::Unsupported(*this,method);
         return &item->action;
     }
     template<class Fn> bool Push(const char* method,Fn&& fn) noexcept {
@@ -487,12 +496,18 @@ inline bool Tape::Phase::Close() noexcept {
     unsigned mesh_count=0;
     for (auto* c=first;c;c=c->next) {
         if (c->phase_start || c->phase_end || (!c->track_vertex && !c->sorted_state)) {
+            std::fprintf(stderr,"Fork phase rejection serial=%llu pass=%u meshes=%u expected=%u command=%s\n",
+                         serial,index,mesh_count,expected,reason[0] ? reason : "untyped_run");
             ++stats.unknown;
             return false;
         }
         mesh_count+=c->track_vertex;
     }
     if (!mesh_count || mesh_count!=expected) { ++stats.partial; return false; }
+    if (index==6) {
+        ++stats.biased;
+        stats.near_meshes+=mesh_count;
+    }
     first->phase_start=true;
     tape->last->phase_end=true;
     ++stats.closed;

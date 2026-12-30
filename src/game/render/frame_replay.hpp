@@ -620,6 +620,8 @@ void Complete(const char* reason) noexcept {
         }
     }
     const auto& phase=r.phase;
+    if (phase.biased) std::fprintf(stderr,
+        "Fork near phase serial=%llu count=%u meshes=%u\n",t.serial,phase.biased,phase.near_meshes);
     if (phase.offered || phase.began) std::fprintf(stderr,
         "Fork owned phase serial=%llu offered=%u closed=%u partial=%u unknown=%u nested=%u expected=%u began=%u ended=%u meshes=%u states=%u geometry=%u retained=%u resources=%u inherited=%u first_use=%u conflicts=%u first=%lld last=%lld errors=%u\n",
         t.serial,phase.offered,phase.closed,phase.partial,phase.unknown,phase.nested,phase.expected,
