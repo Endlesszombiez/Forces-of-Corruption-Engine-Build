@@ -592,10 +592,14 @@ struct Publication {
         drain={from.serial+1,revision,from.generation,reinterpret_cast<std::uintptr_t>(from.device)};
         return true;
     }
-    bool Consume_Drain(const frames::Tape& to,unsigned long long revision) noexcept {
+    bool Matches_Drain(const frames::Tape& to,unsigned long long revision) const noexcept {
         if (!drain.serial || to.serial!=drain.serial || to.generation!=drain.generation ||
             reinterpret_cast<std::uintptr_t>(to.device)!=drain.device || to.offer || to.world.before || to.source || to.view_source ||
-            revision!=drain.revision) return false;
+            revision!=drain.revision || to.frame!=sync) return false;
+        return true;
+    }
+    bool Consume_Drain(const frames::Tape& to,unsigned long long revision) noexcept {
+        if (!Matches_Drain(to,revision)) return false;
         drain={};
         return true;
     }
@@ -679,6 +683,11 @@ struct Collection {
     unsigned long long epoch,revision;
     unsigned birth;
     bool tick=false,after_drain=false;
+    unsigned rebound=0;
+    bool Rebound(const frames::Tape& to,unsigned long long sequence) const noexcept {
+        return after_drain && tick && destination==&to && publication==sequence &&
+            sequence==ticks.sequence && rebound==3 && !sun && !shadow;
+    }
     Observed_Order* source_order=nullptr;
     const View_Request* shadow=nullptr;
     const Shadow_Request* sun=nullptr;
@@ -837,6 +846,7 @@ struct Collection {
         }
         owner.Results=nullptr;
         callbacks.Seal(count,&owner);
+        if (after_drain) rebound|=1u<<index;
         if (after_drain) std::fprintf(stderr,"Fork visibility rebound serial=%llu tree=%u visible=%u revision=%llu\n",
                                       destination->serial,index,count,revision);
         if (direct) std::fprintf(stderr,"Fork visibility order serial=%llu tree=%u visible=%u source=%llu\n",

@@ -100,7 +100,10 @@ struct Prepared_Groups {
         if (!p) { ++stats.late; return false; }
         const auto& s=p->sections[phase];
         if (!p->thread || p->thread==t->producer || !s.valid) { ++stats.invalid; return false; }
-        if (s.count!=bucket.size) { ++stats.changed; return false; }
+        if (s.count!=bucket.size || (t->endpoint_only && !t->Endpoint_Assets())) {
+            ++stats.changed;
+            return false;
+        }
         // The worker owns its ordering page even across invalidation.
         // Recheck the actual tape, both leases and the closed phase here.
         if (s.reused && (!t->Program(phase) || t->view_source->section_plan!=p->prior)) {
@@ -213,6 +216,14 @@ bool Paid_Effect_Order(void** first,std::ptrdiff_t n,const std::uint8_t* prepare
     using Page=effect_order::Page;
     auto* tape=frames::capturing;
     if (n<2 || !tape || !tape->tick_geometry || !tape->tick_material) return false;
+    if (tape->Endpoint_Assets()) {
+        // The worker validated the numeric partition. Find rechecked all
+        // live keys after preceding callbacks. No retained order page.
+        if (!prepared || n>Page::limit ||
+            Page::Apply_Prepared(first,unsigned(n),prepared)==Page::Result::Miss) return false;
+        ++tape->result.endpoint_orders;
+        return true;
+    }
     if (tape->Publishing_Assets()) {
         if (n>Page::limit) return false;
         if (!tape->effect_order) {
@@ -415,8 +426,8 @@ opaque::Writer opaque::Work::Open(void* context) noexcept {
     auto* t=frames::capturing;
     if (!t || !t->tick_geometry || !t->tick_material || !Arena::Active(context) ||
         !Render_Features().Sort || !Is_Render_Thread()) return {nullptr};
-    const bool publish=t->Publishing_Assets();
-    if (!publish && !t->View_Assets()) return {nullptr};
+    const bool sort=t->Publishing_Assets() || t->Endpoint_Assets();
+    if (!sort && !t->View_Assets()) return {nullptr};
     static const bool enabled=[]() noexcept {
         try { return development::Environment("EAW_FORK_WORKERS")!="0"; }
         catch (...) { return false; }
@@ -426,7 +437,7 @@ opaque::Writer opaque::Work::Open(void* context) noexcept {
     auto* packet=lease.Acquire(Jobs());
     if (!packet) { ++stats.busy; return {nullptr}; }
     packet->Clear();
-    packet->sort=publish;
+    packet->sort=sort;
     serial=t->serial;
     generation=t->generation;
     return {packet};
@@ -444,12 +455,12 @@ void opaque::Work::Publish(Writer& writer) noexcept {
     auto* packet=std::exchange(writer.packet,nullptr);
     if (!t || !packet || t->serial!=serial || t->generation!=generation ||
         !t->tick_geometry || !t->tick_material ||
-        !(packet->sort ? t->Publishing_Assets() : t->View_Assets()!=nullptr)) return;
+        !(packet->sort ? (t->Publishing_Assets() || t->Endpoint_Assets()) : t->View_Assets()!=nullptr)) return;
     auto& stats=t->result.opaque;
     stats.unsupported+=writer.unsupported;
     if (!writer.mask || !packet->used) return;
     if (frames::independent_registers) {
-        if (packet->sort) {
+        if (packet->sort && !t->endpoint_only) {
             try { packet->output=std::make_shared_for_overwrite<Packet::Plan>(); }
             catch (const std::bad_alloc&) { /* Existing partition and order page remain available. */ }
         } else if (const auto* old=t->View_Assets(); old && old->section_plan) {

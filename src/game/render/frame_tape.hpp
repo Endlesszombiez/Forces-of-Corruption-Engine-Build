@@ -137,6 +137,7 @@ public:
         struct Section_Order {
             unsigned published=0,reused=0,changed=0,missing=0,tasks=0,direct=0,permuted=0,stale=0;
         } section_order;
+        unsigned endpoint_orders=0;
         unsigned order_saved=0,order_reused=0,order_changed=0,order_missed=0;
         unsigned state_applied=0,state_borrowed=0,state_bytes=0,state_pins=0;
         unsigned pass_runs=0,pass_ops=0,pass_bytes=0,pass_draws=0,heat_draws=0,pass_reused=0;
@@ -347,7 +348,7 @@ public:
     // Aligned by actual successful command index. Zero for any draw
     // except a one-use mesh reconstructed at the simulation endpoint.
     unsigned long long endpoint_ids[8192];
-    bool paid_endpoints[8192];
+    std::uint8_t paid_endpoints[8192];
     // Numeric draw receipts only. The owner projects these after joining,
     // using the exact camera of the source range. Never read a live camera.
     struct Receipt { unsigned long long id; long long at; float xyz[3]; };
@@ -534,7 +535,11 @@ public:
         }
         if (SUCCEEDED(hr) && result.samples<sizeof(completed)/sizeof(*completed)) {
             endpoint_ids[result.samples]=result.endpoint_id;
-            paid_endpoints[result.samples]=result.paid_endpoint;
+            // Attribute a return to a closed phase at the actual call,
+            // never by timing it between two possibly disjoint blocks.
+            const auto* pass=Pass_Bindings::active;
+            paid_endpoints[result.samples]=!result.paid_endpoint ? 0 :
+                pass && pass->stats==&result.phase ? 2 : 1;
             completed[result.samples++]=result.final;
         }
         result.endpoint_id=0;

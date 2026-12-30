@@ -6,6 +6,7 @@ from analyze_frame_overlap import BORROWED, FRAME, PRESENT, STORAGE, TICK
 from analyze_pose_commands import POSE
 from analyze_scene_reuse import fields
 from analyze_view_snapshot import LIST, VIEW
+from phase_blocks import BLOCK, GROUPS, PHASE, SORTED
 from test_combat import RESAMPLE
 from test_vulkan import require
 from tick_assets import ASSETS, BINDINGS, GEOMETRY, INPUTS, LEASE, MATERIAL, MESH, schema
@@ -18,6 +19,12 @@ UNAVAILABLE = re.compile(r'Fork endpoint unavailable serial=[0-9]+ '
                          r'reason=(?:scene|collection|identity|device|resources|mapping|tape)')
 PATTERNS = {
     'endpoint unavailable': UNAVAILABLE,
+    'endpoint order': schema('endpoint order', 'serial groups'),
+    'endpoint phase': schema('endpoint phase', 'serial id at'),
+    'opaque groups': GROUPS, 'phase blocks': BLOCK, 'owned phase': PHASE, 'sorted state': SORTED,
+    'endpoint rebound': schema('endpoint rebound', 'serial prior revision'),
+    'visibility rebound': schema('visibility rebound', 'serial tree visible revision'),
+    'scene retired': schema('scene retired', 'serial groups'),
     'endpoint assets': ENDPOINT, 'endpoint material': APPLIED, 'endpoint draw': DRAW,
     'tick assets': ASSETS, 'tick lease': LEASE, 'tick material': MATERIAL,
     'tick geometry': GEOMETRY, 'tick bindings': BINDINGS, 'material inputs': INPUTS,
@@ -57,13 +64,13 @@ def coverage(log):
             key = pending = row['id']
         elif kind == 'replay ':
             row['display'], pending = pending, None
-        elif kind == 'visibility sync=':
+        elif kind in ('visibility sync=', 'visibility rebound'):
             key = key, row['tree']
         elif kind == 'endpoint assets':
             require(key and latest and row['sequence'] and row['generation']
                     and all(row[k] == latest[k] for k in ('sequence', 'sync', 'generation'))
                     and rows['tick lease'].get(key) == row, 'Unleased endpoint ' + line)
-        elif kind in ('endpoint material', 'endpoint draw'):
+        elif kind in ('endpoint material', 'endpoint draw', 'endpoint rebound', 'endpoint order', 'endpoint phase'):
             require(key in rows['endpoint assets'], 'Orphaned endpoint receipt ' + line)
         require(key not in rows[kind], 'Duplicate endpoint evidence ' + line)
         rows[kind][key] = row
@@ -73,7 +80,9 @@ def coverage(log):
             'Missing frame or conflicting lease on an unavailable endpoint')
     result = Counter(leases=len(rows['endpoint assets']), checked=0, exact=0, overlaps=0,
                      presented=0, submissions=0, applications=0)
-    example = None
+    result['rebound'] = result['rebound_presented'] = 0
+    result['worker_orders'] = result['closed_phases'] = result['phase_presented'] = 0
+    example = phase_example = None
     for n, lease in rows['endpoint assets'].items():
         sync = lease['sync']
         frame = rows['replay '].get(n)
@@ -87,8 +96,26 @@ def coverage(log):
                 and 0 < tick['start'] <= tick['end'] <= frame['queued'] <= frame['start']
                 <= frame['first_draw'] <= frame['last_draw'] <= frame['end'] <= present['at'],
                 f'Invalid one-use endpoint {n}')
+        bridge = rows['endpoint rebound'].get(n)
+        if bridge:
+            prior = rows['replay '].get(n - 1)
+            drain = rows['scene retired'].get(n - 1)
+            display = rows['present '].get(prior.get('present_id')) if prior else None
+            require(prior and drain and display and prior['sync'] == display['sync'] == sync
+                    and all(prior[k] == frame[k] for k in ('generation', 'producer', 'consumer', 'mode'))
+                    and prior['display'] == display['id'] == present['id'] - 1
+                    and prior['status'] == display['status'] in (0, 141953144) and not prior['errors']
+                    and 0 < prior['queued'] <= prior['start'] <= prior['first_draw'] <= prior['last_draw']
+                    <= prior['end'] <= display['at'] <= frame['queued']
+                    and 0 < drain['groups'] == bridge['revision'] - bridge['prior'],
+                    f'Unproved particle removal {n}')
+            result['rebound'] += 1
         for i in (0, 1):
             eye = rows['visibility sync='].get((n, i))
+            rechecked = rows['visibility rebound'].get((n, i))
+            require((not bridge and not rechecked) or
+                    (bridge and rechecked and eye and rechecked['revision'] == bridge['revision']
+                     and rechecked['visible'] == eye['visible']), f'Unverified live tree {n}/{i}')
             if eye:
                 require(eye['sync'] == sync and not eye['source'] and eye['checked'] and eye['endpoint']
                         and eye['worker'] not in (0, frame['producer'], frame['consumer'])
@@ -113,7 +140,31 @@ def coverage(log):
                     <= mesh['shared'] <= mesh['meshes'] == frame['meshes'] <= frame['draws'],
                     f'Invalid endpoint geometry {n}')
             result['exact'] += int(bool(applied['applied']))
+        order = rows['endpoint order'].get(n)
+        groups = rows['opaque groups'].get(n)
+        phase = rows['owned phase'].get(n)
+        block = rows['phase blocks'].get(n)
+        state = rows['sorted state'].get(n)
+        if order:
+            require(not state or not any(state[k] for k in ('source', 'sample', 'saved', 'reused', 'borrowed')),
+                    f'Dependent endpoint ordering {n}')
+            if order['groups']:
+                require(groups and not groups['sorted'] and groups['thread'] not in
+                        (0, frame['producer'], frame['consumer']) and
+                        order['groups'] <= groups['groups'] <= groups['tasks'] and groups['accepted'],
+                        f'Invalid endpoint ordering {n}')
+                result['worker_orders'] += order['groups']
+            if phase and phase['closed']:
+                require(groups and block and not phase['errors'] and not phase['conflicts']
+                        and block['compiled'] == block['submitted'] == phase['closed']
+                        == phase['began'] == phase['ended'] <= groups['accepted']
+                        and phase['meshes'] == phase['expected'] <= groups['closed']
+                        and frame['first_draw'] <= phase['first'] <= phase['last'] <= frame['last_draw'],
+                        f'Invalid endpoint phase {n}')
+                result['closed_phases'] += phase['closed']
         draw = rows['endpoint draw'].get(n)
+        marked = rows['endpoint phase'].get(n)
+        require(not marked or draw, f'Unbacked phase return {n}')
         if not draw:
             continue
         pose = rows['pose commands'].get(n)
@@ -127,11 +178,25 @@ def coverage(log):
                 and frame['first_draw'] <= pose['at'] <= draw['at'] <= frame['last_draw']
                 and frame['queued'] <= following['start'] < pose['at'] <= draw['at'] < following['end'],
                 f'Invalid paid geometry return {n}')
+        if marked:
+            require(order and phase and phase['closed'] and marked['id'] >> 62 == 2
+                    and phase['first'] <= marked['at'] <= phase['last']
+                    and draw['at'] <= marked['at'] < following['end']
+                    and (pose['sourced'] > 1 or marked == draw), f'Invalid phase draw {n}')
         result['overlaps'] += 1
         if checked and applied['applied'] and not frame['status']:
+            result['rebound_presented'] += int(bool(bridge))
+            if marked and order['groups']:
+                result['phase_presented'] += 1
+                if not phase_example or (bridge and not phase_example['rebound']):
+                    phase_example = dict(**marked, sync=sync, sequence=lease['sequence'], present_id=present['id'],
+                                         start=following['start'], end=following['end'], rebound=bool(bridge),
+                                         meshes=phase['meshes'], worker=groups['thread'], groups=order['groups'])
             result.update(presented=1, submissions=bindings['submitted'], applications=applied['applied'])
             if not example:
                 example = dict(**draw, sync=sync, sequence=lease['sequence'], present_id=present['id'],
                                start=following['start'], end=following['end'])
+    if rows['endpoint order']:
+        require(rows['endpoint assets'].keys() == rows['endpoint order'].keys(), 'Missing endpoint order')
     require(example, 'No presented paid geometry return inside N+1 on a checked endpoint with paid material')
-    return dict(result, example=example, unavailable=dict(Counter(row['reason'] for row in misses.values())))
+    return dict(result, example=example, phase_example=phase_example, unavailable=dict(Counter(row['reason'] for row in misses.values())))

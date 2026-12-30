@@ -260,6 +260,7 @@ struct World_Sample {
  Scene_Retirement retiring;
  visibility::Observed_Order observed[2];
  unsigned long long paid_sequence=0;
+ bool draining_endpoint=false,rebound=false;
  bool Track(const Scene& scene,const Simple_Scene_Members& members) noexcept {
   const auto& pending=scene.Objects;
   for (auto* node=pending.Sentinel.RingNext;node!=&pending.Sentinel;node=node->RingNext) {
@@ -514,8 +515,14 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  // the underlying inputs must pass the full seal after shadow collection.
  auto& paid=visibility::ticks;
  if (sample.collection && sample.collection==frames::capturing && frames::tick_assets &&
-     paid.membership==sample.key.membership && paid.Owns(&scene,rigid::epoch,sample.collection->frame,sample.key.birth))
-  batch.Begin(&context,sample.collection->serial,paid.assets.batches);
+     paid.Owns(&scene,rigid::epoch,sample.collection->frame,sample.key.birth)) {
+  // Peek only to enable numeric hints. The main visibility collection must
+  // consume this exact proof and recheck both live trees before any lease.
+  sample.draining_endpoint=!sample.packet && sample.key.serial && sample.paid_sequence==paid.sequence &&
+      paid.Matches_Drain(*sample.collection,sample.key.membership);
+  if (paid.membership==sample.key.membership || sample.draining_endpoint)
+   batch.Begin(&context,sample.collection->serial,paid.assets.batches);
+ }
  // A mode transition can clear the camera in a collection callback.
  // Do not fit the old visual copy, publish a partial range, or render a
  // shadow list into a scene that has lost its view.
@@ -547,6 +554,8 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
        rigid::epoch,sample.key.membership,sample.key.birth);
    if (sample.key.translated_track) visibility_scope.source_order=sample.observed;
    Slot<void(*)(void*,void*)>(p,8)(p,&context);
+   if (sample.draining_endpoint && sample.collection==frames::capturing)
+    sample.rebound=visibility_scope.Rebound(*sample.collection,sample.paid_sequence);
    if (scene.Camera) Accumulate_Queued_Task_Bounds(&context,bounds.Center);
   }
   if (lost_camera()) return;
@@ -592,8 +601,9 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  if (sample.collection && sample.collection==frames::capturing && rigid::active==&poses) {
   auto& tape=*sample.collection;
   const auto& tick=visibility::ticks;
-  const bool current=frames::tick_assets && tick.membership==sample.key.membership &&
-      tick.membership==Membership_Revision(&scene) && tick.Owns(&scene,rigid::epoch,tape.frame,
+  const bool current=frames::tick_assets &&
+      (tick.membership==sample.key.membership || sample.rebound) &&
+      sample.key.membership==Membership_Revision(&scene) && tick.Owns(&scene,rigid::epoch,tape.frame,
           motion::Scene_Birth(scene.Transform)) &&
       tick.birth==sample.key.birth;
   bool attached=false;
@@ -605,7 +615,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
        key.mode!=rigid::mode_key || key.count!=members.Renderables.Count || rigid::fraction!=1.f ? "scene" :
        frames::Has_Open_Uploads() || mesh_inputs::Frame::Active() ||
        !mesh_batch::Arena::Active(&context) ? "collection" :
-       tick.assets.Begin_Endpoint(tape,{key.scene,key.generation,key.membership,key.birth});
+       tick.assets.Begin_Endpoint(tape,{key.scene,key.generation,tick.membership,key.birth});
    attached=!miss;
    if (miss) std::fprintf(stderr,"Fork endpoint unavailable serial=%llu reason=%s\n",tape.serial,miss);
   }
@@ -615,6 +625,9 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
   if (attached && tape.endpoint_only)
    std::fprintf(stderr,"Fork endpoint assets serial=%llu sequence=%llu sync=%u generation=%llu\n",
                 tape.serial,tick.sequence,tape.frame,tape.generation);
+  if (attached && sample.rebound)
+   std::fprintf(stderr,"Fork endpoint rebound serial=%llu prior=%llu revision=%llu\n",
+                tape.serial,tick.membership,sample.key.membership);
   mesh_inputs::Seal(inputs,materials,context,tape.serial,attached ? tick.assets.batches.get() : nullptr,groups);
  }
  sample.Check_Tasks(context);

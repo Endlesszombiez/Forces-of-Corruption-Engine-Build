@@ -31,7 +31,15 @@ def main():
     asset_coverage(paid)
     proof = coverage(paid)
     print(proof)
-    draw = proof['example']
+    draw = proof['phase_example'] or proof['example']
+    detail = ''
+    if proof['phase_example']:
+        detail = (f"<p>The marked return came from a closed opaque pass. The display drew {draw['meshes']} "
+                  f"meshes in closed passes and applied {draw['groups']} effect orders from worker {draw['worker']}. "
+                  "The order count covers all groups on the display.</p>")
+        if draw['rebound']:
+            detail += ("<p>After particle removal, the owner verified both visibility trees against live traversal "
+                       "and rechecked geometry and material inputs before drawing.</p>")
     serial, pid = draw['serial'], draw['present_id']
 
     def receipt(prefix, key='serial', value=serial):
@@ -85,7 +93,7 @@ The graphics worker submitted {frame['draws']} draws. Of these, {frame['inside']
 <p>The orange marker at <b>+{us(draw['at']):.1f} μs</b> identifies a successful draw using pose {draw['id']}
 and geometry from the simulation. This display submitted {bindings['submitted']} such geometry bindings
 and applied {material['applied']} matched material lists. The material count covers the display as a whole.</p>
-<p>Queue delay was {us(frame['start']):.1f} μs. The producer waited {frame['wait']/1000:.1f} μs.
+{detail}\n<p>Queue delay was {us(frame['start']):.1f} μs. The producer waited {frame['wait']/1000:.1f} μs.
 Present {pid} succeeded at +{us(present['at']):.1f} μs. Vulkan reported success for frame {queue['frame']}.</p>
 <p>These intervals measure CPU work. They include intervening state calls and do not measure GPU completion,
 scanout or individual pixel visibility. Scene callbacks, HUD preparation and presentation still run on the owner.</p>

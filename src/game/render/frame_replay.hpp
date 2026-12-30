@@ -649,7 +649,7 @@ void Complete(const char* reason) noexcept {
     unsigned inside=0,endpoint_inside=0,authoritative=0;
     unsigned long long endpoint_id=0;
     long long sample=0,endpoint_at=0;
-    bool witnessed=false;
+    bool witnessed=false,phase_witness=false;
     if (q.tick_start && q.tick==sync+1u) {
         for (unsigned i=0;i<r.samples;++i) {
             const auto at=t.completed[i];
@@ -660,6 +660,10 @@ void Complete(const char* reason) noexcept {
                     if (!witnessed && t.endpoint_only && t.paid_endpoints[i] && (id>>62)==2) {
                         witnessed=true;
                         std::fprintf(stderr,"Fork endpoint draw serial=%llu id=%llu at=%lld\n",serial,id,at);
+                    }
+                    if (!phase_witness && t.endpoint_only && t.paid_endpoints[i]==2 && (id>>62)==2) {
+                        phase_witness=true;
+                        std::fprintf(stderr,"Fork endpoint phase serial=%llu id=%llu at=%lld\n",serial,id,at);
                     }
                     if ((id>>62) && !authoritative++) {
                         endpoint_id=id;
@@ -767,6 +771,7 @@ void Complete(const char* reason) noexcept {
         std::fprintf(stderr,"Fork sorted state sync=%u serial=%llu source=%llu sample=%llu saved=%u reused=%u permuted=%u missed=%u planned=%u applied=%u borrowed=%u bytes=%u pins=%u fallback=%u\n",
             sync,serial,view_source,source,r.order_saved,r.order_reused,r.order_changed,r.order_missed,
             packed.states,r.state_applied,r.state_borrowed,r.state_bytes,r.state_pins,packed.state_fallback);
+    if (t.endpoint_only) std::fprintf(stderr,"Fork endpoint order serial=%llu groups=%u\n",serial,r.endpoint_orders);
     const auto& groups=r.opaque;
     if (groups.offered || groups.busy || groups.unsupported) std::fprintf(stderr,
         "Fork opaque groups serial=%llu thread=%u sealed=%u offered=%u attempts=%u accepted=%u groups=%u tasks=%u sorted=%u busy=%u unsupported=%u late=%u invalid=%u changed=%u capacity=%u local=%u closed=%u phase=%u skin=%u material=%u technique=%u registry=%u\n",

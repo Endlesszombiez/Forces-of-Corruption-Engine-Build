@@ -1227,7 +1227,10 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_rep
             print('Paid assets', coverage(assets), flush=True)
             if shadow_frames:
                 from endpoint_assets import coverage as endpoint_coverage
-                print('Fresh endpoint assets', endpoint_coverage(assets), flush=True)
+                endpoint = endpoint_coverage(assets)
+                print('Fresh endpoint assets', endpoint, flush=True)
+                require(endpoint['phase_presented'], 'Missing fresh endpoint phase overlap')
+                require(endpoint['rebound_presented'], 'Missing post-retirement endpoint overlap')
             print('Indexed tasks', batches(gameplay, check_dense=independent_registers), flush=True)
             if independent_registers:
                 from tick_assets import opaque_coverage, register_coverage

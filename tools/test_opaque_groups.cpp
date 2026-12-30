@@ -230,8 +230,12 @@ void Rebind(Packet& p) {
         CHECK(p.Permutation(group,live,4)==p.order+group.first);
         void* translated_tasks[4];
         std::memcpy(translated_tasks,live,sizeof live);
+        void* endpoint[4];
+        std::memcpy(endpoint,live,sizeof live);
+        CHECK(Page::Apply_Prepared(endpoint,4,p.Permutation(group,endpoint,4))==Page::Result::Changed);
         Page page;
         CHECK(page.Save_And_Sort(live,4,p.Permutation(group,live,4)));
+        CHECK(!std::memcmp(endpoint,live,sizeof live));
         CHECK(page.Reuse(translated_tasks,4)==Page::Result::Changed);
         CHECK(!std::memcmp(translated_tasks,live,sizeof live));
         for (unsigned i=0;i<4;++i) CHECK(live[i]==tasks+p.order[group.first+i]);

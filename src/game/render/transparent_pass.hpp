@@ -334,7 +334,7 @@ public:
     struct Sorted {};
     explicit Transparent_Pass(Sorted) noexcept : phase(0) {
         const bool active=tape && independent_registers && tape->tick_geometry && tape->tick_material &&
-            (tape->Publishing_Assets() || tape->View_Assets());
+            (tape->Publishing_Assets() || tape->Endpoint_Assets() || tape->View_Assets());
         current=active ? this : outer;
         if (active) tape->transparent=nullptr;
     }

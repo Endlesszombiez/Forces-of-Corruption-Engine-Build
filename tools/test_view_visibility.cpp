@@ -571,6 +571,10 @@ int main() {
         assert(!ticks.After_Drain(f.get(),4,3,ticks.sequence,9,10,1,source));
         assert(!ticks.After_Drain(f.get(),5,2,ticks.sequence,9,10,1,source));
         assert(retired(ticks.sequence,10,1));
+        assert(ticks.Matches_Drain(target,10) && !ticks.Matches_Drain(target,11));
+        ++target.frame;
+        assert(!ticks.Matches_Drain(target,10));
+        --target.frame;
         auto misses=[&](unsigned revision) {
             Collection scope(f.get(),&target,&f->owner,&dynamic,&target,4,revision,2);
             assert(!current);
@@ -596,6 +600,10 @@ int main() {
             Collection scope(f.get(),&target,&f->owner,&dynamic,&target,4,10,2);
             Cull_Dispatch live;
             assert(current && scope.after_drain && scope.Bind(f.get(),&target,&a,f->owner,live));
+            assert(!ticks.Matches_Drain(target,10) && !scope.Rebound(target,ticks.sequence));
+            Cull_Dispatch second;
+            assert(!scope.Bind(f.get(),&target,&a,dynamic,second));
+            assert(!scope.Rebound(target,ticks.sequence));
             unsigned seen=0;
             live.Run([&](void* p){assert(p && p!=removed);++seen;return 1;});
             assert(seen==n-1);
@@ -634,6 +642,27 @@ int main() {
         assert(!target.offer && !target.world.before && !target.count && !target.view_source);
         ticks.Reset();
         assert(!scope.Bind(f.get(),&target,&b,dynamic,second));
+    }
+    {
+        // With two populated trees, both live walks must succeed after
+        // removing an entry. A replacement tick invalidates the receipt.
+        assert(ticks.Publish(f.get(),4,target.frame,f->owner,n,f->owner,n,camera,9,2));
+        const auto deadline=GetTickCount64()+3000;
+        while (!ticks.lease->Poll() && GetTickCount64()<deadline) Sleep(1);
+        assert(ticks.lease->Poll() && ticks.After_Drain(f.get(),4,2,ticks.sequence,9,10,1,source));
+        auto& entries=f->nodes[0].Entries;
+        --entries.Last;
+        Collection scope(f.get(),&target,&f->owner,&f->owner,&target,4,10,2);
+        Cull_Dispatch first,second;
+        assert(scope.Bind(f.get(),&target,&a,f->owner,first));
+        assert(!scope.Rebound(target,ticks.sequence));
+        assert(scope.Bind(f.get(),&target,&b,f->owner,second));
+        const auto sequence=ticks.sequence;
+        assert(scope.Rebound(target,sequence) && !scope.Rebound(target,sequence-1) &&
+               !scope.Rebound(source,sequence));
+        ticks.Invalidate();
+        assert(!scope.Rebound(target,sequence));
+        ++entries.Last;
     }
     assert(!publish_tick(n-1) && !ticks.lease);
     assert(ticks.Owns(f.get(),4,target.frame,2));

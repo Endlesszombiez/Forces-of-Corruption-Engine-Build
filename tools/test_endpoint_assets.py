@@ -1,4 +1,5 @@
 """Synthetic complete and mismatched single-use display receipts."""
+import re
 import unittest
 
 from endpoint_assets import coverage
@@ -66,6 +67,41 @@ class EndpointAssets(unittest.TestCase):
                      ('endpoint=1', 'endpoint=0'), ('visible=1', 'visible=0'),
                      ('visible=1', 'visible=7'), ('source=0', 'source=1'),
                      ('worker=789', 'worker=123'), ('end=40', 'end=112')])
+
+    def test_retired_membership(self):
+        previous = replay(1, inside=0, sample=0).replace('at=701', 'at=105')
+        for key, value in [('queued', 55), ('start', 65), ('first_draw', 75), ('last_draw', 85), ('end', 100)]:
+            previous = re.sub(rf'\b{key}=\d+', f'{key}={value}', previous)
+        both = ''.join(f'Fork visibility rebound serial=2 tree={i} visible=1 revision=40\n'
+                       + CHECKED.replace('tree=0', f'tree={i}') for i in (0, 1))
+        proof = 'Fork endpoint rebound serial=2 prior=38 revision=40\n'
+        log = ('Fork scene retired serial=1 groups=2\n' + previous +
+               VALID.replace(CHECKED, both).replace(ENDPOINT, ENDPOINT + proof))
+        self.assertEqual(coverage(log)['rebound_presented'], 1)
+        for old, new in [(proof, ''), ('groups=2', 'groups=1'), ('prior=38', 'prior=40'),
+                         ('revision=40', 'revision=41'), ('tree=1 visible=1', 'tree=1 visible=0'),
+                         ('tree=1 entries=6', 'tree=0 entries=6'), ('end=100', 'end=112'),
+                         ('at=105', 'at=115'), ('consumer=456', 'consumer=123'),
+                         ('present_id=11', 'present_id=12'), ('last_draw=85', 'last_draw=110')]:
+            with self.subTest(old=old), self.assertRaises(RuntimeError):
+                coverage(log.replace(old, new, 1))
+
+    def test_immediate_order(self):
+        groups = ('Fork opaque groups serial=2 thread=888 sealed=7 offered=2 attempts=2 accepted=1 groups=2 tasks=5 '
+                  'sorted=0 busy=0 unsupported=1 late=1 invalid=0 changed=0 capacity=0 local=4 closed=4 '
+                  'phase=0 skin=1 material=0 technique=0 registry=0\n')
+        block = ('Fork phase blocks serial=2 compiled=1 capacity=0 submitted=1 sampled=0 meshes=0\n'
+                 'Fork owned phase serial=2 offered=1 closed=1 partial=0 unknown=0 nested=0 expected=4 began=1 '
+                 'ended=1 meshes=4 states=3 geometry=6 retained=6 resources=0 inherited=0 first_use=0 '
+                 'conflicts=0 first=380 last=400 errors=0\n')
+        extra = (groups + block + 'Fork endpoint order serial=2 groups=2\n'
+                 + DRAW.replace('endpoint draw', 'endpoint phase'))
+        self.assertEqual(coverage(VALID + extra)['phase_presented'], 1)
+        for old, new in [('thread=888', 'thread=123'), ('sorted=0', 'sorted=1'), ('submitted=1', 'submitted=0'),
+                         ('ended=1', 'ended=0'), ('groups=2', 'groups=1'), (groups, ''),
+                         ('at=388', 'at=399'), ('first=380', 'first=390')]:
+            with self.subTest(old=old), self.assertRaises(RuntimeError):
+                coverage(VALID + extra.replace(old, new, 1))
 
     def test_return_and_presentation(self):
         self.reject([('sourced=1', 'sourced=0'), ('sourced=1', 'sourced=3'),
