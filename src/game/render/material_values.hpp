@@ -3,6 +3,9 @@
 #include <d3d9.h>
 #include <wrl/client.h>
 #include <cstring>
+#include <memory>
+#include <new>
+#include <type_traits>
 
 namespace engine::graphics::materials {
 // Only these descriptors cross views. Handles are always captured from
@@ -160,6 +163,77 @@ public:
             return result;
         }
         return Failure::Miss;
+    }
+};
+
+// The tape keeps a type-erased shared owner. Store the shape with the
+// allocation itself: a translated camera may lack the paid catalogue that
+// was attached to the source. No growth can invalidate a prior binding.
+template<class Resource=IDirect3DBaseTexture9>
+class Supplement {
+    using Small=Page<64,32,Resource>;
+    using Large=Page<8192,2048,Resource>;
+    struct Header { const bool compact_shape; };
+    template<class T> struct Block : Header {
+        T page;
+        Block() noexcept : Header{std::is_same_v<T,Small>} {}
+    };
+    struct Compact final : Block<Small> {
+        std::unique_ptr<Large> extra;
+    };
+    std::shared_ptr<Header> owner;
+    bool writable=false;
+public:
+    explicit operator bool() const noexcept { return bool(owner); }
+    const void* Identity() const noexcept { return owner.get(); }
+    void Reset() noexcept { writable=false; owner.reset(); }
+    void Create(std::shared_ptr<void>& destination,bool paid) {
+        if (paid) owner=std::make_shared<Compact>();
+        else owner=std::make_shared<Block<Large>>();
+        writable=true;
+        destination=owner;
+    }
+    void Read(const std::shared_ptr<void>& source) noexcept {
+        writable=false;
+        owner=std::static_pointer_cast<Header>(source);
+    }
+    std::size_t Bytes() const noexcept {
+        if (!owner) return 0;
+        if (!owner->compact_shape) return sizeof(Block<Large>);
+        const auto& compact=static_cast<const Compact&>(*owner);
+        return sizeof(Compact)+(compact.extra ? sizeof(Large) : 0u);
+    }
+    unsigned Size() const noexcept {
+        if (!owner) return 0;
+        if (!owner->compact_shape) return static_cast<const Block<Large>&>(*owner).page.Size();
+        const auto& compact=static_cast<const Compact&>(*owner);
+        return compact.page.Size()+(compact.extra ? compact.extra->Size() : 0u);
+    }
+    template<class Resolve>
+    Failure Add(unsigned tag,unsigned generation,Inputs list,Resolve resolve,Binding<Resource>& out,
+                unsigned& allocation) noexcept {
+        if (!owner || !writable) return Failure::Capacity;
+        if (!owner->compact_shape) return static_cast<Block<Large>&>(*owner).page.Add(tag,generation,list,resolve,out);
+        auto& compact=static_cast<Compact&>(*owner);
+        if (!compact.extra) {
+            const auto status=compact.page.Add(tag,generation,list,resolve,out);
+            if (status!=Failure::Capacity || allocation) return status;
+            // Bindings already point into the first block. Never move its
+            // records or reacquire their textures when a list spills.
+            compact.extra.reset(new(std::nothrow) Large);
+            if (!compact.extra) { ++allocation; return Failure::Capacity; }
+        }
+        return compact.extra->Add(tag,generation,list,resolve,out);
+    }
+    template<class Resolve>
+    Failure Find(unsigned tag,unsigned generation,Inputs list,Resolve resolve,Binding<Resource>& out) const noexcept {
+        if (!owner) return Failure::Miss;
+        if (!owner->compact_shape) return static_cast<const Block<Large>&>(*owner).page.Find(tag,generation,list,resolve,out);
+        const auto& compact=static_cast<const Compact&>(*owner);
+        const auto first=compact.page.Find(tag,generation,list,resolve,out);
+        if (first==Failure::None || !compact.extra) return first;
+        const auto second=compact.extra->Find(tag,generation,list,resolve,out);
+        return second==Failure::Miss ? first : second;
     }
 };
 

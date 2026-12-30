@@ -3,6 +3,8 @@
 #include <d3d9.h>
 #include <wrl/client.h>
 #include <cstring>
+#include <memory>
+#include <new>
 
 namespace engine::graphics::mesh_inputs {
 template<unsigned Size>
@@ -52,14 +54,18 @@ struct Geometry_Input : Buffers<Index,Vertex,Declaration> {
             (!n || (!std::memcmp(view.Primitive_Levels.First,mesh.Primitive_Levels.First,n*sizeof(int)) &&
                     !std::memcmp(view.Vertex_Levels.First,mesh.Vertex_Levels.First,n*sizeof(int))));
     }
-    template<unsigned N>
-    bool Capture(Level_Storage<N>& levels,const Mesh_Geometry& mesh,Declaration* layout) noexcept {
+    static bool Valid(const Mesh_Geometry& mesh,Declaration* layout,unsigned& n) noexcept {
+        n=0;
         if (!mesh.Indices || !mesh.Vertices_Buffer || !layout || mesh.Levels<1 ||
             mesh.Vertices<0 || mesh.Primitives<0 || !mesh.Stride) return false;
-        unsigned n=0,vertices=0;
-        if (mesh.Levels>1 && (!Levels::Valid(mesh.Primitive_Levels,n) ||
-            !Levels::Valid(mesh.Vertex_Levels,vertices) || vertices<n ||
-            n>N-levels.used)) return false;
+        unsigned vertices=0;
+        return mesh.Levels==1 || (Levels::Valid(mesh.Primitive_Levels,n) &&
+            Levels::Valid(mesh.Vertex_Levels,vertices) && vertices>=n);
+    }
+    template<unsigned N>
+    bool Capture(Level_Storage<N>& levels,const Mesh_Geometry& mesh,Declaration* layout) noexcept {
+        unsigned n;
+        if (!Valid(mesh,layout,n) || n>N-levels.used) return false;
 
         auto* v=levels.vertices+levels.used;
         auto* t=levels.triangles+levels.used;
@@ -128,4 +134,45 @@ struct Directory {
     }
 };
 using Geometry_Page=Directory<Geometry>;
+
+// A few missing descriptors should not allocate another complete catalogue.
+// Keep the first block and every published pin at its original address even
+// when a later task exhausts the slots, hash probes or variable LOD rows.
+template<class Entry,unsigned Capacity=8,unsigned Rows=32,class Overflow=Directory<Entry>>
+class Supplement_Directory {
+    Directory<Entry,Capacity,Rows> initial;
+    std::unique_ptr<Overflow> extra;
+public:
+    Supplement_Directory()=default;
+    Supplement_Directory(const Supplement_Directory&)=delete;
+    Supplement_Directory& operator=(const Supplement_Directory&)=delete;
+    unsigned Size() const noexcept { return initial.used+(extra ? extra->used : 0u); }
+    unsigned Level_Count() const noexcept { return initial.levels.used+(extra ? extra->levels.used : 0u); }
+    std::size_t Bytes() const noexcept { return sizeof(*this)+(extra ? sizeof(Overflow) : 0u); }
+
+    template<class Layout>
+    const Entry* Find(const Mesh_Geometry& mesh,Layout* layout) const noexcept {
+        unsigned slot;
+        if (const auto* match=initial.Find(mesh,layout,slot)) return match;
+        return extra ? extra->Find(mesh,layout,slot) : nullptr;
+    }
+    template<class Layout>
+    const Entry* Intern(const Mesh_Geometry& mesh,Layout* layout,unsigned& allocation) noexcept {
+        if (!extra) {
+            if (const auto* match=initial.Intern(mesh,layout)) return match;
+            unsigned n;
+            if (allocation || !Entry::Valid(mesh,layout,n)) return nullptr;
+            extra.reset(new(std::nothrow) Overflow);
+            if (!extra) { ++allocation; return nullptr; }
+        } else {
+            // After spilling, insert only into the second block. A shorter
+            // LOD record might still fit the first, but must not be copied
+            // there if the same descriptor already lives in the second.
+            unsigned slot;
+            if (const auto* match=initial.Find(mesh,layout,slot)) return match;
+        }
+        return extra->Intern(mesh,layout);
+    }
+};
+using Geometry_Supplement=Supplement_Directory<Geometry>;
 }

@@ -20,6 +20,7 @@ struct Mesh_Geometry {
 static_assert(sizeof(Mesh_Geometry)==0xa8 && offsetof(Mesh_Geometry,Indices)==0x70 && offsetof(Mesh_Geometry,Snapshot)==0xa0);
 // Shared with shadow selection. Initial value is the recovered initialized data1.
 float* Mesh_Level_Scale() noexcept;
+void* Construct_Mesh_Task_With_Rows(void*,void*,void*,std::uintptr_t,void*,void*,void*);
 void* Construct_Mesh_Render_Task(void*,void*,void*,std::uintptr_t,void*,void*);
 void Bind_Mesh_Transforms(void*);
 void Bind_Mesh_Transforms_If_Present(void*);

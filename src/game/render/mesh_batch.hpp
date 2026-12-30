@@ -12,43 +12,76 @@ namespace engine::graphics::mesh_batch {
 struct Slots {
     std::uint16_t geometry=0,material=0;
 };
+// One ordered span per child. The caller checks the live native classes,
+// attachment, phase and parent chain after all model callbacks. Slot hints
+// still require full geometry and material validation during Seal.
+struct Part {
+    Slots slots;
+    std::uint16_t mask=0;
+    std::uint16_t phase=0;
+    bool Matches(unsigned live) const noexcept { return mask && phase==live; }
+};
+struct Attachment {
+    unsigned ordinal,count;
+    int bone;
+    bool operator==(const Attachment&) const noexcept=default;
+};
 class Index {
     struct Row {
         unsigned tag,birth;
-        std::uint16_t ordinal,count;
-        Slots slots;
+        std::uint16_t first,count,ordinal,children;
+        int bone;
     };
     static constexpr unsigned capacity=8192;
     Row rows[capacity]{};
+    Part parts[capacity]{};
+    unsigned used=0;
     static unsigned Tag(const void* matrix) noexcept {
         return unsigned(((reinterpret_cast<std::uintptr_t>(matrix)>>3)*11400714819323198485ull)>>32);
     }
     static unsigned Birth(const void* matrix) noexcept {
         return motion::generations[motion::Index(matrix)].load(std::memory_order_relaxed);
     }
-public:
-    bool Add(const void* matrix,unsigned ordinal,unsigned count,Slots slots) noexcept {
-        if (!matrix || !slots.geometry || ordinal>=count || count>512) return false;
+    const Row* Lookup(const void* matrix,unsigned count) const noexcept {
+        if (!matrix || !count || count>512) return nullptr;
         const auto tag=Tag(matrix);
         for (unsigned i=0;i<16;++i) {
-            auto& row=rows[(tag+ordinal+i)&(capacity-1)];
-            if (!row.count) {
-                row={tag,Birth(matrix),std::uint16_t(ordinal),std::uint16_t(count),slots};
-                return true;
-            }
+            const auto& row=rows[(tag+i)&(capacity-1)];
+            if (!row.count) break;
+            if (row.tag==tag && row.count==count && row.birth==Birth(matrix)) return &row;
         }
-        return false;
+        return nullptr;
+    }
+public:
+    Part* Reserve(const void* matrix,unsigned count,Attachment link) noexcept {
+        if (!matrix || !count || count>512 || count>capacity-used ||
+            link.ordinal>=link.count || link.count>512) return nullptr;
+        const auto tag=Tag(matrix);
+        for (unsigned i=0;i<16;++i) {
+            auto& row=rows[(tag+i)&(capacity-1)];
+            if (row.count) continue;
+            row={tag,Birth(matrix),std::uint16_t(used),std::uint16_t(count),
+                 std::uint16_t(link.ordinal),std::uint16_t(link.count),link.bone};
+            used+=count;
+            return parts+row.first;
+        }
+        return nullptr;
+    }
+    static void Set(Part& part,Slots slots,unsigned phase) noexcept {
+        part.slots=slots;
+        if (slots.geometry && phase<12) {
+            part.phase=std::uint16_t(phase);
+            part.mask=std::uint16_t(1u<<phase);
+        } else part.mask=0;
     }
     Slots Find(const void* matrix,unsigned ordinal,unsigned count) const noexcept {
-        if (!matrix || ordinal>=count || count>512) return {};
-        const auto tag=Tag(matrix);
-        for (unsigned i=0;i<16;++i) {
-            const auto& row=rows[(tag+ordinal+i)&(capacity-1)];
-            if (!row.count) break;
-            if (row.tag==tag && row.ordinal==ordinal && row.count==count && row.birth==Birth(matrix))
-                return row.slots;
-        }
-        return {};
+        const auto* row=ordinal<count ? Lookup(matrix,count) : nullptr;
+        return row ? parts[row->first+ordinal].slots : Slots{};
+    }
+    const Part* Route(const void* matrix,unsigned count,Attachment link) const noexcept {
+        const auto* row=Lookup(matrix,count);
+        if (!row || link.bone<0 || link!=Attachment{row->ordinal,row->children,row->bone}) return nullptr;
+        return parts+row->first;
     }
 };
 
@@ -69,6 +102,7 @@ class Arena {
     std::shared_ptr<const Index> index;
     std::unique_ptr<Storage> storage;
     unsigned issued=0,retired=0,overflow=0,unmatched=0;
+    unsigned routed=0,changed=0,dirty=0,missing=0,issued_parts=0;
     unsigned Position(const void* task) const noexcept {
         const auto offset=reinterpret_cast<std::uintptr_t>(task)-reinterpret_cast<std::uintptr_t>(storage->tasks);
         if (offset>=issued*sizeof(Mesh_Render_Task) || offset%sizeof(Mesh_Render_Task)) return capacity;
@@ -91,11 +125,26 @@ public:
         outer=current;
         current=this;
     }
-    static void* Allocate(const void* owner,const void* matrix,unsigned ordinal,unsigned count,bool primary) noexcept {
+    static bool Active(const void* owner) noexcept { return current && current->context==owner; }
+    template<class Validate>
+    static const Part* Route(const void* owner,const void* matrix,unsigned count,Attachment link,
+                             bool clean,Validate valid) noexcept {
+        if (!Active(owner)) return nullptr;
+        if (!clean) { ++current->dirty; return nullptr; }
+        auto* parts=current->index->Route(matrix,count,link);
+        if (!parts) { ++current->missing; return nullptr; }
+        for (unsigned i=0;i<count;++i)
+            if (!parts[i].mask || !valid(i,parts[i])) { ++current->changed; return nullptr; }
+        ++current->routed;
+        return parts;
+    }
+    static void* Allocate(const void* owner,const void* matrix,unsigned ordinal,unsigned count,bool primary,
+                          const Part* route=nullptr) noexcept {
         auto* a=current;
         if (!a || a->context!=owner) return nullptr;
         if (a->issued==capacity) { ++a->overflow; return nullptr; }
-        auto slots=a->index->Find(matrix,ordinal,count);
+        auto slots=route ? route->slots : a->index->Find(matrix,ordinal,count);
+        if (route) ++a->issued_parts;
         if (!slots.geometry) { ++a->unmatched; return nullptr; }
         if (!primary) slots.material=0;
         const auto i=a->issued++;
@@ -127,6 +176,8 @@ public:
         current=outer;
         std::fprintf(stderr,"Fork mesh arena serial=%llu issued=%u retired=%u unmatched=%u overflow=%u\n",
                      serial,issued,retired,unmatched,overflow);
+        std::fprintf(stderr,"Fork mesh routes serial=%llu accepted=%u tasks=%u dirty=%u missing=%u changed=%u\n",
+                     serial,routed,issued_parts,dirty,missing,changed);
         if (retired==issued) spare=std::move(storage);
     }
 };

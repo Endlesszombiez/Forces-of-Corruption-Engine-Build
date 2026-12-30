@@ -1,5 +1,9 @@
 #include "game/render/draw_profile.hpp"
 #include "hierarchy_model.hpp"
+#include "mesh_batch.hpp"
+#include "renderable_mesh.hpp"
+#include "tick_attachments.hpp"
+#include "material_frame.hpp"
 #include "tick_transforms.hpp"
 #include "task_context.hpp"
 #include "render_features.hpp"
@@ -447,6 +451,8 @@ void Queue_Hierarchy(void* self, void* context, std::uintptr_t pass_r8, std::uin
     }
     const auto saved_flags = render->Flags;
     if (!(model->FlagsHigh & 1)) Set_Context_Flags(context, saved_flags & ~std::uint32_t{0x40});
+    const auto* mesh_table=mesh_batch::Arena::Active(context) && tick_attachments::Known(self)
+        ? collision_children::mesh_table.load(std::memory_order_relaxed) : nullptr;
     float* coefficients = nullptr;
     if (Hierarchy_Options().Local_Lights) {
         float position[4];
@@ -455,6 +461,8 @@ void Queue_Hierarchy(void* self, void* context, std::uintptr_t pass_r8, std::uin
             auto* bindings = model->BindingsFirst;
             auto* object = static_cast<Hierarchy_Model_ACQ*>(bindings[i].Object);
             if (!object) continue;
+            // The final mesh class has a constant Mesh -> Base type chain.
+            if (mesh_table && materials::Table::Read(object)==mesh_table) continue;
             // signature from call site 0x14012c3a7, rule 14: rdx is the
             // binding array; xmm1 held Y but was stored to position before
             // the call. rcx receiver; full rax is the type descriptor.
@@ -481,6 +489,9 @@ void Queue_Hierarchy(void* self, void* context, std::uintptr_t pass_r8, std::uin
     for (std::uint32_t i = 0; i < static_cast<std::uint64_t>(model->BindingsLast - model->BindingsFirst); ++i) {
         void* object = model->BindingsFirst[i].Object;
         tick_transforms::Binding binding(context,self,model->Metadata,object,model->BindingsFirst[i].Index);
+        if (mesh_table && materials::Table::Read(object)==mesh_table &&
+            Queue_Published_Mesh(*static_cast<Renderable_Mesh*>(object),context,
+                                 *static_cast<Hierarchy_Model*>(self),i)) continue;
         // signature from call site 0x14012c5c5: rcx child, rdx context;
         // slot 8 render, all other values are volatile from preceding calls.
         Virtual_ACQ<void (*)(void*, void*)>(object, 8)(object, context);

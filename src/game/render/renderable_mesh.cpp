@@ -3,6 +3,9 @@
 #include "renderable_mesh.hpp"
 #include "mesh_render.hpp"
 #include "mesh_batch.hpp"
+#include "tick_attachments.hpp"
+#include "material_frame.hpp"
+#include "hierarchy_model.hpp"
 #include "callback_queue.hpp"
 #include "task_context.hpp"
 #include "render_features.hpp"
@@ -22,11 +25,12 @@ bool Disabled(Renderable_Mesh& mesh){mesh.Update_Parent();return (mesh.Flags[0]&
 struct Extra_Pass {std::byte Prefix[0x20];std::uint32_t Mask,Padding24;alD3dEffectInstance* Effect;};
 static_assert(offsetof(Extra_Pass,Effect)==0x28);
 struct Free_Task {void operator()(void* p)const noexcept{if(!mesh_batch::Arena::Retire(p))foundation::Deallocate(p);}};
-void Submit(Renderable_Mesh& model,Render_Task_Context& context,alD3dMesh* mesh,alD3dEffectInstance* effect,int phase,bool counters,unsigned ordinal){
+void Submit(Renderable_Mesh& model,Render_Task_Context& context,alD3dMesh* mesh,alD3dEffectInstance* effect,int phase,bool counters,unsigned ordinal,const mesh_batch::Part* route){
  if(phase<0||phase>=12)throw std::out_of_range("Mesh render phase");
- auto* row=mesh_batch::Arena::Allocate(&context,model.Transform,ordinal,unsigned(model.Submeshes.Count),counters);
+ auto* row=mesh_batch::Arena::Allocate(&context,model.Transform,ordinal,unsigned(model.Submeshes.Count),counters,route);
  std::unique_ptr<void,Free_Task> task(row?row:foundation::Allocate(0x80));
- Construct_Mesh_Render_Task(task.get(),&context,&model,reinterpret_cast<std::uintptr_t>(mesh),effect,&model.World_Bounds);
+ Construct_Mesh_Task_With_Rows(task.get(),&context,&model,reinterpret_cast<std::uintptr_t>(mesh),effect,
+                               &model.World_Bounds,route ? model.Transform : nullptr);
  if(counters)std::memcpy(static_cast<std::byte*>(task.get())+0x3c,context.Counters+1,16);
  leaf::Prepend_Intrusive_Membership_BS(&context.Lists[phase],task.get(),1);task.release();
 }
@@ -70,16 +74,58 @@ void* Construct_Renderable_Mesh(void* p){return ::new(p)Renderable_Mesh;}
 void* Copy_Renderable_Mesh(void* p,const void* source){return ::new(p)Renderable_Mesh(*static_cast<const Renderable_Mesh*>(source));}
 void* Destroy_Renderable_Mesh(void* p){static_cast<Renderable_Mesh*>(p)->~Renderable_Mesh();return *static_cast<void**>(p);}
 void* Delete_Renderable_Mesh(void* p,std::uint32_t flags){Destroy_Renderable_Mesh(p);if(flags&1)foundation::Deallocate(p);return p;}
-void Queue_Renderable_Mesh(void* pointer,void* input){
- auto& mesh=*static_cast<Renderable_Mesh*>(pointer);if(Disabled(mesh)||(mesh.Flags[0]&0xd))return;
- if(!input)throw std::invalid_argument("Null mesh render context");auto& context=*static_cast<Render_Task_Context*>(input);
+namespace {
+void Queue_Parts(Renderable_Mesh& mesh,void* input,const mesh_batch::Part* route) {
+ if(!input)throw std::invalid_argument("Null mesh render context");
+ auto& context=*static_cast<Render_Task_Context*>(input);
  if(context.QueueA_Count>16)throw std::out_of_range("Mesh additional pass count");
- for(int i=0;i<mesh.Submeshes.Count;++i){auto& part=mesh.Submeshes.Data[i];auto* geometry=static_cast<alD3dMesh*>(part.Mesh);auto* effect=static_cast<alD3dEffectInstance*>(part.Effect);if(!geometry||!effect)throw std::invalid_argument("Incomplete renderable submesh");
-  auto phase=static_cast<std::int32_t>(effect->Phase);if(phase==11&&Render_Features().Bypass_Distortion)phase=8;const auto mask=std::uint32_t{1}<<(static_cast<unsigned>(phase)&31);if((context.Mask&mask)!=mask)continue;
-  leaf::Update_Renderable_Bounds_OW(&mesh,nullptr);Submit(mesh,context,geometry,effect,phase,true,unsigned(i));
+ for(int i=0;i<mesh.Submeshes.Count;++i){
+  auto& part=mesh.Submeshes.Data[i];
+  auto* geometry=static_cast<alD3dMesh*>(part.Mesh);
+  auto* effect=static_cast<alD3dEffectInstance*>(part.Effect);
+  if(!geometry||!effect)throw std::invalid_argument("Incomplete renderable submesh");
+  const auto* part_route=route ? route+i : nullptr;
+  auto phase=part_route ? int(part_route->phase) : static_cast<std::int32_t>(effect->Phase);
+  auto mask=part_route ? unsigned(part_route->mask) : 1u<<(unsigned(phase)&31);
+  if(phase==11 && Render_Features().Bypass_Distortion){phase=8;mask=1u<<8;}
+  if((context.Mask&mask)!=mask)continue;
+  // Bounds refresh stays lazy at the first selected part. A clean parent
+  // cannot change the exact native mesh during this callback-free loop.
+  if(!route || (mesh.Flags[0]&0x10))leaf::Update_Renderable_Bounds_OW(&mesh,nullptr);
+  Submit(mesh,context,geometry,effect,phase,true,unsigned(i),part_route);
   if(static_cast<std::int8_t>(mesh.Flags[1])<0){auto& statistics=Statistics();if(statistics.Index<0||statistics.Index>=20)throw std::out_of_range("Mesh statistics frame");statistics.Samples[statistics.Index].Values[2]+=1.0f;}
-  for(std::uint32_t n=0;n<context.QueueA_Count;++n){auto* extra=static_cast<Extra_Pass*>(context.QueueA[n]);if(!extra||!extra->Effect)throw std::invalid_argument("Incomplete mesh additional pass");if((extra->Mask&mask)&&effect->Processing&&extra->Effect->Processing==effect->Processing)Submit(mesh,context,geometry,extra->Effect,static_cast<int>(extra->Effect->Phase),false,unsigned(i));}
+  for(std::uint32_t n=0;n<context.QueueA_Count;++n){auto* extra=static_cast<Extra_Pass*>(context.QueueA[n]);if(!extra||!extra->Effect)throw std::invalid_argument("Incomplete mesh additional pass");if((extra->Mask&mask)&&effect->Processing&&extra->Effect->Processing==effect->Processing)Submit(mesh,context,geometry,extra->Effect,static_cast<int>(extra->Effect->Phase),false,unsigned(i),part_route);}
  }
+}
+}
+void Queue_Renderable_Mesh(void* pointer,void* input){
+ auto& mesh=*static_cast<Renderable_Mesh*>(pointer);
+ if(Disabled(mesh)||(mesh.Flags[0]&0xd))return;
+ Queue_Parts(mesh,input,nullptr);
+}
+bool Queue_Published_Mesh(Renderable_Mesh& mesh,void* input,Hierarchy_Model& model,unsigned ordinal) {
+ // Both vtables were verified by the hierarchy owner. Recheck the actual
+ // attachment after every preceding child callback. A scene's inherited
+ // slot 15 has no work only at the root. Nested models keep native refresh.
+ auto* parent=model.Parent;
+ const bool clean=mesh.Parent==&model && !(model.Flags[0]&0x20) &&
+     (!parent || ((*reinterpret_cast<void***>(parent))[15]==Base_Renderable_Table()[15] && !parent->Parent));
+ if(clean && (mesh.Flags[0]&0xf))return true;
+ const auto children=tick_attachments::Count(model.Children);
+ if(ordinal>=children || children>512 || model.Children.First[ordinal].Object!=&mesh)return false;
+ const int bone=model.Children.First[ordinal].Bone;
+ const auto& parts=mesh.Submeshes;
+ const bool valid=clean && model.Skeleton && bone>=0 && bone<model.Skeleton->Count &&
+     parts.Data && parts.Count>0 && unsigned(parts.Count)<=(parts.Capacity&0x7fffffffu);
+ const auto* route=mesh_batch::Arena::Route(input,mesh.Transform,unsigned(parts.Count),
+     {ordinal,unsigned(children),bone},valid,[&](unsigned n,const mesh_batch::Part& part){
+         const auto& item=parts.Data[n];
+         return materials::mesh_asset.Matches(item.Mesh) && materials::instance.Matches(item.Effect) &&
+             part.Matches(static_cast<const alD3dEffectInstance*>(item.Effect)->Phase);
+     });
+ if(!route)return false;
+ Queue_Parts(mesh,input,route);
+ return true;
 }
 void Set_Renderable_Mesh_Mode(void* pointer,std::uint8_t enabled){
  auto& mesh=*static_cast<Renderable_Mesh*>(pointer);mesh.Renderable::Set_Render_Flag(enabled);

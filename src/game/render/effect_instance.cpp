@@ -232,8 +232,8 @@ struct Frame::Storage {
     unsigned used;
     // The tape can be drained before task cleanup. Hold independent owners
     // for the ACT proxies, never a pointer into another frame's scratch.
-    std::shared_ptr<Material_Page> writing;
-    std::shared_ptr<const Material_Page> reading,tick;
+    Supplement<> writing,reading;
+    std::shared_ptr<const Material_Page> tick;
     // A source and its translated view can both have a paid page and
     // no supplemental page. Keep the role independent of allocation.
     unsigned long long owner_serial;
@@ -244,12 +244,11 @@ struct Frame::Storage {
     struct Index { const void* source; unsigned index; };
     Index cache[slots];
     unsigned count,bound,hits,applied,refreshed,unsupported,stale,capacity,unknown,textures;
-    bool Supplement(frames::Tape& tape) noexcept {
+    bool Ensure_Supplement(frames::Tape& tape) noexcept {
         if (writing) return true;
         if (allocation) return false;
-        try { writing=std::make_shared<Material_Page>(); }
+        try { writing.Create(tape.material_page,bool(tick)); }
         catch (const std::bad_alloc&) { ++allocation; return false; }
-        tape.material_page=writing;
         return true;
     }
     void Reset(unsigned long long serial) noexcept {
@@ -262,14 +261,14 @@ struct Frame::Storage {
         auto* tape=frames::capturing;
         if (!tape || tape->serial!=serial) return;
         if (const auto* source=tape->View_Assets()) {
-            reading=std::static_pointer_cast<const Material_Page>(source->material_page);
+            reading.Read(source->material_page);
         } else if (tape->Publishing_Assets() && !tape->material_page) {
             publishing=true;
         } else return;
         tick=std::static_pointer_cast<const Material_Page>(tape->tick_material);
         // Preserve eager publication without a paid catalogue. Otherwise
         // allocate only when a nonempty list actually needs its own copy.
-        if (publishing && !tick) Supplement(*tape);
+        if (publishing && !tick) Ensure_Supplement(*tape);
     }
     Failure Capture(const alD3dEffectInstance& source,unsigned tag,unsigned hint,Binding<IDirect3DBaseTexture9>& out) noexcept {
         const Inputs list(source.Parameters);
@@ -278,10 +277,10 @@ struct Frame::Storage {
         out.handles=handles+used;
         auto* tape=frames::capturing;
         const bool current=list.count && tape && tape->serial==owner_serial;
-        const bool publish=current && publishing && tape->material_page.get()==writing.get() &&
+        const bool publish=current && publishing && tape->material_page.get()==writing.Identity() &&
                            tape->tick_material.get()==tick.get() && tape->Publishing_Assets();
         const auto* prior=current && !publishing && (reading || tick) ? tape->View_Assets() : nullptr;
-        const bool translate=prior && prior->material_page.get()==reading.get();
+        const bool translate=prior && prior->material_page.get()==reading.Identity();
         if (list.count && tick) {
             // A second camera must name the same paid publication. Rebind
             // through fresh ACT handles even for identical ordered values.
@@ -299,14 +298,15 @@ struct Frame::Storage {
             }
             ++tick_misses;
         }
-        if (publish && Supplement(*tape)) {
-            const auto status=writing->Add(tag,source.Cached_Generation,list,Read_Texture,out);
+        if (publish && Ensure_Supplement(*tape)) {
+            const auto status=writing.Add(tag,source.Cached_Generation,list,Read_Texture,out,allocation);
             if (status==Failure::None) { ++published; return status; }
             if (status!=Failure::Capacity) return status;
-            ++full;
+            // Exhaustion after the stable overflow block uses the private
+            // arena below. Allocation failure has its own receipt.
+            if (!allocation) ++full;
         } else if (translate) {
-            const auto status=reading ? reading->Find(tag,source.Cached_Generation,list,Read_Texture,out)
-                                      : Failure::Miss;
+            const auto status=reading.Find(tag,source.Cached_Generation,list,Read_Texture,out);
             if (status==Failure::None) {
                 ++reused;
                 borrowed+=list.count;
@@ -387,8 +387,8 @@ Frame::~Frame() {
     auto& s=*storage;
     std::fprintf(stderr,"Fork material inputs serial=%llu bound=%u unique=%u shared=%u values=%u applied=%u refreshed=%u unsupported=%u stale=%u capacity=%u unknown=%u textures=%u\n",
         serial,s.bound,s.count,s.hits,s.used,s.applied,s.refreshed,s.unsupported,s.stale,s.capacity,s.unknown,s.textures);
-    const std::size_t bytes=s.writing ? sizeof(Material_Page) : 0;
-    const unsigned stored=(s.writing ? s.writing->Size() : 0u)+(s.publishing ? s.tick_values : 0u);
+    const std::size_t bytes=s.writing.Bytes();
+    const unsigned stored=s.writing.Size()+(s.publishing ? s.tick_values : 0u);
     if (s.tick) std::fprintf(stderr,"Fork indexed material serial=%llu direct=%u\n",serial,s.direct);
     if (s.tick && s.publishing)
         std::fprintf(stderr,"Fork material supplement serial=%llu bytes=%zu\n",serial,bytes);
@@ -400,8 +400,8 @@ Frame::~Frame() {
         serial,s.tick_hits,s.tick_values,s.tick_misses);
     while (s.count) s.entries[--s.count].reset();
     s.tick.reset();
-    s.reading.reset();
-    s.writing.reset();
+    s.reading.Reset();
+    s.writing.Reset();
     s.values.Clear();
     if (!Storage::spare) Storage::spare.reset(storage);
     else delete storage;

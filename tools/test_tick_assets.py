@@ -60,9 +60,16 @@ class TickAssets(unittest.TestCase):
         report = trace()
         for serial in (1, 2):
             report += (f'Fork mesh arena serial={serial} issued=5 retired=5 unmatched=1 overflow=0\n'
+                       f'Fork mesh routes serial={serial} accepted=2 tasks=4 dirty=1 missing=0 changed=0\n'
                        f'Fork indexed geometry serial={serial} direct=5\n'
                        f'Fork indexed material serial={serial} direct=3\n')
-        self.assertEqual(batches(report), dict(pairs=1, tasks=10, overflow=0, unmatched=2, geometry=10, material=6))
+        self.assertEqual(batches(report), dict(pairs=1, tasks=10, overflow=0, unmatched=2, geometry=10, material=6,
+                                               routes=dict(accepted=4, tasks=8, dirty=2, missing=0, changed=0)))
+        route = next(l for l in report.splitlines(keepends=True) if l.startswith('Fork mesh routes '))
+        for change in ('', route*2, route.replace('tasks=4', 'tasks=6'), route.replace('tasks=4', 'tasks=0'),
+                       route.replace('accepted=2', 'accepted=0'), route.replace('serial=1', 'serial=3')):
+            with self.assertRaises(RuntimeError):
+                batches(report.replace(route, change))
         for before, after in [('retired=5', 'retired=4'), ('direct=3', 'direct=4'), ('direct=5', 'direct=6'),
                               ('overflow=0', 'overflow=1'), ('direct=5', 'direct=0'), ('direct=3', 'direct=0'),
                               ('serial=2 sequence=7', 'serial=2 sequence=8'), ('submitted=4', 'submitted=3')]:

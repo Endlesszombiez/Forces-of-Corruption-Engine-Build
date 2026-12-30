@@ -158,6 +158,83 @@ int main() {
         assert(!materials::Same(binding,changed_binding));
     }
     assert(texture.refs==2 && cube.refs==2);
+    {
+        // The source allocation identifies its own shape. A fresh view
+        // receives only the erased tape field, never a paid-page flag.
+        using Supplement=materials::Supplement<Resource>;
+        Supplement source,view;
+        unsigned allocation=0;
+        std::shared_ptr<void> tape;
+        materials::Binding<Resource> original{nullptr,other,0};
+        assert(!source && !source.Bytes() && !source.Size());
+        assert(view.Find(1,5,list,resolve,original)==Fail::Miss);
+        source.Create(tape,true);
+        const auto compact=source.Bytes();
+        assert(compact && compact<4096 && tape.get()==source.Identity());
+        assert(source.Add(1,5,list,resolve,original,allocation)==Fail::None && materials::Same(original,binding));
+        void* extra[9]{};
+        materials::Binding<Resource> pending{nullptr,extra,0};
+        for (unsigned i=2;i<=7;++i) assert(source.Add(i,5,list,resolve,pending,allocation)==Fail::None);
+        auto one=list;
+        one.Last=one.First+1;
+        assert(source.Add(8,5,one,resolve,pending,allocation)==Fail::None && source.Size()==64);
+        const auto pins=texture.pins+cube.pins;
+        assert(source.Bytes()==compact);
+        assert(source.Add(9,5,list,resolve,pending,allocation)==Fail::None && !allocation);
+        const auto overflow=source.Bytes();
+        assert(overflow==compact+sizeof(materials::Page<8192,2048,Resource>));
+        assert(source.Size()==73 && source.Identity()==tape.get());
+        assert(texture.pins+cube.pins==pins+2 && materials::Same(original,binding));
+        const auto* spilled=pending.first;
+        // Both blocks survive the source and tape via the ACT view.
+        source.Reset();
+        view.Read(tape);
+        tape.reset();
+        assert(view.Bytes()==overflow && view.Size()==73 && !source && !source.Bytes());
+        assert(view.Find(10,5,list,resolve,pending)==Fail::Miss);
+        assert(view.Find(9,5,list,resolve,pending)==Fail::None && pending.first==spilled);
+        assert(view.Find(9,6,list,resolve,pending)==Fail::Mismatch);
+        assert(view.Find(1,6,list,resolve,pending)==Fail::Mismatch);
+        numeric[1].words[1]^=1;
+        assert(view.Find(1,5,list,resolve,pending)==Fail::Mismatch);
+        numeric[1].words[1]^=1;
+        sky.Texture=&texture;
+        assert(view.Find(1,5,list,resolve,pending)==Fail::Mismatch);
+        sky.Texture=&cube;
+        numeric[0].base.Handle=&b;
+        assert(view.Find(1,5,list,resolve,pending)==Fail::None);
+        assert(pending.first==original.first && extra[0]==&b && extra[8]==&b && other[0]==&a);
+        numeric[0].base.Handle=&a;
+        assert(texture.refs==10 && cube.refs==10 && texture.pins+cube.pins==pins+2);
+        view.Reset();
+        assert(texture.refs==2 && cube.refs==2 && !view.Size());
+
+        // Collision exhaustion is independent of value capacity.
+        source.Create(tape,true);
+        for (unsigned i=0;i<8;++i) assert(source.Add(32*i,5,one,resolve,pending,allocation)==Fail::None);
+        assert(source.Bytes()==compact);
+        for (unsigned i=0;i<8;++i)
+            assert(source.Add(256+2048*i,5,one,resolve,pending,allocation)==Fail::None);
+        assert(source.Add(256+2048*8,5,one,resolve,pending,allocation)==Fail::Capacity);
+        assert(source.Bytes()==overflow && source.Size()==16 && !allocation);
+        view.Read(tape);
+        assert(view.Add(1,5,one,resolve,pending,allocation)==Fail::Capacity && view.Size()==16);
+        assert(view.Find(224,5,one,resolve,pending)==Fail::None);
+        assert(view.Find(256,5,one,resolve,pending)==Fail::None);
+        assert(view.Find(256+2048*8,5,one,resolve,pending)==Fail::Miss);
+        source.Reset();
+        view.Reset();
+        tape.reset();
+
+        // Non-paid sources retain full capacity with the same read API.
+        source.Create(tape,false);
+        assert(source.Bytes()>compact && source.Bytes()>=sizeof(materials::Page<8192,2048,Resource>));
+        for (unsigned i=0;i<9;++i) assert(source.Add(i,5,list,resolve,pending,allocation)==Fail::None);
+        view.Read(tape);
+        assert(source.Bytes()==view.Bytes() && view.Size()==81);
+        assert(view.Find(8,5,list,resolve,pending)==Fail::None && materials::Same(binding,pending));
+    }
+    assert(texture.refs==2 && cube.refs==2);
     std::memset(numeric,0,sizeof numeric);
     std::memset(items,0,sizeof items);
     diffuse.Texture=sky.Texture=nullptr;

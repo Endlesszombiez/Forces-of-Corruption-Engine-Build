@@ -34,6 +34,8 @@ void* Construct_Renderable_Mesh(void*);
 void* Copy_Renderable_Mesh(void*,const void*);
 void* Destroy_Renderable_Mesh(void*);
 void* Delete_Renderable_Mesh(void*,std::uint32_t);
+class Hierarchy_Model;
+bool Queue_Published_Mesh(Renderable_Mesh&,void*,Hierarchy_Model&,unsigned);
 void Queue_Renderable_Mesh(void*,void*);
 std::uint32_t Intersect_Renderable_Mesh(void*,void*);
 void Set_Renderable_Mesh_Mode(void*,std::uint8_t);

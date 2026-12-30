@@ -84,6 +84,8 @@ void frames::Asset_Writer::Observe(const Hierarchy_Model& model) noexcept {
         const auto& pieces=static_cast<const Renderable_Mesh*>(child)->Submeshes;
         if (!pieces.Data || pieces.Count<=0 || unsigned(pieces.Count)>(pieces.Capacity&0x7fffffffu) ||
             pieces.Count>512) { ++skipped; continue; }
+        auto* route=pending.batches ? pending.batches->Reserve(child->Transform,unsigned(pieces.Count),
+            {i,unsigned(children),model.Children.First[i].Bone}) : nullptr;
         for (int n=0;n<pieces.Count && parts<8192;++n) {
             const auto& part=pieces.Data[n];
             ++parts;
@@ -107,9 +109,11 @@ void frames::Asset_Writer::Observe(const Hierarchy_Model& model) noexcept {
             }
             unsigned slot;
             const auto count=materials::Publish_Tick_List(pending.material.get(),part.Effect,slot);
-            if (pending.batches)
-                pending.batches->Add(child->Transform,unsigned(n),unsigned(pieces.Count),
-                                     {std::uint16_t(entry-page.entries+1),std::uint16_t(slot)});
+            if (route) {
+                const auto phase=materials::instance.Matches(part.Effect)
+                    ? static_cast<const alD3dEffectInstance*>(part.Effect)->Phase : 12u;
+                mesh_batch::Index::Set(route[n],{std::uint16_t(entry-page.entries+1),std::uint16_t(slot)},phase);
+            }
             pending.lists+=count!=0;
             pending.values+=count;
         }
@@ -191,7 +195,7 @@ void Bind_Mesh_Transforms(void* self) {
  if(count>0){Transforms().Other_Context=mesh->Skin_Indices;Transforms().Use_Indices=1;}
 }
 void Bind_Mesh_Transforms_If_Present(void* self){if(self)Bind_Mesh_Transforms(self);}
-void* Construct_Mesh_Render_Task(void* self, void* context, void* renderable, std::uintptr_t mesh, void* pass, void* transform) {
+void* Construct_Mesh_Task_With_Rows(void* self, void* context, void* renderable, std::uintptr_t mesh, void* pass, void* transform,void* rows) {
     auto* task = static_cast<Mesh_Task_Layout*>(self);
     task->Renderable = renderable;
     Install_Base_Render_Task_Table(task);
@@ -208,10 +212,13 @@ void* Construct_Mesh_Render_Task(void* self, void* context, void* renderable, st
     // alRenderable slot 12, inherited by alHModel/alRenderableMesh and others:
     // 0x14013f890 reads only this and returns this+0x38 after its update.
     using Fn = void* (*)(void*);
-    task->Geometry = (*static_cast<Fn**>(renderable))[12](renderable);
+    task->Geometry = rows ? rows : (*static_cast<Fn**>(renderable))[12](renderable);
     if (shader_jobs::scene) shader_jobs::scene->Capture(context,task->Geometry);
     if (rigid::active) rigid::active->Capture(context,renderable,task->Geometry);
     return self;
+}
+void* Construct_Mesh_Render_Task(void* self, void* context, void* renderable, std::uintptr_t mesh, void* pass, void* transform) {
+    return Construct_Mesh_Task_With_Rows(self,context,renderable,mesh,pass,transform,nullptr);
 }
 namespace { struct Commit_Check; }
 static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferred,

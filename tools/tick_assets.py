@@ -70,12 +70,24 @@ def batches(log):
             row = fields(line)
             require(row['serial'] not in table, f'Duplicate batch proof {line}')
             table[row['serial']] = row
+    routes = {}
+    pattern = schema('mesh routes', 'serial accepted tasks dirty missing changed')
+    for line in log.splitlines():
+        if line.startswith('Fork mesh routes '):
+            require(pattern.fullmatch(line), f'Invalid route proof {line}')
+            row = fields(line)
+            require(row['serial'] not in routes, f'Duplicate route proof {line}')
+            routes[row['serial']] = row
     arena = traces['mesh arena']
+    require(routes.keys() == arena.keys(), 'Missing or orphaned mesh route evidence')
     leases = traces['tick lease']
     geometry, material = traces['indexed geometry'], traces['indexed material']
     require(leases and leases.keys() == geometry.keys() == material.keys() and leases.keys() <= arena.keys(),
             'Missing batch or lease evidence')
     for serial, row in arena.items():
+        route = routes[serial]
+        require(route['tasks'] <= row['issued'] and (not route['tasks'] or route['accepted']),
+                f'Unbacked route tasks {serial}')
         require(row['retired'] == row['issued'] <= 2048 and (not row['overflow'] or row['issued'] == 2048),
                 f'Unbalanced arena {serial}')
     used = set()
@@ -86,7 +98,7 @@ def batches(log):
                 and m <= min(arena[serial]['issued'], traces['tick material'][serial]['hits']),
                 f'Indexed counts exceed validated tasks {serial}')
         receipt = traces['tick bindings'].get(serial)
-        if g and m and receipt and receipt['shared'] == receipt['submitted'] > 0:
+        if routes[serial]['tasks'] and g and m and receipt and receipt['shared'] == receipt['submitted'] > 0:
             used.add(serial)
     pairs = 0
     for line in log.splitlines():
@@ -103,7 +115,9 @@ def batches(log):
                 overflow=sum(r['overflow'] for r in arena.values()),
                 unmatched=sum(r['unmatched'] for r in arena.values()),
                 geometry=sum(r['direct'] for r in geometry.values()),
-                material=sum(r['direct'] for r in material.values()))
+                material=sum(r['direct'] for r in material.values()),
+                routes={key: sum(r[key] for r in routes.values())
+                        for key in ('accepted', 'tasks', 'dirty', 'missing', 'changed')})
 
 
 def coverage(log):

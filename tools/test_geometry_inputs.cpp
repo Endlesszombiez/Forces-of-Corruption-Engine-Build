@@ -103,6 +103,100 @@ void Directory_Matching() {
     assert(ib.refs==1 && vb.refs==1 && layout.refs==1 && other.refs==1);
 }
 
+void Supplement_Lifetime() {
+    using Page=mesh_inputs::Supplement_Directory<Descriptor>;
+    using Overflow=mesh_inputs::Directory<Descriptor>;
+    static_assert(sizeof(Page)<sizeof(Overflow)/32);
+    Resource ib,vb,layout,other;
+    int v[]={8,16,32},t[]={3,7,12};
+    auto mesh=Input(ib,vb,v,t);
+    mesh.Levels=1;
+    unsigned allocation=0;
+    auto writer=std::make_shared_for_overwrite<Page>();
+    std::shared_ptr<void> erased=writer;
+    const Descriptor* pins[9]{};
+    for (int i=0;i<8;++i) {
+        mesh.Format=i;
+        pins[i]=writer->Intern(mesh,&layout,allocation);
+        assert(pins[i] && !pins[i]->key && writer->Bytes()==sizeof(Page));
+        assert(writer->Intern(mesh,&layout,allocation)==pins[i]);
+    }
+    assert(writer->Size()==8 && ib.refs==9 && vb.refs==9 && layout.refs==9);
+    mesh.Format=8;
+    auto bad=mesh;
+    bad.Stride=0;
+    assert(!writer->Intern(bad,&layout,allocation) && writer->Bytes()==sizeof(Page));
+    mesh.Levels=3;
+    pins[8]=writer->Intern(mesh,&layout,allocation);
+    assert(pins[8] && writer->Bytes()==sizeof(Page)+sizeof(Overflow));
+    assert(writer->Size()==9 && writer->Level_Count()==3 && !allocation);
+    // The owner address is the tape identity for pins in either block.
+    // Retain it in ACT through early source reclamation and task cleanup.
+    std::shared_ptr<const Page> reader=std::static_pointer_cast<const Page>(erased);
+    assert(reader.get()==writer.get() && erased.get()==reader.get());
+    writer.reset();
+    erased.reset();
+    for (int i=0;i<9;++i) {
+        mesh.Format=i;
+        mesh.Levels=i==8 ? 3 : 1;
+        assert(reader->Find(mesh,&layout)==pins[i] && !reader->Find(mesh,&other));
+    }
+    ++v[1];
+    assert(!reader->Find(mesh,&layout) && pins[8]->view.Vertex_Levels.First[1]==16);
+    --v[1];
+    ++t[0];
+    assert(!reader->Find(mesh,&layout) && pins[8]->view.Primitive_Levels.First[0]==3);
+    assert(reader->Size()==9 && ib.refs==10 && vb.refs==10 && layout.refs==10 && other.refs==1);
+    reader.reset();
+    assert(ib.refs==1 && vb.refs==1 && layout.refs==1);
+}
+
+void Supplement_Limits() {
+    using Overflow=mesh_inputs::Directory<Descriptor,2,3>;
+    using Page=mesh_inputs::Supplement_Directory<Descriptor,2,3,Overflow>;
+    Resource ib,vb,layout;
+    int v[]={8,16,32},t[]={3,7,12};
+    auto mesh=Input(ib,vb,v,t);
+    unsigned allocation=0;
+    {
+        Page page;
+        const auto* first=page.Intern(mesh,&layout,allocation);
+        assert(first && page.Level_Count()==3 && page.Bytes()==sizeof(Page));
+        auto bad=mesh;
+        --bad.Vertex_Levels.Last;
+        assert(!page.Intern(bad,&layout,allocation) && page.Bytes()==sizeof(Page));
+        ++mesh.Format;
+        const auto* second=page.Intern(mesh,&layout,allocation);
+        assert(second && page.Level_Count()==6 && page.Size()==2);
+        assert(page.Bytes()==sizeof(Page)+sizeof(Overflow));
+        ++mesh.Format;
+        mesh.Levels=1;
+        const auto* third=page.Intern(mesh,&layout,allocation);
+        assert(third && page.Intern(mesh,&layout,allocation)==third);
+        ++mesh.Format;
+        assert(!page.Intern(mesh,&layout,allocation) && !page.Find(mesh,&layout));
+        assert(page.Size()==3 && page.Level_Count()==6 && !allocation);
+        mesh.Levels=3;
+        mesh.Format-=2;
+        assert(page.Intern(mesh,&layout,allocation)==second);
+        --mesh.Format;
+        assert(page.Intern(mesh,&layout,allocation)==first && page.Size()==3);
+        assert(ib.refs==4 && vb.refs==4 && layout.refs==4);
+    }
+    // A previous allocation failure suppresses another allocation attempt.
+    // The original pins remain usable while new tasks fall back locally.
+    {
+        Page page;
+        const auto* first=page.Intern(mesh,&layout,allocation);
+        ++mesh.Format;
+        allocation=1;
+        assert(!page.Intern(mesh,&layout,allocation) && allocation==1 && page.Size()==1);
+        --mesh.Format;
+        assert(first && page.Bytes()==sizeof(Page) && page.Intern(mesh,&layout,allocation)==first);
+    }
+    assert(ib.refs==1 && vb.refs==1 && layout.refs==1);
+}
+
 void Directory_Limits() {
     Resource ib,vb,layout;
     int v[]={8,16,32},t[]={3,7,12};
@@ -139,6 +233,8 @@ void Directory_Limits() {
 int main() {
     Directory_Matching();
     Directory_Limits();
+    Supplement_Lifetime();
+    Supplement_Limits();
     auto levels=std::make_unique<mesh_inputs::Levels>();
     Resource ib,vb,layout;
     Descriptor pin;

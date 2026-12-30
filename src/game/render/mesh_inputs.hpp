@@ -32,7 +32,7 @@ struct Local {
     unsigned* reads=nullptr;
     const Geometry* geometry=nullptr;
     std::uintptr_t mesh_key=0;
-    const Geometry_Page* page=nullptr;
+    const void* page=nullptr;
     unsigned* uses=nullptr;
     unsigned* bypass=nullptr;
     bool lit=false;
@@ -56,7 +56,10 @@ class Frame {
     skin_inputs::Builder builder;
     unsigned skin_reads=0,skin_misses=0;
     unsigned pinned=0,uses=0,bypass=0,invalid=0,disabled=0;
+    // Hold the typed owner through ACT task cleanup even if an early
+    // prefix flush retires the source tape inside a native callback.
     std::shared_ptr<Geometry_Page> page;
+    std::shared_ptr<Geometry_Supplement> supplement;
     std::shared_ptr<const Geometry_Page> tick;
     unsigned tick_hits=0,tick_distinct=0,tick_misses=0,direct=0;
     std::uint64_t seen[8]{};
@@ -66,19 +69,28 @@ class Frame {
         auto* tape=frames::capturing;
         if (!tape || !serial || tape->serial!=serial || outer) return;
         if (tape->Publishing_Assets() && !tape->geometry_page) publish=true;
-        else if (const auto* source=tape->View_Assets())
-            page=std::static_pointer_cast<Geometry_Page>(source->geometry_page);
-        else return;
+        else if (const auto* source=tape->View_Assets()) {
+            // The source determines the erased payload type. A fresh view
+            // can lose its own paid lease after a membership change.
+            if (source->tick_geometry)
+                supplement=std::static_pointer_cast<Geometry_Supplement>(source->geometry_page);
+            else page=std::static_pointer_cast<Geometry_Page>(source->geometry_page);
+        } else return;
         tick=std::static_pointer_cast<const Geometry_Page>(tape->tick_geometry);
         if (publish && !tick) Supplement();
     }
     void Supplement() noexcept {
         auto* tape=frames::capturing;
-        if (page || allocation || !publish || !tape || tape->serial!=serial ||
+        if (page || supplement || allocation || !publish || !tape || tape->serial!=serial ||
             !tape->Publishing_Assets() || tape->geometry_page || tape->tick_geometry.get()!=tick.get()) return;
         try {
-            page=std::make_shared_for_overwrite<Geometry_Page>();
-            tape->geometry_page=page;
+            if (tick) {
+                supplement=std::make_shared_for_overwrite<Geometry_Supplement>();
+                tape->geometry_page=supplement;
+            } else {
+                page=std::make_shared_for_overwrite<Geometry_Page>();
+                tape->geometry_page=page;
+            }
         } catch (const std::bad_alloc&) { ++allocation; }
     }
     bool Capture_Geometry(Local& local,const Mesh_Geometry& mesh,IDirect3DVertexDeclaration9* layout,unsigned hint) noexcept {
@@ -101,14 +113,16 @@ class Frame {
                 return true;
             }
             ++tick_misses;
-            if (publish && !page) Supplement();
-            if (!publish && !page) ++misses;
+            if (publish && !supplement) Supplement();
+            if (!publish && !page && !supplement) ++misses;
         }
-        if (page) {
+        if (supplement || page) {
             unsigned vacant;
-            local.geometry=publish ? page->Intern(mesh,layout) : page->Find(mesh,layout,vacant);
+            if (supplement)
+                local.geometry=publish ? supplement->Intern(mesh,layout,allocation) : supplement->Find(mesh,layout);
+            else local.geometry=publish ? page->Intern(mesh,layout) : page->Find(mesh,layout,vacant);
             if (local.geometry) {
-                local.page=page.get();
+                local.page=supplement ? static_cast<const void*>(supplement.get()) : page.get();
                 ++shared;
                 return true;
             }
@@ -139,13 +153,15 @@ public:
                                  serial,pinned+shared,storage->levels.used,uses,bypass,invalid,disabled);
         if (tick) std::fprintf(stderr,"Fork tick geometry serial=%llu hits=%u distinct=%u misses=%u\n",
             serial,tick_hits,tick_distinct,tick_misses);
-        const auto bytes=publish && page ? sizeof(Geometry_Page) : std::size_t(0);
+        const auto bytes=!publish ? std::size_t(0) : supplement ? supplement->Bytes() : page ? sizeof(*page) : 0;
+        const auto entries=supplement ? supplement->Size() : page ? page->used : 0u;
+        const auto levels=supplement ? supplement->Level_Count() : page ? page->levels.used : 0u;
         if (tick) std::fprintf(stderr,"Fork indexed geometry serial=%llu direct=%u\n",serial,direct);
         if (tick && publish) std::fprintf(stderr,"Fork geometry supplement serial=%llu bytes=%zu\n",serial,bytes);
-        if (tick || page || allocation) std::fprintf(stderr,
+        if (tick || page || supplement || allocation) std::fprintf(stderr,
             "Fork geometry page serial=%llu bytes=%zu published=%u levels=%u shared=%u borrowed=%u misses=%u allocation=%u\n",
-            serial,bytes,publish ? (page ? page->used : 0u)+tick_distinct : 0u,
-            publish && page ? page->levels.used : 0u,publish ? shared : 0u,publish ? 0u : shared,misses,allocation);
+            serial,bytes,publish ? entries+tick_distinct : 0u,
+            publish ? levels : 0u,publish ? shared : 0u,publish ? 0u : shared,misses,allocation);
         if (serial && (runs || cut)) std::fprintf(stderr,
             "Fork rigid runs serial=%llu groups=%u tasks=%u recorded=%u inherited=%u cut=%u\n",
             serial,runs,batched,recorded,retained,cut);
