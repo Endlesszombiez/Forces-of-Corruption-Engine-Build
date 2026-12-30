@@ -77,7 +77,17 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
     (profile / 'package.txt').write_text(sha + '\n')
     (root / 'enhancements.ini').write_text('Enabled=1\nVerboseLogging=1\n')
     if saved:
-        shutil.copytree(saved / 'EngineFork/FoC/userdata', root / 'userdata')
+        from campaign_transit import Transit
+        if isinstance(leg, Transit) and leg.save:
+            # The old profile contains both names. Import only the landed
+            # slot so the outbound writer uses a genuinely empty new slot.
+            folder = root / 'userdata/Save'
+            folder.mkdir(parents=True)
+            source = saved / 'EngineFork/FoC/userdata/Save/ForkContinuation.PetroglyphFoC64Save'
+            require(source.resolve() == source and digest(exe) == sha and fixed_step, source)
+            shutil.copyfile(source, folder / source.name)
+        else:
+            shutil.copytree(saved / 'EngineFork/FoC/userdata', root / 'userdata')
         snapshot = leg.snapshot if leg else 'save-probe-state.bin'
         if scout == 'arrival':
             snapshot = 'arrival-probe-state.bin'

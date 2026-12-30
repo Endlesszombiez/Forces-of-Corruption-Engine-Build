@@ -6305,6 +6305,7 @@ void Trace_Myrkr_Queues(void* registry,unsigned frame,const char* label){
 namespace {
 bool Quiet_Campaign_Map(void* mode);
 #include "campaign_cohort.inl"
+#include "campaign_transit.inl"
 }
 
 void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_write){
@@ -7307,20 +7308,36 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
  };
  static bool continuation_saving=false;
  const bool returning_fleet=campaign_return!=0x3fffffu;
+ static const auto transit_role=engine::development::Environment("EAW_FORK_CAMPAIGN_TRANSIT");
+ static const bool transit_writer=transit_role=="save",transit_reader=transit_role=="load";
+ static const unsigned transit_delay=[](){
+  const auto text=engine::development::Environment("EAW_FORK_TRANSIT_DELAY");
+  if(!transit_writer&&text.empty())return 0u;
+  unsigned parsed=0;
+  auto end=text.data()+text.size();
+  const auto result=std::from_chars(text.data(),end,parsed);
+  if(!transit_writer||result.ec!=std::errc{}||result.ptr!=end||parsed<10||parsed>95)
+   throw std::runtime_error("Invalid Origin travel observation delay");
+  return parsed;
+ }();
+ static Origin_Transit::Journey origin_journey;
+ if(!transit_role.empty()&&(!returning_fleet||(!transit_writer&&!transit_reader)||Current().Active||
+     (transit_writer?continuation!="load":!continuation.empty())||Campaign_Cohort::Requested()))
+  throw std::runtime_error("Invalid private Origin transit role");
  if(returning_fleet){
   const auto& session=engine::development::Current();
   if(!session.Installed||!session.ID.starts_with("check-")||!Current().Windowed||Base_Title()||
-     !restore_existing||!load_game||write_game!=(continuation=="save")||!engine::story::Background_Story_Updates()||
+     !restore_existing||!load_game||write_game!=(continuation=="save"||transit_writer)||!engine::story::Background_Story_Updates()||
      std::strcmp(save_name,"ForkCampaignProbe")||postbattle||ground_save||tactical_cycle||Split_Save_Requested()||
      engine::development::Environment("EAW_FORK_CAMPAIGN")!="SANDBOX_ORIGIN_EMPIRE"||
      engine::development::Environment("EAW_FORK_DRAG_FLEET")=="1"||
      !engine::development::Environment("EAW_FORK_HYPER_JUMP").empty())
    throw std::runtime_error("Campaign return requires an isolated FoC Origin reader");
-  if(continuation_saving||continuation=="load"){
+  if((continuation_saving||continuation=="load")&&!(transit_writer&&continuation_saving)){
    save_title=L"ForkContinuation";
    save_name="ForkContinuation";
   }
-  if(continuation_saving&&stage==7)return;
+  if(continuation_saving&&stage==7&&!transit_writer)return;
   if(stage==20&&continuation=="save"){
    auto* mode=*engine::modes::Manager_Field<void*,0x38>();
    if(!mode||*static_cast<void***>(mode)!=engine::modes::Native_Mode_Table(engine::modes::Mode_Kind::Galactic).data()||
@@ -8894,6 +8911,27 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
    myrkr_landing_frame=0;
    std::fprintf(stderr,"Fork save state snapshot: mode_frame=%u credits=%.2f units=%llu\n",saved_frame,saved_credits,static_cast<unsigned long long>(saved_units.size()));
    std::fflush(stderr);
+  }else if(continuation_saving&&transit_writer){
+   auto* mode=mode_now();
+   auto* player=leaf_c::Current_Pointer(::players::Primary_Field<leaf_c::PointerList>());
+   const auto sample=Origin_Transit::Observe(mode,saved_units,post_drag.origin_id);
+   if(sample.docked||sample.target!=campaign_return||sample.frame<=restored_frame||!player||
+      sample.fleet!=origin_journey.first.fleet||sample.type!=origin_journey.first.type||sample.frame<origin_journey.first.frame)
+    throw std::runtime_error("Origin fleet did not retain its active order through Save");
+   const auto route=continuation_route(Read<void*>(mode,0x18),sample.home,sample.target);
+   if(route!=engine::development::Environment("EAW_FORK_CAMPAIGN_CONTROL"))
+    throw std::runtime_error("Origin control changed before Save");
+   saved_frame=sample.frame;
+   saved_credits=Read<float>(player,0x70);
+   for(auto& ship:saved_units){
+    auto* unit=collision::Find_Object_By_Id(Read<void*>(mode,0x18),ship.Id);
+    ship.Planet=planet_of(unit);
+    if(ship.Planet!=0x3fffff)throw std::runtime_error("Origin fleet member still attached during Save");
+   }
+   origin_journey.first=sample;
+   std::fprintf(stderr,"Fork transit control: phase=saved route=%s\n",route.c_str());
+   std::fprintf(stderr,"Fork save state snapshot: mode_frame=%u credits=%.2f units=6\n",saved_frame,saved_credits);
+   sample.Report("saved");
   }else if(continuation_saving){
    // Re-resolve every durable ID at the actual Save click. The original
    // snapshot stays on disk and no borrowed object survives the dialog.
@@ -8952,7 +8990,7 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
   for(int i=0;i<records;++i){game_stl::WString title;float bounds[4]{};leaf::Copy_Indexed_Name_And_Bounds_UA(&engine::saves::Metadata(),&title,i,bounds);found|=title.Size==std::wcslen(save_title)&&std::wcscmp(title.c_str(),save_title)==0;game_stl::Tidy(&title);}
   if(!found)throw std::runtime_error("Written save was not recovered by native metadata enumeration");
   if(base_writer||(load_game&&!tactical_cycle)){
-   const auto snapshot=engine::development::Current().Root/(continuation_saving?"continuation-probe-state.bin":
+   const auto snapshot=engine::development::Current().Root/(transit_writer?"origin-transit-probe-state.bin":continuation_saving?"continuation-probe-state.bin":
        escort_slot?"escort-probe-state.bin":yavin_return?"yavin-return-probe-state.bin":gunship_slot?"gunship-probe-state.bin":slice_slot?"research-probe-state.bin":aftermath?"aftermath-probe-state.bin":heart_slot?"heart-probe-state.bin":built_slot?"built-probe-state.bin":mine_slot?"mine-probe-state.bin":clean_slot?"clean-probe-state.bin":removal_slot?"removal-probe-state.bin":relief_slot?"relief-probe-state.bin":income_slot?"income-probe-state.bin":vergesso_slot?"vergesso-probe-state.bin":outpost_slot?"outpost-probe-state.bin":refuge_slot?"refuge-probe-state.bin":byss_slot?"byss-probe-state.bin":patrol_slot?"patrol-probe-state.bin":frigate_slot?"frigate-probe-state.bin":station_slot?"station-probe-state.bin":upgrade_slot?"upgrade-probe-state.bin":wing_slot?"wing-probe-state.bin":rebel_slot?"order-probe-state.bin":hoth_slot?"hoth-probe-state.bin":return_slot?"return-probe-state.bin":paid_slot?"transit-probe-state.bin":reward_slot?"bothawui-probe-state.bin":daysix_slot?"daysix-probe-state.bin":flight_slot?"flight-probe-state.bin":corellia_slot?"corellia-probe-state.bin":cruiser_slot?"cruiser-probe-state.bin":shipyard_slot?"shipyard-probe-state.bin":cancel_slot?"cancel-probe-state.bin":queue_slot?"queue-probe-state.bin":recruit_slot?"recruit-probe-state.bin":sale_slot?"sold-probe-state.bin":merged_slot?"merged-probe-state.bin":garrison_slot?"garrison-probe-state.bin":arrival_slot?"arrival-probe-state.bin":construction_cycle?"captured-save-probe-state.bin":orbit_cycle?"orbit-save-probe-state.bin":victory_cycle?"land-victory-save-probe-state.bin":land_cycle?"land-save-probe-state.bin":battle_cycle?"battle-save-probe-state.bin":frontier_cycle?"frontier-save-probe-state.bin":"save-probe-state.bin");FILE* raw=nullptr;
    if(_wfopen_s(&raw,snapshot.c_str(),L"wb")||!raw)throw std::runtime_error("Cannot retain save state evidence");
    std::unique_ptr<FILE,decltype(&std::fclose)> file(raw,std::fclose);const Snapshot_Header header{0x46534e31,saved_frame,saved_credits,static_cast<unsigned>(saved_units.size())};
@@ -8977,6 +9015,11 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
  }
  if(stage==6&&updates>=resumed+2){stage=7;std::fprintf(stderr,"Fork save dialog complete: ui_open=1 populated_list=1 escape_close=1 resumed=1 update=%u\n",updates);std::fflush(stderr);}
  if(Campaign_Cohort::Requested()&&stage==7)return;
+ if(continuation_saving&&transit_writer&&(stage==7||stage==50)){
+  stage=50;
+  if(origin_journey.Advance(Origin_Transit::Observe(mode_now(),saved_units,origin_journey.first.home)))stage=20;
+  return;
+ }
  if(continuation_saving&&stage==7){
   std::fprintf(stderr,"Fork continuation save complete: restored_frame=%u saved_frame=%u planet=%u units=%llu update=%u\n",
                restored_frame,saved_frame,campaign_return,static_cast<unsigned long long>(saved_units.size()),updates);
@@ -9196,6 +9239,13 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
   if(ground_save&&!land_cycle){Verify_Ground_Save();std::fprintf(stderr,"Fork ground load restored: root=%u planet=%u records=%llu\n",ground_saved.Root,ground_saved.Planet,static_cast<unsigned long long>(ground_records.size()));std::fflush(stderr);}
   if(frontier_cycle||frontier_restore){Verify_Frontier_Save();std::fprintf(stderr,"Fork frontier load restored: planet=%u selectable=%llu ships=%llu\n",ground_saved.Planet,static_cast<unsigned long long>(frontier_records.size()),static_cast<unsigned long long>(saved_units.size()));std::fflush(stderr);}
   if(battle_cycle||battle_restore){Verify_Battle_Units();Verify_Frontier_Save();std::fprintf(stderr,"Fork battle load restored: survivors=%llu destroyed=%llu selectable=%llu update=%u\n",static_cast<unsigned long long>(battle_survivors.size()),static_cast<unsigned long long>(battle_destroyed.size()),static_cast<unsigned long long>(frontier_records.size()),updates);std::fflush(stderr);}
+  if(transit_reader){
+   origin_journey.first=Origin_Transit::Observe(mode_now(),saved_units,campaign_return);
+   if(origin_journey.first.docked)throw std::runtime_error("Origin fleet loaded without its order");
+   const auto route=continuation_route(registry,origin_journey.first.home,origin_journey.first.target);
+   std::fprintf(stderr,"Fork transit control: phase=restored route=%s\n",route.c_str());
+   origin_journey.first.Report("restored");
+  }
   if(continuation=="load"){
    const auto route=continuation_route(registry,saved_units.at(0).Planet,campaign_return);
    if(route!=engine::development::Environment("EAW_FORK_CAMPAIGN_CONTROL"))
@@ -9204,7 +9254,13 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
   }
   std::fprintf(stderr,"Fork load state restored: saved_frame=%u restored_frame=%u credits=%.2f units=%llu\n",saved_frame,restored_frame,saved_credits,static_cast<unsigned long long>(saved_units.size()));std::fflush(stderr);stage=18;at_render=renders;return;
  }
- if(stage==18&&!engine::ui::Has_Dialogs(gui)){
+ if(stage==18&&transit_reader){
+  // No new command is legal until the restored order docks on its own.
+  if(!origin_journey.Advance(Origin_Transit::Observe(mode_now(),saved_units,campaign_return)))return;
+  for(auto& ship:saved_units)ship.Planet=origin_journey.first.target;
+  stage=51;
+ }
+ if((stage==18||(stage==51&&transit_reader))&&!engine::ui::Has_Dialogs(gui)){
   if(orbit_cycle&&transit){
    course=Transit_File(saved_frame,false);
    Track_Land_Journey(saved_units.front().Id);
@@ -9492,6 +9548,23 @@ void Probe_Fork_Save_Dialog(unsigned updates,unsigned renders,bool tactical_writ
    engine::graphics::Request_Development_Stage_Capture();
   }
   if(!post_drag.arrived)Run_Fleet_Drag(updates,post_drag,&post_expected,destination,fleet_id,false,read_corellia&&!read_day?1:-1);
+  if(transit_writer){
+   if(post_drag.arrived)throw std::runtime_error("Missed active Origin order before save");
+   if(!post_drag.departed||updates-post_drag.start<transit_delay)return;
+   if(!post_drag.queued||post_drag.units!=post_expected||post_drag.origin_id!=saved_units.at(0).Planet||
+      post_drag.target_id!=campaign_return||observed_save_load!=1)
+    throw std::runtime_error("Origin fleet drag did not submit the requested order");
+   if(!Current().Input_Enabled||engine::ui::Has_Dialogs(gui))return;
+   const auto& root=engine::development::Current().Root;
+   if(std::filesystem::exists(root/"userdata"/"Save"/"ForkCampaignProbe.PetroglyphFoC64Save")||
+      std::filesystem::exists(root/"origin-transit-probe-state.bin"))
+    throw std::runtime_error("Origin transit requires a new private slot");
+   origin_journey.first=Origin_Transit::Observe(mode_now(),saved_units,post_drag.origin_id);
+   if(origin_journey.first.docked||origin_journey.first.target!=campaign_return)throw std::runtime_error("Origin order missing before Save");
+   continuation_saving=true;
+   stage=0;at_render=renders;observed_save_write=-1;
+   return;
+  }
   if(onward){
    if(post_drag.attempted&&!post_drag.stage&&!post_drag.queued)throw std::runtime_error("Postbattle orbital drag unavailable");
    auto* registry=Read<void*>(mode_now(),0x18);
