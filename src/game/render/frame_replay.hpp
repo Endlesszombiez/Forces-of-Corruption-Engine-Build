@@ -382,7 +382,7 @@ void Open_Body() noexcept {
 bool Open_World(float alpha) noexcept {
     auto* t=capturing;
     auto* slot=channel.current;
-    if (!scene_reuse || !channel.worker || !slot || !t || t->world.before || slot->Dependent() ||
+    if (!scene_reuse || !channel.worker || !slot || !t || t->endpoint_only || t->world.before || slot->Dependent() ||
         t->begins!=1 || t->ends || !(alpha>=0 && alpha<1)) return false;
     if (!display_updates.Closed()) { Reject_World("display_mapping"); return false; }
     if (t->uploaded || Has_Open_Uploads()) { Reject_World("earlier_upload"); return false; }
@@ -432,7 +432,7 @@ static Slot* World_Source(unsigned long long serial,float alpha,bool translated,
     auto* slot=q.available;
     auto* t=capturing;
     if (!scene_reuse || !q.worker || !t || !q.current || t!=&q.current->tape || q.current->Dependent() ||
-        t->world.before || !slot || slot->Dependent() || slot==q.current) {
+        t->endpoint_only || t->world.before || !slot || slot->tape.endpoint_only || slot->Dependent() || slot==q.current) {
         Reject_World("not_available");
         return nullptr;
     }
@@ -649,6 +649,7 @@ void Complete(const char* reason) noexcept {
     unsigned inside=0,endpoint_inside=0,authoritative=0;
     unsigned long long endpoint_id=0;
     long long sample=0,endpoint_at=0;
+    bool witnessed=false;
     if (q.tick_start && q.tick==sync+1u) {
         for (unsigned i=0;i<r.samples;++i) {
             const auto at=t.completed[i];
@@ -656,6 +657,10 @@ void Complete(const char* reason) noexcept {
                 if (!inside++) sample=at;
                 if (const auto id=t.endpoint_ids[i]) {
                     ++endpoint_inside;
+                    if (!witnessed && t.endpoint_only && t.paid_endpoints[i] && (id>>62)==2) {
+                        witnessed=true;
+                        std::fprintf(stderr,"Fork endpoint draw serial=%llu id=%llu at=%lld\n",serial,id,at);
+                    }
                     if ((id>>62) && !authoritative++) {
                         endpoint_id=id;
                         endpoint_at=at;

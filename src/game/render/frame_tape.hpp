@@ -182,6 +182,7 @@ public:
         unsigned mapped_view_expected=0,mapped_view_draws=0,mapped_view_moved=0,mapped_view_fallback=0;
         unsigned mapped_candidates=0,mapped_unmatched=0,mapped_rejected=0,mapped_capacity=0;
         unsigned long long endpoint_id=0;
+        bool paid_endpoint=false;
         unsigned world_draws=0,world_rejected=0,tick_worlds=0,derived_worlds=0,attachment_draws=0,clip_draws=0;
     } result;
     inline static thread_local Result* executing=nullptr;
@@ -250,6 +251,17 @@ public:
     // It has its own visibility, draw order, camera, state and completion.
     Tape* view_source=nullptr;
     bool view_open=false;
+    // Single-use endpoint pages belong to this display only. Close ACT
+    // lookups after task drainage, keep the pins until the GPU retires.
+    bool endpoint_only=false,endpoint_open=false;
+    bool Endpoint_Assets() const noexcept {
+        return share_assets && endpoint_only && endpoint_open && tick_geometry && tick_material &&
+            !offer && !source && !view_source && !world.before && !rejected &&
+            revision==resource_revision && display_updates.Closed();
+    }
+    void Close_Endpoint(unsigned long long owner) noexcept {
+        if (serial==owner) endpoint_open=false;
+    }
     // One bounded immutable table per asset kind on an offered world.
     // The ACT extraction also owns its page until task cleanup, including
     // any synchronous prefix flush inside a native material callback.
@@ -265,12 +277,12 @@ public:
     } library;
     const Phase_Block* Program(unsigned pass) const noexcept;
     bool Publishing_Assets() const noexcept {
-        return share_assets && offer && !rejected && !source && !view_source &&
+        return share_assets && !endpoint_only && offer && !rejected && !source && !view_source &&
             revision==resource_revision && display_updates.Closed();
     }
     const Tape* View_Assets() const noexcept {
         const auto* old=view_source;
-        if (!share_assets || !view_open || !old || source || old->source || old->view_source ||
+        if (!share_assets || endpoint_only || !view_open || !old || old->endpoint_only || source || old->source || old->view_source ||
             old->rejected || old->offer || old->generation!=generation || old->frame!=frame ||
             old->serial+1!=serial || old->device!=device || old->revision!=resource_revision ||
             !display_updates.Closed()) return nullptr;
@@ -335,6 +347,7 @@ public:
     // Aligned by actual successful command index. Zero for any draw
     // except a one-use mesh reconstructed at the simulation endpoint.
     unsigned long long endpoint_ids[8192];
+    bool paid_endpoints[8192];
     // Numeric draw receipts only. The owner projects these after joining,
     // using the exact camera of the source range. Never read a live camera.
     struct Receipt { unsigned long long id; long long at; float xyz[3]; };
@@ -449,7 +462,7 @@ public:
         tick_material.reset();
         geometry_page.reset();
         material_page.reset();
-        view_open=false;
+        view_open=endpoint_open=endpoint_only=false;
         borrowed={};
         visibility=nullptr;
         if (optional_storage.use_count()>1) optional_storage.reset();
@@ -521,9 +534,11 @@ public:
         }
         if (SUCCEEDED(hr) && result.samples<sizeof(completed)/sizeof(*completed)) {
             endpoint_ids[result.samples]=result.endpoint_id;
+            paid_endpoints[result.samples]=result.paid_endpoint;
             completed[result.samples++]=result.final;
         }
         result.endpoint_id=0;
+        result.paid_endpoint=false;
     }
     HRESULT Resample(const Tape& previous,float alpha,bool whole=false) noexcept;
     // A nested device submission owns its receipts even if the caller

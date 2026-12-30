@@ -457,6 +457,7 @@ std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pa
 // admitting an isolated draw and again at capture after effect callbacks.
 static const mesh_inputs::Pins* Shared_Pins(const frames::Tape& tape,const mesh_inputs::Local* input) noexcept {
     if (!input || !input->page) return nullptr;
+    if (tape.Endpoint_Assets() && tape.tick_geometry.get()==input->page) return input->geometry;
     const auto* owner=tape.Publishing_Assets() ? &tape : tape.View_Assets();
     if (owner && (owner->geometry_page.get()==input->page ||
         (tape.tick_geometry.get()==input->page && owner->tick_geometry==tape.tick_geometry)))

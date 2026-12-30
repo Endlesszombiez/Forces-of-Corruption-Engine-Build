@@ -98,6 +98,7 @@ Table proxy_type;
 struct Proxy final : alD3dEffectInstance {
     Binding<IDirect3DBaseTexture9> binding;
     unsigned* applied;
+    unsigned* endpoint_applied;
     unsigned* refreshed;
     IUnknown* original;
     void* technique;
@@ -107,13 +108,14 @@ struct Proxy final : alD3dEffectInstance {
         if (!raw) return 0;
         const auto generation=Effect->File_Generation;
         const bool reload=generation!=Cached_Generation || original!=raw || technique!=Effect->Technique;
+        bool clean=!reload;
         Apply(binding,reload,
             [&](unsigned hash) { return Find_Effect_Parameter_Handle_Hash(Effect,hash); },
             [&](void* handle,const void* data,unsigned bytes) {
-                Slot<HRESULT(*)(void*,void*,const void*,unsigned)>(raw,20)(raw,handle,data,bytes);
+                clean&=Slot<HRESULT(*)(void*,void*,const void*,unsigned)>(raw,20)(raw,handle,data,bytes)==S_OK;
             },
             [&](void* handle,IDirect3DBaseTexture9* texture) {
-                Slot<HRESULT(*)(void*,void*,void*)>(raw,52)(raw,handle,texture);
+                clean&=Slot<HRESULT(*)(void*,void*,void*)>(raw,52)(raw,handle,texture)==S_OK;
             });
         if (reload) {
             ++*refreshed;
@@ -121,7 +123,10 @@ struct Proxy final : alD3dEffectInstance {
             original=raw;
             technique=Effect->Technique;
         }
-        return Begin_Bound_Effect(this,a,b);
+        const auto passes=Begin_Bound_Effect(this,a,b);
+        if (endpoint_applied && clean && passes && Effect->Effect==raw &&
+            Cached_Generation==Effect->File_Generation && technique==Effect->Technique) ++*endpoint_applied;
+        return passes;
     }
 };
 bool Read_Texture(void* object,IDirect3DBaseTexture9*& resource) noexcept {
@@ -212,7 +217,10 @@ unsigned Run::Begin(void* renderer,void* context,void* constants) {
     if (compiled && !numeric->changed) ++numeric->stats->unchanged;
     programs::Capture capture(commit);
     if (Slot<HRESULT(*)(void*)>(current,65)(current)==S_OK && clean &&
-        current==raw && Rigid_Material(renderer,asset)) previous=renderer;
+        current==raw && Rigid_Material(renderer,asset)) {
+        previous=renderer;
+        if (p.endpoint_applied) ++*p.endpoint_applied;
+    }
     return 1;
 }
 
@@ -266,7 +274,8 @@ struct Frame::Storage {
     // A source and its translated view can both have a paid page and
     // no supplemental page. Keep the role independent of allocation.
     unsigned long long owner_serial;
-    bool publishing;
+    bool publishing,endpoint;
+    unsigned endpoint_applied;
     unsigned tick_hits,tick_values,tick_misses,direct;
     unsigned published,reused,borrowed,misses,mismatch,full,allocation;
     std::optional<Proxy> entries[limit];
@@ -286,14 +295,16 @@ struct Frame::Storage {
         published=reused=borrowed=misses=mismatch=full=allocation=used=0;
         tick_hits=tick_values=tick_misses=direct=0;
         owner_serial=serial;
-        publishing=false;
+        publishing=endpoint=false;
+        endpoint_applied=0;
         auto* tape=frames::capturing;
         if (!tape || tape->serial!=serial) return;
         if (const auto* source=tape->View_Assets()) {
             reading.Read(source->material_page);
         } else if (tape->Publishing_Assets() && !tape->material_page) {
             publishing=true;
-        } else return;
+        } else if (tape->Endpoint_Assets()) endpoint=true;
+        else return;
         tick=std::static_pointer_cast<const Material_Page>(tape->tick_material);
         // Preserve eager publication without a paid catalogue. Otherwise
         // allocate only when a nonempty list actually needs its own copy.
@@ -314,7 +325,8 @@ struct Frame::Storage {
             // A second camera must name the same paid publication. Rebind
             // through fresh ACT handles even for identical ordered values.
             const bool valid=tape && tape->tick_material.get()==tick.get() &&
-                (publish || (translate && prior->tick_material.get()==tick.get()));
+                (publish || (translate && prior->tick_material.get()==tick.get()) ||
+                 (endpoint && current && tape->Endpoint_Assets()));
             const bool indexed=valid && hint &&
                 tick->At(hint,tag,source.Cached_Generation,list,Read_Texture,out)==Failure::None;
             if (indexed || (valid && tick->Find(tag,source.Cached_Generation,list,Read_Texture,out)==Failure::None)) {
@@ -375,6 +387,7 @@ struct Frame::Storage {
         }
         if (!slot || count==limit) { ++capacity; return; }
         Binding<IDirect3DBaseTexture9> binding{};
+        const auto before=tick_hits;
         switch (Capture(source,unsigned(hash>>32),hint,binding)) {
           case Failure::None: break;
           case Failure::Capacity: ++capacity; return;
@@ -393,6 +406,9 @@ struct Frame::Storage {
         target.binding=binding;
         used+=binding.count;
         target.applied=&applied;
+        // Count actual uses of matched nonempty endpoint lists, never
+        // a locally copied fallback, failed setter or a stale effect.
+        target.endpoint_applied=endpoint && tick_hits!=before ? &endpoint_applied : nullptr;
         target.refreshed=&refreshed;
         *slot={renderer,count++};
         renderer=&target;
@@ -419,6 +435,7 @@ Frame::~Frame() {
     const std::size_t bytes=s.writing.Bytes();
     const unsigned stored=s.writing.Size()+(s.publishing ? s.tick_values : 0u);
     if (s.tick) std::fprintf(stderr,"Fork indexed material serial=%llu direct=%u\n",serial,s.direct);
+    if (s.endpoint) std::fprintf(stderr,"Fork endpoint material serial=%llu applied=%u\n",serial,s.endpoint_applied);
     if (s.tick && s.publishing)
         std::fprintf(stderr,"Fork material supplement serial=%llu bytes=%zu\n",serial,bytes);
     if (s.publishing || s.reading || s.tick) std::fprintf(stderr,

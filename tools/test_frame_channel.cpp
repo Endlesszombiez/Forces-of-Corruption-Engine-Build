@@ -285,6 +285,54 @@ static void Check_Offscreen(Marker& marker) {
     offscreen_worlds=scene_reuse=false;
 }
 
+static void Check_Endpoint_Attachment(Marker& marker) {
+    Tape tape;
+    tape.serial=72;
+    tape.begins=1;
+    Paid_Assets paid;
+    paid.sync=tape.frame=7;
+    paid.scene={23,2,48,4};
+    paid.generation=tape.generation=channel.generation;
+    paid.revision=resource_revision;
+    paid.device=tape.device=channel.real;
+    paid.geometry=std::make_shared<int>(11);
+    paid.material=std::make_shared<int>(33);
+    auto reject=[&](Asset_Scene scene) {
+        assert(paid.Begin_Endpoint(tape,scene));
+        assert(!tape.endpoint_only && !tape.Endpoint_Assets() && !tape.tick_geometry && !tape.tick_material);
+    };
+    reject({23,2,49,4});
+    reject({23,2,48,5});
+    reject({23,3,48,4});
+    reject({24,2,48,4});
+    ++tape.frame; reject(paid.scene); --tape.frame;
+    ++tape.generation; reject(paid.scene); --tape.generation;
+    ++resource_revision; reject(paid.scene); --resource_revision;
+    tape.device=nullptr; reject(paid.scene); tape.device=channel.real;
+    tape.offer=true; reject(paid.scene); tape.offer=false;
+    tape.source=&tape; reject(paid.scene); tape.source=nullptr;
+    tape.view_source=&tape; reject(paid.scene); tape.view_source=nullptr;
+    tape.ends=1; reject(paid.scene); tape.ends=0;
+    display_updates.Begin(&marker);
+    reject(paid.scene);
+    display_updates.End(&marker,S_OK);
+    assert(!paid.Begin_Endpoint(tape,paid.scene));
+    assert(tape.Endpoint_Assets() && !tape.Publishing_Assets() && !tape.View_Assets());
+    assert(paid.Begin_Endpoint(tape,paid.scene) && !paid.Attach(tape));
+    tape.Close_Endpoint(71);
+    assert(tape.Endpoint_Assets());
+    ++resource_revision;
+    assert(!tape.Endpoint_Assets());
+    --resource_revision;
+    tape.Close_Endpoint(72);
+    assert(!tape.Endpoint_Assets() && tape.endpoint_only && paid.Begin_Endpoint(tape,paid.scene));
+    std::weak_ptr<void> mesh=paid.geometry,material=paid.material;
+    paid={};
+    assert(!mesh.expired() && !material.expired());
+    tape.Clear();
+    assert(!tape.endpoint_only && !tape.endpoint_open && mesh.expired() && material.expired());
+}
+
 static void Check_Paid_Attachment(Paid_Assets& paid,Tape& first,Tape& next,Marker& other) {
     auto refused=[&](Tape& tape) {
         const auto mesh=tape.tick_geometry,material=tape.tick_material;
@@ -450,6 +498,7 @@ static void Check_Translated_Views(Marker (&markers)[3]) {
     display_updates.End(&markers[2],S_OK);
     assert(next.View_Assets()==&first);
     Paid_Assets paid;
+    Check_Endpoint_Attachment(markers[2]);
     Check_Paid_Attachment(paid,first,next,markers[2]);
     std::weak_ptr<void> tick_mesh=paid.geometry,tick_material=paid.material;
     paid={}; // The next paid update can discard its owner before either query retires.

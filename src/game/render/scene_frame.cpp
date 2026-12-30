@@ -311,7 +311,12 @@ struct World_Sample {
   published=key;
   std::fprintf(stderr,"Fork scene retired serial=%llu groups=%u\n",key.serial,retiring.Count());
  }
+ void Close_Endpoint() noexcept {
+  if (!packet && collection && collection==frames::capturing && key.serial)
+   collection->Close_Endpoint(key.serial);
+ }
  ~World_Sample() {
+  Close_Endpoint();
   if (packet && packet==frames::capturing) packet->view_open=false;
  }
  bool Begin(Scene& scene,Simple_Scene_Members& members,const Camera_Geometry& camera,
@@ -413,11 +418,13 @@ struct World_Sample {
   else if (rigid::fraction==1.f && tape==frames::capturing && !tape->world.before &&
            !tape->source && !tape->view_source && tape->begins==1 && !tape->ends) {
    rigid::active->Bind_Endpoint();
+   paid_sequence=visibility::ticks.sequence;
    collection=tape;
   }
   return false;
  }
  void Close(const Scene& scene,const Simple_Scene_Members& members) noexcept {
+  Close_Endpoint();
   if (!packet || packet!=frames::capturing) return;
   if (packet->view_source) {
    packet->view_open=false;
@@ -585,12 +592,28 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  if (sample.collection && sample.collection==frames::capturing && rigid::active==&poses) {
   auto& tape=*sample.collection;
   const auto& tick=visibility::ticks;
-  const bool attached=frames::tick_assets && tick.membership==sample.key.membership &&
+  const bool current=frames::tick_assets && tick.membership==sample.key.membership &&
       tick.membership==Membership_Revision(&scene) && tick.Owns(&scene,rigid::epoch,tape.frame,
           motion::Scene_Birth(scene.Transform)) &&
-      tick.birth==sample.key.birth && tick.assets.Attach(tape);
+      tick.birth==sample.key.birth;
+  bool attached=false;
+  if (sample.packet) attached=current && tick.assets.Attach(tape);
+  else if (frames::tick_assets && sample.key.serial) {
+   const auto& key=sample.key;
+   const char* miss=!current || !sample.paid_sequence || tick.sequence!=sample.paid_sequence ||
+       key.serial!=tape.serial || key.sync!=tape.frame || key.generation!=rigid::epoch ||
+       key.mode!=rigid::mode_key || key.count!=members.Renderables.Count || rigid::fraction!=1.f ? "scene" :
+       frames::Has_Open_Uploads() || mesh_inputs::Frame::Active() ||
+       !mesh_batch::Arena::Active(&context) ? "collection" :
+       tick.assets.Begin_Endpoint(tape,{key.scene,key.generation,key.membership,key.birth});
+   attached=!miss;
+   if (miss) std::fprintf(stderr,"Fork endpoint unavailable serial=%llu reason=%s\n",tape.serial,miss);
+  }
   if (attached)
    std::fprintf(stderr,"Fork tick lease serial=%llu sequence=%llu sync=%u generation=%llu\n",
+                tape.serial,tick.sequence,tape.frame,tape.generation);
+  if (attached && tape.endpoint_only)
+   std::fprintf(stderr,"Fork endpoint assets serial=%llu sequence=%llu sync=%u generation=%llu\n",
                 tape.serial,tick.sequence,tape.frame,tape.generation);
   mesh_inputs::Seal(inputs,materials,context,tape.serial,attached ? tick.assets.batches.get() : nullptr,groups);
  }

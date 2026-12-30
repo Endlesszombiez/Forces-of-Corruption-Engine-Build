@@ -57,6 +57,7 @@ struct Pose_Draw {
             if (alpha==1.f) {
                 ++stats.pose_endpoints;
                 stats.endpoint_id=id;
+                stats.paid_endpoint=mesh.paid && mesh.shared;
             }
         }
         return status;

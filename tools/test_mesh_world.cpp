@@ -714,14 +714,19 @@ void Compact_Cases() {
             Mesh original{};
             original.constants=expected; original.low=6; original.high_first=249; original.high_count=6;
             Device out{&original,true};
+            gfx::mesh_inputs::Pins pins{};
+            if (transpose) command->mesh.shared=&pins;
+            command->mesh.paid=start!=0;
             CHECK(command->Submit(&out)==S_OK && out.calls==4);
             CHECK(tape.result.derived_worlds==1 && tape.result.pose_draws==1 &&
                   tape.result.pose_endpoints==unsigned(alpha==1));
             tape.Note_Draw(S_OK);
             tape.Note_Draw(S_OK);
             CHECK(tape.endpoint_ids[0]==(alpha==1 ? command->id : 0) && !tape.endpoint_ids[1]);
+            CHECK(tape.paid_endpoints[0]==(alpha==1 && transpose && start!=0) && !tape.paid_endpoints[1]);
             Device failed{&original,true,0,E_FAIL};
             CHECK(command->Submit(&failed)==E_FAIL && tape.result.pose_draws==1);
+            CHECK(!tape.result.paid_endpoint);
             tape.Clear();
             CHECK(!tape.pose_camera && !tape.result.pose_draws);
         }

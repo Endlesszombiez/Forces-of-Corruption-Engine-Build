@@ -81,7 +81,7 @@ class Frame {
             if (source->tick_geometry)
                 supplement=std::static_pointer_cast<Geometry_Supplement>(source->geometry_page);
             else page=std::static_pointer_cast<Geometry_Page>(source->geometry_page);
-        } else return;
+        } else if (!tape->Endpoint_Assets()) return;
         tick=std::static_pointer_cast<const Geometry_Page>(tape->tick_geometry);
         if (publish && !tick) Supplement();
     }
@@ -328,6 +328,7 @@ public:
         }
         return true;
     }
+    static bool Active() noexcept { return current!=nullptr; }
     static Frame* Current(unsigned long long id) noexcept {
         return current && id && current->serial==id ? current : nullptr;
     }

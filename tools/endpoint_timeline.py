@@ -1,0 +1,102 @@
+"""Export a CPU timeline for a checked fresh endpoint in a private stock run."""
+import argparse
+import re
+
+from analyze_frame_overlap import accepted, analyze
+from analyze_scene_reuse import fields
+from endpoint_assets import coverage
+from test_combat import asset_coverage, verify_dxvk_replay
+from test_rebuild_checkpoint import BUILD, retained
+from test_vulkan import require
+from tick_assets import coverage as verify_paid, gameplay_assets
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('profile')
+    parser.add_argument('build')
+    args = parser.parse_args()
+    require(re.fullmatch('[a-z0-9_]{8}', args.profile), 'Invalid profile')
+    root = BUILD / ('check-base-space-' + args.profile)
+    exe, sha = retained(args.build)
+    require(root.resolve() == root and (root / 'package.txt').read_text().splitlines()[0] == sha,
+            'Unexpected battle profile')
+    log = (root / 'fight.log').read_text(errors='replace')
+    verify_dxvk_replay(log, (root / 'EngineFork/FoC/StarWarsG_vulkan.log').read_text(errors='replace'))
+    game = log.partition('Skirmish battle ready:')[2]
+    stats = analyze(game, 'worker')
+    require(accepted(stats) and stats['exact_matches'] == stats['presented'], 'Incomplete replay')
+    paid = gameplay_assets(log)
+    verify_paid(paid)
+    asset_coverage(paid)
+    proof = coverage(paid)
+    print(proof)
+    draw = proof['example']
+    serial, pid = draw['serial'], draw['present_id']
+
+    def receipt(prefix, key='serial', value=serial):
+        rows = [fields(m[0]) for m in re.finditer(r'^Fork ' + prefix + r' .*?\b' + key + '='
+                                                  + str(value) + r'\b.*$', game, re.M)]
+        require(len(rows) == 1, 'Missing or duplicate ' + prefix)
+        return rows[0]
+
+    frame = receipt('replay')
+    present = receipt('present', 'id', pid)
+    queue = receipt('vk enqueue', 'id', pid)
+    require(not queue['status'] and log.splitlines().count(
+        f"Fork vk result presenter={queue['presenter']} frame={queue['frame']} status=0") == 1,
+        'Missing Vulkan result')
+    bindings = receipt('tick bindings')
+    material = receipt('endpoint material')
+    origin = frame['queued']
+    first, last = frame['first_draw'], frame['last_draw']
+    start, end = draw['start'], draw['end']
+    overlap = min(last, end) - max(first, start)
+    require(overlap > 0 and origin <= start < draw['at'] < end, 'Missing tick overlap')
+
+    def us(ns):
+        return (ns - origin) / 1000
+
+    def x(ns):
+        return 222 + 770 * us(ns) / us(max(last, end))
+
+    bars = []
+    for y, label, begin, finish, color in (
+            (52, f"Graphics {frame['consumer']}", first, last, '#126365'),
+            (126, f"Simulation {frame['producer']}", start, end, '#324c88')):
+        bars.append(f'<text x="14" y="{y+21}">{label}</text>'
+                    f'<rect x="{x(begin)}" y="{y}" width="{x(finish)-x(begin)}" height="30" fill="{color}"/>'
+                    f'<text x="14" y="{y+44}">{us(begin):.1f} to {us(finish):.1f} μs</text>')
+    marker = x(draw['at'])
+    html = f"""<!DOCTYPE html><html lang="en"><meta charset="utf-8">
+<title>Geonosis | Simulation and graphics</title>
+<style>body{{font:17px/1.5 Segoe UI,sans-serif;color:#152e44;max-width:1020px;margin:4% auto;padding:0 3%}}
+header,footer{{font-size:15px;color:#456079}}svg{{width:100%;font-size:16px;fill:#173144;background:#f5f8fd}}
+footer{{border-top:1px solid #c2d4df;padding-top:12px;overflow-wrap:anywhere}}</style>
+<header>STOCK SPACE BATTLE &nbsp; / &nbsp; GEONOSIS &nbsp; / &nbsp; CPU TIMELINE</header>
+<h1>Snapshot {serial} overlapped tick {draw['sync'] + 1} by {overlap/1000:.1f} μs</h1>
+<p>Simulation published assets for tick {draw['sync']} in sequence {draw['sequence']}.
+The graphics worker submitted {frame['draws']} draws. Of these, {frame['inside']} returned during the next tick.</p>
+<svg viewBox="0 0 1020 206" role="img" aria-label="Draw returns overlaid with the following simulation tick">
+<text x="14" y="25">Microseconds since submission</text>
+<rect x="{x(max(first, start))}" y="34" width="{x(min(last, end))-x(max(first, start))}" height="150" fill="#d1e5f4"/>
+{''.join(bars)}<path d="M{marker} 42V176" stroke="#d76316" stroke-width="3"/>
+<circle cx="{marker}" cy="67" r="6" fill="#ffb466"/></svg>
+<p>The orange marker at <b>+{us(draw['at']):.1f} μs</b> identifies a successful draw using pose {draw['id']}
+and geometry from the simulation. This display submitted {bindings['submitted']} such geometry bindings
+and applied {material['applied']} matched material lists. The material count covers the display as a whole.</p>
+<p>Queue delay was {us(frame['start']):.1f} μs. The producer waited {frame['wait']/1000:.1f} μs.
+Present {pid} succeeded at +{us(present['at']):.1f} μs. Vulkan reported success for frame {queue['frame']}.</p>
+<p>These intervals measure CPU work. They include intervening state calls and do not measure GPU completion,
+scanout or individual pixel visibility. Scene callbacks, HUD preparation and presentation still run on the owner.</p>
+<footer>{args.build} · {root.name} · {origin} ns · device generation {frame['generation']}
+<br>StarWarsG.exe SHA-256 {sha}</footer></html>
+"""
+    target = exe.parent / f'endpoint-{args.profile}.html'
+    require(target.resolve() == target, 'Unexpected output destination')
+    target.write_text(html, encoding='utf-8', newline='\r\n')
+    print(target, 'overlap ns', overlap)
+
+
+if __name__ == '__main__':
+    main()

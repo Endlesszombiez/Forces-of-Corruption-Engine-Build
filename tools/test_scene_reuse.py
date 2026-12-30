@@ -127,6 +127,26 @@ class SceneReuse(unittest.TestCase):
                   f'Fork material supplement serial=1 bytes={m}\n')
         return source + valid() + pages + '\n'
 
+    def test_endpoint_page_is_no_source_or_view(self):
+        from test_combat import asset_coverage
+        from test_frame_overlap import replay
+
+        extra = ('Fork tick lease serial=3 sequence=7 sync=123 generation=4\n'
+                 'Fork endpoint assets serial=3 sequence=7 sync=123 generation=4\n'
+                 'Fork tick geometry serial=3 hits=5 distinct=2 misses=1\n'
+                 'Fork tick material serial=3 hits=2 values=6 misses=1\n'
+                 + replay(3) + '\n'.join(self.asset_pages()[i].replace('serial=2', 'serial=3')
+                                         for i in (1, 3)) + '\n')
+        base = self.paid_pages()
+        self.assertEqual(asset_coverage(base + extra)['paid_sources'], 1)
+        for old, new in [('borrowed=5', 'borrowed=4'), ('borrowed=6', 'borrowed=8'),
+                         ('reused=2', 'reused=0'), ('published=0', 'published=2'),
+                         ('bytes=0', 'bytes=16'), ('serial=3', 'serial=2'),
+                         ('endpoint assets serial=3', 'endpoint assets serial=1'),
+                         ('Fork endpoint assets', 'Missing')]:
+            with self.subTest(old=old), self.assertRaises(RuntimeError):
+                asset_coverage(base + extra.replace(old, new, 1))
+
     def test_paid_supplement_allocations(self):
         from test_combat import asset_coverage
 

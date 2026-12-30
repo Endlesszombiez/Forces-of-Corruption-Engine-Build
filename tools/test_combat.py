@@ -483,10 +483,11 @@ def asset_coverage(log):
 
     frames, views, geometry, material, bindings = {}, {}, {}, {}, {}
     paid, leases, tasks, lists_used, inputs = {}, {}, {}, {}, {}
-    extra_geometry, extra_material = {}, {}
+    extra_geometry, extra_material, endpoints = {}, {}, {}
     records = (
         ('Fork tick assets', ASSETS, paid),
         ('Fork tick lease', LEASE, leases),
+        ('Fork endpoint assets', schema('endpoint assets', 'serial sequence sync generation'), endpoints),
         ('Fork tick geometry', GEOMETRY, tasks),
         ('Fork tick material', MATERIAL, lists_used),
         ('Fork material inputs', INPUTS, inputs),
@@ -525,9 +526,24 @@ def asset_coverage(log):
                 and frame['producer'] != frame['consumer'], f'Invalid geometry receipt {serial}')
     # Eager builds always allocated a source page. With lazy allocation a
     # zero byte source must independently prove where its descriptors live.
+    # A single-use endpoint may reference only the simulation pages. It
+    # has no supplemental allocation and cannot back a translated pair.
+    linked = views.keys() | {view['source'] for view in views.values()}
+    for serial, endpoint in endpoints.items():
+        g, m = geometry.get(serial), material.get(serial)
+        task, used = tasks.get(serial), lists_used.get(serial)
+        frame, page = frames.get(serial), paid.get(endpoint['sequence'])
+        require(serial not in linked and serial not in extra_geometry and serial not in extra_material
+                and leases.get(serial) == endpoint and g and m and task and used and page and frame
+                and frame['sync'] == endpoint['sync'] == page['sync']
+                and frame['generation'] == endpoint['generation'] == page['generation']
+                and not any(g[k] for k in ('published', 'levels', 'shared', 'bytes'))
+                and not any(m[k] for k in ('published', 'stored', 'bytes', 'full'))
+                and g['borrowed'] == task['hits'] and m['reused'] == used['hits']
+                and m['borrowed'] == used['values'], f'Invalid endpoint ownership {serial}')
     supplements = bool(extra_geometry or extra_material)
     if supplements:
-        sources = leases.keys() - views.keys()
+        sources = leases.keys() - views.keys() - endpoints.keys()
         require(sources == extra_geometry.keys() == extra_material.keys()
                 and sources <= tasks.keys() <= leases.keys() and sources <= lists_used.keys() <= leases.keys(),
                 'Missing or orphaned source supplement')
@@ -557,8 +573,9 @@ def asset_coverage(log):
                         and not m['reused'], f'Unbacked material page {serial}')
     for table, extra in ((geometry, extra_geometry), (material, extra_material)):
         for serial, row in table.items():
-            require(not row['allocation'] and (bool(row['bytes']) == (serial not in views) or serial in extra)
-                    and (not row['borrowed'] or serial in views), f'Invalid page owner {serial}')
+            consumer = serial in views or serial in endpoints
+            require(not row['allocation'] and (bool(row['bytes']) == (not consumer) or serial in extra)
+                    and (not row['borrowed'] or consumer), f'Invalid page owner {serial}')
     meshes = lists = values = submitted = 0
     for serial, view in views.items():
         source = view['source']
@@ -1208,6 +1225,9 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_rep
         if tick_assets:
             from tick_assets import batches, coverage
             print('Paid assets', coverage(assets), flush=True)
+            if shadow_frames:
+                from endpoint_assets import coverage as endpoint_coverage
+                print('Fresh endpoint assets', endpoint_coverage(assets), flush=True)
             print('Indexed tasks', batches(gameplay, check_dense=independent_registers), flush=True)
             if independent_registers:
                 from tick_assets import opaque_coverage, register_coverage

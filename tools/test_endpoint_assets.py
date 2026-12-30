@@ -1,0 +1,77 @@
+"""Synthetic complete and mismatched single-use display receipts."""
+import unittest
+
+from endpoint_assets import coverage
+from test_frame_overlap import replay, tick
+from test_shader_channels import SAMPLE, STORAGE
+from test_tick_assets import PAGE, PAID, evidence
+from test_tick_shadow_orders import EYE, LEASE
+from test_view_snapshot import RECORD
+
+
+ENDPOINT = LEASE.replace('tick lease', 'endpoint assets')
+MATERIAL = 'Fork endpoint material serial=2 applied=4\n'
+POSE = ('Fork pose commands sync=123 serial=2 draws=4 endpoints=3 inside=2 sourced=1 '
+        'id=9223372036854775809 at=388\n')
+DRAW = 'Fork endpoint draw serial=2 id=9223372036854775809 at=388\n'
+DISPLAY = (replay(2).rstrip() + ' quads=8 moved=0 meshes=6 other_meshes=0 adopted=0 billboards=2'
+           ' worlds=4 rejected_worlds=0 tick_worlds=2 optional=0 derived_worlds=1\n')
+CHECKED = EYE.replace('endpoint=0', 'endpoint=1')
+VALID = (PAID + PAGE + CHECKED + evidence(2).replace(LEASE, LEASE + ENDPOINT) + MATERIAL
+         + tick() + DRAW + POSE + DISPLAY)
+
+
+class EndpointAssets(unittest.TestCase):
+    def reject(self, changes):
+        for old, new in changes:
+            with self.subTest(old=old, new=new):
+                self.assertIn(old, VALID)
+                with self.assertRaises(RuntimeError):
+                    coverage(VALID.replace(old, new, 1))
+
+    def test_direct_paid_return(self):
+        proof = coverage(VALID)
+        self.assertEqual(proof['example'], dict(serial=2, sequence=7, sync=123, present_id=12,
+                                               id=2**63 + 1, at=388, start=360, end=600))
+        self.assertEqual([proof[k] for k in ('leases', 'checked', 'exact', 'overlaps', 'presented',
+                                             'submissions', 'applications')], [1, 1, 1, 1, 1, 4, 4])
+        earlier = POSE.replace('sourced=1', 'sourced=2').replace('at=388', 'at=387').replace(
+            '9223372036854775809', '4611686018427387906')
+        self.assertEqual(coverage(VALID.replace(POSE, earlier)), proof)
+
+    def test_missing_duplicate_and_malformed(self):
+        for line in (PAGE, PAID, LEASE, ENDPOINT, CHECKED, MATERIAL, DRAW, POSE, tick(), DISPLAY):
+            self.reject([(line, ''), (line, line * 2), (line, line.rstrip() + ' bad=2\n')])
+        self.reject([(LEASE + ENDPOINT, ENDPOINT + LEASE), ('lease serial=2', 'lease serial=3'),
+                     ('sequence=7', 'sequence=6'), ('generation=4', 'generation=5'),
+                     ('endpoint assets serial=2', 'endpoint assets serial=3'),
+                     ('endpoint draw serial=2', 'endpoint draw serial=1'),
+                     ('endpoint material serial=2', 'endpoint material serial=3')])
+
+    def test_unavailable_and_dependent(self):
+        miss = 'Fork endpoint unavailable serial=3 reason=scene\n'
+        self.assertEqual(coverage(VALID + miss + replay(3))['unavailable'], {'scene': 1})
+        for extra in (miss, miss.replace('serial=3', 'serial=2'), RECORD, STORAGE,
+                      SAMPLE.replace('source=3', 'source=2'), SAMPLE.replace('serial=4', 'serial=2'),
+                      'Fork borrowed geometry serial=2 source=1 uploads=1 bytes=4 unique=4 quads=0\n',
+                      'Fork visibility mismatch serial=2 tree=0\n'):
+            with self.subTest(extra=extra), self.assertRaises(RuntimeError):
+                coverage(VALID + extra)
+
+    def test_geometry_material_and_visibility(self):
+        self.reject([('applied=4', 'applied=0'), ('applied=4', 'applied=6'),
+                     ('hits=3 values=10', 'hits=0 values=0'), ('hits=5', 'hits=0'),
+                     ('submitted=4', 'submitted=3'), ('submitted=5', 'submitted=3'),
+                     ('meshes=6 errors=0', 'meshes=6 errors=1'), ('checked=1', 'checked=0'),
+                     ('endpoint=1', 'endpoint=0'), ('visible=1', 'visible=0'),
+                     ('visible=1', 'visible=7'), ('source=0', 'source=1'),
+                     ('worker=789', 'worker=123'), ('end=40', 'end=112')])
+
+    def test_return_and_presentation(self):
+        self.reject([('sourced=1', 'sourced=0'), ('sourced=1', 'sourced=3'),
+                     ('id=9223372036854775809', 'id=4611686018427387906'),
+                     ('at=388', 'at=389'), ('start=360', 'start=388'), ('end=600', 'end=388'),
+                     ('sync=124', 'sync=125'), ('first_draw=333', 'first_draw=389'),
+                     ('present_id=12', 'present_id=11'), ('mode=worker', 'mode=inline'),
+                     ('consumer=456', 'consumer=123'), ('at=702', 'at=554'),
+                     (DISPLAY, DISPLAY.replace('status=0', 'status=141953144'))])

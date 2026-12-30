@@ -44,6 +44,23 @@ struct Paid_Assets {
         age=prior.age+1;
         return true;
     }
+    // An endpoint has no source range and must not create one. The
+    // caller has rechecked the live tick and scene after collection.
+    const char* Begin_Endpoint(Tape& t,Asset_Scene expected) const noexcept {
+        if (!share_assets || !t.serial || t.frame!=sync || !expected.layer || scene!=expected)
+            return "identity";
+        if (!device || device!=t.device || !generation || generation!=t.generation) return "device";
+        if (!geometry || !material || revision!=resource_revision) return "resources";
+        if (!display_updates.Closed()) return "mapping";
+        if (t.begins!=1 || t.ends || t.malformed || t.rejected || t.source || t.view_source ||
+            t.offer || t.world.before || t.endpoint_only || t.tick_geometry || t.tick_material ||
+            t.geometry_page || t.material_page) return "tape";
+        t.revision=revision;
+        t.tick_geometry=geometry;
+        t.tick_material=material;
+        t.endpoint_only=t.endpoint_open=true;
+        return nullptr;
+    }
     bool Attach(Tape& t) const noexcept {
         if (!device || device!=t.device || !generation || generation!=t.generation ||
             !geometry || !material || revision!=resource_revision ||
