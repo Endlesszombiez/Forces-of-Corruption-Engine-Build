@@ -484,19 +484,19 @@ inline bool Tape::Phase::Close() noexcept {
     ++stats.offered;
     if (nested) { ++stats.nested; return false; }
     auto* first=before ? before->next : tape->head;
-    unsigned meshes=0;
+    unsigned mesh_count=0;
     for (auto* c=first;c;c=c->next) {
         if (c->phase_start || c->phase_end || (!c->track_vertex && !c->sorted_state)) {
             ++stats.unknown;
             return false;
         }
-        meshes+=c->track_vertex;
+        mesh_count+=c->track_vertex;
     }
-    if (!meshes || meshes!=expected) { ++stats.partial; return false; }
+    if (!mesh_count || mesh_count!=expected) { ++stats.partial; return false; }
     first->phase_start=true;
     tape->last->phase_end=true;
     ++stats.closed;
-    stats.expected+=meshes;
+    stats.expected+=mesh_count;
     return true;
 }
 

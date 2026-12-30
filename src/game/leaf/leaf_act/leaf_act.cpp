@@ -1135,6 +1135,8 @@ void Publish_Space_Visibility_ACT(Game_Mode_ACT* mode,unsigned frame,engine::gra
             const auto& model=*static_cast<const Hierarchy_Model*>(object);
             if (pose_batches && (model.Flags[0]&0x20))
                 engine::animation::poses::publication.Capture_Model(root,model);
+            else if (pose_batches && frames::tick_assets)
+                engine::animation::poses::publication.Capture_Clean(root,model);
             tick_attachments::Observe(model,root,transforms);
             if (collect_assets) assets.Observe(model);
         }

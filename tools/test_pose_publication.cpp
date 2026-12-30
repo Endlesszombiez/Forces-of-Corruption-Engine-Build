@@ -506,6 +506,40 @@ void Attachments(Scene& scene) {
         CHECK(copy_skin()==Skin::Playback);
         CHECK(!publication.Lookup(pose.s,root,&clip,.25f));
     }
+    // A clean model has no outstanding evaluator or queued compute task.
+    // Its immutable rows must still match the exact tick, model and playback.
+    model.Flags[0]&=~0x20;
+    using Skin=poses::Publication::Skin;
+    Bone_Matrix saved[3]{};
+    const auto copy=[&] { return publication.Copy_Palette(model,saved); };
+    for (unsigned sync=25;sync<=26;++sync) {
+        {
+            Tick tick(&scene.mode,scene.epoch,sync,sync-1,true);
+            publication.Begin(sync,true);
+            tick.Write(model.Transform,scene.layer);
+            const auto id=tick.Root(model.Transform,scene.layer);
+            publication.Capture_Clean(id,model);
+            CHECK(tick.Publish(&scene.mode,scene.epoch,sync,sync));
+            publication.Publish();
+        }
+        Render render(&scene.mode,scene.epoch,sync);
+        CHECK(copy()==Skin::Sealed && !std::memcmp(saved,pose.palette,sizeof saved));
+        model.Flags[0]|=0x20;
+        CHECK(copy()==Skin::Unpaid);
+        model.Flags[0]&=~0x20;
+        ++model.FrameA;
+        CHECK(copy()==Skin::Unpaid);
+        --model.FrameA;
+        pose.palette[1].Row[1][2]=-0.f;
+        CHECK(copy()==Skin::Unpaid);
+        pose.palette[1].Row[1][2]=0.f;
+        CHECK(copy()==Skin::Sealed);
+        if (sync==25) publication.Revoke(&pose.s);
+        else Pose_Session::Invalidate();
+        CHECK(copy()==Skin::Unpaid);
+        publication.Invalidate();
+        CHECK(copy()==Skin::Inactive);
+    }
     mesh_table.store(old_table);
 }
 }

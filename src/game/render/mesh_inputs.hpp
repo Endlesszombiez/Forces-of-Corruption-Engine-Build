@@ -59,7 +59,7 @@ class Frame {
     unsigned skin_runs=0,skin_tasks=0,skin_recorded=0,skin_held=0,skin_cut=0;
     unsigned long long serial=0;
     skin_inputs::Builder builder;
-    unsigned skin_reads=0,skin_misses=0,skin_sources[6]{};
+    unsigned skin_reads=0,skin_misses=0,skin_sources[7]{};
     unsigned pinned=0,uses=0,bypass=0,invalid=0,disabled=0;
     // Hold the typed owner through ACT task cleanup even if an early
     // prefix flush retires the source tape inside a native callback.
@@ -157,7 +157,9 @@ public:
                          serial,builder.tasks,builder.shared,builder.rows,builder.indices,skin_reads,skin_misses);
         if (serial && builder.tasks) std::fprintf(stderr,
             "Fork skin source serial=%llu paid=%u inactive=%u unpaid=%u changed=%u playback=%u rows=%u\n",
-            serial,skin_sources[0],skin_sources[1],skin_sources[2],skin_sources[3],skin_sources[4],skin_sources[5]);
+            serial,skin_sources[0]+skin_sources[6],skin_sources[1],skin_sources[2],skin_sources[3],skin_sources[4],skin_sources[5]);
+        if (serial && skin_sources[6]) std::fprintf(stderr,
+            "Fork skin provenance serial=%llu computed=%u sealed=%u\n",serial,skin_sources[0],skin_sources[6]);
         if (serial) std::fprintf(stderr,"Fork geometry inputs serial=%llu pinned=%u levels=%u uses=%u bypass=%u invalid=%u disabled=%u\n",
                                  serial,pinned+shared,storage->levels.used,uses,bypass,invalid,disabled);
         if (tick) std::fprintf(stderr,"Fork tick geometry serial=%llu hits=%u distinct=%u misses=%u\n",
@@ -269,7 +271,7 @@ public:
                     auto copy=[&](void* out) noexcept {
                         const auto reason=copy_skin ? copy_skin(task,out) : 1u;
                         ++skin_sources[reason];
-                        return !reason;
+                        return !reason || reason==6;
                     };
                     if (!valid || !pool ||
                         !builder.Add(*pool,*static_cast<skin_inputs::Source*>(task.Material),*indices,palette,copy)) {

@@ -123,6 +123,73 @@ class Publication {
     Queue queue;
     std::optional<Queue::Lease> lease;
     std::unique_ptr<Directory> directory;
+    // Already evaluated hierarchies have no dirty pose for the pose worker.
+    // Capture their exact authored palette at the same tick boundary. Only
+    // ACT sees these identity tokens. The opaque worker receives numbers.
+    struct Sealed {
+        static constexpr unsigned limit=16384;
+        struct Entry {
+            Id root;
+            const Skeleton* skeleton;
+            const void* constants;
+            const void* backing;
+            const void* clip;
+            Id generation;
+            unsigned time,first,count,next;
+        };
+        Entry entries[2048];
+        unsigned heads[2048];
+        Bone_Matrix rows[limit];
+        unsigned used=0,count=0,dropped=0,accepted=0;
+        void Clear() noexcept {
+            used=count=dropped=accepted=0;
+            std::memset(heads,0,sizeof heads);
+        }
+        static unsigned Key(const void* s) noexcept {
+            return Directory::Bucket(reinterpret_cast<std::uintptr_t>(s)>>4)&2047u;
+        }
+        void Revoke(const void* s) noexcept {
+            for (unsigned i=heads[Key(s)];i;i=entries[i-1].next)
+                if (entries[i-1].skeleton==s) entries[i-1].root=0;
+        }
+        template<class Model>
+        void Capture(Id id,const Model& model) noexcept {
+            const auto* s=model.Skeleton;
+            if (!s || !s->Constants || !id || model.Flags[0]&0x20 || model.Mode>1 || model.ClipB ||
+                unsigned(model.Mode)!=unsigned(bool(model.ClipA)) || s->Count<1 || s->Count>256 ||
+                graphics::tick_attachments::Count(s->Matrices[1])<unsigned(s->Count)) return;
+            const auto n=unsigned(s->Count);
+            if (count==2048 || n>limit-used) { ++dropped; return; }
+            auto& head=heads[Key(s)];
+            entries[count]={id,s,s->Constants,s->Matrices[1].First,model.ClipA,Pose_Session::Generation(),
+                            std::bit_cast<unsigned>(model.FrameA),used,n,head};
+            head=++count;
+            std::memcpy(rows+used,s->Matrices[1].First,n*sizeof(Bone_Matrix));
+            used+=n;
+        }
+        template<class Model>
+        bool Copy(Id root,const Model& model,void* destination) noexcept {
+            const auto* s=model.Skeleton;
+            if (!root || !s || model.Flags[0]&0x20 || model.ClipB ||
+                unsigned(model.Mode)!=unsigned(bool(model.ClipA))) return false;
+            for (auto i=heads[Key(s)];i;i=entries[i-1].next) {
+                const auto& e=entries[i-1];
+                if (e.root!=root || e.skeleton!=s) continue;
+                if (s->Constants!=e.constants || s->Matrices[1].First!=e.backing ||
+                    unsigned(s->Count)!=e.count || graphics::tick_attachments::Count(s->Matrices[1])<e.count ||
+                    e.clip!=model.ClipA || e.generation!=Pose_Session::Generation() ||
+                    e.time!=std::bit_cast<unsigned>(model.FrameA)) return false;
+                const auto bytes=e.count*sizeof(Bone_Matrix);
+                if (std::memcmp(rows+e.first,s->Matrices[1].First,bytes)) return false;
+                std::memcpy(destination,rows+e.first,bytes);
+                ++accepted;
+                return true;
+            }
+            return false;
+        }
+    };
+    std::unique_ptr<Sealed> sealed;
+    bool sealed_ready=false;
     Batch* input=nullptr;
     Packet* building=nullptr;
     Id serial=0;
@@ -179,6 +246,10 @@ class Publication {
     }
 public:
     void Invalidate() noexcept {
+        if (sealed_ready)
+            std::fprintf(stderr,"Fork sealed palettes sync=%u models=%u rows=%u accepted=%u dropped=%u\n",
+                         sync,sealed->count,sealed->used,sealed->accepted,sealed->dropped);
+        sealed_ready=false;
         if (lease) {
             if (stats.requested || stats.blended)
                 std::fprintf(stderr,"Fork clip batch sync=%u requested=%u format=%u layout=%u flags=%u full=%u raw=%u quantized=%u shared=%u tracks=%u adopted=%u rows=%u checked=%u stale=%u time=%u waiting=%u staged=%u blended=%u\n",
@@ -205,6 +276,7 @@ public:
         Invalidate();
         queue.Reset();
         directory.reset();
+        sealed.reset();
     }
     void Begin(unsigned frame,bool check) noexcept {
         Invalidate();
@@ -224,6 +296,7 @@ public:
         input=packet->data.get();
         input->Clear();
         directory->Clear();
+        if (sealed) sealed->Clear();
     }
     void Capture(Id id,const Skeleton* s,const float* root) noexcept {
         if (!input || !id) return;
@@ -318,6 +391,16 @@ public:
             ++stats.candidates;
         }
     }
+    template<class Model>
+    void Capture_Clean(Id id,const Model& model) noexcept {
+        if (!input) return;
+        if (!sealed) {
+            sealed.reset(new(std::nothrow) Sealed);
+            if (!sealed) return;
+            sealed->Clear();
+        }
+        sealed->Capture(id,model);
+    }
     void Publish() noexcept {
         if (!input) return;
         stats.count=input->count;
@@ -325,27 +408,32 @@ public:
         stats.rigs=input->rigs;
         input=nullptr;
         building=nullptr;
-        if (!stats.count) return;
         serial=graphics::tick_transforms::publication_serial;
+        sealed_ready=sealed && sealed->count!=0;
+        if (!stats.count) return;
         submitted=lease->Submit();
         if (!submitted) std::fprintf(stderr,"Fork skeleton fallback sync=%u reason=submit\n",sync);
     }
     void Revoke(const void* skeleton) noexcept {
+        if (sealed && (sealed_ready || input)) sealed->Revoke(skeleton);
         if (submitted) directory->Receipt(skeleton)=0;
     }
     // After both collections, before any effect dispatch. Copy directly
     // into the frame arena. Neither directory nor lease survives in a task.
-    enum class Skin { Ready, Inactive, Unpaid, Changed, Playback, Rows };
+    enum class Skin { Ready, Inactive, Unpaid, Changed, Playback, Rows, Sealed };
     template<class Model>
     Skin Copy_Palette(const Model& model,void* destination) noexcept {
         using namespace graphics::tick_transforms;
         const auto* s=model.Skeleton;
-        if (!submitted || serial!=publication_serial || !rendering || !s || !destination)
+        if ((!submitted && !sealed_ready) || serial!=publication_serial || !rendering || !s || !destination)
             return Skin::Inactive;
         const auto* table=rendering->Current();
-        const auto id=directory->Receipt(s);
-        if (!table || !id) return Skin::Unpaid;
+        if (!table) return Skin::Unpaid;
         const auto* root=table->Find(Key::Read(model.Transform,model.Parent));
+        if (sealed_ready && root && !std::memcmp(model.Transform,root->current,48) &&
+            sealed->Copy(root->id,model,destination)) return Skin::Sealed;
+        const auto id=submitted ? directory->Receipt(s) : 0;
+        if (!id) return Skin::Unpaid;
         if (!root || id!=root->id || std::memcmp(model.Transform,root->current,48)) return Skin::Changed;
         const auto i=directory->Find(id);
         if (i==Batch::model_limit) return Skin::Unpaid;
