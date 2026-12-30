@@ -81,6 +81,9 @@ class Device_Proxy final : public IDirect3DDevice9 {
         return hr==E_NOINTERFACE && !extended;
     }
     const bool no_extended;
+    // Recording is owner-only. Repeated D3DX probes can occur on every
+    // draw, so log a single negative witness per device generation.
+    unsigned long long negative_generation=0;
     std::atomic<ULONG> references{1};
     bool Recording() const noexcept {
         return capturing && capturing->device==real;
@@ -112,12 +115,15 @@ public:
             Barrier("QueryInterface");
             hr=real->QueryInterface(riid,ppvObj);
         }
-        if (serial) std::fprintf(stderr,
-            "Fork device query sync=%u serial=%llu generation=%llu path=%s status=%ld "
-            "iid=%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x\n",
-            sync,serial,generation,cached ? "negative" : "forward",static_cast<long>(hr),
-            iid.Data1,iid.Data2,iid.Data3,iid.Data4[0],iid.Data4[1],iid.Data4[2],iid.Data4[3],
-            iid.Data4[4],iid.Data4[5],iid.Data4[6],iid.Data4[7]);
+        if (serial && (!cached || negative_generation!=generation)) {
+            if (cached) negative_generation=generation;
+            std::fprintf(stderr,
+                "Fork device query sync=%u serial=%llu generation=%llu path=%s status=%ld "
+                "iid=%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x\n",
+                sync,serial,generation,cached ? "negative" : "forward",static_cast<long>(hr),
+                iid.Data1,iid.Data2,iid.Data3,iid.Data4[0],iid.Data4[1],iid.Data4[2],iid.Data4[3],
+                iid.Data4[4],iid.Data4[5],iid.Data4[6],iid.Data4[7]);
+        }
         return hr;
     }
     ULONG STDMETHODCALLTYPE AddRef() noexcept override {

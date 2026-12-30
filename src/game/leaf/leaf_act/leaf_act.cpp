@@ -1837,8 +1837,12 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                                       share_wait ? &presentation : nullptr,draws.Active(),dispatch);
                                 if (extraction_start && engine::graphics::frames::awaiting) {
                                     const auto elapsed_ns=engine::graphics::frames::Publication_Time()-extraction_start;
+                                    // Galactic draws also alternate a post-update and
+                                    // a repeat capture. Train their costs separately and
+                                    // wake the input pump ahead of a shared deadline.
+                                    // Neither capture borrows the previous command list.
                                     draws.Align(now,clock.Rate(),clock.Credit(),elapsed_ns,current_frame,
-                                                local && !modal && engine::graphics::frames::scene_reuse);
+                                                galaxy || (local && !modal && engine::graphics::frames::scene_reuse));
                                 }
                                 const bool completed = engine::graphics::Completed_Render_Frames() == before + 1u;
                                 if (battle && completed) pacing.Completed(battle, current_frame, step, render_now, Loading_Time_ACT());
