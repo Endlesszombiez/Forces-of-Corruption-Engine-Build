@@ -1332,6 +1332,8 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                         engine::development::Environment("EAW_FORK_SCENE_REUSE")=="1";
                     engine::graphics::visibility::ticks.verify=engine::graphics::frames::scene_reuse &&
                         engine::development::Environment("EAW_FORK_TICK_CULL")=="verify";
+                    const bool parallel_transforms=engine::graphics::frames::scene_reuse &&
+                        engine::development::Environment("EAW_FORK_TRANSFORM_REDUCTION")!="inline";
                     const auto lasers=rigid_frames ? engine::development::Environment("EAW_FORK_LASER_FRAMES") : "";
                     const unsigned laser_mode=lasers=="verify" ? 2u : lasers=="1" ? 1u : 0u;
                     const bool camera_frames=rigid_frames &&
@@ -1540,7 +1542,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 if (engine::graphics::frames::scene_reuse)
                                     engine::graphics::visibility::ticks.Invalidate();
                                 engine::graphics::tick_transforms::Tick transforms(initial_owner,
-                                    engine::graphics::rigid::epoch,new_frame,initial_owner ? U32(initial_owner->Frame) : 0);
+                                    engine::graphics::rigid::epoch,new_frame,initial_owner ? U32(initial_owner->Frame) : 0,parallel_transforms);
                                 engine::simulation::Work_Profile costs(work_profile,new_frame);
                                 engine::simulation::Behavior_Profile behaviors(new_frame,profile_module);
                                 engine::graphics::rays::Phase ray_phase(ray_index.get(),new_frame);
@@ -1556,6 +1558,9 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                     engine::graphics::frames::Step replay_step(new_frame);
                                     Update_Active_Mode_AAY(engine::modes::Manager_Field<void,0x0>(),new_frame);
                                 }
+                                // Immutable setter prefix. Continue tracked models, players,
+                                // script, story and deferred users while the worker reduces it.
+                                transforms.Submit();
                                 const auto mode_done=scale_stamp();
                                 engine::graphics::frames::Poll_Presentation("after_mode");
                                 if(!engine::ui::Dialog_Activity().Battle_Load)Update_Tracked_Models_RU(static_cast<float>(*engine::simulation::Synchronizer_Field<U32,0x0>())/static_cast<float>(*engine::simulation::Synchronizer_Field<I32,0x20>()));
@@ -1614,6 +1619,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 engine::application::Trace_Fork_Campaign_Loop("UpdateReturned",true);
                                 if(::players::Deferred_Players().ActiveCount>0)Process_Leaving_Players_ABX(1);last_advance=now;
                                 if (initial_owner) {
+                                    transforms.Finish();
                                     auto* final_owner=pose_owner();
                                     const auto epoch=engine::graphics::rigid::epoch;
                                     const auto sync=*engine::simulation::Synchronizer_Field<U32,0x0>();
@@ -1758,6 +1764,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                             }
                         }
                     }while(!engine::application::Current().Quit);
+                    engine::graphics::tick_transforms::Drain();
                     engine::graphics::visibility::ticks.Reset();
                     engine::graphics::frames::Drain("quit");
                     engine::graphics::frames::Check_Completion();

@@ -18,6 +18,24 @@ def update(sync, ms):
 
 
 class BattleFrames(unittest.TestCase):
+    def test_transform_publication_coverage(self):
+        from test_battle_distribution import transform_reduction
+        paid = 'Fork tick poses sync=3 step=3\nFork tick poses sync=4 step=4\n'
+        prefix = 'Fork transform reduction sync=3 prefix=350 tail=2 sent=1 consumed=1 worker_ns=4500 reason=none\n'
+        late = 'Fork transform reduction sync=4 prefix=500 tail=0 sent=1 consumed=0 worker_ns=0 reason=late\n'
+        log = paid + prefix + late
+        self.assertEqual(transform_reduction(paid, 'inline', 3, 4)['ticks'], 2)
+        self.assertEqual(transform_reduction(log, 'worker', 3, 4),
+                         dict(policy='worker', ticks=2, prefix=850, tail=2, submitted=2, consumed=1,
+                              worker_elapsed_ns=4500, reasons={'late': 1}))
+        for bad in (paid, paid + prefix, log + prefix, log + paid, log.replace('tail=2 ', 'tail=2049 '),
+                    log.replace('sent=1', 'sent=0'), log.replace('worker_ns=0', 'worker_ns=5'),
+                    log.replace(prefix, late.replace('sync=4', 'sync=3'))):
+            with self.assertRaises(RuntimeError):
+                transform_reduction(bad, 'worker', 3, 4)
+        with self.assertRaises(RuntimeError):
+            transform_reduction(log, 'inline', 3, 4)
+
     def test_projected_motion_requires_adjacent_matching_presents(self):
         def moving(i):
             return (f'Fork scene camera sync=5 scene=2 birth=1 cut=0 eye={i},0,0 forward=0,0,1\n'

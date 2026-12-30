@@ -209,6 +209,29 @@ def shader_summary(log, mode, workers):
     return dict(frames=len(frames), jobs=len(jobs), overlap_ns=overlap, hits_and_requests=totals)
 
 
+def transform_reduction(raw, policy, start, stop):
+    # Paid ticks are inclusive here, as in the fixed-step debt audit.
+    paid = [int(n) for n in re.findall(r'Fork tick poses sync=(\d+) ', raw) if start <= int(n) <= stop]
+    require(paid == list(range(start, stop + 1)), 'Missing or duplicate paid transform publication')
+    pattern = (r'Fork transform reduction sync=(\d+) prefix=(\d+) tail=(\d+) sent=([01]) '
+               r'consumed=([01]) worker_ns=(\d+) reason=(\w+)')
+    rows = [(*map(int, m[:6]), m[6]) for m in re.findall(pattern, raw) if start <= int(m[0]) <= stop]
+    if policy == 'inline':
+        require(not rows, 'Unexpected transform worker in inline control')
+        return dict(policy=policy, ticks=len(paid))
+    require([r[0] for r in rows] == paid, 'Missing or duplicate transform reduction')
+    reasons = {}
+    for tick, prefix, tail, sent, consumed, ns, reason in rows:
+        require(prefix <= 32768 and tail <= 2048 and consumed <= sent and (consumed or not ns)
+                and (sent or not tail) and (reason != 'none' or consumed), f'Invalid reduction at {tick}')
+        if reason != 'none':
+            reasons[reason] = reasons.get(reason, 0) + 1
+    require(any(r[4] for r in rows), 'No transform worker results adopted')
+    return dict(policy=policy, ticks=len(paid), prefix=sum(r[1] for r in rows), tail=sum(r[2] for r in rows),
+                submitted=sum(r[3] for r in rows), consumed=sum(r[4] for r in rows),
+                worker_elapsed_ns=sum(r[5] for r in rows), reasons=reasons)
+
+
 def play(exe, folder, args, workers, warm):
     root = folder / 'EngineFork/FoC'
     root.mkdir(parents=True)
@@ -251,6 +274,8 @@ def play(exe, folder, args, workers, warm):
         env['EAW_FORK_FRAME_REPLAY'] = args.frame_replay
     if args.scene_reuse:
         env.update(EAW_FORK_SCENE_REUSE='1', EAW_FORK_TICK_CULL='verify')
+        if args.transform_reduction:
+            env['EAW_FORK_TRANSFORM_REDUCTION'] = args.transform_reduction
     if args.catch_up:
         require(args.draw_clock and args.fixed_step and not args.fast and not args.reference_pacing,
                 'Catch-up needs normal local fixed steps with scheduled draws')
@@ -373,6 +398,9 @@ def play(exe, folder, args, workers, warm):
         print('Process samples', stats['cpu'], flush=True)
     if args.fixed_step:
         require('fixed_step' in stats, 'No fixed steps in the timed interval')
+    if args.transform_reduction:
+        stats['transform_reduction'] = transform_reduction(raw, args.transform_reduction, 500, args.stop)
+        print('Transform reduction', stats['transform_reduction'], flush=True)
     if args.rigid_frames:
         require(stats.get('rigid', {}).get('worker_draws', 0) > 0,
                 f'No worker poses consumed inside measured interval in {log}')
@@ -523,6 +551,8 @@ def main():
                         help='Compare ordered direct damage records through --stop. Adds logging overhead.')
     parser.add_argument('--frame-replay', choices=('inline', 'worker'),
                         help='Replay complete frames on hidden D3D9 with normal fixed steps and scheduled draws')
+    parser.add_argument('--transform-reduction', choices=('worker', 'inline'),
+                        help='Verify the paid transform publisher independently of graphics replay')
     parser.add_argument('--scene-reuse', action='store_true',
                         help='Verify fixed-camera worker scene reuse with regions or measure endpoint timing only')
     parser.add_argument('--mesh-submit', choices=('inline', '1'),
@@ -562,6 +592,8 @@ def main():
                         help='Diagnostic rigid motion only, requires normal speed and pixel checks')
     parser.add_argument('--timeout', type=int, default=240)
     args = parser.parse_args()
+    if args.transform_reduction and not args.scene_reuse:
+        parser.error('--transform-reduction requires --scene-reuse')
     require(not args.laser_frames or args.rigid_frames, "Laser geometry requires rigid frames")
     require(not args.effect_frames or args.rigid_frames, 'Effect frames require rigid frames')
     require(not args.rigid_frames or (args.fixed_step and not args.motion_probe and
@@ -592,7 +624,7 @@ def main():
                 count=args.count, spawn_contract=args.spawn_contract, workers=workers, d3d9=args.d3d9, fast=args.fast, cap=args.cap, probe=args.probe,
                 warm=bool(warm), laser_frames=args.laser_frames, effect_frames=args.effect_frames, fixed_step=args.fixed_step, rigid_frames=args.rigid_frames, motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
                 async_depth=args.async_depth, shader_packets=args.shader_packets, mesh_submit=args.mesh_submit,
-                frame_replay=args.frame_replay, scene_reuse=args.scene_reuse,
+                frame_replay=args.frame_replay, scene_reuse=args.scene_reuse, transform_reduction=args.transform_reduction,
                 catch_up=args.catch_up, draw_carry=args.draw_carry, pose_bank=args.pose_bank, authored_mips=args.authored_mips, rays=args.rays, projection=args.projection, population=args.population, bindings=args.bindings, work_profile=args.work_profile, behaviors=args.behaviors, threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
                 aim=args.aim, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
                 placement_region=args.placement_region, particle_slots=args.particle_slots, particle_stream=args.particle_stream,

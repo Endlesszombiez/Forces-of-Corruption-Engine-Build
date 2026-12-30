@@ -1,10 +1,11 @@
 #pragma once
 #include "motion_samples.hpp"
 #include <cstdio>
+#include <chrono>
+#include "game/threading/snapshot_work.hpp"
 
 namespace engine::graphics::tick_transforms {
-// All addresses stay in this owner-side directory. Only the dense values
-// are eligible for copying to frame slots and asynchronous preparation.
+// Setter reduction has no dependencies on live renderables or graphics state.
 using Id=std::uint64_t;
 constexpr Id tag=Id{1}<<63;
 constexpr Id animated=Id{1}<<62;
@@ -12,19 +13,47 @@ struct Value {
     Id id;
     float previous[12],current[12];
 };
+// ACT interns allocation pages. Object offsets and lifetime stamps form
+// numeric keys even across blocks spanning a page boundary. The directory
+// stays here. Neither live addresses nor generation lookups reach Prepare.
+struct Pages {
+    static constexpr unsigned bits=20, slots=32768;
+    std::uintptr_t page[slots]{};
+    bool exhausted=false;
+    Id Token(std::uintptr_t address) noexcept {
+        if (!address) return 0;
+        const auto block=(address>>bits)+1;
+        unsigned i=unsigned((block*0x9e3779b97f4a7c15ull)>>(64-15));
+        for (unsigned n=0;n<128;++n,i=(i+1)&(slots-1)) {
+            if (!page[i]) page[i]=block;
+            if (page[i]==block) return (Id(i+1)<<bits)|(address&((1u<<bits)-1));
+        }
+        exhausted=true;
+        return 0;
+    }
+};
+inline thread_local Pages* directory=nullptr;
+inline Id Token(std::uintptr_t address) noexcept {
+    // The inline-only reference path has no worker or page directory.
+    return directory ? directory->Token(address) : address;
+}
 struct Key {
-    std::uintptr_t matrix,parent;
+    Id matrix,parent;
     unsigned birth,parent_birth;
     Id root=0;
     int bone=0;
     bool operator==(const Key&) const = default;
+    static Key Make(std::uintptr_t rows,std::uintptr_t parent,unsigned birth,unsigned pb) noexcept {
+        const auto owner=Token(parent);
+        return {parent && !owner ? 0 : Token(rows),owner,birth,pb};
+    }
     static Key Read(const float* rows,const void* owner) noexcept {
         const auto parent=reinterpret_cast<std::uintptr_t>(owner);
         auto version=[](const void* p) {
             return motion::generations[motion::Index(p)].load(std::memory_order_relaxed);
         };
-        return {reinterpret_cast<std::uintptr_t>(rows),parent,version(rows),
-            parent ? version(reinterpret_cast<const void*>(parent+0x38)) : 0u};
+        return Make(reinterpret_cast<std::uintptr_t>(rows),parent,version(rows),
+            parent ? version(reinterpret_cast<const void*>(parent+0x38)) : 0u);
     }
 };
 struct Table {
@@ -61,6 +90,7 @@ struct Table {
         return i!=limit && keys[i]==key ? &values[i] : nullptr;
     }
     const Value* Write(const Key& key,const float* rows,const Table* previous,Id& next,bool observed=false,bool cut=false,bool qualify=false) noexcept {
+        if (!key.matrix) { ++dropped; return nullptr; }
         auto i=Index(key.matrix);
         const bool replace=i!=limit;
         if (!replace) {
@@ -89,56 +119,198 @@ struct Table {
         return &value;
     }
 };
+struct Setter {
+    Key key;
+    float rows[12];
+    void Capture(const Key& identity,const float* source) noexcept {
+        key=identity;
+        std::memcpy(rows,source,sizeof rows);
+    }
+};
+struct Reduction {
+    static constexpr unsigned capacity=32768;
+    std::unique_ptr<Setter[]> rows;
+    unsigned count=0;
+    Id start=0,end=0;
+    std::shared_ptr<const Table> previous;
+    std::shared_ptr<Table> result;
+    long long elapsed=0;
+#ifdef TRANSFORM_REDUCTION_TEST
+    static inline std::atomic<bool> stall=false,entered=false;
+#endif
+    void Fold(Table& out,Id& id) const noexcept {
+        for (unsigned i=0;i<count;++i) out.Write(rows[i].key,rows[i].rows,previous.get(),id);
+    }
+    void Prepare() noexcept {
+        using Clock=std::chrono::steady_clock;
+        const auto begin=Clock::now();
+#ifdef TRANSFORM_REDUCTION_TEST
+        if (stall.load()) {
+            entered.store(true);
+            while (stall.load()) SwitchToThread();
+        }
+#endif
+        end=start;
+        Fold(*result,end);
+        elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-begin).count();
+    }
+};
+using Queue=jobs::Snapshot_Queue<Reduction,2>;
+inline thread_local Queue queue;
+
 struct Journal {
-    Table buffers[2];
-    // Unlike the sealed simulation tables, these collect lazy animation
-    // results on the owner. No worker ever holds a directory pointer.
+    // Two outstanding packets can pin a source and a result each. The
+    // newest published table and a private inline destination never wait.
+    std::shared_ptr<Table> pool[6];
+    std::shared_ptr<Table> published;
+    std::shared_ptr<Table> Acquire() noexcept {
+        for (auto& table:pool) {
+            if (!table) {
+                try { table=std::make_shared_for_overwrite<Table>(); }
+                catch (...) { return {}; }
+            }
+            // Only ACT creates or releases references, including the pins
+            // in a packet. A running worker never changes those references.
+            if (table.use_count()==1) {
+                table->Clear();
+                return table;
+            }
+        }
+        return {};
+    }
+    Pages pages;
+    static constexpr unsigned tail_limit=2048;
+    Setter tail[tail_limit];
     Table late[2];
     Table* evaluated=nullptr;
     const Table* last=nullptr;
-    const Table* published=nullptr;
     std::uintptr_t mode=0;
     Id epoch=0;
     unsigned sync=0,step=0;
+    bool parallel=false;
 };
 inline thread_local std::unique_ptr<Journal> journal;
 inline thread_local Id next_id=0;
+// Never reuse an outer render's authority after a same-tuple reentry.
+inline thread_local Id publication_serial=0;
 class Tick;
 inline thread_local Tick* writer=nullptr;
 inline void Reset() noexcept {
     writer=nullptr;
+    directory=nullptr;
     journal.reset();
+    // A cancelled worker owns all its inputs and its private result until
+    // the queue observes completion. Never wait in a reentrant callback.
+}
+inline void Drain() noexcept {
+    // Explicit lifecycle boundary. Invalidate first, then release the two
+    // work handles and their pins before retiring a mode or device.
+    Reset();
+    queue.Reset();
 }
 class Tick {
-    Table* output=nullptr;
+    std::shared_ptr<Table> output;
+    std::shared_ptr<const Table> prior;
     const Table* previous=nullptr;
+    Queue::Lease lease;
+    Reduction* packet=nullptr;
+    bool sent=false,consumed=false,parallel=false;
+    unsigned tail=0,prefix=0;
+    long long worker_ns=0;
+    const char* reason="none";
     std::uintptr_t mode;
     Id generation;
     unsigned sync,step;
     unsigned attachments=0,observed=0,inserted=0,clean=0;
+    void Record(const Key& key,const float* rows) noexcept {
+        if (writer!=this) return;
+        if (packet) {
+            if (!sent && packet->count<Reduction::capacity) {
+                packet->rows[packet->count++].Capture(key,rows);
+                return;
+            }
+            if (sent && tail<Journal::tail_limit) {
+                journal->tail[tail++].Capture(key,rows);
+                return;
+            }
+            reason=sent ? "tail_capacity" : "prefix_capacity";
+            Finish();
+        }
+        output->Write(key,rows,previous,next_id);
+    }
 public:
-    Tick(const void* owner,Id epoch,unsigned frame,unsigned before) noexcept :
-        mode(reinterpret_cast<std::uintptr_t>(owner)),generation(epoch),sync(frame),step(before) {
-        // A reentrant update may not mutate an outer writer's storage.
+    Tick(const void* owner,Id epoch,unsigned frame,unsigned before,bool dispatch=false) noexcept :
+        parallel(dispatch),mode(reinterpret_cast<std::uintptr_t>(owner)),generation(epoch),sync(frame),step(before) {
         if (writer || !owner) { Reset(); return; }
+        if (journal && (journal->pages.exhausted || journal->parallel!=parallel)) Reset();
         if (!journal) journal.reset(new(std::nothrow) Journal);
         if (!journal) { std::fprintf(stderr,"Fork tick unavailable sync=%u reason=allocation\n",sync); return; }
         motion::tracking.store(true,std::memory_order_relaxed);
         auto& j=*journal;
+        j.parallel=parallel;
+        directory=parallel ? &j.pages : nullptr;
         if (mode==j.mode && generation==j.epoch && sync-j.sync==1 && step==j.step)
-            previous=j.published;
-        output=&j.buffers[previous==j.buffers];
-        output->Clear();
-        j.published=nullptr;
+            prior=j.published;
+        previous=prior.get();
+        j.published.reset();
+        if (parallel) {
+            packet=lease.Acquire(queue);
+            if (packet) {
+                packet->result.reset();
+                packet->previous.reset();
+                packet->count=0;
+                if (!packet->rows) packet->rows.reset(new(std::nothrow) Setter[Reduction::capacity]);
+                if (!packet->rows) { reason="allocation"; packet=nullptr; }
+            } else reason="busy";
+        }
+        output=j.Acquire();
+        if (!output) {
+            std::fprintf(stderr,"Fork tick unavailable sync=%u reason=table\n",sync);
+            return;
+        }
         writer=this;
     }
     Tick(const Tick&)=delete;
     ~Tick() { if (writer==this) writer=nullptr; }
+    bool Submitted() const noexcept { return sent; }
+    bool Ready() const noexcept { return sent && lease.Poll()!=nullptr; }
+    void Submit() noexcept {
+        if (writer!=this || !packet || sent) return;
+        if (packet->count<128) { reason="small"; Finish(); return; }
+        packet->result=journal->Acquire();
+        if (!packet->result) { reason="storage"; Finish(); return; }
+        packet->start=next_id;
+        packet->previous=prior;
+        sent=lease.Submit();
+        if (!sent) { reason="dispatch"; Finish(); }
+    }
+    void Finish(bool force_inline=false) noexcept {
+        if (writer!=this || !packet) return;
+        prefix=packet->count;
+        const auto* done=sent && !force_inline ? lease.Poll() : nullptr;
+        if (done && next_id==done->start) {
+            output=done->result;
+            next_id=done->end;
+            worker_ns=done->elapsed;
+            consumed=true;
+        } else {
+            // Input remains read-only until retirement. A late callback can
+            // finish into its own table even after the next tick publishes.
+            if (sent) reason=force_inline ? "forced" : done ? "id_changed" : "late";
+            if (!sent) packet->previous=prior;
+            packet->Fold(*output,next_id);
+        }
+        packet=nullptr;
+        for (unsigned i=0;i<tail;++i) {
+            const auto& item=journal->tail[i];
+            output->Write(item.key,item.rows,previous,next_id);
+        }
+    }
     void Write(const float* rows,const void* parent) noexcept {
-        output->Write(Key::Read(rows,parent),rows,previous,next_id);
+        Record(Key::Read(rows,parent),rows);
     }
     void Attachment(const float* child_rows,const void* parent,const float* computed_rows) noexcept {
-        output->Write(Key::Read(child_rows,parent),computed_rows,previous,next_id);
+        Record(Key::Read(child_rows,parent),computed_rows);
         ++attachments;
     }
     // Observe the actual final transform of every scene root during the
@@ -146,6 +318,7 @@ public:
     // have invoked Set_Transform this tick. Never refresh a lazy pose.
     Id Root(const float* rows,const void* parent) noexcept {
         if (writer!=this || !rows || !parent) return 0;
+        Finish();
         const auto key=Key::Read(rows,parent);
         const auto* value=output->Find(key);
         ++observed;
@@ -158,7 +331,8 @@ public:
     void Child(const float* rows,const void* parent,Id id,int bone) noexcept {
         if (writer!=this || !rows || !parent || !id || bone<0) return;
         const auto* root_rows=reinterpret_cast<const float*>(static_cast<const std::byte*>(parent)+0x38);
-        const auto i=output->Index(reinterpret_cast<std::uintptr_t>(root_rows));
+        Finish();
+        const auto i=output->Index(Token(reinterpret_cast<std::uintptr_t>(root_rows)));
         if (i==Table::limit) return;
         auto k=Key::Read(rows,parent);
         if (output->values[i].id!=id || output->keys[i].birth!=k.parent_birth) return;
@@ -177,18 +351,26 @@ public:
     }
     bool Publish(const void* owner,Id epoch,unsigned frame,unsigned after) noexcept {
         if (writer!=this) return false;
+        if (!Accepts(owner,epoch,frame,after)) { writer=nullptr; return false; }
+        Finish();
         writer=nullptr;
-        if (mode!=reinterpret_cast<std::uintptr_t>(owner) || generation!=epoch ||
-            frame!=sync || after-step!=1) return false;
+        if (parallel) std::fprintf(stderr,
+            "Fork transform reduction sync=%u prefix=%u tail=%u sent=%u consumed=%u worker_ns=%lld reason=%s\n",
+            sync,prefix,tail,unsigned(sent),unsigned(consumed),worker_ns,reason);
+        if (journal->pages.exhausted) {
+            std::fprintf(stderr,"Fork tick unavailable sync=%u reason=page_capacity\n",sync);
+            return false;
+        }
         auto& j=*journal;
         j.mode=mode;
         j.epoch=generation;
         j.sync=sync;
         j.step=after;
         j.last=previous ? j.evaluated : nullptr;
-        j.evaluated=&j.late[output==j.buffers+1];
+        j.evaluated=&j.late[j.last==j.late];
         j.evaluated->Clear();
         j.published=output;
+        ++publication_serial;
         if (clean) std::fprintf(stderr,"Fork sealed children sync=%u count=%u\n",sync,clean);
         if (observed) std::fprintf(stderr,"Fork scene roots sync=%u observed=%u inserted=%u\n",sync,observed,inserted);
         std::fprintf(stderr,"Fork tick poses sync=%u step=%u count=%u rewrites=%u dropped=%u consecutive=%u attachments=%u\n",
@@ -198,7 +380,7 @@ public:
 };
 inline const Table* Published(std::uintptr_t mode,Id epoch,unsigned sync) noexcept {
     if (!journal || journal->mode!=mode || journal->epoch!=epoch || journal->sync!=sync) return nullptr;
-    return journal->published;
+    return journal->published.get();
 }
 inline const Value* Evaluated(Key key) noexcept {
     const auto& table=*journal->evaluated;
@@ -219,6 +401,7 @@ class Render {
     Render* outer=rendering;
     std::uintptr_t mode;
     Id epoch;
+    Id serial=publication_serial;
     unsigned frame;
 public:
     unsigned roots=0,changed=0,absent=0,children=0;
@@ -226,7 +409,9 @@ public:
         mode(reinterpret_cast<std::uintptr_t>(owner)),epoch(generation),frame(sync) {
         rendering=owner && Current() ? this : nullptr;
     }
-    const Table* Current() const noexcept { return Published(mode,epoch,frame); }
+    const Table* Current() const noexcept {
+        return serial==publication_serial ? Published(mode,epoch,frame) : nullptr;
+    }
     Render(const Render&)=delete;
     ~Render() {
         rendering=outer;
@@ -281,11 +466,12 @@ class Evaluation {
     Evaluation* outer=evaluation;
     Render* frame=rendering;
     const float* rows;
+    const void* owner;
     Key key{};
     Id root=0;
     bool continuous=false;
 public:
-    Evaluation(const float* matrix,const void* parent) noexcept : rows(matrix) {
+    Evaluation(const float* matrix,const void* parent) noexcept : rows(matrix),owner(parent) {
         if (frame) key=Key::Read(rows,parent);
         evaluation=frame ? this : nullptr;
     }
@@ -298,7 +484,7 @@ public:
         if (!table) return source;
         const auto* published=table->Find(e->key);
         if (!published) { ++rendering->absent; return source; }
-        if (e->key!=Key::Read(source,reinterpret_cast<const void*>(e->key.parent)) ||
+        if (e->key!=Key::Read(source,e->owner) ||
             std::memcmp(source,published->current,48)) { ++rendering->changed; return source; }
         ++rendering->roots;
         e->root=published->id;
@@ -308,7 +494,7 @@ public:
     void Bind(const float* child,const void* parent,int bone,const float* computed) const noexcept {
         if (!root || frame!=rendering || !frame->Current()) return;
         auto k=Key::Read(child,parent);
-        if (k.parent_birth!=key.birth || k.parent+0x38!=key.matrix) return;
+        if (k.parent_birth!=key.birth || reinterpret_cast<std::uintptr_t>(parent)+0x38!=reinterpret_cast<std::uintptr_t>(rows)) return;
         k.root=root;
         k.bone=bone;
         // Child rows are world-space. A parent cut also cuts children,

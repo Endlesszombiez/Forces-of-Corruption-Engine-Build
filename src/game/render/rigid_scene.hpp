@@ -43,7 +43,7 @@ public:
 };
 inline void Reset() noexcept {
     ++epoch;
-    tick_transforms::Reset();
+    tick_transforms::Drain();
     effects::Reset();
     history.reset();
     Queue().Reset();
@@ -174,7 +174,7 @@ public:
         if (e.serial==h.serial) return;
         Pose pose{e.id,e.from,e.to};
         if (const auto* table=tick_transforms::Published(mode_key,generation,tick)) {
-            tick_transforms::Key k{address,parent,birth,pb};
+            auto k=tick_transforms::Key::Make(address,parent,birth,pb);
             const bool scoped=tick_transforms::Binding::Applies(owner,object);
             const bool valid=!scoped || tick_transforms::binding->Qualify(k,scene,*table);
             if (scoped) valid ? ++qualified : ++unbound;

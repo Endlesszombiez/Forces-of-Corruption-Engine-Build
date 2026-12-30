@@ -171,6 +171,24 @@ int main() {
         Reset();
         assert(!writer && !cancelled.Publish(&mode,9,9,90));
     }
+    {
+        struct Model { std::byte pad[0x38]; float world[12]; } model{};
+        auto publish=[&]() {
+            Tick t(&mode,9,11,90,true);
+            t.Write(model.world,parent);
+            assert(t.Publish(&mode,9,11,91));
+        };
+        publish();
+        Render scope(&mode,9,11);
+        Evaluation e(model.world,parent);
+        assert(Evaluation::Select(model.world)!=model.world);
+        Reset();
+        publish();
+        assert(Published(owner,9,11) && !scope.Current());
+        e.Bind(rows,&model,2,rows);
+        assert(!journal->evaluated->count);
+    }
+    Drain();
     Collisions();
     Saturation();
     assert(saved.current[3]==8);
