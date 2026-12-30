@@ -64,11 +64,36 @@ class SceneReuse(unittest.TestCase):
 
         admission = ('Fork moving inputs serial=1 moving=5 private=0 unsealed=1 program=0 semantics=2 '
                      'layout=0 pose=0 clip=0 object=0 registers=0 capacity=0 packed=2\n')
+        resolve = ('Fork source resolve serial=1 thread=456 planned=2 exact=2 pose=0 clip=0 object=0 '
+                   'registers=0 native=352 packed=64\n')
         log = (valid() + admission + 'Fork mapped draws sync=123 serial=1 expected=3 submitted=3\n'
-               + 'Fork mapped view sync=123 source=1 serial=2 expected=2 submitted=2 moved=1\n'
+               + resolve + 'Fork mapped view sync=123 source=1 serial=2 expected=2 submitted=2 moved=1\n'
                + 'Fork independent registers serial=1 expected=2 submitted=2 views=0 moved=0 first=0\n'
                + 'Fork independent registers serial=2 expected=0 submitted=0 views=2 moved=1 first=391\n')
-        self.assertEqual(independent_coverage(log), dict(packed=2, translated=2, moved=1, first_inside=1))
+        expected = dict(packed=2, translated=2, moved=1, first_inside=1)
+        self.assertEqual(independent_coverage(log), expected)
+        self.assertEqual(independent_coverage(log.replace('status=0', 'status=141953144')), expected)
+        sizes = 'native=352 packed=64'
+        for boundary in ('native=320 packed=32', 'native=8160 packed=7872'):
+            self.assertEqual(independent_coverage(log.replace(sizes, boundary)), expected)
+        for replacement in ('', resolve * 2, resolve.rstrip() + ' extra=1\n', resolve.replace(' pose=0', ''),
+                            resolve.replace('thread=456', 'thread=123'), resolve.replace('thread=456', 'thread=457'),
+                            resolve.replace('planned=2', 'planned=1'), resolve.replace('exact=2', 'exact=1'),
+                            resolve.replace('planned=2 exact=2', 'planned=1 exact=1').replace(sizes, 'native=176 packed=32'),
+                            resolve.replace('serial=1', 'serial=2'), resolve + resolve.replace('serial=1', 'serial=2'),
+                            resolve + resolve.replace('serial=1', 'serial=9'), resolve.replace('packed=64', 'packed=-1'),
+                            resolve.replace(sizes, 'native=304 packed=16'), resolve.replace(sizes, 'native=8176 packed=7888'),
+                            resolve.replace(sizes, 'native=353 packed=65'), resolve.replace('packed=64', 'packed=80')):
+            with self.subTest(replacement=replacement), self.assertRaises(RuntimeError):
+                independent_coverage(log.replace(resolve, replacement))
+        for key in ('pose', 'clip', 'object', 'registers'):
+            with self.subTest(fallback=key), self.assertRaises(RuntimeError):
+                independent_coverage(log.replace(resolve, resolve.replace(key + '=0', key + '=1')))
+        for bad in (log.replace('status=0 errors=0', 'status=-1 errors=0', 1),
+                    log.replace('errors=0', 'errors=1', 1), log.replace('producer=123', 'producer=456', 1),
+                    log.replace('consumer=456', 'consumer=0', 1).replace('thread=456', 'thread=0')):
+            with self.assertRaises(RuntimeError):
+                independent_coverage(bad)
         for old, new in [(admission, ''), (admission, admission * 2), ('moving=5', 'moving=6'),
                          ('semantics=2', 'semantics=3'), ('packed=2', 'packed=1'),
                          ('first=391', 'first=320'), ('submitted=2 views=0', 'submitted=1 views=0'),

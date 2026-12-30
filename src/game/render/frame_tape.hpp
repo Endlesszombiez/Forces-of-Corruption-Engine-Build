@@ -115,6 +115,9 @@ public:
             unsigned translated=0,moved=0,retimed=0;
             bool Complete() const noexcept { return planned==exact+fallback; }
         } channels;
+        struct Source_Resolution {
+            unsigned pose=0,clip=0,object=0,registers=0,native=0,packed=0;
+        } source_resolution;
         long long independent_at=0;
         unsigned independent_expected=0,independent_draws=0,independent_views=0,independent_moved=0;
         unsigned mapped_draws=0,mapped_expected=0;

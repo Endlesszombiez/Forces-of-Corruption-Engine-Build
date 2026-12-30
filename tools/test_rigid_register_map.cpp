@@ -309,58 +309,142 @@ void Mapped(const Snapshot& base,const Mesh& mesh,const Register_Map& map,
 }
 
 void Independent(const Snapshot& pose,const Mesh& layout,const Upload& original,bool transpose) {
+    using Tape=gfx::frames::Tape;
     const auto saved=std::exchange(gfx::frames::share_assets,true);
-    for (unsigned capacity:{unsigned(sizeof(Upload)),4096u}) {
-        gfx::frames::Tape tape;
+    constexpr unsigned exact=44,wrong_pose=45;
+    auto run=[&](unsigned capacity,unsigned mismatch,HRESULT status) {
+        auto owner=std::make_unique<Tape>();
+        auto& tape=*owner;
         CHECK(tape.Init(capacity));
         tape.serial=74;
         tape.controls=_mm_getcsr();
         tape.Start_World(pose.alpha);
         auto pins=std::make_shared<gfx::mesh_inputs::Pins>();
+        std::weak_ptr<gfx::mesh_inputs::Pins> lifetime=pins;
         tape.geometry_page=pins;
         Mesh mesh=layout;
         mesh.shared=pins.get();
-        auto* storage=static_cast<float*>(tape.Space(sizeof original));
-        std::memcpy(storage,original,sizeof original);
+        Upload native;
+        std::memcpy(native,original,sizeof native);
+        if (mismatch<exact) native[mismatch]+=1;
+        auto* storage=static_cast<float*>(tape.Space(sizeof native));
+        CHECK(storage);
+        std::memcpy(storage,native,sizeof native);
         mesh.constants=storage;
-        mw::Capture capture(&mesh,pose.endpoints,&pose.sampled,pose.alpha);
+        Snapshot input=pose;
+        if (mismatch==wrong_pose) input.sampled.row[3]+=1;
+        mw::Capture capture(&mesh,input.endpoints,&input.sampled,input.alpha);
         capture.serial=tape.serial;
-        capture.semantics=pose.semantics;
-        capture.inputs=pose.inputs;
+        capture.semantics=input.semantics;
+        capture.inputs=input.inputs;
         capture.grouped=capture.observe=true;
         const auto record=[&] {
-            return mw::Record_Independent(tape,mesh,capture,&pose.sampled,pose.view,pose.projection,storage);
+            return mw::Record_Independent(tape,mesh,capture,&input.sampled,input.view,input.projection,storage);
         };
-        ++capture.serial;
-        CHECK(!record());
-        --capture.serial;
-        for (unsigned i:{3u,12u,20u,36u}) {
-            storage[i]+=1;
-            CHECK(!record());
-            storage[i]=original[i];
-        }
+        const auto& stats=tape.result;
+        const auto& resolution=stats.source_resolution;
+        auto reasons=[&] {
+            return resolution.pose+resolution.clip+resolution.object+resolution.registers;
+        };
+        auto intact=[&] {
+            CHECK(!tape.pose_camera && !tape.count && !tape.mesh_index);
+            CHECK(!stats.independent_expected && !stats.mapped_expected);
+            CHECK(!resolution.native && !resolution.packed && !reasons());
+            CHECK(tape.Last_Reservation(storage,sizeof native) && !std::memcmp(storage,native,sizeof native));
+        };
+        ++capture.serial; CHECK(!record()); --capture.serial;
+        mesh.constants=native; CHECK(!record()); mesh.constants=storage;
+        intact();
         tape.optional_used=1024*1024;
-        CHECK(!record() && !tape.pose_camera);
+        CHECK(!record() && tape.optional_used==1024*1024);
         tape.optional_used=0;
-        CHECK(!tape.count && !tape.result.independent_expected && !tape.mesh_index);
-        if (capacity==sizeof original) {
-            CHECK(!record() && !tape.optional_used && !tape.pose_camera && !tape.count);
-            CHECK(tape.used==sizeof original && !std::memcmp(storage,original,sizeof original));
-            continue;
+        intact();
+        if (capacity<=sizeof native+32) {
+            CHECK(!record() && !tape.optional_used);
+            intact();
+            return;
         }
-        CHECK(record() && tape.result.independent_expected==1 && tape.result.mapped_expected==1);
+        const auto used=tape.used;
+        CHECK(tape.Space(16) && !record() && tape.used==used+16 && !tape.optional_used);
+        tape.used=used;
+        intact();
+
+        auto* source=record();
+        CHECK(source && tape.count==1 && tape.meshes==1 && stats.independent_expected==1 &&
+              stats.mapped_expected==1 && !stats.independent_draws && !stats.mapped_draws);
+        CHECK(resolution.native==sizeof native && !resolution.packed && !reasons());
+        CHECK(!std::memcmp(storage,native,sizeof native));
         auto* library=static_cast<mw::Library*>(tape.mesh_index);
         CHECK(library && library->mapped);
-        const auto* cmd=library->mapped->Find(mesh,pose.endpoints.id);
-        CHECK(cmd && cmd->own && !cmd->base && cmd->mesh.constants==storage);
-        CHECK(!std::memcmp(storage,original+16,16) && !std::memcmp(storage+4,original+40,16));
-        Device failed{original,D3DERR_DEVICELOST};
-        CHECK(cmd->Submit(&failed)==D3DERR_DEVICELOST && !tape.result.independent_draws);
-        Device success{original,S_OK};
-        CHECK(cmd->Submit(&success)==S_OK && tape.result.independent_draws==1 && tape.result.mapped_draws==1);
-        Translated(*cmd,transpose,.75f);
-        Translated(*cmd,transpose,1.f);
-    }
+        auto find=[&] { return library->mapped->Find(layout,pose.endpoints.id); };
+        CHECK(!find());
+        tape.Close_World();
+
+        // The queued command can only rely on tape-owned copies and pins.
+        input={}; mesh={}; capture.inputs={}; capture.alpha=0; pins.reset();
+        CHECK(!lifetime.expired());
+        Device first{native,status};
+        CHECK(source->Submit(&first)==status && first.draws==1 && first.uploads==2);
+        Device retry{native,S_OK};
+        CHECK(source->Submit(&retry)==D3DERR_INVALIDCALL && !retry.draws && !retry.uploads);
+        CHECK(!std::memcmp(storage,native,sizeof native) && resolution.native==sizeof native);
+        const unsigned ready=unsigned(mismatch==exact && SUCCEEDED(status));
+        CHECK(stats.independent_draws==ready && stats.mapped_draws==ready &&
+              stats.source_draws==ready && stats.object_draws==ready && stats.world_draws==ready);
+        CHECK(resolution.packed==32*ready);
+        CHECK(reasons()==unsigned(mismatch!=exact));
+        if (mismatch==wrong_pose) CHECK(resolution.pose==1);
+        if (mismatch==20) CHECK(resolution.clip==1);
+
+        const auto* cmd=find();
+        if (!ready) {
+            CHECK(!cmd);
+            if (FAILED(status)) {
+                Tape::Result sample{};
+                gfx::frames::sample_result=&sample;
+                gfx::frames::sample_alpha=.75f;
+                Device untouched{native,S_OK};
+                CHECK(FAILED(source->Submit(&untouched)));
+                gfx::frames::sample_result=nullptr;
+                gfx::frames::sample_alpha=-1.f;
+                CHECK(!untouched.uploads && !untouched.draws && !sample.mapped_samples && !find());
+            }
+        } else {
+            CHECK(cmd && cmd->own && !cmd->base && cmd->mesh.constants && cmd->mesh.constants!=storage);
+            CHECK(!std::memcmp(cmd->mesh.constants,original+16,16) &&
+                  !std::memcmp(cmd->mesh.constants+4,original+40,16));
+            // Reuse reads the resolved source and restores the original
+            // registers even after device loss during a later sample.
+            Snapshot next=pose;
+            CHECK(next.endpoints.Interpolate(.75f,next.sampled));
+            Upload later;
+            std::memcpy(later,original,sizeof later);
+            Encode(later,next,transpose);
+            for (HRESULT hr:{D3DERR_DEVICELOST,S_OK}) {
+                Tape::Result sample{};
+                gfx::frames::sample_result=&sample;
+                gfx::frames::sample_alpha=.75f;
+                Device device{later,hr};
+                CHECK(source->Submit(&device)==hr);
+                gfx::frames::sample_result=nullptr;
+                gfx::frames::sample_alpha=-1.f;
+                CHECK(device.draws==1 && device.uploads==6 && !std::memcmp(device.values,original,sizeof original));
+                CHECK(sample.mapped_samples==unsigned(SUCCEEDED(hr)) &&
+                      sample.mapped_retimed==sample.mapped_samples && sample.retimed_worlds==sample.mapped_samples);
+                CHECK(find()==cmd && stats.independent_draws==1 && stats.mapped_draws==1);
+                CHECK(!reasons() && resolution.packed==32 && !std::memcmp(storage,native,sizeof native));
+            }
+            Translated(*cmd,transpose,.75f);
+            Translated(*cmd,transpose,1.f);
+        }
+        tape.Clear();
+        CHECK(lifetime.expired() && !tape.mesh_index && !tape.pose_camera && !tape.count);
+    };
+    run(sizeof(Upload),exact,S_OK);
+    run(sizeof(Upload)+32,exact,S_OK); // The output fits but its command does not.
+    run(4096,20,D3DERR_DEVICELOST);
+    run(4096,exact,D3DERR_DEVICELOST);
+    for (unsigned mismatch:{3u,12u,20u,36u,wrong_pose,exact}) run(4096,mismatch,S_OK);
     gfx::frames::share_assets=saved;
 }
 

@@ -623,6 +623,8 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
                                            reinterpret_cast<float*>(storage))) {
             check->last=nullptr;
             check->compacted=true;
+            // Planned packed output delta. The proof retains the full native
+            // bytes separately until retirement. Only graphics counts success.
             ++check->stats.maps;
             ++check->stats.compact;
             check->stats.bytes+=144;

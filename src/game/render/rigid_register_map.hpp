@@ -128,8 +128,10 @@ struct Mapped_Draw {
         frames::Tape::Result* result;
         Object_Inputs inputs;
         unsigned light_w;
+        bool ready=false;
     };
     const Independent* own=nullptr;
+    bool Ready() const noexcept { return !own || own->ready; }
     bool Base(Snapshot& pose) const noexcept {
         if (own) {
             if (base || !own->camera) return false;
@@ -163,6 +165,7 @@ struct Mapped_Draw {
         return Registers(pose,packed);
     }
     template<class Device> HRESULT Submit(Device* device) const noexcept {
+        if (!Ready()) return D3DERR_INVALIDCALL;
         alignas(16) float packed[4*255];
         Snapshot pose;
         if (!Build(pose,packed)) return D3DERR_INVALIDCALL;
@@ -180,9 +183,12 @@ struct Mapped_Draw {
             }
             return hr;
         }
+        return Submit_Original(device,packed,*pose.result);
+    }
+    template<class Device> HRESULT Submit_Original(Device* device,const float* packed,
+                                                  frames::Tape::Result& stats) const noexcept {
         const auto hr=mesh.Submit(device,packed);
         if (SUCCEEDED(hr)) {
-            auto& stats=*pose.result;
             if (own) ++stats.independent_draws;
             ++stats.mapped_draws;
             ++stats.source_draws;

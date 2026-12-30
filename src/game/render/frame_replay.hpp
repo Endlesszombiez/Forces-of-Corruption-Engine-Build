@@ -639,6 +639,11 @@ void Complete(const char* reason) noexcept {
         "Fork shader channels serial=%llu planned=%u exact=%u fallback=%u matrices=%u eyes=%u lights=%u translated=%u moved=%u retimed=%u\n",
         serial,layout.planned,layout.exact,layout.fallback,layout.matrices,layout.eyes,layout.lights,
         layout.translated,layout.moved,layout.retimed);
+    const auto& resolution=r.source_resolution;
+    if (r.independent_expected) std::fprintf(stderr,
+        "Fork source resolve serial=%llu thread=%u planned=%u exact=%u pose=%u clip=%u object=%u registers=%u native=%u packed=%u\n",
+        serial,r.thread,r.independent_expected,r.independent_draws,resolution.pose,resolution.clip,
+        resolution.object,resolution.registers,resolution.native,resolution.packed);
     const auto& admit=r.admission;
     if (admit.moving) std::fprintf(stderr,
         "Fork moving inputs serial=%llu moving=%u private=%u unsealed=%u program=%u semantics=%u layout=%u pose=%u clip=%u object=%u registers=%u capacity=%u packed=%u\n",

@@ -317,19 +317,85 @@ struct Mapped_Index {
         for (unsigned i=0;i<8;++i) {
             const auto* entry=entries[(key+i)&511];
             if (!entry) break;
-            if (entry->pair.id==id && Library::Same(entry->mesh,mesh)) return entry;
+            if (entry->Ready() && entry->pair.id==id && Library::Same(entry->mesh,mesh)) return entry;
         }
         return nullptr;
     }
 };
 
-// Independent source format for moving objects without a compatible
-// neighbor. The earlier native commit, including all pixel state, stays
-// in order. No static lane is inherited. Only publish after the graphics
-// decoder exactly reproduces the entire effective native upload.
-inline bool Record_Independent(frames::Tape& tape,const frames::Mesh& mesh,const Capture& capture,
-                               const void* rows,const void* view,const void* projection,
-                               float* storage) noexcept {
+// The immutable first-view upload and the graphics output have separate
+// reservations. ACT indexes the final address but cannot use it until the
+// CPU join. Only a successful draw seals the map and compact static data.
+// Later views pin this tape for both CPU submission and GPU retirement.
+struct Independent_Source {
+    Mapped_Draw draw;
+    Mapped_Draw::Independent state;
+    rigid::Matrix expected;
+    const float* native;
+    float* packed;
+    bool attempted=false;
+
+    bool Compile(float* scratch) noexcept {
+        auto& result=state.result->source_resolution;
+        Snapshot pose;
+        if (!draw.Base(pose) || !draw.pair.Interpolate(draw.alpha,pose.sampled) ||
+            std::memcmp(&pose.sampled,&expected,sizeof expected)) {
+            ++result.pose;
+            return false;
+        }
+        const unsigned bytes=16*(draw.mesh.low+draw.mesh.high_count);
+        std::memcpy(scratch,native,bytes);
+        frames::Mesh layout{};
+        layout.low=draw.mesh.low;
+        layout.high_first=draw.mesh.high_first;
+        layout.high_count=draw.mesh.high_count;
+        layout.constants=scratch;
+        float reference[3][16];
+        pose.Matrices(pose.sampled,reference);
+        Snapshot::Binding clip{};
+        if (!Snapshot::Locate(layout,reference[2],clip) || clip.ambiguous) {
+            ++result.clip;
+            return false;
+        }
+        pose.output={scratch+4*clip.offset,2,_mm_getcsr(),clip.transpose};
+        if (!pose.Compile_Object(layout,reference[0],clip,scratch) ||
+            !Register_Map::Read(pose,layout,draw.map)) {
+            ++result.object;
+            return false;
+        }
+        // Decode from the actual compact output, including the scalar which
+        // can share the light register. Compare both spans before any bind.
+        if (!draw.map.Static_Registers(native,packed,state.light_w,false) ||
+            !draw.Registers(pose,scratch) || std::memcmp(scratch,native,bytes)) {
+            ++result.registers;
+            return false;
+        }
+        return true;
+    }
+    template<class Device> HRESULT Submit(Device* device) noexcept {
+        if (frames::sample_result)
+            return state.ready ? draw.Submit(device) : D3DERR_INVALIDCALL;
+        if (std::exchange(attempted,true)) return D3DERR_INVALIDCALL;
+        alignas(16) float scratch[4*255];
+        if (!Compile(scratch)) {
+            // Native effect state has already run. Issue exactly the copied
+            // upload in place. The unsealed source vetoes whole-scene reuse.
+            ++state.result->world_rejected;
+            return draw.mesh.Submit(device,native);
+        }
+        const auto hr=draw.Submit_Original(device,scratch,*state.result);
+        if (SUCCEEDED(hr)) {
+            state.result->source_resolution.packed+=16*(draw.mesh.low+draw.mesh.high_count-9);
+            state.ready=true;
+        }
+        return hr;
+    }
+    HRESULT operator()(IDirect3DDevice9* device) noexcept { return Submit(device); }
+};
+
+inline Independent_Source* Record_Independent(frames::Tape& tape,const frames::Mesh& mesh,
+                               const Capture& capture,const void* rows,const void* view,
+                               const void* projection,float* storage) noexcept {
     auto& rejected=tape.result.admission;
     const auto& pair=capture.endpoints;
     if (!mesh.shared || !tape.Publishing_Assets() || capture.serial!=tape.serial ||
@@ -337,65 +403,46 @@ inline bool Record_Independent(frames::Tape& tape,const frames::Mesh& mesh,const
         mesh.count || mesh.low>255 || mesh.high_count>255-mesh.low ||
         (mesh.high_count && (mesh.high_first<mesh.low || mesh.high_first>255-mesh.high_count)) ||
         mesh.low+mesh.high_count<=9 || !storage || mesh.constants!=storage ||
-        ((_mm_getcsr()^tape.controls)&~63u)) { ++rejected.layout; return false; }
+        ((_mm_getcsr()^tape.controls)&~63u)) { ++rejected.layout; return nullptr; }
     if (capture.semantics!=(World|Clip|Eye|Light)) {
         ++rejected.semantics;
         capture.channels=true;
-        return false;
+        return nullptr;
     }
     if (pair.previous.row[3]==pair.current.row[3] && pair.previous.row[7]==pair.current.row[7] &&
-        pair.previous.row[11]==pair.current.row[11]) return false;
+        pair.previous.row[11]==pair.current.row[11]) return nullptr;
     const auto bytes=16*(mesh.low+mesh.high_count);
-    if (!tape.Last_Reservation(storage,bytes)) { ++rejected.layout; return false; }
-    Snapshot pose{};
-    if (!pair.Interpolate(capture.alpha,pose.sampled) || std::memcmp(&pose.sampled,rows,sizeof pose.sampled) ||
-        std::memcmp(&pose.sampled,capture.sampled,sizeof pose.sampled)) { ++rejected.pose; return false; }
-    pose.semantics=capture.semantics;
-    pose.inputs=capture.inputs;
-    float reference[3][16];
-    Snapshot::Reference(capture,pose.sampled,view,projection,reference);
-    Snapshot::Binding clip{};
-    if (!Snapshot::Locate(mesh,reference[2],clip) || clip.ambiguous) { ++rejected.clip; return false; }
-    alignas(16) float scratch[4*255],packed[4*255];
-    std::memcpy(scratch,storage,bytes);
-    auto layout=mesh;
-    layout.constants=scratch;
-    pose.output={scratch+4*clip.offset,2,tape.controls,clip.transpose};
-    Register_Map map;
-    if (!pose.Compile_Object(layout,reference[0],clip,scratch) || !Register_Map::Read(pose,layout,map)) {
-        ++rejected.object;
-        return false;
+    if (!tape.Last_Reservation(storage,bytes)) { ++rejected.layout; return nullptr; }
+    if (!rows || !capture.sampled || std::memcmp(rows,capture.sampled,sizeof(rigid::Matrix))) {
+        ++rejected.pose;
+        return nullptr;
     }
-    unsigned w=0;
-    if (!map.Static_Registers(storage,packed,w,false)) { ++rejected.registers; return false; }
-    const auto saved=tape.optional_used;
+    const auto used=tape.used,saved=tape.optional_used;
     auto* last=tape.pose_camera;
     const auto* camera=Pose_Camera::Intern(tape,view,projection);
-    auto* own=camera ? tape.Optional<Mapped_Draw::Independent>() : nullptr;
-    if (own) {
-        *own={camera,&tape.result,capture.inputs,w};
-        Mapped_Draw cmd{mesh,nullptr,map,pair,capture.alpha,capture.observe,own};
-        cmd.mesh.table=nullptr;
-        cmd.mesh.constants=packed;
-        if (cmd.Build(pose,scratch) && !std::memcmp(scratch,storage,bytes)) {
-            cmd.mesh.constants=storage;
-            tape.used-=144;
-            if (auto* stored=tape.Store("DrawMesh",std::move(cmd))) {
-                std::memcpy(storage,packed,bytes-144);
-                Mapped_Index::Publish(tape,*stored);
-                ++tape.result.independent_expected;
-                ++tape.result.mapped_expected;
-                ++tape.result.deferred_sources;
-                ++tape.result.object_outputs;
-                return true;
-            }
-            tape.used+=144;
-            ++rejected.capacity;
-        } else ++rejected.registers;
-    } else ++rejected.capacity;
+    auto* packed=camera ? static_cast<float*>(tape.Space(bytes-144)) : nullptr;
+    if (packed) {
+        Independent_Source cmd{{mesh,nullptr,{},pair,capture.alpha,capture.observe},
+                               {camera,&tape.result,capture.inputs,0},{},storage,packed};
+        cmd.draw.mesh.table=nullptr;
+        cmd.draw.mesh.constants=packed;
+        std::memcpy(&cmd.expected,rows,sizeof cmd.expected);
+        if (auto* stored=tape.Store("DrawMesh",std::move(cmd))) {
+            stored->draw.own=&stored->state;
+            Mapped_Index::Publish(tape,stored->draw);
+            tape.result.source_resolution.native+=bytes;
+            ++tape.result.independent_expected;
+            ++tape.result.mapped_expected;
+            ++tape.result.deferred_sources;
+            ++tape.result.object_outputs;
+            return stored;
+        }
+    }
+    ++rejected.capacity;
+    tape.used=used;
     tape.optional_used=saved;
     tape.pose_camera=last;
-    return false;
+    return nullptr;
 }
 
 // Only the tape owns the fresh native upload. Keep it through submission
@@ -412,7 +459,7 @@ struct Mapped_View {
 
     bool Capture_View(const frames::Mesh& fresh,const Capture& capture,const void* rows,
                       const void* view,const void* projection) noexcept {
-        if (!source || !output || !source->mesh.constants || !fresh.constants ||
+        if (!source || !source->Ready() || !output || !source->mesh.constants || !fresh.constants ||
             capture.serial!=output->serial || !capture.endpoints.id || fresh.count ||
             !(capture.alpha>source->alpha && capture.alpha<=1.f) ||
             !Library::Same(source->mesh,fresh) || fresh.low>255 || fresh.high_count>255-fresh.low ||

@@ -389,36 +389,40 @@ def independent_coverage(log):
     from analyze_frame_overlap import FRAME, TICK
     from analyze_scene_reuse import fields
 
+    from analyze_view_snapshot import VIEW
     from tick_assets import schema
     frames, sources, translated, receipts, ticks, snapshots = {}, {}, {}, {}, {}, {}
-    admissions = {}
+    admissions, resolves = {}, {}
     reasons = 'private unsealed program semantics layout pose clip object registers capacity packed'.split()
-    pattern = schema('moving inputs', 'serial moving ' + ' '.join(reasons))
+    records = (
+        ('Fork replay ', FRAME, frames),
+        ('Fork mapped draws', schema('mapped draws', 'sync serial expected submitted'), sources),
+        ('Fork mapped view', schema('mapped view', 'sync source serial expected submitted moved'), translated),
+        ('Fork view snapshot', VIEW, snapshots),
+        ('Fork moving inputs', schema('moving inputs', 'serial moving ' + ' '.join(reasons)), admissions),
+        ('Fork independent registers', schema('independent registers', 'serial expected submitted views moved first'),
+         receipts),
+        ('Fork source resolve', schema('source resolve', 'serial thread planned exact pose clip object registers '
+                                                        'native packed'), resolves),
+    )
     for line in log.splitlines():
         if match := TICK.fullmatch(line):
             sync, start, end = map(int, match.groups())
             ticks.setdefault(sync, []).append((start, end))
-        if line.startswith('Fork moving inputs'):
-            require(pattern.fullmatch(line), f'Invalid admission record {line}')
-            row = fields(line)
-            serial = row['serial']
-            require(serial not in admissions and row['moving'] == sum(row[k] for k in reasons) > 0,
-                    f'Unbalanced source admission {serial}')
-            admissions[serial] = row
-        for prefix, table in (('Fork replay ', frames), ('Fork mapped draws ', sources),
-                              ('Fork mapped view ', translated), ('Fork view snapshot ', snapshots),
-                              ('Fork independent registers ', receipts)):
+        for prefix, pattern, table in records:
             if not line.startswith(prefix):
                 continue
-            if table is frames:
-                require(FRAME.fullmatch(line), f'Malformed replay {line}')
-            if table is receipts:
-                require(re.fullmatch(r'Fork independent registers serial=\d+ expected=\d+ submitted=\d+ '
-                                     r'views=\d+ moved=\d+ first=\d+', line), f'Invalid packed receipt {line}')
+            require(pattern.fullmatch(line), f'Malformed packed record {line}')
             row = fields(line)
-            require(row['serial'] not in table, f'Duplicate packed record {line}')
-            table[row['serial']] = row
+            serial = row['serial']
+            require(serial and serial not in table, f'Invalid or duplicate packed record {line}')
+            if table is admissions:
+                require(row['moving'] == sum(row[k] for k in reasons) > 0,
+                        f'Unbalanced source admission {serial}')
+            table[serial] = row
             break
+    require(resolves.keys() == {n for n, row in receipts.items() if row['expected']},
+            'Missing or orphaned worker source resolution')
     for n, row in admissions.items():
         frame = frames.get(n)
         require(frame and frame['mode'] == 'worker' and frame['producer'] != frame['consumer']
@@ -428,14 +432,23 @@ def independent_coverage(log):
     packed = views = moved = inside = 0
     for serial, row in receipts.items():
         frame = frames.get(serial)
-        require(frame and frame['mode'] == 'worker' and frame['producer'] != frame['consumer']
-                and not frame['errors'], f'Invalid packed frame {serial}')
+        # Occlusion permits CPU verification only. The presentation gate runs separately.
+        require(frame and frame['mode'] == 'worker' and frame['producer'] and frame['consumer']
+                and frame['producer'] != frame['consumer'] and not frame['errors']
+                and frame['status'] in (0, 141953144), f'Invalid packed frame {serial}')
         if row['expected']:
             source = sources.get(serial)
             require(serial in admissions and source and source['sync'] == frame['sync']
                     and not (row['views'] or row['moved'] or row['first'])
                     and row['expected'] == row['submitted'] <= source['submitted'] == source['expected']
                     <= frame['meshes'], f'Invalid packed source {serial}')
+            resolve = resolves[serial]
+            draws, native = row['expected'], resolve['native']
+            # Each resolved draw replaces nine float4 registers with owned inputs.
+            require(resolve['thread'] == frame['consumer'] and resolve['planned'] == resolve['exact'] == draws
+                    and not any(resolve[k] for k in ('pose', 'clip', 'object', 'registers'))
+                    and native % 16 == 0 and 10 * draws <= native // 16 <= 255 * draws
+                    and resolve['packed'] == native - 144 * draws, f'Invalid worker source resolution {serial}')
             packed += row['submitted']
             continue
         view = translated.get(serial)
