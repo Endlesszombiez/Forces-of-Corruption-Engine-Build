@@ -189,7 +189,7 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
             if snapshot_scene:
                 env.update(EAW_FORK_SHARE_ASSETS='1', EAW_FORK_TICK_ASSETS='1',
                            EAW_FORK_INDEPENDENT_REGISTERS='1', EAW_FORK_RIGID_RUNS='1',
-                           EAW_FORK_SHADOW_FRAMES='verify')
+                           EAW_FORK_SHADOW_FRAMES='verify', EAW_FORK_DUE_STEP='1')
     info = subprocess.STARTUPINFO()
     info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     info.wShowWindow = subprocess.SW_HIDE

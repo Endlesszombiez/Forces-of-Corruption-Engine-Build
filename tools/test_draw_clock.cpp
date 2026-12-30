@@ -5,6 +5,30 @@
 #include <initializer_list>
 int main() {
     {
+        // The observation never grants a step. Only the second SL sample
+        // and successful Commit pay, including across timer wrap.
+        for (unsigned start : {100u,0xfffffffdu}) {
+            engine::timing::Fixed_Step step;
+            step.Sample(6,12,start,30,start-30);
+            assert(step.Credit()==900 && step.Delay()==4);
+            assert(!step.Due_After_Draw(6,12,start+3,30,60));
+            assert(step.Due_After_Draw(6,12,start+4,30,60));
+            assert(!step.Due_After_Draw(7,12,start+4,30,60));
+            assert(!step.Due_After_Draw(6,13,start+4,30,60));
+            assert(!step.Due_After_Draw(6,12,start+4,120,60));
+            assert(!step.Due_After_Draw(6,12,start+9,30,60));
+            assert(!step.Due_After_Draw(6,12,start+4,30,144));
+            assert(!step.Commit() && step.Credit()==900);
+            step.Sample(6,12,start+4,30,start-30);
+            assert(!step.Due_After_Draw(6,12,start+5,30,60));
+            assert(step.Commit() && step.Credit()==20 && !step.Commit());
+            step.Sample(6,13,start+104,30,start+4);
+            assert(step.Credit()==3020 && !step.Due_After_Draw(6,13,start+105,30,60));
+            step.Sample(6,13,start+105,0,start+4);
+            assert(!step.Due_After_Draw(6,13,start+106,0,60));
+        }
+    }
+    {
         engine::timing::Campaign_Clock timeline;
         auto& draw=timeline.draws;
         auto& sim=timeline.step;

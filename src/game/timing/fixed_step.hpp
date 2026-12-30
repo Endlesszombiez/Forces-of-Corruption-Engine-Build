@@ -4,7 +4,8 @@
 namespace engine::timing {
 // Owner-local. One logical step costs 1000 units at every speed, so changing
 // rate never rounds away a partial step or forgives outstanding whole steps.
-// Sample once per pump. Only a simulation update which actually starts pays.
+// Each sample accounts only for elapsed time since its predecessor.
+// Only a simulation update which actually starts pays.
 class Fixed_Step {
     std::uint64_t credit = 0;
     std::uint32_t sampled = 0, expected = 0, rate = 0;
@@ -34,6 +35,15 @@ public:
     std::uint32_t Delay() const noexcept {
         return !rate || credit >= 1000 ? 0 :
             (1000 - static_cast<std::uint32_t>(credit) + rate - 1) / rate;
+    }
+    // A draw can cross the deadline after SL declined a step. Check
+    // without mutating time or admitting anything. Return to the pump
+    // on stale input (half a display period) or accumulated backlog.
+    bool Due_After_Draw(std::uintptr_t mode,std::uint32_t frame,std::uint32_t now,
+                        std::uint32_t hz,std::uint32_t cap) const noexcept {
+        const auto elapsed=std::uint64_t(now-sampled);
+        return mode && mode==scene && expected==frame && rate && hz==rate && cap>=hz &&
+            credit<1000 && elapsed*cap<=500 && elapsed>=Delay();
     }
     bool Commit() noexcept {
         // A paused simulation still runs the UI/synchronizer pump. Its

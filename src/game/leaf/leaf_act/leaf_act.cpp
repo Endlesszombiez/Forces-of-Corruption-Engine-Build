@@ -1100,6 +1100,34 @@ Game_Mode_ACT* Local_Mode_ACT(I32 submode) {
     return Current_Mode_ACT();
 }
 Game_Mode_ACT* Local_Space_Battle_ACT() { return Local_Mode_ACT(2); }
+// Retry only the local fixed-step admission that was waiting for time.
+// All native services and input dispatch have already run on this pump.
+bool Can_Resume_Space_Step_ACT(Game_Mode_ACT* mode,U32 frame,unsigned long long epoch,
+                               unsigned long long generation,U8 input,I32 kind,U32 boundary,
+                               const engine::timing::Campaign_Clock& timeline) {
+    using namespace engine;
+    const auto& app=application::Current();
+    if (!mode || app.Quit || !app.UI_Ready || app.Input_Enabled!=input || app.Focus_Paused ||
+        app.Reload_Request_Ticks || timeline.observed!=timing::load_sequence ||
+        graphics::rigid::epoch!=epoch || graphics::frames::Device_Generation()!=generation ||
+        !graphics::frames::Enabled() || kind!=*modes::Manager_Field<I32,0x18>() ||
+        Local_Space_Battle_ACT()!=mode || mode->Tactical_Paused ||
+        mode->Vtable!=modes::Native_Mode_Table(modes::Mode_Kind::Space).data() ||
+        *simulation::Synchronizer_Field<U32,0x0>()!=frame ||
+        *simulation::Synchronizer_Field<U32,0x50>()!=boundary ||
+        *simulation::Synchronizer_Field<U8,0x37>() || *simulation::Synchronizer_Field<U8,0xb0b5>() ||
+        *simulation::Synchronizer_Field<U8,0xb0b1>() || *simulation::Synchronizer_Field<U8,0xb0b2>() ||
+        *simulation::Synchronizer_Field<U8,0xb0b3>() || ui::Dialog_Activity().Disconnect ||
+        (*modes::Manager_Field<U8,0x1e4>() && *ui::Primary_GUI_Field<std::uint64_t,0x98>()) ||
+        ui::Splash_Control().Requested || ui::Splash_Control().Create_After_Frame ||
+        (*video::Field<void*,0x140b30690>() && !leaf::Recordable_Bar_Loop_WL(ui::Peek_Command_Bar(),false)))
+        return false;
+    const auto clear=[](const events::Event_Queue* q) { return q && !q->Count && !q->First && !q->Last; };
+    return clear(events::Outgoing_Field<events::Event_Queue>()) &&
+        clear(events::Scheduled_Field<events::Event_Queue,0>()) &&
+        !*events::Scheduled_Field<U8,0xbc>() && !*events::Scheduled_Field<U8,0xbd>() &&
+        !*events::Scheduled_Field<U8,0xbe>() && !HIWORD(GetQueueStatus(QS_ALLINPUT));
+}
 // Same native boundaries as Load_Space_Mode_ACN and Enable_Model_Cull_Trees_UR.
 // No virtual calls during publication. Separate workers own the copied
 // rig data and numeric cull trees. Camera motion after this tick is legal.
@@ -1441,104 +1469,20 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                     ULONGLONG next_status = 0;
                     void* last_mode = nullptr;
                     int last_flags = -1;
-                    do {
-                        time_work = measure_scale || engine::verbose::Enabled();
-                        if(engine::ui::Splash_Control().Requested==1) {
-                            engine::ui::Splash_Control().Requested=0;
-                            if(!engine::ui::Splash_Control().Active) {
-                                engine::ui::Splash_Control().Active=1;
-                                if(!engine::ui::Splash_Rectangle()&&!engine::ui::Splash_Control().Create_After_Frame){Set_Global_Mode_RV(2);engine::ui::Splash_Control().Create_After_Frame=1;}
-                            }
-                        }
-                        engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::CameraStageBegin);
-                        Listener_Vector_ACT position,front,up;position.X=0;position.Y=0;position.Z=0;front.X=0;front.Y=0;front.Z=1;up.X=0;up.Y=1;up.Z=0;
-                        if(auto* mode=Current_Mode_ACT()) {
-                            // Signature from call site 14005e80a: mode slot 43, RCX=mode, RDX/R8/R9=three output vectors, return unused.
-                            reinterpret_cast<void(*)(void*,void*,void*,void*)>(mode->Vtable[43])(mode,&position,&front,&up);
-                        }
-                        engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::CameraStageReturned);
-                        engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::PumpBegin);
-                        engine::application::Pump_Messages(engine::application::Current());
-                        if (!engine::application::Current().Quit) engine::application::Probe_Menu_Input();
-                        engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::PumpReturned);
-                        if(Device_Is_Ready_ACQ()&&engine::application::Current().Active&&engine::application::Current().Reload_Request_Ticks&&Loading_Time_ACT()-engine::application::Current().Reload_Request_Ticks>1000) {
-                            Reload_Changed_Databases_And_Art_AAT();Refresh_Cursor_PS(Cursor_ACT());engine::application::Current().Reload_Request_Ticks=0;
-                        }
-                        Refill_Lua_Array_Pool_UP();engine::lua::Service_Connection_Debugger();
-                        engine::application::Trace_Fork_Campaign_Loop("LuaServicesReturned");
-                        U32 frame=*engine::simulation::Synchronizer_Field<U32,0x0>();
-                        if (engine::verbose::Enabled()) {
-                            auto* mode = Current_Mode_ACT();
-                            const auto tick = GetTickCount64();
-                            const int flags = (engine::application::Current().Active ? 1 : 0) |
-                                (engine::application::Current().Input_Enabled ? 2 : 0) |
-                                (*engine::simulation::Synchronizer_Field<U8,0x34>() ? 4 : 0) |
-                                (*engine::simulation::Synchronizer_Field<U8,0x35>() ? 8 : 0) |
-                                (*engine::modes::Manager_Field<I32,0x2c>() ? 16 : 0);
-                            if (tick >= next_status || mode != last_mode || flags != last_flags) {
-                                const auto kind = *engine::modes::Manager_Field<I32,0x1c>();
-                                const char* name = !mode ? "menu" : kind == 0 ? "galactic" :
-                                    kind == 1 ? "land" : kind == 2 ? "space" : "other";
-                                engine::verbose::Log("loop", "mode=%s frame=%d sync=%u renders=%u players=%d active=%d input=%d sync_paused=%d sync_error=%d mode_paused=%d",
-                                    name, mode ? mode->Frame : 0, frame, engine::graphics::Completed_Render_Frames(),
-                                    ::players::Primary_Count(), flags & 1, (flags >> 1) & 1, (flags >> 2) & 1, (flags >> 3) & 1, flags >> 4);
-                                last_mode = mode;
-                                last_flags = flags;
-                                next_status = tick + 1000;
-                            }
-                        }
-                        Service_Global_Connection_Group_WB();Drain_Event_Queue_RH(events::Outgoing_Field<void>());Dispatch_Received_Events_QN(events::Scheduled_Field<void,0x0>());
-                        if(Current_Mode_ACT()&&!Skirmish_Mode_ACT()&&!*events::Scheduled_Field<U8,0xbe>())Process_Frame_Events_SK(events::Scheduled_Field<void,0x0>(),static_cast<I32>(frame));
-                        Poll_Dialog_Votes_SY(engine::modes::Global_Dialog_Votes());Drain_Remote_Packets_QI();
-                        engine::application::Trace_Fork_Campaign_Loop("NetworkServicesReturned");
-                        if((frame&63)==63){Update_Bandwidth_Rates_SS(Loading_Time_ACT());Refresh_Network_Diagnostics_UN(engine::ui::Network_Diagnostic_Overlay());}
-                        Refresh_Profile_Display_UK(engine::ui::Profile_Diagnostic_Overlay());
-                        // The recovered local static persists across Run_Game invocations.
-                        // Use this engine's CRT initialization and clock, never image TLS.
-                        static U32 previous_profile_time=Loading_Time_ACT();
-                        U32 now=Loading_Time_ACT();const U32 elapsed=now-previous_profile_time;previous_profile_time=now;
-                        Refresh_Slow_Frame_Profile_VZ(static_cast<float>(elapsed)*0.001f);
-                        Service_Broadcaster_XK(engine::net::Broadcaster_Field<void>(0x0),now);Update_Demo_Timer_AAY(engine::application::Demo_Field<void,0x0>(),now);
-                        Poll_Steam_Callbacks(engine::steam::Get_Connection());Update_Steam_Lobby_ACT(static_cast<void*>(engine::steam::Get_Lobby()));
-                        const bool probe_audio=engine::development::Background()&&engine::development::Environment("EAW_FORK_AUDIO_UPDATES")=="1";
-                        if(engine::application::Current().Active==1||probe_audio) {
-                            Update_Audio_Listener_VX(audio::Primary_Audio_Field<void,0x0>(),now,&position.X,&front.X,&up.X);
-                            Update_SFX_Events_XT(audio::Primary_Sound_Manager_Field<void,0x0>(),now,frame,1);Update_Music_Playback_UM(audio::Music_Field<void,0x0>(),now);
-                            Update_Speech_Queue_TP(audio::Speech_Field<void,0x0>());/* 01fa90 notifications are linker-folded empty returns. */Update_Intermittent_Effect_KQ(static_cast<void*>(&audio::Weather_Audio()));
-                            if(probe_audio){auto* state=audio::Primary_Audio_Field<audio::AudioFrameState,0>();const bool eligible=state->Enabled&&state->Driver&&state->Active&&state->Pause<=0;std::fprintf(stderr,"Fork audio update returned: frame=%u application_active=%u audio_eligible=%u pause=%d master=%g\n",frame,unsigned(engine::application::Current().Active),unsigned(eligible),state->Pause,double(state->Volumes[0].Value));std::fflush(stderr);}
-                        }
-                        Update_Dialog_Tooltip_ABU(GUI_ACT(),now);
-                        if(Device_Is_Ready_ACQ()) {
-                            if(Read_Global_Object_D0_Flag()&&reimpl::original<U8(*)()>(0x14044d780)()) {
-                                Stop_Movie_Rendering_RN();
-                                const auto& movie=engine::ui::Campaign_Score().Movie_C;
-                                if(!movie.empty())Play_Movie_WI(engine::video::Field<void,0x140b306dd>(),movie.c_str(),0,nullptr,1,0);
-                            }
-                            engine::application::Trace_Fork_Campaign_Loop("CampaignUIBegin");
-                            const auto ui_start=scale_stamp();
-                            Update_Campaign_Screen_ACA(engine::ui::Command_Bar_At<void,0x140b27f60>(),now);
-                            if(time_work) {
-                                const auto ns=scale_ns(ScaleClock::now()-ui_start);
-                                if(ns>=10000000) engine::verbose::Log("slow campaign UI","elapsed_us=%lld",ns/1000);
-                                if(measure_scale && ns>=1000000) std::fprintf(stderr,"Fork scale campaign UI: ns=%lld\n",ns);
-                            }
-                            engine::application::Trace_Fork_Campaign_Loop("CampaignUIReturned");
-                            const bool probe_mouse=engine::development::Background()&&engine::development::Environment("EAW_FORK_MOUSE_INPUT")=="1";
-                            if(engine::application::Current().Active||probe_mouse){Update_Mouse_Interface_ACX(engine::ui::HUD_Field<void,0x0>(),static_cast<I32>(now));if(probe_mouse){std::fprintf(stderr,"Fork mouse update returned: frame=%u application_active=%u\n",frame,unsigned(engine::application::Current().Active));std::fflush(stderr);}}
-                            const float time=static_cast<float>(*engine::simulation::Synchronizer_Field<U32,0x0>())/static_cast<float>(*engine::simulation::Synchronizer_Field<I32,0x20>());
-                            // Background is an explicit development execution policy. Component
-                            // animations must advance there just as rendering and simulation do;
-                            // leave the actual application activation byte unchanged.
-                            if(engine::application::Current().Active||engine::development::Background())Update_Tactical_Components_ABP(engine::ui::Command_Bar_At<void,0x140b27f60>(),time);
-                            Update_Timed_Text_OB(engine::ui::Notifications(engine::ui::Notification_Kind::Chat),now);Update_Timed_Text_OB(engine::ui::Notifications(engine::ui::Notification_Kind::Status),now);
-                        }
-                        if((*engine::simulation::Synchronizer_Field<U8,0x35>()||*events::Scheduled_Field<U8,0xbc>())&&!engine::simulation::Sync_Warning_Shown()) {
-                            if(engine::ui::Deferred_Dialog().Active)Cancel_Deferred_Entry_QX();Show_Sync_Error_ACT();
-                        }
-                        engine::application::Trace_Fork_Campaign_Loop("CursorBegin");
-                        Update_Cursor_Render_ACQ(Cursor_ACT());Layout_Tooltip_PU(engine::ui::Tooltip_Field<void>());
-                        engine::application::Trace_Fork_Campaign_Loop("CursorReturned");
+                    const bool coupled_deadlines=scheduled_draws && engine::graphics::frames::tick_assets &&
+                        engine::development::Environment("EAW_FORK_DUE_STEP")=="1";
+                    // One owner pump can service a repeat display and a newly due step.
+                    // Reuse the entire scheduler and post-step render path, including
+                    // the effect delta. Only the first pass owns the wall-clock delta.
+                    const auto schedule_frame=[&](U32 frame,U32& now,U32 elapsed,bool retry) -> bool {
                         bool render=true;
+                        Game_Mode_ACT* deferred_owner=nullptr;
+                        const auto epoch=engine::graphics::rigid::epoch;
+                        const auto generation=engine::graphics::frames::Device_Generation();
+                        const auto input=engine::application::Current().Input_Enabled;
+                        const auto kind=*engine::modes::Manager_Field<I32,0x18>();
+                        const auto boundary=*engine::simulation::Synchronizer_Field<U32,0x50>();
+                        bool repeated=false;
                         Game_Mode_ACT* galaxy=nullptr;
                         unsigned long long galaxy_generation=0;
                         if(!engine::development::Background()&&!engine::application::Current().Active&&(!Skirmish_Mode_ACT()||*engine::modes::Manager_Field<U8,0x1e4>())&&!reimpl::original<U8(*)()>(0x14024cef0)()) {
@@ -1582,12 +1526,17 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                     galaxy=owner;
                                     galaxy_generation=engine::graphics::frames::Device_Generation();
                                 }
+                                if (coupled_deadlines && !retry && submode==2 && hz && owner &&
+                                    !*engine::simulation::Synchronizer_Field<U8,0xb0b5>() &&
+                                    !*engine::simulation::Synchronizer_Field<U8,0x37>())
+                                    deferred_owner=owner;
                                 clock.Sample(reinterpret_cast<std::uintptr_t>(owner),frame,now,hz,
                                     *engine::simulation::Synchronizer_Field<U32,0x50>());
                             }
                             const U8 advance=static_cast<U8>(Schedule_Frame_SL(
                                 engine::simulation::Synchronizer_Field<void,0x0>(),now,&delay,&command_wait,
                                 fixed_step ? &clock : nullptr));
+                            if (advance || delay<=0 || command_wait) deferred_owner=nullptr;
                             bool wait=false;
                             if(!advance) {
                                 if(previously_advanced&&command_wait){Display_Current_Event_XU();previously_advanced=advance;wait=true;}
@@ -1656,6 +1605,9 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 // Immutable setter prefix. Continue tracked models, players,
                                 // script, story and deferred users while the worker reduces it.
                                 transforms.Submit();
+                                if (retry && measure_scale)
+                                    std::fprintf(stderr,"Fork display admission sync=%u sampled=%u credit=%llu\n",
+                                        new_frame,now,clock.Credit());
                                 const auto mode_done=scale_stamp();
                                 engine::graphics::frames::Poll_Presentation("after_mode");
                                 if(!engine::ui::Dialog_Activity().Battle_Load)Update_Tracked_Models_RU(static_cast<float>(*engine::simulation::Synchronizer_Field<U32,0x0>())/static_cast<float>(*engine::simulation::Synchronizer_Field<I32,0x20>()));
@@ -1808,7 +1760,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                         if (measure_scale) std::fprintf(stderr,
                                             "Fork deferred draw sync=%u remaining=%u credit=%llu elapsed=%u\n",
                                             current_frame,draws.Delay(ready),clock.Credit(),ready-now);
-                                        continue;
+                                        return false;
                                     }
                                 }
                                 // Honor the previous presentation deadline after any due
@@ -1860,6 +1812,8 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                     if (galaxy) return {true,"galactic",galaxy,galaxy_generation};
                                     return {true,modal ? "modal" : "scheduled"};
                                 }();
+                                repeated=deferred_owner && deferred_owner==local && dispatch.Record && !modal &&
+                                    share_wait && regular && current_frame==frame;
                                 Render_Loop_Frame_ACQ(static_cast<U8>(regular && delta!=0.0f), midpoint,
                                                       share_wait ? &presentation : nullptr,draws.Active(),dispatch);
                                 if (extraction_start && engine::graphics::frames::awaiting) {
@@ -1887,6 +1841,17 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 auto rest=draws.Rest(Loading_Time_ACT(),now,clock.Delay());
                                 if (measure_scale) std::fprintf(stderr,
                                     "Fork draw clock sync=%u cap=%d rest=%u carry=%u\n",current_frame,cap,rest,unsigned(carry_draws));
+                                // Complete owner extraction before re-entering SL. Never
+                                // bypass queued input, a replay, or a new mode/timeline.
+                                if (!rest && repeated && engine::graphics::frames::awaiting &&
+                                    Can_Resume_Space_Step_ACT(deferred_owner,frame,epoch,generation,input,kind,boundary,timeline)) {
+                                    const auto sample=Loading_Time_ACT();
+                                    if (clock.Due_After_Draw(reinterpret_cast<std::uintptr_t>(deferred_owner),
+                                            frame,sample,*engine::simulation::Synchronizer_Field<U32,0x18>(),cap)) {
+                                        now=sample;
+                                        return true;
+                                    }
+                                }
                                 if (engine::graphics::frames::awaiting && rest) {
                                     // A wake can race the deadline. Leave the packet
                                     // pending for the next pump if the budget expired.
@@ -1901,6 +1866,107 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 if (rest) engine::timing::Sleep_Frame(rest);
                             }
                         }
+                        return false;
+                    };
+                    do {
+                        time_work = measure_scale || engine::verbose::Enabled();
+                        if(engine::ui::Splash_Control().Requested==1) {
+                            engine::ui::Splash_Control().Requested=0;
+                            if(!engine::ui::Splash_Control().Active) {
+                                engine::ui::Splash_Control().Active=1;
+                                if(!engine::ui::Splash_Rectangle()&&!engine::ui::Splash_Control().Create_After_Frame){Set_Global_Mode_RV(2);engine::ui::Splash_Control().Create_After_Frame=1;}
+                            }
+                        }
+                        engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::CameraStageBegin);
+                        Listener_Vector_ACT position,front,up;position.X=0;position.Y=0;position.Z=0;front.X=0;front.Y=0;front.Z=1;up.X=0;up.Y=1;up.Z=0;
+                        if(auto* mode=Current_Mode_ACT()) {
+                            // Signature from call site 14005e80a: mode slot 43, RCX=mode, RDX/R8/R9=three output vectors, return unused.
+                            reinterpret_cast<void(*)(void*,void*,void*,void*)>(mode->Vtable[43])(mode,&position,&front,&up);
+                        }
+                        engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::CameraStageReturned);
+                        engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::PumpBegin);
+                        engine::application::Pump_Messages(engine::application::Current());
+                        if (!engine::application::Current().Quit) engine::application::Probe_Menu_Input();
+                        engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::PumpReturned);
+                        if(Device_Is_Ready_ACQ()&&engine::application::Current().Active&&engine::application::Current().Reload_Request_Ticks&&Loading_Time_ACT()-engine::application::Current().Reload_Request_Ticks>1000) {
+                            Reload_Changed_Databases_And_Art_AAT();Refresh_Cursor_PS(Cursor_ACT());engine::application::Current().Reload_Request_Ticks=0;
+                        }
+                        Refill_Lua_Array_Pool_UP();engine::lua::Service_Connection_Debugger();
+                        engine::application::Trace_Fork_Campaign_Loop("LuaServicesReturned");
+                        U32 frame=*engine::simulation::Synchronizer_Field<U32,0x0>();
+                        if (engine::verbose::Enabled()) {
+                            auto* mode = Current_Mode_ACT();
+                            const auto tick = GetTickCount64();
+                            const int flags = (engine::application::Current().Active ? 1 : 0) |
+                                (engine::application::Current().Input_Enabled ? 2 : 0) |
+                                (*engine::simulation::Synchronizer_Field<U8,0x34>() ? 4 : 0) |
+                                (*engine::simulation::Synchronizer_Field<U8,0x35>() ? 8 : 0) |
+                                (*engine::modes::Manager_Field<I32,0x2c>() ? 16 : 0);
+                            if (tick >= next_status || mode != last_mode || flags != last_flags) {
+                                const auto kind = *engine::modes::Manager_Field<I32,0x1c>();
+                                const char* name = !mode ? "menu" : kind == 0 ? "galactic" :
+                                    kind == 1 ? "land" : kind == 2 ? "space" : "other";
+                                engine::verbose::Log("loop", "mode=%s frame=%d sync=%u renders=%u players=%d active=%d input=%d sync_paused=%d sync_error=%d mode_paused=%d",
+                                    name, mode ? mode->Frame : 0, frame, engine::graphics::Completed_Render_Frames(),
+                                    ::players::Primary_Count(), flags & 1, (flags >> 1) & 1, (flags >> 2) & 1, (flags >> 3) & 1, flags >> 4);
+                                last_mode = mode;
+                                last_flags = flags;
+                                next_status = tick + 1000;
+                            }
+                        }
+                        Service_Global_Connection_Group_WB();Drain_Event_Queue_RH(events::Outgoing_Field<void>());Dispatch_Received_Events_QN(events::Scheduled_Field<void,0x0>());
+                        if(Current_Mode_ACT()&&!Skirmish_Mode_ACT()&&!*events::Scheduled_Field<U8,0xbe>())Process_Frame_Events_SK(events::Scheduled_Field<void,0x0>(),static_cast<I32>(frame));
+                        Poll_Dialog_Votes_SY(engine::modes::Global_Dialog_Votes());Drain_Remote_Packets_QI();
+                        engine::application::Trace_Fork_Campaign_Loop("NetworkServicesReturned");
+                        if((frame&63)==63){Update_Bandwidth_Rates_SS(Loading_Time_ACT());Refresh_Network_Diagnostics_UN(engine::ui::Network_Diagnostic_Overlay());}
+                        Refresh_Profile_Display_UK(engine::ui::Profile_Diagnostic_Overlay());
+                        // The recovered local static persists across Run_Game invocations.
+                        // Use this engine's CRT initialization and clock, never image TLS.
+                        static U32 previous_profile_time=Loading_Time_ACT();
+                        U32 now=Loading_Time_ACT();const U32 elapsed=now-previous_profile_time;previous_profile_time=now;
+                        Refresh_Slow_Frame_Profile_VZ(static_cast<float>(elapsed)*0.001f);
+                        Service_Broadcaster_XK(engine::net::Broadcaster_Field<void>(0x0),now);Update_Demo_Timer_AAY(engine::application::Demo_Field<void,0x0>(),now);
+                        Poll_Steam_Callbacks(engine::steam::Get_Connection());Update_Steam_Lobby_ACT(static_cast<void*>(engine::steam::Get_Lobby()));
+                        const bool probe_audio=engine::development::Background()&&engine::development::Environment("EAW_FORK_AUDIO_UPDATES")=="1";
+                        if(engine::application::Current().Active==1||probe_audio) {
+                            Update_Audio_Listener_VX(audio::Primary_Audio_Field<void,0x0>(),now,&position.X,&front.X,&up.X);
+                            Update_SFX_Events_XT(audio::Primary_Sound_Manager_Field<void,0x0>(),now,frame,1);Update_Music_Playback_UM(audio::Music_Field<void,0x0>(),now);
+                            Update_Speech_Queue_TP(audio::Speech_Field<void,0x0>());/* 01fa90 notifications are linker-folded empty returns. */Update_Intermittent_Effect_KQ(static_cast<void*>(&audio::Weather_Audio()));
+                            if(probe_audio){auto* state=audio::Primary_Audio_Field<audio::AudioFrameState,0>();const bool eligible=state->Enabled&&state->Driver&&state->Active&&state->Pause<=0;std::fprintf(stderr,"Fork audio update returned: frame=%u application_active=%u audio_eligible=%u pause=%d master=%g\n",frame,unsigned(engine::application::Current().Active),unsigned(eligible),state->Pause,double(state->Volumes[0].Value));std::fflush(stderr);}
+                        }
+                        Update_Dialog_Tooltip_ABU(GUI_ACT(),now);
+                        if(Device_Is_Ready_ACQ()) {
+                            if(Read_Global_Object_D0_Flag()&&reimpl::original<U8(*)()>(0x14044d780)()) {
+                                Stop_Movie_Rendering_RN();
+                                const auto& movie=engine::ui::Campaign_Score().Movie_C;
+                                if(!movie.empty())Play_Movie_WI(engine::video::Field<void,0x140b306dd>(),movie.c_str(),0,nullptr,1,0);
+                            }
+                            engine::application::Trace_Fork_Campaign_Loop("CampaignUIBegin");
+                            const auto ui_start=scale_stamp();
+                            Update_Campaign_Screen_ACA(engine::ui::Command_Bar_At<void,0x140b27f60>(),now);
+                            if(time_work) {
+                                const auto ns=scale_ns(ScaleClock::now()-ui_start);
+                                if(ns>=10000000) engine::verbose::Log("slow campaign UI","elapsed_us=%lld",ns/1000);
+                                if(measure_scale && ns>=1000000) std::fprintf(stderr,"Fork scale campaign UI: ns=%lld\n",ns);
+                            }
+                            engine::application::Trace_Fork_Campaign_Loop("CampaignUIReturned");
+                            const bool probe_mouse=engine::development::Background()&&engine::development::Environment("EAW_FORK_MOUSE_INPUT")=="1";
+                            if(engine::application::Current().Active||probe_mouse){Update_Mouse_Interface_ACX(engine::ui::HUD_Field<void,0x0>(),static_cast<I32>(now));if(probe_mouse){std::fprintf(stderr,"Fork mouse update returned: frame=%u application_active=%u\n",frame,unsigned(engine::application::Current().Active));std::fflush(stderr);}}
+                            const float time=static_cast<float>(*engine::simulation::Synchronizer_Field<U32,0x0>())/static_cast<float>(*engine::simulation::Synchronizer_Field<I32,0x20>());
+                            // Background is an explicit development execution policy. Component
+                            // animations must advance there just as rendering and simulation do;
+                            // leave the actual application activation byte unchanged.
+                            if(engine::application::Current().Active||engine::development::Background())Update_Tactical_Components_ABP(engine::ui::Command_Bar_At<void,0x140b27f60>(),time);
+                            Update_Timed_Text_OB(engine::ui::Notifications(engine::ui::Notification_Kind::Chat),now);Update_Timed_Text_OB(engine::ui::Notifications(engine::ui::Notification_Kind::Status),now);
+                        }
+                        if((*engine::simulation::Synchronizer_Field<U8,0x35>()||*events::Scheduled_Field<U8,0xbc>())&&!engine::simulation::Sync_Warning_Shown()) {
+                            if(engine::ui::Deferred_Dialog().Active)Cancel_Deferred_Entry_QX();Show_Sync_Error_ACT();
+                        }
+                        engine::application::Trace_Fork_Campaign_Loop("CursorBegin");
+                        Update_Cursor_Render_ACQ(Cursor_ACT());Layout_Tooltip_PU(engine::ui::Tooltip_Field<void>());
+                        engine::application::Trace_Fork_Campaign_Loop("CursorReturned");
+                        if (schedule_frame(frame,now,elapsed,false))
+                            schedule_frame(frame,now,0,true);
                     }while(!engine::application::Current().Quit);
                     engine::animation::poses::publication.Reset();
                     engine::graphics::tick_transforms::Drain();

@@ -1059,6 +1059,7 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_rep
             env['EAW_FORK_SHARE_ASSETS'] = '1'
             if tick_assets:
                 env['EAW_FORK_TICK_ASSETS'] = '1'
+                env['EAW_FORK_DUE_STEP'] = '1'
             if independent_registers:
                 env['EAW_FORK_INDEPENDENT_REGISTERS'] = '1'
                 if body_frames:
