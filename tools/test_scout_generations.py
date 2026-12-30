@@ -1,7 +1,7 @@
 """Synthetic campaign transition traces. No game installation is required."""
 import unittest
 
-from scout_generations import uploads, verify
+from scout_generations import dispatch, uploads, verify
 
 
 def transition(reason, phase, generation, serial, submitted=0, busy=0, awaiting=0, attached=1):
@@ -35,6 +35,20 @@ TRACE = LOAD + replay(1, 4) + TICK + POP + retirement(4, 1) + RETURN + SHUTDOWN
 
 
 class ScoutGenerations(unittest.TestCase):
+    def test_dispatch(self):
+        row = 'Fork frame dispatch id=11 scheduled=1 requested=1 submitted=1 reason=modal\n'
+        proof = LOAD + row + replay(1, 4) + POP + RETURN
+        self.assertEqual(dispatch(proof), {('modal', True): 1})
+        direct = proof.replace('submitted=1 reason', 'submitted=0 reason').replace(
+            replay(1, 4), 'Fork fallback sync=123 reason=QueryInterface\n' + replay(1, 4).splitlines()[0] + '\n')
+        self.assertEqual(dispatch(direct), {('modal', False): 1})
+        for bad in (proof + proof, proof.replace(row, ''), proof.replace('scheduled=1', 'scheduled=0'),
+                    proof.replace('reason=modal', 'reason=movie'), proof.replace('present_id=11', 'present_id=13'),
+                    proof.replace('requested=1', 'requested=0'), proof.replace('sync=123', 'sync=122', 1),
+                    direct.replace('fallback sync=123', 'fallback sync=122'), direct.replace('submitted=0 reason', 'submitted=1 reason')):
+            with self.assertRaises(ValueError):
+                dispatch(bad)
+
     def test_uploads(self):
         command = 'Fork movie upload serial=1 generation=4 width=48 height=64 bytes=12288\n'
         frame = replay(1, 4)

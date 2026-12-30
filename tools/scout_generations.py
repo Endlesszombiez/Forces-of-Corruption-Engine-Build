@@ -2,7 +2,7 @@
 from collections import Counter
 import re
 
-from analyze_frame_overlap import FRAME, accepted, analyze
+from analyze_frame_overlap import FALLBACK, FRAME, PRESENT, accepted, analyze
 
 
 _FIELDS = ('generation serial thread owner attached worker submitted reclaimed cancelled outstanding busy '
@@ -14,6 +14,53 @@ _RETIRE = re.compile(
     r'Fork retirement generation=(\d+) submitted=(\d+) reclaimed=(\d+) cancelled=(\d+) '
     r'peak=(\d+) unresolved=(\d+) owner=(\d+)')
 _SHUTDOWN = 'Fork graphics shutdown: registered=0 device_refs=0'
+
+
+def dispatch(report):
+    """Join each decision with its own Present, including direct draws."""
+    active = False
+    decisions, presents, replay = {}, {}, {}
+    fallback = Counter()
+    for line in report.splitlines():
+        if line.startswith('Fork generation reason=battle_load phase=after '):
+            active = True
+        if line.startswith('Fork generation reason=mode_pop phase=after '):
+            active = False
+        if not active:
+            continue
+        if line.startswith('Fork frame dispatch'):
+            row = re.fullmatch(r'Fork frame dispatch id=(\d+) scheduled=([01]) requested=([01]) submitted=([01]) reason=(\w+)', line)
+            if not row or row[1] in decisions:
+                raise ValueError('Invalid frame dispatch decision')
+            decisions[row[1]] = row.groups()[1:]
+        elif row := FRAME.fullmatch(line):
+            if row[22] in replay or row[3] != 'worker' or row[13] != '0' or row[14] != '0':
+                raise ValueError('Invalid frame replay')
+            replay[row[22]] = row
+        elif row := PRESENT.fullmatch(line):
+            if row[1] in presents or row[3] != '0':
+                raise ValueError('Invalid frame presentation')
+            presents[row[1]] = row
+        elif row := FALLBACK.fullmatch(line):
+            fallback[row[1]] += 1
+    if active or not decisions or decisions.keys() != presents.keys() or not replay.keys() <= decisions.keys():
+        raise ValueError('Missing frame dispatch or presentation')
+    counts = Counter()
+    for key, (scheduled, requested, submitted, reason) in decisions.items():
+        issued = key in replay
+        sync = presents[key][2]
+        if (issued != (submitted == '1') or (issued and replay[key][1] != sync)
+                or (requested == '1') != (reason in ('scheduled', 'modal'))
+                or (issued and requested != '1')):
+            raise ValueError('Inconsistent dispatch for frame ' + key)
+        if requested == '1' and scheduled != '1':
+            raise ValueError('Unpaced worker submission')
+        if not issued and requested == '1':
+            fallback[sync] -= 1
+        counts[reason, issued] += 1
+    if any(fallback.values()):
+        raise ValueError('Unexplained fallback')
+    return counts
 
 
 def uploads(report: str) -> dict:

@@ -1669,7 +1669,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                             auto* battle = local && *engine::simulation::Synchronizer_Field<U8,0xb0b5>() ? local : nullptr;
                             // Modal camera sequences run at the synchronizer's own 30 Hz.
                             // They can still publish a freshly extracted, complete draw list.
-                            // Keep interpolation, pose history, reuse and draw deferral off.
+                            // Keep interpolation, pose history and scene reuse off.
                             const bool modal=*engine::simulation::Synchronizer_Field<U8,0x37>()!=0;
                             const bool local_play = split_pacing && local && !battle &&
                                 !*engine::simulation::Synchronizer_Field<U8,0xb0b1>() &&
@@ -1677,9 +1677,11 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 !*engine::simulation::Synchronizer_Field<U8,0xb0b3>();
                             const bool share_wait=local_play && !modal;
                             const auto cap=engine::application::Startup().FPS_Cap;
-                            const bool independent=scheduled_draws && local_play && clock.Rate() &&
-                                cap>=static_cast<I32>(clock.Rate()) && cap<=1000;
-                            const bool schedule=independent && !modal;
+                            // Sleeping in ACQ after sealing would strand a completed frame
+                            // until the next pump. Keep a single deadline across camera cuts.
+                            const bool schedule=scheduled_draws && local_play && clock.Rate() &&
+                                cap>=static_cast<I32>(clock.Rate()) && cap<=1000 &&
+                                (!modal || (clock.Rate()==30 && engine::graphics::frames::Enabled()));
                             draws.Bind(schedule ? reinterpret_cast<std::uintptr_t>(local) : 0,cap);
                             if (!battle) pacing = {};
                             const U32 step = battle ? static_cast<U32>(battle->Frame) : 0;
@@ -1762,10 +1764,11 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                     if (!local) return {false,"nonlocal_or_transition"};
                                     if (battle) return {false,"fast_forward"};
                                     if (!local_play) return {false,"special_pacing"};
-                                    if (!independent) return {false,"clock_or_cap"};
+                                    if (!schedule) return {false,"clock_or_cap"};
                                     if (local!=Local_Space_Battle_ACT()) return {false,"mode_change"};
                                     if (local->Tactical_Paused) return {false,"paused"};
-                                    if (modal && clock.Rate()!=30) return {false,"modal_transition"};
+                                    if (modal!=(*engine::simulation::Synchronizer_Field<U8,0x37>()!=0))
+                                        return {false,"modal_transition"};
                                     if (*engine::video::Field<void*,0x140b30690>() &&
                                         !(engine::graphics::frames::Enabled() &&
                                           leaf::Recordable_Bar_Loop_WL(engine::ui::Peek_Command_Bar(),false)))
@@ -1778,7 +1781,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 if (extraction_start && engine::graphics::frames::awaiting) {
                                     const auto elapsed_ns=engine::graphics::frames::Publication_Time()-extraction_start;
                                     draws.Align(now,clock.Rate(),clock.Credit(),elapsed_ns,current_frame,
-                                                engine::graphics::frames::scene_reuse);
+                                                !modal && engine::graphics::frames::scene_reuse);
                                 }
                                 const bool completed = engine::graphics::Completed_Render_Frames() == before + 1u;
                                 if (battle && completed) pacing.Completed(battle, current_frame, step, render_now, Loading_Time_ACT());

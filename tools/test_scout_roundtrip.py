@@ -192,6 +192,10 @@ def main():
     with tempfile.TemporaryDirectory(dir=t.BUILD, prefix='rebuild-install-') as private:
         exe = t.stage_install(args.game, Path(private), *package)
         writer = t.campaign(exe, package[1], fixed_step=True, scout=args.action)
+        if args.continue_campaign:
+            counts = scout_generations.dispatch((writer / 'campaign.log').read_text(errors='replace'))
+            require(counts['modal', True] and counts['scheduled', True], 'Missing cinematic or ordinary worker frames')
+            print('Frame dispatch', counts, flush=True)
         role = 'travel' if args.continue_campaign else args.action
         reader = t.campaign(exe, package[1], writer, fixed_step=True, scout=role)
         verify(writer, reader, args.action)
