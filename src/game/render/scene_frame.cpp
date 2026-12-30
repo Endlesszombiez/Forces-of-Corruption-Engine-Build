@@ -386,8 +386,17 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  }
  Camera_Geometry debug;leaf::Construct_Float_Defaults_KJ(&debug);
  if(members.Debug_Camera){Build_Scene_Debug_Camera(debug,*static_cast<Camera_Geometry*>(scene.Camera),debug_height);context.Context=&debug;Set_Fog_Enable(0);}else context.Context=view();
- if (sample.collection && sample.collection==frames::capturing && rigid::active==&poses)
-  mesh_inputs::Seal(inputs,materials,context,sample.collection->serial);
+ if (sample.collection && sample.collection==frames::capturing && rigid::active==&poses) {
+  auto& tape=*sample.collection;
+  const auto& tick=visibility::ticks;
+  if (frames::tick_assets && tick.membership==sample.key.membership &&
+      tick.membership==Membership_Revision(&scene) && tick.Owns(&scene,rigid::epoch,tape.frame,
+          motion::generations[motion::Index(scene.Transform)].load(std::memory_order_relaxed)) &&
+      tick.birth==sample.key.birth && tick.assets.Attach(tape))
+   std::fprintf(stderr,"Fork tick lease serial=%llu sequence=%llu sync=%u generation=%llu\n",
+                tape.serial,tick.sequence,tape.frame,tape.generation);
+  mesh_inputs::Seal(inputs,materials,context,tape.serial);
+ }
  sample.Check_Tasks(context);
  Render_Queued_Passes(&context,0xbff,quality);Clear_Render_Tasks(&context);
  sample.Close(scene,members);

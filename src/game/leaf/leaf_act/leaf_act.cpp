@@ -1119,6 +1119,8 @@ void Publish_Space_Visibility_ACT(Game_Mode_ACT* mode,unsigned frame,engine::gra
     // Root history is a simulation product. Build it even if both CPU
     // packets are busy or either spatial tree exceeds the packet budget.
     if (pose_batches) engine::animation::poses::publication.Begin(frame,pose_batches==2);
+    frames::Asset_Writer assets;
+    if (frames::tick_assets) assets.Begin();
     const auto& sentinel=members.Renderables.Sentinel;
     for (auto* node=sentinel.RingNext;node!=&sentinel;node=node->RingNext) {
         const auto* member=static_cast<const MultiLinkedListMember*>(node->Reserved18);
@@ -1130,11 +1132,13 @@ void Publish_Space_Visibility_ACT(Game_Mode_ACT* mode,unsigned frame,engine::gra
             if (pose_batches && (model.Flags[0]&0x20) && !model.Mode)
                 engine::animation::poses::publication.Capture(root,model.Skeleton,model.Transform);
             tick_attachments::Observe(model,root,transforms);
+            if (frames::tick_assets) assets.Observe(model);
         }
     }
     visibility::ticks.Publish(layer,rigid::epoch,frame,*a,a->Count,*b,b->Count,
                               *static_cast<const Camera_Geometry*>(scene.Camera),Membership_Revision(layer),
                               motion::generations[motion::Index(scene.Transform)].load(std::memory_order_relaxed));
+    if (frames::tick_assets) assets.Publish(visibility::ticks.assets,visibility::ticks.sequence,frame);
 }
 // A hover animation may outlive the entire campaign. Leave its playback
 // intact until the normal score screen has accepted the result and retires
@@ -1347,6 +1351,8 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                         engine::development::Environment("EAW_FORK_SCENE_REUSE")=="1";
                     engine::graphics::frames::share_assets=engine::graphics::frames::scene_reuse &&
                         engine::development::Environment("EAW_FORK_SHARE_ASSETS")=="1";
+                    engine::graphics::frames::tick_assets=engine::graphics::frames::share_assets &&
+                        engine::development::Environment("EAW_FORK_TICK_ASSETS")=="1";
                     engine::graphics::frames::independent_registers=engine::graphics::frames::share_assets &&
                         engine::development::Environment("EAW_FORK_INDEPENDENT_REGISTERS")=="1";
                     engine::graphics::frames::offscreen_worlds=engine::graphics::frames::scene_reuse &&

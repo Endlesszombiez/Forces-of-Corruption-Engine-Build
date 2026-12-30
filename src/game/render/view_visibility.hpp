@@ -3,6 +3,7 @@
 #include "box_batch.hpp"
 #include "frustum_range.hpp"
 #include "frame_tape.hpp"
+#include "tick_assets.hpp"
 #include <cstdio>
 #include <optional>
 #include "game/threading/snapshot_work.hpp"
@@ -294,6 +295,7 @@ struct Tick_Packet : Snapshot {
     }
 };
 struct Publication {
+    frames::Paid_Assets assets;
     using Queue=jobs::Snapshot_Queue<Tick_Packet,2>;
     Queue queue;
     std::optional<Queue::Lease> lease;
@@ -333,6 +335,7 @@ struct Publication {
     }
 
     void Invalidate() noexcept {
+        assets={};
         drain={};
         ++sequence;
         layer=0;

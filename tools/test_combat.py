@@ -573,7 +573,7 @@ def camera_contact(play):
         int(tracked) >= 4 and 0 < int(nearby) <= int(moved) for _, tracked, moved, nearby in rows) >= 12
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False, transparent_pass=None, wait_for_contact=False, rigid_runs=False, offscreen_worlds=False, offscreen_views=False, share_assets=False, independent_registers=False):
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False, transparent_pass=None, wait_for_contact=False, rigid_runs=False, offscreen_worlds=False, offscreen_views=False, share_assets=False, independent_registers=False, tick_assets=False):
     require(not wait_for_contact or release_camera, 'Contact check requires camera release')
     require(not offscreen_views or (offscreen_worlds and release_camera),
             'Offscreen views require offscreen worlds and camera release')
@@ -652,6 +652,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
         env.update(EAW_FORK_SCENE_REUSE='1', EAW_FORK_FRAME_METRICS='regions')
         if share_assets:
             env['EAW_FORK_SHARE_ASSETS'] = '1'
+            if tick_assets:
+                env['EAW_FORK_TICK_ASSETS'] = '1'
             if independent_registers:
                 env['EAW_FORK_INDEPENDENT_REGISTERS'] = '1'
         if offscreen_worlds:
@@ -784,6 +786,9 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
         print('Retirement', retirement, flush=True)
         if share_assets:
             print('Translated assets', asset_coverage(gameplay), flush=True)
+        if tick_assets:
+            from tick_assets import coverage
+            print('Paid assets', coverage(gameplay), flush=True)
         if independent_registers:
             print('Independent packed registers', independent_coverage(gameplay), flush=True)
         if offscreen_views:

@@ -2,6 +2,7 @@
 #include <atomic>
 #include <cstring>
 #include <cstdint>
+#include <memory>
 
 namespace engine::graphics::programs { class Program; }
 namespace engine::graphics::materials {
@@ -21,7 +22,12 @@ struct Table {
         return table && Read(object)==table;
     }
 };
-inline Table instance,effect,texture2d,cube,d3dx;
+inline Table instance,effect,texture2d,cube,d3dx,mesh_asset;
+
+// Called only by the paid owner walk. The page holds numeric tags, values
+// and texture pins. No effect instances, parameter handles or task pointers.
+std::shared_ptr<void> New_Tick_Page() noexcept;
+unsigned Publish_Tick_List(void* page,const void* renderer) noexcept;
 
 // ACT-only references into the sealed material arena. The graphics
 // thread sees only the resulting device state and independently pinned mesh.

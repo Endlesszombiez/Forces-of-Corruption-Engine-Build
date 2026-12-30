@@ -11,7 +11,7 @@ struct Mesh : mesh_inputs::Pins {
     // ordinary path owns all three COM references directly in the command.
     const mesh_inputs::Pins* shared=nullptr;
     const mesh_inputs::Pins& Resources() const noexcept { return shared ? *shared : *this; }
-    bool change_indices,change_stream;
+    bool change_indices,change_stream,paid=false;
     unsigned stride;
     struct Level { int vertices,triangles; };
     Level base;
@@ -41,7 +41,10 @@ struct Mesh : mesh_inputs::Pins {
             high_first,upload+4*low,high_count))) return hr;
         const auto range=Geometry();
         hr=device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST,0,0,range.vertices,0,range.triangles);
-        if (shared && SUCCEEDED(hr) && Tape::executing) ++Tape::executing->asset_draws;
+        if (shared && SUCCEEDED(hr) && Tape::executing) {
+            ++Tape::executing->asset_draws;
+            Tape::executing->tick_draws+=paid;
+        }
         return hr;
     }
     HRESULT operator()(IDirect3DDevice9* device) const noexcept { return Submit(device); }

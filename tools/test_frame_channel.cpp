@@ -2,6 +2,7 @@
 // Sentinel device identity is never dereferenced. A controlled event query
 // makes GPU completion independent of worker completion.
 #include "game/render/frame_replay.hpp"
+#include "game/render/tick_assets.hpp"
 #include <cassert>
 #include <atomic>
 #include <cstdio>
@@ -199,6 +200,71 @@ static void Check_Offscreen(Marker& marker) {
     offscreen_worlds=scene_reuse=false;
 }
 
+static void Check_Paid_Attachment(Paid_Assets& paid,Tape& first,Tape& next,Marker& other) {
+    auto refused=[&](Tape& tape) {
+        const auto mesh=tape.tick_geometry,material=tape.tick_material;
+        assert(!paid.Attach(tape));
+        assert(tape.tick_geometry==mesh && tape.tick_material==material);
+    };
+    paid.device=first.device;
+    paid.generation=first.generation;
+    paid.revision=resource_revision;
+    first.offer=true;
+    assert(first.Publishing_Assets());
+    paid.geometry=std::make_shared<int>(41);
+    refused(first);
+    paid.material=std::move(paid.geometry);
+    refused(first);
+    paid.geometry=std::make_shared<int>(43);
+    paid.device=reinterpret_cast<IDirect3DDevice9*>(&other);
+    refused(first);
+    first.device=paid.device=nullptr;
+    refused(first);
+    first.device=paid.device=channel.real;
+    ++paid.generation;
+    refused(first);
+    first.generation=paid.generation=0;
+    refused(first);
+    first.generation=paid.generation=channel.generation;
+
+    // An earlier tick cannot populate even a fresh, otherwise valid offer.
+    first.revision=++resource_revision;
+    assert(first.Publishing_Assets());
+    refused(first);
+    first.revision=--resource_revision;
+    display_updates.Begin(&other);
+    refused(first);
+    display_updates.End(&other,S_OK);
+    first.rejected="nested_scene";
+    refused(first);
+    first.rejected=nullptr;
+    first.offer=false;
+    refused(first);
+    assert(next.View_Assets()==&first);
+    refused(next); // A valid source tape has not yet acquired the tick pages.
+
+    first.offer=true;
+    first.tick_geometry=std::make_shared<int>(1);
+    refused(first);
+    first.tick_material=std::move(first.tick_geometry);
+    refused(first);
+    first.tick_material.reset();
+    assert(paid.Attach(first));
+    assert(first.tick_geometry==paid.geometry && first.tick_material==paid.material);
+    refused(first); // A nested seal cannot replace the outer publication.
+    first.offer=false;
+    assert(next.View_Assets()==&first);
+    paid.geometry=std::make_shared<int>(43);
+    refused(next); // Equal contents from a different publication are insufficient.
+    paid.geometry=first.tick_geometry;
+    paid.material=std::make_shared<int>(41);
+    refused(next);
+    paid.material=first.tick_material;
+    assert(paid.Attach(next));
+    assert(next.tick_geometry==first.tick_geometry && next.tick_material==first.tick_material);
+    refused(next);
+}
+
 static void Check_Translated_Views(Marker (&markers)[3]) {
     Camera_Geometry a{};
     a.Transform[0]=a.Transform[5]=a.Transform[10]=1;
@@ -298,6 +364,11 @@ static void Check_Translated_Views(Marker (&markers)[3]) {
     assert(!next.View_Assets());
     display_updates.End(&markers[2],S_OK);
     assert(next.View_Assets()==&first);
+    Paid_Assets paid;
+    Check_Paid_Attachment(paid,first,next,markers[2]);
+    std::weak_ptr<void> tick_mesh=paid.geometry,tick_material=paid.material;
+    paid={}; // The next paid update can discard its owner before either query retires.
+    assert(!tick_mesh.expired() && !tick_material.expired());
     first.geometry_page=std::make_shared<int>(19);
     first.material_page=std::make_shared<int>(37);
     std::weak_ptr<void> mesh=first.geometry_page,materials=first.material_page;
@@ -313,11 +384,16 @@ static void Check_Translated_Views(Marker (&markers)[3]) {
     channel.Retire(later);
     assert(!Drain("view_quarantine"));
     assert(!mesh.expired() && !materials.expired() && !next.View_Assets());
+    assert(!tick_mesh.expired() && !tick_material.expired());
+    assert(first.tick_geometry && first.tick_geometry==next.tick_geometry);
+    assert(first.tick_material && first.tick_material==next.tick_material);
     assert(source.busy && later.busy && channel.Pinned(source) && first.device==channel.real);
     markers[1].broken=false;
     markers[1].immediate=true;
     assert(Drain("view_retire"));
     assert(mesh.expired() && materials.expired());
+    assert(tick_mesh.expired() && tick_material.expired());
+    assert(!first.tick_geometry && !first.tick_material && !next.tick_geometry && !next.tick_material);
     share_assets=false;
     assert(!source.busy && !later.busy && !channel.Pinned(source) && !later.Dependent());
     assert(!next.view_open && !first.device && !next.device);
@@ -331,6 +407,7 @@ int main() {
     Marker markers[3];
     auto* identity=reinterpret_cast<IDirect3DDevice9*>(&markers[0]);
     channel.real=identity;
+    channel.generation=1;
     channel.owner=owner;
     channel.worker=true;
     channel.baseline=[](Tape&,IDirect3DDevice9*) noexcept { return true; };

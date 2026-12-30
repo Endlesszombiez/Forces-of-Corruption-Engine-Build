@@ -1,6 +1,7 @@
 #include "game/render/collision_walk.hpp"
 #include "game/application/development_session.hpp"
 #include "mesh_object.hpp"
+#include "material_frame.hpp"
 #include "unit_models.hpp"
 #include "memory_usage.hpp"
 #include "callback_queue.hpp"
@@ -54,7 +55,9 @@ void alD3dMesh::operator delete(void* object) noexcept {foundation::Deallocate_S
 alD3dMesh::alD3dMesh() noexcept:
  Vertices(0),Primitives(0),Format(-1),FVF(0),Stride(0),Levels(1),
  Primitive_Levels{},Vertex_Levels{},Indices(nullptr),Vertex_Buffer(nullptr),
- Collision(nullptr),Snapshot(nullptr),Centre{},Half_Extent{1,1,1},CPU{},Deferred(nullptr){}
+ Collision(nullptr),Snapshot(nullptr),Centre{},Half_Extent{1,1,1},CPU{},Deferred(nullptr){
+ engine::graphics::materials::mesh_asset.Register(this);
+}
 alD3dMesh::~alD3dMesh(){
  engine::graphics::units::Forget(this);
  engine::graphics::Release_Mesh_Storage(this);engine::graphics::Clear_Mesh_CPU_Arrays(&CPU);Bones.Clear();

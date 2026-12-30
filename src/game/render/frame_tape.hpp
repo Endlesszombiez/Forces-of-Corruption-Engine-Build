@@ -83,7 +83,7 @@ public:
         unsigned samples=0,quads=0,interpolated=0,billboards=0;
         unsigned retimed_worlds=0,retimed_quads=0;
         unsigned shared_uploads=0,shared_bytes=0,shared_quads=0;
-        unsigned asset_bindings=0,asset_draws=0;
+        unsigned asset_bindings=0,asset_draws=0,tick_bindings=0,tick_draws=0;
         unsigned view_meshes=0,view_poses=0,view_moved=0;
         unsigned pose_draws=0,pose_endpoints=0;
         unsigned deferred_sources=0,cached_sources=0,source_draws=0;
@@ -125,6 +125,7 @@ public:
     // The ACT extraction also owns its page until task cleanup, including
     // any synchronous prefix flush inside a native material callback.
     std::shared_ptr<void> geometry_page,material_page;
+    std::shared_ptr<void> tick_geometry,tick_material;
     bool Publishing_Assets() const noexcept {
         return share_assets && offer && !rejected && !source && !view_source &&
             revision==resource_revision && display_updates.Closed();
@@ -244,6 +245,8 @@ public:
         packed={};
         offer=uploaded=false;
         source=view_source=nullptr;
+        tick_geometry.reset();
+        tick_material.reset();
         geometry_page.reset();
         material_page.reset();
         view_open=false;

@@ -56,6 +56,9 @@ class Frame {
     unsigned skin_reads=0,skin_misses=0;
     unsigned pinned=0,uses=0,bypass=0,invalid=0,disabled=0;
     std::shared_ptr<Geometry_Page> page;
+    std::shared_ptr<const Geometry_Page> tick;
+    unsigned tick_hits=0,tick_distinct=0,tick_misses=0;
+    std::uint64_t seen[8]{};
     bool publish=false;
     unsigned shared=0,misses=0,allocation=0;
     void Acquire_Page() noexcept {
@@ -70,9 +73,26 @@ class Frame {
         } else if (const auto* source=tape->View_Assets()) {
             page=std::static_pointer_cast<Geometry_Page>(source->geometry_page);
         }
+        if (page) tick=std::static_pointer_cast<const Geometry_Page>(tape->tick_geometry);
     }
     bool Capture_Geometry(Local& local,const Mesh_Geometry& mesh,IDirect3DVertexDeclaration9* layout) noexcept {
         local.mesh_key=reinterpret_cast<std::uintptr_t>(&mesh);
+        if (tick) {
+            unsigned vacant;
+            if (const auto* entry=tick->Find(mesh,layout,vacant)) {
+                const auto index=unsigned(entry-tick->entries);
+                auto& word=seen[index/64];
+                const auto bit=std::uint64_t(1)<<(index%64);
+                tick_distinct+=!(word&bit);
+                word|=bit;
+                local.geometry=entry;
+                local.page=tick.get();
+                ++tick_hits;
+                ++shared;
+                return true;
+            }
+            ++tick_misses;
+        }
         if (page) {
             unsigned vacant;
             local.geometry=publish ? page->Intern(mesh,layout) : page->Find(mesh,layout,vacant);
@@ -106,9 +126,11 @@ public:
                          serial,builder.tasks,builder.shared,builder.rows,builder.indices,skin_reads,skin_misses);
         if (serial) std::fprintf(stderr,"Fork geometry inputs serial=%llu pinned=%u levels=%u uses=%u bypass=%u invalid=%u disabled=%u\n",
                                  serial,pinned+shared,storage->levels.used,uses,bypass,invalid,disabled);
+        if (tick) std::fprintf(stderr,"Fork tick geometry serial=%llu hits=%u distinct=%u misses=%u\n",
+            serial,tick_hits,tick_distinct,tick_misses);
         if (page || allocation) std::fprintf(stderr,
             "Fork geometry page serial=%llu bytes=%zu published=%u levels=%u shared=%u borrowed=%u misses=%u allocation=%u\n",
-            serial,publish ? sizeof(Geometry_Page) : std::size_t(0),publish ? page->used : 0u,
+            serial,publish ? sizeof(Geometry_Page) : std::size_t(0),publish ? page->used+tick_distinct : 0u,
             publish ? page->levels.used : 0u,publish ? shared : 0u,publish ? 0u : shared,misses,allocation);
         if (serial && (runs || cut)) std::fprintf(stderr,
             "Fork rigid runs serial=%llu groups=%u tasks=%u recorded=%u inherited=%u cut=%u\n",

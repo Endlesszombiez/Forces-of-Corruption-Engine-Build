@@ -187,6 +187,41 @@ unsigned Run::Begin(void* renderer,void* context,void* constants) {
     return 1;
 }
 
+namespace {
+using Material_Page=Page<8192,2048>;
+std::uint64_t Renderer_Hash(const void* renderer) noexcept {
+    return (reinterpret_cast<std::uintptr_t>(renderer)>>4)*11400714819323198485ull;
+}
+bool Supported_Asset(alD3dEffect* asset) noexcept {
+    if (!effect.Matches(asset) || !asset->Effect || asset->CPU_Skinning==1) return false;
+    const auto refs=std::atomic_ref<std::uint32_t>(asset->RefCount).load(std::memory_order_relaxed);
+    // The planet inspector needs original parameter names on this asset only.
+    return refs && refs!=UINT32_MAX && !(Planet_Inspection_Enabled() && Inspect_Planet(asset->Name.c_str()));
+}
+}
+
+std::shared_ptr<void> New_Tick_Page() noexcept {
+    try { return std::make_shared<Material_Page>(); }
+    catch (const std::bad_alloc&) { return {}; }
+}
+
+unsigned Publish_Tick_List(void* page,const void* renderer) noexcept {
+    if (!page || !instance.Matches(renderer)) return 0;
+    const auto& source=*static_cast<const alD3dEffectInstance*>(renderer);
+    auto* asset=source.Effect;
+    if (!Supported_Asset(asset) || source.Cached_Generation!=asset->File_Generation) return 0;
+    const Inputs list(source.Parameters);
+    if (!list.count || list.count>256) return 0;
+    auto& target=*static_cast<Material_Page*>(page);
+    const auto tag=unsigned(Renderer_Hash(renderer)>>32);
+    // Discard handles immediately. Only a vacant tag may allocate records
+    // or retain textures. A collision leaves the first list immutable.
+    void* scratch[256];
+    Binding<IDirect3DBaseTexture9> binding{nullptr,scratch,0};
+    if (target.Find(tag,source.Cached_Generation,list,Read_Texture,binding)!=Failure::Miss) return 0;
+    return target.Add(tag,source.Cached_Generation,list,Read_Texture,binding)==Failure::None ? list.count : 0;
+}
+
 struct Frame::Storage {
     static constexpr unsigned limit=8192,slots=2*limit;
     static inline thread_local std::unique_ptr<Storage> spare;
@@ -194,11 +229,11 @@ struct Frame::Storage {
     Values<max_values> values;
     void* handles[max_values];
     unsigned used;
-    using Material_Page=Page<8192,2048>;
     // The tape can be drained before task cleanup. Hold independent owners
     // for the ACT proxies, never a pointer into another frame's scratch.
     std::shared_ptr<Material_Page> writing;
-    std::shared_ptr<const Material_Page> reading;
+    std::shared_ptr<const Material_Page> reading,tick;
+    unsigned tick_hits,tick_values,tick_misses;
     unsigned published,reused,borrowed,misses,mismatch,full,allocation;
     std::optional<Proxy> entries[limit];
     struct Index { const void* source; unsigned index; };
@@ -208,6 +243,7 @@ struct Frame::Storage {
         std::memset(cache,0,sizeof cache);
         count=bound=hits=applied=refreshed=unsupported=stale=capacity=unknown=textures=0;
         published=reused=borrowed=misses=mismatch=full=allocation=used=0;
+        tick_hits=tick_values=tick_misses=0;
         auto* tape=frames::capturing;
         if (!tape || tape->serial!=serial) return;
         if (const auto* source=tape->View_Assets()) {
@@ -219,6 +255,7 @@ struct Frame::Storage {
             catch (const std::bad_alloc&) { ++allocation; return; }
             tape->material_page=writing;
         }
+        if (writing || reading) tick=std::static_pointer_cast<const Material_Page>(tape->tick_material);
     }
     Failure Capture(const alD3dEffectInstance& source,unsigned tag,Binding<IDirect3DBaseTexture9>& out) noexcept {
         const Inputs list(source.Parameters);
@@ -226,23 +263,38 @@ struct Frame::Storage {
         if (list.count>max_values-used) return Failure::Capacity;
         out.handles=handles+used;
         auto* tape=frames::capturing;
-        if (list.count && tape && writing && tape->material_page.get()==writing.get() && tape->Publishing_Assets()) {
+        const bool publish=list.count && tape && writing && tape->material_page.get()==writing.get() &&
+                           tape->Publishing_Assets();
+        const auto* prior=list.count && tape && reading ? tape->View_Assets() : nullptr;
+        const bool translate=prior && prior->material_page.get()==reading.get();
+        if (list.count && tick) {
+            // A second camera must name the same paid publication. Rebind
+            // through fresh ACT handles even for identical ordered values.
+            if (tape && tape->tick_material.get()==tick.get() &&
+                (publish || (translate && prior->tick_material.get()==tick.get())) &&
+                tick->Find(tag,source.Cached_Generation,list,Read_Texture,out)==Failure::None) {
+                ++tick_hits;
+                tick_values+=list.count;
+                if (publish) ++published;
+                else { ++reused; borrowed+=list.count; }
+                return Failure::None;
+            }
+            ++tick_misses;
+        }
+        if (publish) {
             const auto status=writing->Add(tag,source.Cached_Generation,list,Read_Texture,out);
             if (status==Failure::None) { ++published; return status; }
             if (status!=Failure::Capacity) return status;
             ++full;
-        } else if (list.count && tape && reading) {
-            const auto* prior=tape->View_Assets();
-            if (prior && prior->material_page.get()==reading.get()) {
-                const auto status=reading->Find(tag,source.Cached_Generation,list,Read_Texture,out);
-                if (status==Failure::None) {
-                    ++reused;
-                    borrowed+=list.count;
-                    return status;
-                }
-                if (status==Failure::Miss) ++misses;
-                else ++mismatch;
+        } else if (translate) {
+            const auto status=reading->Find(tag,source.Cached_Generation,list,Read_Texture,out);
+            if (status==Failure::None) {
+                ++reused;
+                borrowed+=list.count;
+                return status;
             }
+            if (status==Failure::Miss) ++misses;
+            else ++mismatch;
         }
         // A changed list, page limit, invalidated view or missing page
         // always takes a new local copy (including fresh texture pins).
@@ -258,16 +310,10 @@ struct Frame::Storage {
         if (!instance.Matches(renderer)) { ++unsupported; return; }
         auto& source=*static_cast<const alD3dEffectInstance*>(renderer);
         auto* asset=source.Effect;
-        if (!effect.Matches(asset) || !asset->Effect || asset->CPU_Skinning==1) { ++unsupported; return; }
-        const auto refs=std::atomic_ref<std::uint32_t>(asset->RefCount).load(std::memory_order_relaxed);
-        // The planet inspector needs original parameter names on this asset only.
-        if (!refs || refs==UINT32_MAX || (Planet_Inspection_Enabled() && Inspect_Planet(asset->Name.c_str()))) {
-            ++unsupported;
-            return;
-        }
+        if (!Supported_Asset(asset)) { ++unsupported; return; }
         // Let the ordinary first use refresh stale handles on the source.
         if (source.Cached_Generation!=asset->File_Generation) { ++stale; return; }
-        const auto hash=(reinterpret_cast<std::uintptr_t>(renderer)>>4)*11400714819323198485ull;
+        const auto hash=Renderer_Hash(renderer);
         Index* slot=nullptr;
         for (unsigned i=0;i<32;++i) {
             auto& item=cache[((hash>>50)+i)&(slots-1)];
@@ -324,9 +370,12 @@ Frame::~Frame() {
         serial,s.bound,s.count,s.hits,s.used,s.applied,s.refreshed,s.unsupported,s.stale,s.capacity,s.unknown,s.textures);
     if (s.writing || s.reading || s.allocation) std::fprintf(stderr,
         "Fork material page serial=%llu bytes=%zu published=%u stored=%u reused=%u borrowed=%u misses=%u mismatch=%u full=%u allocation=%u\n",
-        serial,s.writing ? sizeof(Storage::Material_Page) : 0,s.published,s.writing ? s.writing->Size() : 0,
+        serial,s.writing ? sizeof(Material_Page) : 0,s.published,s.writing ? s.writing->Size()+s.tick_values : 0,
         s.reused,s.borrowed,s.misses,s.mismatch,s.full,s.allocation);
+    if (s.tick) std::fprintf(stderr,"Fork tick material serial=%llu hits=%u values=%u misses=%u\n",
+        serial,s.tick_hits,s.tick_values,s.tick_misses);
     while (s.count) s.entries[--s.count].reset();
+    s.tick.reset();
     s.reading.reset();
     s.writing.reset();
     s.values.Clear();

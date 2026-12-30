@@ -1,0 +1,137 @@
+"""Validate paid scene asset leases and worker draws, independently of presentation."""
+import re
+
+from analyze_frame_overlap import FRAME, TICK
+from test_vulkan import require
+
+
+def schema(name, keys):
+    return re.compile('Fork ' + name + ''.join(' ' + k + '=[0-9]+' for k in keys.split()))
+
+
+ASSETS = schema('tick assets', 'sequence sync generation geometry lists values parts skipped ns')
+LEASE = schema('tick lease', 'serial sequence sync generation')
+MATERIAL = schema('tick material', 'serial hits values misses')
+GEOMETRY = schema('tick geometry', 'serial hits distinct misses')
+BINDINGS = schema('tick bindings', 'serial shared submitted')
+MESH = schema('geometry bindings', 'serial shared submitted meshes errors')
+INPUTS = schema('material inputs', 'serial bound unique shared values applied refreshed unsupported stale '
+                'capacity unknown textures')
+
+
+def coverage(log):
+    """Count source/view pairs with matching paid binding and draw totals.
+
+    Material receipts establish ACT use of paid lists in a replayed frame. Geometry
+    has separate worker draw receipts. No per-material worker identity, presentation
+    outcome, visible pixels, GPU overlap or performance benefit is inferred.
+    """
+    from analyze_scene_reuse import fields
+    from analyze_view_snapshot import VIEW
+
+    _, ready, play = log.partition('Skirmish battle ready:')
+    if not ready:
+        play = log
+    assets, leases, materials, geometry, bindings = {}, {}, {}, {}, {}
+    frames, views, meshes, inputs, ticks = {}, {}, {}, {}, {}
+    records = (
+        ('Fork tick interval', TICK, ticks, 'sync'),
+        ('Fork tick assets', ASSETS, assets, 'sequence'),
+        ('Fork tick lease', LEASE, leases, 'serial'),
+        ('Fork tick material', MATERIAL, materials, 'serial'),
+        ('Fork tick geometry', GEOMETRY, geometry, 'serial'),
+        ('Fork tick bindings', BINDINGS, bindings, 'serial'),
+        ('Fork geometry bindings', MESH, meshes, 'serial'),
+        ('Fork material inputs', INPUTS, inputs, 'serial'),
+        ('Fork replay ', FRAME, frames, 'serial'),
+        ('Fork view snapshot', VIEW, views, 'serial'),
+    )
+    latest = 0
+    for line in play.splitlines():
+        for prefix, pattern, table, key in records:
+            if not line.startswith(prefix):
+                continue
+            require(pattern.fullmatch(line), f'Malformed asset proof {line}')
+            row = fields(line)
+            identity = row[key]
+            require(identity not in table, f'Duplicate asset proof {line}')
+            if table is assets:
+                require(identity > latest and row['generation'] and 0 < row['geometry'] <= row['parts']
+                        and row['lists'] <= row['parts'] and row['lists'] <= row['values'] <= 256 * row['lists'],
+                        f'Invalid publication {line}')
+                latest = identity
+            elif table is ticks:
+                require(0 < row['start'] <= row['end'], f'Invalid paid interval {line}')
+            elif table is leases:
+                page = assets.get(row['sequence'])
+                require(identity and page and latest == row['sequence'] and row['generation'] == page['generation']
+                        and row['sync'] == page['sync'],
+                        f'Lease without matching prior publication {line}')
+            elif table is materials or table is geometry or table is bindings:
+                require(identity in leases, f'Asset receipt before lease {line}')
+            table[identity] = row
+            break
+
+    exact = set()
+    differences = 0
+    for serial, lease in leases.items():
+        page = assets[lease['sequence']]
+        frame = frames.get(serial)
+        tick = ticks.get(lease['sync'])
+        require(frame and frame['sync'] == lease['sync'] and frame.get('generation') == lease['generation']
+                and frame['mode'] == 'worker' and frame['producer'] and frame['consumer']
+                and frame['producer'] != frame['consumer'] and not frame['errors']
+                and (not tick or tick['end'] <= frame['queued']), f'Invalid leased replay {serial}')
+        material, task, draw = materials.get(serial), geometry.get(serial), bindings.get(serial)
+        if material:
+            hits, values = material['hits'], material['values']
+            require(hits <= page['lists'] and hits <= values <= min(256 * hits, page['values']),
+                    f'Invalid tick material {serial}')
+            if hits:
+                actual = inputs.get(serial)
+                require(actual and hits <= actual['unique'] <= actual['bound']
+                        and actual['bound'] == actual['unique'] + actual['shared']
+                        and values <= actual['values'], f'Unmatched material inputs {serial}')
+        if task:
+            require(bool(task['hits']) == bool(task['distinct'])
+                    and task['distinct'] <= min(page['geometry'], task['hits']), f'Invalid tick geometry {serial}')
+        if not draw:
+            continue
+        proof = meshes.get(serial)
+        require(task and task['hits'] and proof and not proof['errors']
+                and 0 < draw['shared'] <= proof['shared'] <= proof['meshes']
+                and draw['submitted'] <= proof['submitted'] <= proof['meshes']
+                and proof['meshes'] == frame.get('meshes') <= frame['draws'], f'Invalid tick bindings {serial}')
+        if draw['shared'] != draw['submitted']:
+            # A translated register substitution may use the source binding.
+            differences += 1
+        elif tick and material and material['hits'] and inputs[serial]['applied']:
+            exact.add(serial)
+
+    pairs = source_draws = translated_draws = lists = values = 0
+    for serial, view in views.items():
+        source = view['source']
+        if serial not in leases:
+            continue
+        require(source == serial - 1 and source not in views and source in leases
+                and leases[serial]['sequence'] == leases[source]['sequence'], f'Wrong paid source {serial}')
+        first, second = frames[source], frames[serial]
+        require(view['sync'] == second['sync'] and not view['errors']
+                and view['present_id'] == second['present_id'] == first['present_id'] + 1
+                and view['status'] == second['status'] and first['producer'] == second['producer']
+                and first['consumer'] == second['consumer'] and first['end'] <= second['queued']
+                and view['meshes'] <= second.get('meshes', 0), f'Invalid translated replay {serial}')
+        if not view['meshes'] or source not in exact or serial not in exact:
+            continue
+        pairs += 1
+        source_draws += bindings[source]['submitted']
+        translated_draws += bindings[serial]['submitted']
+        lists += materials[source]['hits'] + materials[serial]['hits']
+        values += materials[source]['values'] + materials[serial]['values']
+    require(pairs, 'No paid scene assets verified on both source and translated worker draws')
+    return dict(publications=len(assets), leases=len(leases), pairs=pairs, source_draws=source_draws,
+                translated_draws=translated_draws, material_lists=lists, material_values=values,
+                binding_differences=differences, skipped=sum(p['skipped'] for p in assets.values()),
+                geometry_misses=sum(g['misses'] for g in geometry.values()),
+                material_misses=sum(m['misses'] for m in materials.values()),
+                publication_ns=sum(p['ns'] for p in assets.values()))

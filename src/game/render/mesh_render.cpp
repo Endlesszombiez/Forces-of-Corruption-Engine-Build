@@ -16,6 +16,8 @@
 #include "material_frame.hpp"
 #include "hierarchy_model.hpp"
 #include "tick_attachments.hpp"
+#include "tick_assets.hpp"
+#include "renderable_mesh.hpp"
 #include "mesh_packet.hpp"
 #include "motion_samples.hpp"
 #include "rigid_scene.hpp"
@@ -40,6 +42,76 @@
 #include <immintrin.h>
 #include <d3d9.h>
 namespace engine::graphics {
+void frames::Asset_Writer::Begin() noexcept {
+    if (HD_Units_Active() || !display_updates.Closed()) return;
+    const auto start=Stamp();
+    pending.generation=Device_Generation();
+    pending.device=Native_Device();
+    pending.revision=resource_revision;
+    if (!pending.generation || !pending.device) return;
+    try { pending.geometry=std::make_shared_for_overwrite<mesh_inputs::Geometry_Page>(); }
+    catch (const std::bad_alloc&) {}
+    pending.material=materials::New_Tick_Page();
+    if (!pending.geometry || !pending.material) {
+        pending={};
+        std::fputs("Fork tick assets unavailable reason=allocation\n",stderr);
+    }
+    elapsed=Stamp()-start;
+}
+
+void frames::Asset_Writer::Observe(const Hierarchy_Model& model) noexcept {
+    if (!pending.geometry || parts>=8192) return;
+    const auto start=Stamp();
+    auto& page=*static_cast<mesh_inputs::Geometry_Page*>(pending.geometry.get());
+    const auto children=tick_attachments::Count(model.Children);
+    const auto* table=collision_children::mesh_table.load(std::memory_order_relaxed);
+    if (!table || children>tick_attachments::child_limit) { ++skipped; return; }
+    // Only walk owned native attachments. No refresh, bounds evaluation,
+    // visibility callbacks, game references or lazy shader lookups.
+    for (unsigned i=0;i<children && parts<8192;++i) {
+        const auto* child=model.Children.First[i].Object;
+        if (materials::Table::Read(child)!=table || child->Parent!=&model) continue;
+        const auto& pieces=static_cast<const Renderable_Mesh*>(child)->Submeshes;
+        if (!pieces.Data || pieces.Count<=0 || unsigned(pieces.Count)>(pieces.Capacity&0x7fffffffu) ||
+            pieces.Count>512) { ++skipped; continue; }
+        for (int n=0;n<pieces.Count && parts<8192;++n) {
+            const auto& part=pieces.Data[n];
+            ++parts;
+            if (!materials::mesh_asset.Matches(part.Mesh)) { ++skipped; continue; }
+            const auto& mesh=*static_cast<const alD3dMesh*>(part.Mesh);
+            Mesh_Geometry descriptor{};
+            descriptor.Indices=mesh.Indices;
+            descriptor.Vertices_Buffer=mesh.Vertex_Buffer;
+            descriptor.Vertices=mesh.Vertices;
+            descriptor.Primitives=mesh.Primitives;
+            descriptor.Format=mesh.Format;
+            descriptor.Stride=mesh.Stride;
+            descriptor.Levels=mesh.Levels;
+            descriptor.Scale_Level=mesh.Scale_Level;
+            descriptor.Vertex_Levels=mesh.Vertex_Levels;
+            descriptor.Primitive_Levels=mesh.Primitive_Levels;
+            if (!page.Intern(descriptor,::model::Vertex_Declaration(std::size_t(mesh.Format)))) {
+                ++skipped;
+                continue;
+            }
+            const auto count=materials::Publish_Tick_List(pending.material.get(),part.Effect);
+            lists+=count!=0;
+            values+=count;
+        }
+    }
+    elapsed+=Stamp()-start;
+}
+
+void frames::Asset_Writer::Publish(Paid_Assets& out,unsigned long long sequence,unsigned frame) noexcept {
+    if (!pending.geometry || pending.revision!=resource_revision || pending.device!=Native_Device() ||
+        pending.generation!=Device_Generation() || !display_updates.Closed()) return;
+    const auto count=static_cast<const mesh_inputs::Geometry_Page*>(pending.geometry.get())->used;
+    if (!count) return;
+    std::fprintf(stderr,"Fork tick assets sequence=%llu sync=%u generation=%llu geometry=%u lists=%u values=%u parts=%u skipped=%u ns=%lld\n",
+                 sequence,frame,pending.generation,count,lists,values,parts,skipped,elapsed);
+    out=std::move(pending);
+}
+
 namespace {
 // Slot3 is the recovered single-RET existing-geometry fill,14001fa90.
 void Mesh_Existing_Geometry_Fill() {}
@@ -440,7 +512,9 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
     const mesh_inputs::Pins* shared=nullptr;
     if (input && input->page) {
         const auto* owner=tape.Publishing_Assets() ? &tape : tape.View_Assets();
-        if (owner && owner->geometry_page.get()==input->page) shared=input->geometry;
+        if (owner && (owner->geometry_page.get()==input->page ||
+            (tape.tick_geometry.get()==input->page && owner->tick_geometry==tape.tick_geometry)))
+            shared=input->geometry;
     }
     submission::Draw bindings;
     bindings.Begin();
@@ -460,9 +534,13 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
         bindings.declaration=declaration;
     } else ++tape.result.asset_bindings;
     frames::Mesh mesh{{std::move(bindings.indices),std::move(bindings.stream),std::move(bindings.declaration)},
-        shared,bindings.change_indices,bindings.change_stream,geometry.Stride,{geometry.Vertices,geometry.Primitives},
+        shared,bindings.change_indices,bindings.change_stream,false,geometry.Stride,{geometry.Vertices,geometry.Primitives},
         geometry.Levels,level,static_cast<unsigned>(count),low,table,
         reinterpret_cast<const float*>(storage),first,high};
+    if (shared && tape.tick_geometry.get()==input->page) {
+        mesh.paid=true;
+        ++tape.result.tick_bindings;
+    }
     if (pose && check && check->Compact(tape,mesh,*pose,before,bindings.constants)) {
         result=S_OK;
         return true;

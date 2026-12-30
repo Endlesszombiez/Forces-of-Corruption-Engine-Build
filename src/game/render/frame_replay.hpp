@@ -180,6 +180,7 @@ void Check_Completion() {
     if (channel.exception) std::rethrow_exception(std::exchange(channel.exception,{}));
 }
 IDirect3DDevice9* Native_Device() noexcept { return channel.real; }
+unsigned long long Device_Generation() noexcept { return channel.generation; }
 IDirect3DDevice9* Attach(IDirect3DDevice9* real,bool worker) noexcept {
     auto& q=channel;
     for (auto& slot:q.slots) if (slot.busy) {
@@ -569,6 +570,8 @@ void Complete(const char* reason) noexcept {
             }
         }
     }
+    if (r.tick_bindings) std::fprintf(stderr,"Fork tick bindings serial=%llu shared=%u submitted=%u\n",
+        t.serial,r.tick_bindings,r.tick_draws);
     if (r.asset_bindings || r.asset_draws) std::fprintf(stderr,"Fork geometry bindings serial=%llu shared=%u submitted=%u meshes=%u errors=%u\n",
         t.serial,r.asset_bindings,r.asset_draws,t.meshes,r.errors);
     const auto view_source=t.view_source ? t.view_source->serial : 0;
