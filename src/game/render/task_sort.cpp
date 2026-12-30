@@ -4,16 +4,13 @@
 #include "game/leaf/leaf_wf/leaf_api_wf.hpp"
 #include "game/leaf/leaf_vl/leaf_api_vl.hpp"
 #include "game/leaf/leaf_qi/leaf_api_qi.hpp"
-#include "task_sort.hpp"
+#include "effect_order.hpp"
 #include "float_partition.hpp"
 #include <cstring>
 #include <utility>
 namespace engine::graphics {
 namespace {
-struct SortKey { std::uint8_t Pad0[0x5c]; std::uint32_t Key; };
-struct SortObject { std::uint8_t Pad0[0x18]; SortKey* Type; };
-static_assert(offsetof(SortKey,Key)==0x5c);
-static_assert(offsetof(SortObject,Type)==0x18);
+using effect_order::SortObject;
 std::uint32_t Object_Key_VL(void* p) {return static_cast<SortObject*>(p)->Type->Key;}
 void Adjust_Object_Heap_VL(void** first,std::int64_t hole,std::int64_t count,void* value) {
     const auto top=hole, bottom=(count-1)>>1;

@@ -262,7 +262,7 @@ def offscreen_coverage(log):
     return dict(samples=len(sources), mapped=total, retimed=retimed, overlapping_packets=inside)
 
 
-def projected_coverage(log):
+def projected_coverage(log, *, check_states=False):
     """Verify worker-built mesh layouts and singleton dispatch, including occluded CPU draws."""
     from analyze_frame_overlap import FRAME, PRESENT, TICK
     from analyze_scene_reuse import fields
@@ -277,6 +277,11 @@ def projected_coverage(log):
         ('Fork view snapshot', VIEW, views, 'serial'), ('Fork replay ', FRAME, frames, 'serial'),
         ('Fork present ', PRESENT, displays, 'id'), ('Fork tick interval', TICK, ticks, 'sync'),
     )
+    states = {}
+    if check_states:
+        layout = schema('sorted state', 'sync serial source sample saved reused permuted missed planned applied '
+                        'borrowed bytes pins fallback')
+        records += (('Fork sorted state', layout, states, 'serial'),)
     previous, last = {}, None
     for line in log.splitlines():
         for prefix, pattern, table, key in records:
@@ -338,8 +343,45 @@ def projected_coverage(log):
         fallback += row['fallback']
         moved += row['moved']
     require(tasks and moved, 'No singleton tasks or no moving projected view')
-    return dict(views=len(projected), submitted=exact + fallback, exact=exact, fallback=fallback, moved=moved,
-                first_inside=inside, single_tasks=tasks, single_recorded=recorded, single_cut=cut)
+    result = dict(views=len(projected), submitted=exact + fallback, exact=exact, fallback=fallback, moved=moved,
+                  first_inside=inside, single_tasks=tasks, single_recorded=recorded, single_cut=cut)
+    if check_states:
+        from collections import Counter
+        totals = Counter()
+        for serial, row in states.items():
+            frame = worker(serial)
+            source, sample = row['source'], row['sample']
+            require(row['sync'] == frame['sync'] and row['planned'] == row['applied'] <= frame['commands']
+                    and row['permuted'] <= row['reused'] and row['pins'] <= row['borrowed'] <= row['applied']
+                    and not row['bytes'] % 16 and row['bytes'] <= 4096 * row['borrowed']
+                    and not (source and sample), f'Invalid sorted state counts {serial}')
+            if not source:
+                require(not (row['reused'] or row['missed'] or row['borrowed'] or serial in views),
+                        f'Borrowing without a translated view {serial}')
+            prior = source or sample
+            if prior:
+                a = worker(prior)
+                require(not row['saved'] and prior == previous[serial] == serial - 1
+                        and a['sync'] == frame['sync'] and a['generation'] == frame['generation']
+                        and a['consumer'] == frame['consumer'] and a['producer'] == frame['producer']
+                        and a['present_id'] + 1 == frame['present_id']
+                        and displays[a['present_id']]['at'] <= frame['queued'],
+                        f'Invalid sorted state source {serial}')
+                if source:
+                    base = states.get(source)
+                    require(views.get(serial, {}).get('source') == source and base
+                            and not (base['source'] or base['sample'])
+                            and (not row['reused'] or base['saved'])
+                            and (not row['borrowed'] or base['applied']), f'Unverified sorted state pair {serial}')
+                    totals['translated'] += row['applied']
+                else:
+                    require(prior in states and row['planned'] == states[prior]['planned'],
+                            f'Incomplete sampled states {serial}')
+            totals.update({k: row[k] for k in ('applied', 'reused', 'permuted', 'missed', 'borrowed',
+                                               'bytes', 'pins', 'fallback')})
+        require(totals['permuted'] and totals['bytes'] and totals['pins'], 'No sorted state reuse evidence')
+        result['sorted'] = dict(totals)
+    return result
 
 
 def independent_coverage(log):
@@ -929,7 +971,7 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
             print('Paid assets', coverage(assets), flush=True)
             print('Indexed tasks', batches(gameplay), flush=True)
             if independent_registers:
-                print('Projected view CPU replay', projected_coverage(gameplay), flush=True)
+                print('Projected view CPU replay', projected_coverage(gameplay, check_states=True), flush=True)
         if independent_registers:
             print('Independent packed registers', independent_coverage(gameplay), flush=True)
         if offscreen_views:

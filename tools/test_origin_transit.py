@@ -65,7 +65,11 @@ def main():
     parser.add_argument('game', type=Path)
     parser.add_argument('--delay', type=int, default=25, choices=range(10, 96), metavar='10..95')
     parser.add_argument('--previous', help='Also test a retained build on the in-flight slot')
+    parser.add_argument('--full-rollback', action='store_true',
+                        help='Require the previous build to verify docking, return travel and 300 advancing frames')
     args = parser.parse_args()
+    if args.full_rollback and not args.previous:
+        parser.error('--full-rollback requires --previous')
     t.idle()
     current = t.archive()
     original = donor()
@@ -76,10 +80,11 @@ def main():
     run(args.game, current, writer, Transit(False, 5, 8))
     if old:
         print('Rollback reader', old[1], flush=True)
-        run(args.game, old, writer, Rollback())
+        run(args.game, old, writer, Transit(False, 5, 8) if args.full_rollback else Rollback())
     t.idle()
     require(donor() == original and flight == slot(writer / 'EngineFork/FoC', IN_FLIGHT)
-            and t.archive() == current, 'Inputs changed during campaign suite')
+            and t.archive() == current and (not old or t.retained(args.previous) == old),
+            'Inputs changed during campaign suite')
 
 
 if __name__ == '__main__':

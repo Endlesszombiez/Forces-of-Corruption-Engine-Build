@@ -9,7 +9,7 @@ namespace engine::graphics::frames {
 // State is deliberately continuous across draws, including cleanup writes.
 class Transparent_Pass {
     enum class Kind : DWORD {
-        Render,Sampler,Stage,Fvf,Frequency,Primitive,Indexed,
+        Reference,Render,Sampler,Stage,Fvf,Frequency,Primitive,Indexed,
         VertexF,PixelF,VertexI,PixelI,VertexB,PixelB,
         Texture,Declaration,Stream,Indices,VertexShader,PixelShader
     };
@@ -17,9 +17,10 @@ class Transparent_Pass {
     struct Op {
         Kind kind;
         DWORD a;
-        union { Pair values; IUnknown* pin; };
+        union { Pair values; IUnknown* pin; const Op* source; };
         Op(Kind k,DWORD x,DWORD y=0,DWORD z=0) noexcept : kind(k),a(x),values{y,z} {}
         Op(Kind k,DWORD x,IUnknown* p) noexcept : kind(k),a(x),pin(p) {}
+        explicit Op(const Op* target) noexcept : kind(Kind::Reference),a(0),source(target) {}
         bool Resource() const noexcept { return kind>=Kind::Texture; }
         bool Draws() const noexcept { return kind==Kind::Primitive || kind==Kind::Indexed; }
         unsigned Extra() const noexcept {
@@ -33,6 +34,7 @@ class Transparent_Pass {
         }
         HRESULT Apply(IDirect3DDevice9* d,const std::byte* extra) const noexcept {
             switch (kind) {
+            case Kind::Reference: return D3DERR_INVALIDCALL;
             case Kind::Render: return d->SetRenderState(D3DRENDERSTATETYPE(a),values.b);
             case Kind::Sampler: return d->SetSamplerState(a,D3DSAMPLERSTATETYPE(values.b),values.c);
             case Kind::Stage: return d->SetTextureStageState(a,D3DTEXTURESTAGESTATETYPE(values.b),values.c);
@@ -64,6 +66,32 @@ class Transparent_Pass {
         }
     };
     static_assert(sizeof(Op)==16 && std::is_trivially_copyable_v<Op>);
+    // Phase zero records the actual post-cache state writes of sorted
+    // effects. Neither the engine shadow nor D3DX dirty bits are predicted.
+    // This index contains only pointers into the immutable first-view tape.
+    // A collision costs a fresh copy. Never infer a missing state transition.
+    struct State_Index {
+        const Op* entries[1024];
+        static unsigned Slot(const Op& op,const void* payload,unsigned bytes) noexcept {
+            std::uint64_t key=op.Resource() ? reinterpret_cast<std::uintptr_t>(op.pin)
+                                            : std::bit_cast<std::uint64_t>(op.values);
+            key^=(std::uint64_t(op.a)<<32)|unsigned(op.kind);
+            if (bytes) {
+                DWORD first,last;
+                std::memcpy(&first,payload,4);
+                std::memcpy(&last,static_cast<const std::byte*>(payload)+bytes-4,4);
+                key^=(std::uint64_t(first)<<32)|last;
+            }
+            key^=key>>32;
+            return unsigned((key*11400714819323198485ull)>>54);
+        }
+        const Op* Find(unsigned slot,const Op& op,const void* payload,unsigned bytes) const noexcept {
+            const auto* old=entries[slot];
+            if (!old || std::memcmp(old,&op,sizeof(Op)) ||
+                (bytes && std::memcmp(old+1,payload,bytes))) return nullptr;
+            return old;
+        }
+    };
     // Run-local state belongs to the graphics owner. Never carry it past
     // a generic command, another pass, or a change of replay destination.
     // Compare register bytes rather than float equality (NaNs, signed zero).
@@ -105,12 +133,28 @@ class Transparent_Pass {
             const auto& run=*static_cast<Run*>(command);
             auto& r=out.result;
             State state;
-            ++r.pass_runs;
-            r.pass_bytes+=unsigned(sizeof(Run))+run.size;
+            if (run.phase) {
+                ++r.pass_runs;
+                r.pass_bytes+=unsigned(sizeof(Run))+run.size;
+            }
             for (unsigned offset=0;offset<run.size;) {
                 const auto& op=*reinterpret_cast<const Op*>(run.data+offset);
-                ++r.pass_ops;
                 offset+=sizeof(Op);
+                if (!run.phase) {
+                    const bool borrowed=op.kind==Kind::Reference;
+                    const auto& state_op=borrowed ? *op.source : op;
+                    const auto hr=state_op.Apply(device,reinterpret_cast<const std::byte*>(&state_op+1));
+                    if (FAILED(hr)) return hr;
+                    ++r.state_applied;
+                    if (borrowed) {
+                        ++r.state_borrowed;
+                        r.state_bytes+=state_op.Extra();
+                        r.state_pins+=state_op.Resource() && state_op.pin;
+                    }
+                    offset+=op.Extra();
+                    continue;
+                }
+                ++r.pass_ops;
                 if (run.resolve && state.Reuse(op,run.data+offset)) {
                     ++r.pass_reused;
                     offset+=op.Extra();
@@ -148,25 +192,50 @@ class Transparent_Pass {
         auto* p=current;
         auto* t=capturing;
         if (!p || !t || t!=p->tape || t->serial!=p->serial) return false;
+        State_Index* publish=nullptr;
+        unsigned slot=0;
+        if (!p->phase) {
+            // Draws keep their own tape commands, timestamps and failure
+            // handling. A state reference never includes a draw or callback.
+            if (op.Draws()) return false;
+            slot=State_Index::Slot(op,payload,bytes);
+            if (t->Publishing_Assets()) {
+                if (!t->state_index) t->state_index=t->Optional<State_Index>();
+                publish=static_cast<State_Index*>(t->state_index);
+            } else if (const auto* old=t->View_Assets(); old && old->state_index &&
+                       old->tick_geometry==t->tick_geometry && old->tick_material==t->tick_material) {
+                const auto& index=*static_cast<const State_Index*>(old->state_index);
+                if (auto* source=index.Find(slot,op,payload,bytes)) {
+                    op=Op(source);
+                    bytes=0;
+                }
+            }
+        }
         auto* run=static_cast<Run*>(t->transparent);
         if (run && !t->Last_Reservation(run->data,run->size)) run=nullptr;
         const auto total=unsigned(sizeof(Op))+op.Extra();
         // Reserve the whole record before linking or taking a COM pin.
         // A full arena falls through to the normal closure and barrier.
         auto* cursor=static_cast<std::byte*>(t->Space(total+(run ? 0 : sizeof(Run))));
-        if (!cursor) { ++t->packed.capacity; return false; }
+        if (!cursor) {
+            if (p->phase) ++t->packed.capacity;
+            else ++t->packed.state_fallback;
+            return false;
+        }
         if (!run) {
-            run=::new(cursor) Run(cursor+sizeof(Run),p->phase,resolve_states);
+            run=::new(cursor) Run(cursor+sizeof(Run),p->phase,p->phase && resolve_states);
             if (t->last) t->last->next=run;
             else t->head=run;
             t->transparent=t->last=run;
             cursor+=sizeof(Run);
         }
-        ::new(cursor) Op(op);
+        auto* record=::new(cursor) Op(op);
         if (bytes) std::memcpy(cursor+sizeof(Op),payload,bytes);
         run->size+=total;
         ++t->count;
-        ++t->packed.ops;
+        if (publish) publish->entries[slot]=record;
+        if (p->phase) ++t->packed.ops;
+        else ++t->packed.states;
         if (op.Draws()) {
             ++t->draws;
             ++t->packed.draws;
@@ -177,12 +246,19 @@ class Transparent_Pass {
     }
 public:
     static inline thread_local bool enabled=false,resolve_states=false;
+    struct Sorted {};
+    explicit Transparent_Pass(Sorted) noexcept : phase(0) {
+        const bool active=tape && independent_registers && tape->tick_geometry && tape->tick_material &&
+            (tape->Publishing_Assets() || tape->View_Assets());
+        current=active ? this : outer;
+        if (active) tape->transparent=nullptr;
+    }
     explicit Transparent_Pass(unsigned pass) noexcept : phase(pass) {
         current=enabled && tape && (pass==8 || pass==11) ? this : nullptr;
         if (tape) tape->transparent=nullptr;
     }
     ~Transparent_Pass() {
-        if (capturing) capturing->transparent=nullptr;
+        if (capturing && current==this) capturing->transparent=nullptr;
         current=outer;
     }
     Transparent_Pass(const Transparent_Pass&)=delete;

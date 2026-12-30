@@ -9,6 +9,7 @@
 #include "task_context.hpp"
 #include "game/application/development_session.hpp"
 #include "task_sort.hpp"
+#include "effect_order.hpp"
 #include "queued_geometry.hpp"
 #include "render_features.hpp"
 #include "postprocess_resources.hpp"
@@ -47,6 +48,34 @@ struct Sort_List_XR { void* Unused; Sort_List_Node_XR Sentinel; };
 FIELD(Sort_List_XR,Sentinel,8);
 struct Key_Processor_XR { void** Vtable; std::uint8_t Pad08[0x1b8]; void** First; void** Last; };
 FIELD(Key_Processor_XR,Vtable,0); FIELD(Key_Processor_XR,First,0x1c0); FIELD(Key_Processor_XR,Last,0x1c8);
+
+bool Paid_Effect_Order(void** first,std::ptrdiff_t n) {
+    using Page=effect_order::Page;
+    auto* tape=frames::capturing;
+    if (n<2 || !tape || !tape->tick_geometry || !tape->tick_material) return false;
+    if (tape->Publishing_Assets()) {
+        if (n>Page::limit) return false;
+        if (!tape->effect_order) {
+            try { tape->effect_order=std::make_shared_for_overwrite<Page>(); }
+            catch (const std::bad_alloc&) { return false; }
+        }
+        if (!static_cast<Page*>(tape->effect_order.get())->Save_And_Sort(first,unsigned(n))) return false;
+        ++tape->result.order_saved;
+        return true;
+    }
+    const auto* prior=tape->View_Assets();
+    if (!prior || prior->tick_geometry!=tape->tick_geometry || prior->tick_material!=tape->tick_material)
+        return false;
+    const auto* page=static_cast<const Page*>(prior->effect_order.get());
+    const auto result=page && n<=Page::limit ? page->Reuse(first,unsigned(n)) : Page::Result::Miss;
+    if (result==Page::Result::Miss) {
+        ++tape->result.order_missed;
+        return false;
+    }
+    ++tape->result.order_reused;
+    tape->result.order_changed+=result==Page::Result::Changed;
+    return true;
+}
 
 // Each material group borrows tasks from the context. End the pass after
 // Mesh_Pass has drained, and preserve the original exception if cleanup fails.
@@ -141,9 +170,10 @@ void Append_Effect_Task(void* effect,std::uint64_t task){foundation::Append_Qwor
 void Process_Sorted_Effect_Tasks(void* self,void* context) {
     auto* p=static_cast<Key_Processor_XR*>(self);
     if((reinterpret_cast<std::uintptr_t>(p->Last)-reinterpret_cast<std::uintptr_t>(p->First)) & ~std::uintptr_t{7}) {
+        frames::Transparent_Pass state(frames::Transparent_Pass::Sorted{});
         Sorted_Effect_Run run{p};
-        constexpr std::uint8_t predicate=0;
-        Sort_Object_Keys(p->First,p->Last,p->Last-p->First,predicate);
+        if (!Paid_Effect_Order(p->First,p->Last-p->First))
+            Sort_Object_Keys(p->First,p->Last,p->Last-p->First,0);
         *engine::graphics::Alternate_Effect_Bindings_Storage()=1;
         // Signatures from call sites 0x1401b0442/45b/491/4b5/4ca:
         // RCX receiver throughout; EDX=0,R8D=0 for slot 8, EDX=index for

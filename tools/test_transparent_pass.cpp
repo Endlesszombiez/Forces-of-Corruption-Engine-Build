@@ -283,6 +283,83 @@ void StateAndCuts() {
     CHECK(d.texture.refs==1);
 }
 
+void SortedState() {
+    Device d;
+    auto source=std::make_unique<Tape>(),view=std::make_unique<Tape>();
+    share_assets=independent_registers=true;
+    Begin(*source,d);
+    source->serial=8;
+    source->tick_geometry=std::make_shared<int>(1);
+    source->tick_material=std::make_shared<int>(2);
+    source->Start_World(.25f);
+    float values[8];
+    std::memcpy(values,constants,sizeof values);
+    {
+        Pass sorted(Pass::Sorted{});
+        CHECK(Pass::Texture(2,d.texture.Ptr()));
+        CHECK(Pass::Constants(false,5,values,2));
+        CHECK(!Pass::Draw(D3DPT_TRIANGLESTRIP,1,2));
+        CHECK(Pass::Fvf(fvf));
+    }
+    source->Close_World();
+    End(*source,d);
+    source->Execute();
+    CHECK(!std::strcmp(d.order,"BTVFE") && d.texture.refs==2);
+    CHECK(source->result.state_applied==3 && source->world.packed.states==3 && source->state_index);
+    CHECK(!source->packed.ops && !source->result.state_borrowed);
+    d.Restart();
+    Begin(*view,d);
+    view->serial=9;
+    view->view_source=source.get();
+    view->view_open=true;
+    view->tick_geometry=source->tick_geometry;
+    view->tick_material=source->tick_material;
+    {
+        Pass sorted(Pass::Sorted{});
+        CHECK(Pass::Constants(false,5,values,2));
+        CHECK(Pass::Texture(2,d.texture.Ptr()));
+        CHECK(d.texture.refs==2);
+        CHECK(view->Push("Marker",[&](IDirect3DDevice9*) noexcept {d.Mark('N');return S_OK;}));
+        CHECK(Pass::Constants(true,3,values+4,1));
+        ++resource_revision;
+        CHECK(Pass::Texture(2,d.texture.Ptr()));
+        CHECK(d.texture.refs==3);
+        --resource_revision;
+        CHECK(Pass::Fvf(fvf));
+        CHECK(Pass::Fvf(fvf));
+    }
+    End(*view,d);
+    std::memset(values,0xff,sizeof values);
+    view->Execute();
+    CHECK(!std::strcmp(d.order,"BVTNPTFFE"));
+    CHECK(view->packed.states==6 && view->result.state_applied==6);
+    CHECK(view->result.state_borrowed==4 && view->result.state_bytes==32 && view->result.state_pins==1);
+    CHECK(!view->result.pass_ops && !view->packed.ops);
+    view->Clear();
+    CHECK(d.texture.refs==2);
+    d.Restart();
+    Begin(*view,d);
+    view->serial=9;
+    view->view_source=source.get();
+    view->view_open=true;
+    view->tick_geometry=source->tick_geometry;
+    view->tick_material=source->tick_material;
+    {
+        Pass sorted(Pass::Sorted{});
+        CHECK(Pass::Fvf(fvf));
+        CHECK(Pass::Texture(2,d.texture.Ptr()));
+    }
+    End(*view,d);
+    d.fail_state=true;
+    view->Execute();
+    CHECK(view->result.errors==1 && view->result.failure==E_INVALIDARG && !view->result.state_applied);
+    CHECK(!std::strcmp(d.order,"BFE"));
+    view->Clear();
+    source->Clear();
+    CHECK(!source->state_index && d.texture.refs==1);
+    independent_registers=share_assets=false;
+}
+
 void Admission() {
     Device d;
     auto packet=std::make_unique<Tape>();
@@ -331,5 +408,6 @@ int main() {
     OrderedReplay();
     StateAndCuts();
     Failure();
+    SortedState();
     std::puts("Verified transparent pass ordering, pins, command counts, resampling and failure cleanup");
 }

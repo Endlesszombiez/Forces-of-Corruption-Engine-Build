@@ -77,6 +77,8 @@ public:
     struct Result {
         long long start=0,first=0,final=0,end=0;
         unsigned thread=0,errors=0;
+        unsigned order_saved=0,order_reused=0,order_changed=0,order_missed=0;
+        unsigned state_applied=0,state_borrowed=0,state_bytes=0,state_pins=0;
         unsigned pass_runs=0,pass_ops=0,pass_bytes=0,pass_draws=0,heat_draws=0,pass_reused=0;
         HRESULT failure=S_OK,lost=S_OK;
         unsigned long long cycles=0;
@@ -103,11 +105,13 @@ public:
     // A second submission owns its own results and timestamps. Source
     // commands are read-only and remain pinned through the second GPU event.
     struct Pass_Totals {
-        unsigned ops=0,draws=0,capacity=0;
+        unsigned ops=0,draws=0,capacity=0,states=0,state_fallback=0;
         void Include(const Pass_Totals& p) noexcept {
             ops+=p.ops;
             draws+=p.draws;
             capacity+=p.capacity;
+            states+=p.states;
+            state_fallback+=p.state_fallback;
         }
     } packed;
     struct Range {
@@ -127,7 +131,8 @@ public:
     // The ACT extraction also owns its page until task cleanup, including
     // any synchronous prefix flush inside a native material callback.
     std::shared_ptr<void> geometry_page,material_page;
-    std::shared_ptr<void> tick_geometry,tick_material;
+    std::shared_ptr<void> tick_geometry,tick_material,effect_order;
+    void* state_index=nullptr;
     bool Publishing_Assets() const noexcept {
         return share_assets && offer && !rejected && !source && !view_source &&
             revision==resource_revision && display_updates.Closed();
@@ -184,7 +189,8 @@ public:
         world.other=legacy_meshes-world.other;
         world.count=count-world.count;
         world.packed={packed.ops-world.packed.ops,packed.draws-world.packed.draws,
-                      packed.capacity-world.packed.capacity};
+                      packed.capacity-world.packed.capacity,packed.states-world.packed.states,
+                      packed.state_fallback-world.packed.state_fallback};
     }
     // Instrument only successful calls, never a gap between state changes.
     long long completed[8192];
@@ -247,6 +253,8 @@ public:
         packed={};
         offer=uploaded=false;
         source=view_source=nullptr;
+        effect_order.reset();
+        state_index=nullptr;
         tick_geometry.reset();
         tick_material.reset();
         geometry_page.reset();

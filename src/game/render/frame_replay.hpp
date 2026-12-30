@@ -617,6 +617,10 @@ void Complete(const char* reason) noexcept {
     if (scene_reuse) std::fprintf(stderr,
         "Fork transparent sync=%u serial=%llu runs=%u ops=%u bytes=%u draws=%u heat=%u reused=%u recorded=%u submitted=%u capacity=%u\n",
         sync,serial,r.pass_runs,r.pass_ops,r.pass_bytes,r.pass_draws,r.heat_draws,r.pass_reused,packed.ops,packed.draws,packed.capacity);
+    if (packed.states || packed.state_fallback || r.order_saved || r.order_reused || r.order_missed)
+        std::fprintf(stderr,"Fork sorted state sync=%u serial=%llu source=%llu sample=%llu saved=%u reused=%u permuted=%u missed=%u planned=%u applied=%u borrowed=%u bytes=%u pins=%u fallback=%u\n",
+            sync,serial,view_source,source,r.order_saved,r.order_reused,r.order_changed,r.order_missed,
+            packed.states,r.state_applied,r.state_borrowed,r.state_bytes,r.state_pins,packed.state_fallback);
     if (r.projected_planned) std::fprintf(stderr,
         "Fork projected view sync=%u source=%llu serial=%llu planned=%u submitted=%u exact=%u moved=%u fallback=%u first=%lld\n",
         sync,view_source,serial,r.projected_planned,r.projected_submitted,r.projected_exact,r.projected_moved,

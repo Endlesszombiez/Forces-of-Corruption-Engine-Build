@@ -69,6 +69,23 @@ class TickAssets(unittest.TestCase):
             self.assertEqual(projected_coverage(report.replace('first=391', f'first={stamp}'))['first_inside'], 0)
         self.assertEqual(projected_coverage(report.replace(tick(), tick(sync=125)))['first_inside'], 0)
 
+    def test_shared_sorted_states(self):
+        from test_combat import projected_coverage
+        source = ('Fork sorted state sync=123 serial=1 source=0 sample=0 saved=1 reused=0 permuted=0 missed=0 '
+                  'planned=6 applied=6 borrowed=0 bytes=0 pins=0 fallback=0\n')
+        other = ('Fork sorted state sync=123 serial=2 source=1 sample=0 saved=0 reused=1 permuted=1 missed=1 '
+                 'planned=7 applied=7 borrowed=4 bytes=32 pins=2 fallback=0\n')
+        report = trace() + SINGLE + PROJECTED + source + other
+        self.assertEqual(projected_coverage(report, check_states=True)['sorted'],
+                         dict(applied=13, translated=7, borrowed=4, bytes=32, pins=2, fallback=0,
+                              reused=1, permuted=1, missed=1))
+        for old, new in [(source, ''), (other, ''), (source, source * 2), ('applied=7', 'applied=6'),
+                         ('borrowed=4', 'borrowed=8'), ('pins=2', 'pins=5'), ('bytes=32', 'bytes=31'),
+                         ('permuted=1', 'permuted=2'), ('saved=1', 'saved=0'), ('source=1 sample=0', 'source=0 sample=1'),
+                         ('serial=2 source=1', 'serial=2 source=2'), ('source=1 sample=0', 'source=1 sample=1')]:
+            with self.subTest(old=old, new=new), self.assertRaises(RuntimeError):
+                projected_coverage(report.replace(old, new, 1), check_states=True)
+
     def test_projected_receipts(self):
         from test_combat import projected_coverage
         report = trace() + SINGLE + PROJECTED
