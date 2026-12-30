@@ -184,11 +184,16 @@ def main():
     parser.add_argument('--action', choices=('idle', 'withdraw'), default='withdraw')
     parser.add_argument('--continue-campaign', action='store_true',
                         help='Order the surviving scout to a friendly planet and reload the second save')
-    parser.add_argument('--dxvk-replay', action='store_true',
+    workers = parser.add_mutually_exclusive_group()
+    workers.add_argument('--campaign-cycle', action='store_true',
+                         help='Use Vulkan workers across both mode transitions and both current save readers')
+    workers.add_argument('--dxvk-replay', action='store_true',
                         help='Verify Vulkan queue results for the stock withdrawal, then load saves on D3D9')
     parser.add_argument('--rollback', help='Also restore the arrival in this retained compatible build')
     args = parser.parse_args()
-    if (args.dxvk_replay or args.rollback) and not args.continue_campaign:
+    if args.campaign_cycle and not args.rollback:
+        parser.error('--campaign-cycle requires a retained --rollback build')
+    if (args.dxvk_replay or args.campaign_cycle or args.rollback) and not args.continue_campaign:
         parser.error('Vulkan withdrawal and rollback require --continue-campaign')
     if args.continue_campaign and args.action != 'withdraw':
         parser.error('Continuing requires a surviving scout after withdrawal')
@@ -198,16 +203,19 @@ def main():
     require(old is None or old[1] != package[1], 'Identical executable cannot prove rollback')
     with tempfile.TemporaryDirectory(dir=t.BUILD, prefix='rebuild-install-') as private:
         exe = t.stage_install(args.game, Path(private), *package)
-        writer = t.campaign(exe, package[1], fixed_step=True, scout=args.action, dxvk_replay=args.dxvk_replay)
+        writer = t.campaign(exe, package[1], fixed_step=True, scout=args.action,
+                            dxvk_replay=args.dxvk_replay, campaign_cycle=args.campaign_cycle)
         if args.continue_campaign:
             counts = scout_generations.dispatch((writer / 'campaign.log').read_text(errors='replace'))
             require(counts['modal', True] and counts['scheduled', True], 'Missing cinematic or ordinary worker frames')
             print('Frame dispatch', counts, flush=True)
         role = 'travel' if args.continue_campaign else args.action
-        reader = t.campaign(exe, package[1], writer, fixed_step=True, scout=role)
+        reader = t.campaign(exe, package[1], writer, fixed_step=True, scout=role,
+                            galactic_replay=args.campaign_cycle)
         verify(writer, reader, args.action)
         if args.continue_campaign:
-            final = t.campaign(exe, package[1], reader, fixed_step=True, scout='arrival')
+            final = t.campaign(exe, package[1], reader, fixed_step=True, scout='arrival',
+                               galactic_replay=args.campaign_cycle)
             verify_arrival(writer, reader, final)
         require(t.digest(exe) == package[1], 'Changed staged package')
     if old:

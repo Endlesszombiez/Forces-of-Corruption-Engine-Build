@@ -13,6 +13,17 @@ _TRANSITION = re.compile(
 _RETIRE = re.compile(
     r'Fork retirement generation=(\d+) submitted=(\d+) reclaimed=(\d+) cancelled=(\d+) '
     r'peak=(\d+) unresolved=(\d+) owner=(\d+)')
+_DISPATCH = re.compile(r'Fork frame dispatch id=(\d+) scheduled=([01]) requested=([01]) submitted=([01]) reason=(\w+)')
+_GALAXY = re.compile(r'Fork galaxy id=([1-9]\d*) generation=([1-9]\d*) submitted=([01])')
+_RESAMPLE = re.compile(
+    r'Fork resample sync=(\d+) source=(\d+) serial=(\d+) present_id=(\d+) worlds=\d+ quads=\d+ status=0 errors=0')
+_BORROWING = ('Fork resample', 'Fork view snapshot', 'Fork mapped view', 'Fork borrowed geometry',
+              'Fork frame storage', 'Fork scene reuse', 'Fork sampled motion', 'Fork mapped sample',
+              'Fork mapped resolve', 'Fork view templates', 'Fork projected view', 'Fork offscreen view')
+# Begin() can reject a request before recording any commands. All other
+# successful fallbacks flush a captured prefix and issue a retirement query.
+_EARLY_FALLBACK = {'nested', 'fp_environment', 'worker_creation', 'gpu_event', 'arena',
+                   'device_state', 'gpu_backpressure'}
 _SHUTDOWN = 'Fork graphics shutdown: registered=0 device_refs=0'
 
 
@@ -29,7 +40,7 @@ def dispatch(report):
         if not active:
             continue
         if line.startswith('Fork frame dispatch'):
-            row = re.fullmatch(r'Fork frame dispatch id=(\d+) scheduled=([01]) requested=([01]) submitted=([01]) reason=(\w+)', line)
+            row = _DISPATCH.fullmatch(line)
             if not row or row[1] in decisions:
                 raise ValueError('Invalid frame dispatch decision')
             decisions[row[1]] = row.groups()[1:]
@@ -96,6 +107,119 @@ def verify(report: str) -> dict:
     return _lifecycle(report)
 
 
+def cycle(report: str) -> dict:
+    """Join one stock withdrawal's two galactic legs to its verified tactical interval."""
+    summary = verify(report)
+    dispatch(report)
+    phase = 'before_battle'
+    counts = Counter()
+    generation = pending = fallback = source = dependent = None
+    queries = last_id = 0
+    draining = storage = False
+
+    def require(ok, detail):
+        if not ok:
+            raise ValueError(f'Campaign cycle line {number}: {detail}')
+
+    # ACQ publishes at most one pending frame. A final Present/replay may
+    # occur inside the fence, but never after retirement or in the next mode.
+    for number, line in enumerate(report.splitlines(), 1):
+        if match := _TRANSITION.fullmatch(line):
+            reason, edge = match[1], match[2]
+            row = dict(zip(_FIELDS, map(int, match.groups()[2:])))
+            if not row['attached']:
+                require(reason == 'mode_clear' and not pending and not fallback, 'detached transition')
+                continue
+            draining = edge == 'before'
+            if draining:
+                require(generation in (None, row['generation'])
+                        and 0 <= queries - row['submitted'] <= row['awaiting']
+                        and not fallback and bool(pending) == bool(row['awaiting']), 'wrong generation at drain')
+                generation = row['generation']
+                continue
+            require(not pending and not fallback and not queries, 'unfinished dispatch at transition')
+            generation, queries, source = row['generation'], 0, None
+            if reason == 'battle_load':
+                require(phase == 'before_battle' and counts[phase], 'missing pre-battle galaxy')
+                phase = 'battle'
+            elif reason == 'mode_pop':
+                require(phase == 'battle', 'unexpected battle return')
+                phase = 'after_battle'
+            elif phase == 'after_battle':
+                phase = 'closed'
+            else:
+                require(phase == 'before_battle' and not counts[phase], 'unexpected mode clear')
+        elif match := _RETIRE.fullmatch(line):
+            require(not pending and not fallback and int(match[1]) == generation
+                    and int(match[2]) == queries, 'untracked retirement')
+            # Quit may drain before clear.
+            generation, queries, source = generation + 1, 0, None
+        elif line.startswith('Fork fallback'):
+            match = FALLBACK.fullmatch(line)
+            require(match and not draining and not pending and fallback is None, 'unexplained fallback')
+            fallback = match.groups()
+        elif line.startswith(('Fork galaxy', 'Fork frame dispatch')):
+            tactical = phase == 'battle'
+            match = (_DISPATCH if tactical else _GALAXY).fullmatch(line)
+            require(match and phase != 'closed' and not draining and not pending
+                    and int(match[1]) > last_id, 'stale or misplaced dispatch')
+            if tactical:
+                requested, issued = match[3] == '1', match[4] == '1'
+            else:
+                require(generation in (None, int(match[2])), 'stale galaxy generation')
+                generation = int(match[2])
+                requested, issued = True, match[3] == '1'
+            require((fallback is not None) == (requested and not issued), 'unexplained fallback')
+            if issued or (fallback and fallback[1] not in _EARLY_FALLBACK):
+                queries += 1
+            pending = int(match[1]), issued
+        elif match := PRESENT.fullmatch(line):
+            require(int(match[1]) > last_id, 'stale Present')
+            last_id = int(match[1])
+            if not pending:
+                # Direct menu and loading draws have no galactic request.
+                require(fallback is None and phase != 'battle', 'unmatched direct Present')
+                continue
+            require(last_id == pending[0] and (not fallback or fallback[0] == match[2]),
+                    'wrong Present or fallback sync')
+            fallback = None
+            if not pending[1]:
+                pending = source = None
+        elif line.startswith(_BORROWING):
+            require(phase == 'battle' and pending and pending[1] and source, 'unexpected tactical borrowing')
+            # The full timeline checks borrowed geometry sizes and uploads.
+            # Also bind every supporting receipt to this same tactical pair.
+            fields = dict(re.findall(r'(\w+)=(\d+)', line))
+            sync, serial, pid = source
+            require(fields.get('serial') == str(serial + 1) and pending[0] == pid + 1
+                    and fields.get('sync', sync) == sync and fields.get('source', str(serial)) == str(serial)
+                    and fields.get('present_id', str(pid + 1)) == str(pid + 1), 'wrong tactical source')
+            if line.startswith('Fork frame storage'):
+                storage = True
+            if line.startswith(('Fork resample', 'Fork view snapshot')):
+                require(not dependent and (not line.startswith('Fork resample') or _RESAMPLE.fullmatch(line)),
+                        'invalid dependent receipt')
+                dependent = fields['serial']
+        elif match := FRAME.fullmatch(line):
+            require(pending == (last_id, True) and int(match[22]) == last_id
+                    and int(match[20]) == generation, 'unmatched worker replay')
+            require(storage == bool(dependent) and (not dependent or
+                    (source[0] == match[1] and dependent == match[2])), 'incomplete tactical borrowing')
+            storage = False
+            counts[phase] += 1
+            source = None if dependent else (match[1], int(match[2]), last_id)
+            dependent = pending = None
+        elif line.startswith('Fork graphics shutdown'):
+            require(phase in ('after_battle', 'closed') and not pending and not fallback, 'premature shutdown')
+            phase = 'closed'
+
+    require(counts['after_battle'] and not pending and not fallback and not queries
+            and counts['battle'] == summary['battle_presented'] and sum(counts.values()) == summary['presented'],
+            'incomplete withdrawal cycle')
+    summary.update(before_battle=counts['before_battle'], after_battle=counts['after_battle'])
+    return summary
+
+
 def galactic(report: str) -> dict:
     """Audit a cold galactic load and require overlap in the restored game."""
     decisions, presents, replays = {}, {}, {}
@@ -104,7 +228,6 @@ def galactic(report: str) -> dict:
     epoch = restored = 0
     dialog = cleared = loaded = closing = False
     lines = report.splitlines()
-    galaxy = re.compile(r'Fork galaxy id=([1-9]\d*) generation=([1-9]\d*) submitted=([01])')
 
     def require(ok, detail):
         if not ok:
@@ -139,7 +262,7 @@ def galactic(report: str) -> dict:
             require(loaded and not restored, 'unexpected campaign restoration')
             restored = number
         elif line.startswith('Fork galaxy'):
-            match = galaxy.fullmatch(line)
+            match = _GALAXY.fullmatch(line)
             require(match and not closing, 'invalid or late galactic dispatch')
             pid, gen, submitted = map(int, match.groups())
             require(pid not in decisions and pid not in presents and generation in (None, gen),

@@ -58,11 +58,15 @@ def archive():
 
 def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_terms=None, bindings=False,
              projection=None, leg=None, scout=None, cohort=None, mod=None, merge=False, dxvk_replay=False,
-             galactic_replay=False):
+             galactic_replay=False, campaign_cycle=False):
+    if campaign_cycle:
+        require(scout == 'withdraw' and fixed_step and
+                not any((saved, leg, cohort, mod, merge, dxvk_replay, galactic_replay)),
+                'Expected a stock withdrawal cycle')
     if galactic_replay:
         require(saved and scout in ('travel', 'arrival') and fixed_step
                 and not any((leg, cohort, mod, merge, dxvk_replay)), 'Expected a stock galactic reader')
-    vulkan_worker = dxvk_replay or galactic_replay
+    vulkan_worker = dxvk_replay or galactic_replay or campaign_cycle
     if dxvk_replay:
         require(scout == 'withdraw' and fixed_step and not any((saved, leg, cohort, mod, merge)),
                 'Vulkan campaign replay requires a stock withdrawal writer')
@@ -112,7 +116,7 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
                EAW_FORK_LOAD_GAME='1')
     if vulkan_worker:
         env['EAW_FORK_DXVK_REPLAY'] = '1'
-    if galactic_replay:
+    if galactic_replay or campaign_cycle:
         env.update(EAW_FORK_GALACTIC_REPLAY='1', EAW_FORK_DRAW_CLOCK='1', EAW_FORK_DRAW_CARRY='1',
                    EAW_FORK_FRAME_REPLAY='worker', EAW_FORK_FRAME_METRICS='regions', EAW_FORK_WORKERS='4')
     if projection:
@@ -213,8 +217,12 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
         import scout_generations
         require(not dxvk_failed(report, driver_log), log)
         queue = verify_dxvk_replay(report, driver_log.read_text(errors='replace'),
-                                   campaign=dxvk_replay, galactic=galactic_replay)
-        if galactic_replay:
+                                   campaign=dxvk_replay, galactic=galactic_replay, campaign_cycle=campaign_cycle)
+        if campaign_cycle:
+            generations = scout_generations.cycle(report)
+            print('Campaign cycle', generations, flush=True)
+            require(queue['queued'] == generations['presented'], 'Unmatched Vulkan campaign receipts')
+        elif galactic_replay:
             generations = scout_generations.galactic(report)
             print('Galactic generations', generations, flush=True)
             require(queue['queued'] == generations['presented'], 'Unmatched Vulkan galactic receipts')

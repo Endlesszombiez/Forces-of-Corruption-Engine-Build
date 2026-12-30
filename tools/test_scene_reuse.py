@@ -293,6 +293,54 @@ class SceneReuse(unittest.TestCase):
                     with self.subTest(line=bad[i]), self.assertRaises(RuntimeError):
                         scene_reuse_coverage('\n'.join(bad))
 
+    @staticmethod
+    def dxvk_device():
+        return ("Graphics backend: Vulkan (DXVK)\nScene target: 1280x720 viewport=1280x720\n"
+                "Development D3D CreateDevice: status=0x00000000 adapter=0 flags=0x844 window=1 "
+                "size=1280x720 windowed=1 format=21 multisample=0 quality=0 swap=1\n"
+                "Fork frame device backend=dxvk owner=123 worker=1 attached=1 mesh_worker=0\n")
+
+    def test_dxvk_campaign_cycle(self):
+        from test_combat import verify_dxvk_replay
+
+        driver = "Vulkan: Found vkGetInstanceProcAddr\nVK_FORMAT_B8G8R8A8_UNORM\n"
+        load = 'Fork generation reason=battle_load phase=after generation=2\n'
+        pop = 'Fork generation reason=mode_pop phase=after generation=3\n'
+        phases, results = [], []
+        for i in (1, 2, 3):
+            acquire = f'Fork vk enqueue id={10+i} presenter=765 frame={16+i} status=0\n'
+            frame = replay(i).replace('generation=4', f'generation={i}')
+            phases.append(acquire + frame + f'Fork retirement generation={i} submitted=1 reclaimed=1 owner=123\n')
+            results.append(f'Fork vk result presenter=765 frame={16+i} status=0\n')
+        # All three results arrive after the last replay, in reverse order.
+        report = self.dxvk_device() + phases[0] + load + phases[1] + pop + phases[2] + ''.join(reversed(results))
+
+        def verify(text, **options):
+            return verify_dxvk_replay(text, driver, campaign_cycle=True, **options)
+
+        self.assertEqual(verify(report), dict(replays=3, acquired=3, queued=3))
+        for option in ('campaign', 'galactic'):
+            with self.subTest(option=option), self.assertRaises(RuntimeError):
+                verify(report, **{option: True})
+        for bad in (report.replace(load, ''), report.replace(pop, ''), report + pop, report + load,
+                    report.replace(load, pop).replace(pop + phases[2], load + phases[2])):
+            with self.subTest(boundary=bad), self.assertRaises(RuntimeError):
+                verify(bad)
+        for phase, result in zip(phases, results):
+            acquire, present, worker, retirement = phase.splitlines(keepends=True)
+            for bad in (report.replace(phase, '').replace(result, ''), report.replace(acquire, ''),
+                        report.replace(present, ''), report.replace(result, ''),
+                        report.replace(worker, worker.replace('producer=123', 'producer=999')),
+                        report.replace(worker, worker.replace('errors=0', 'errors=1')),
+                        report.replace(retirement, retirement.replace('owner=123', 'owner=999')),
+                        report.replace(present, present.replace('sync=123', 'sync=124')),
+                        report.replace(present, present.replace('status=0', 'status=1')),
+                        report.replace(acquire, acquire.replace('status=0', 'status=-4')),
+                        report.replace(result, result.replace('status=0', 'status=-4')),
+                        report.replace(result, result.replace('presenter=765', 'presenter=999'))):
+                with self.subTest(phase=phase, trace=bad), self.assertRaises(RuntimeError):
+                    verify(bad)
+
     def test_dxvk_device_and_ownership(self):
         from test_combat import verify_dxvk_replay
 
@@ -300,12 +348,8 @@ class SceneReuse(unittest.TestCase):
         acquire = 'Fork vk enqueue id=11 presenter=765 frame=17 status=0\n'
         result = 'Fork vk result presenter=765 frame=17 status=0\n'
         ready = 'Skirmish battle ready: map=Geonosis\n'
-        report = ("Graphics backend: Vulkan (DXVK)\nScene target: 1280x720 viewport=1280x720\n"
-                  "Development D3D CreateDevice: status=0x00000000 adapter=0 flags=0x844 window=1 "
-                  "size=1280x720 windowed=1 format=21 multisample=0 quality=0 swap=1\n"
-                  "Fork frame device backend=dxvk owner=123 worker=1 attached=1 mesh_worker=0\n"
-                  + ready + acquire + replay(1) + "Fork retirement generation=2 submitted=1 reclaimed=1 owner=123\n"
-                  + result)
+        report = (self.dxvk_device() + ready + acquire + replay(1)
+                  + "Fork retirement generation=2 submitted=1 reclaimed=1 owner=123\n" + result)
         self.assertEqual(verify_dxvk_replay(report, driver), dict(replays=1, acquired=1, queued=1))
 
         galaxy = report.replace(ready, '')

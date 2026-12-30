@@ -1,7 +1,7 @@
 """Synthetic campaign transition traces. No game installation is required."""
 import unittest
 
-from scout_generations import dispatch, galactic, uploads, verify
+from scout_generations import cycle, dispatch, galactic, uploads, verify
 
 
 def transition(reason, phase, generation, serial, submitted=0, busy=0, awaiting=0, attached=1):
@@ -46,7 +46,77 @@ GALAXY = (DIALOG + CLEAR + 'Fork save load returned: result=1\n' + RESTORE + gal
           + replay(2, 4) + TICK + retirement(4, 1) + CLOSE + SHUTDOWN)
 
 
+TACTICAL = 'Fork frame dispatch id=12 scheduled=1 requested=1 submitted=1 reason=scheduled\n'
+SAMPLE = 'Fork resample sync=123 source=2 serial=3 present_id=13 worlds=0 quads=0 status=0 errors=0\n'
+PRE = (galaxy(1, 3) + transition('battle_load', 'before', 3, 1, awaiting=1) + replay(1, 3, 0)
+       + retirement(3, 1) + transition('battle_load', 'after', 4, 1))
+BATTLE = (TACTICAL + replay(2, 4) + TICK + TACTICAL.replace('id=12', 'id=13')
+          + transition('mode_pop', 'before', 4, 3, 1, 1, 1)
+          + 'Fork frame storage serial=3 own=12345 pinned=12345\n'
+          + replay(3, 4, 0).replace('Fork replay', SAMPLE + 'Fork replay')
+          + retirement(4, 2) + transition('mode_pop', 'after', 5, 3))
+POST = (galaxy(4, 5) + replay(4, 5, 0) + retirement(5, 1)
+        + transition('mode_clear', 'before', 6, 4) + transition('mode_clear', 'after', 7, 4))
+CYCLE = PRE + BATTLE + POST + SHUTDOWN
+
+
 class ScoutGenerations(unittest.TestCase):
+    def test_cycle(self):
+        # The last pre-battle frame and last tactical frame complete inside
+        # their respective drains. Only the tactical frames prove overlap.
+        stats = cycle(replay(0, 3).splitlines()[0] + '\n' + CYCLE)
+        self.assertEqual((stats['before_battle'], stats['battle_presented'], stats['after_battle']), (1, 2, 1))
+        self.assertEqual(stats['presented'], 4)
+        self.assertEqual(stats['retired'], {3: 1, 4: 2, 5: 1})
+        self.assertEqual((stats['overlapping_frames'], stats['inside_draws']), (1, 2))
+        self.assertEqual(stats['example']['generation'], 4)
+        only_galaxy = CYCLE.replace(replay(2, 4), replay(2, 4, 0)).replace(replay(4, 5, 0), replay(4, 5))
+        with self.assertRaises(ValueError):
+            cycle(only_galaxy)
+
+    def test_cycle_fallback(self):
+        fallback = 'Fork fallback sync=123 reason=QueryInterface\n'
+        direct = fallback + galaxy(5, 5, 0) + replay(5, 5).splitlines()[0] + '\n'
+        # A captured prefix consumes one query. The direct Present is not
+        # another worker receipt, even when it shares the prior frame's sync.
+        tail = POST.replace(retirement(5, 1), direct + retirement(5, 2)).replace('serial=4 thread', 'serial=5 thread')
+        trace = CYCLE.replace(POST, tail)
+        stats = cycle(trace)
+        self.assertEqual(stats['fallbacks'], {'QueryInterface': 1})
+        self.assertEqual(stats['presented'], 4)
+        early = trace.replace('QueryInterface', 'gpu_backpressure')
+        self.assertEqual(cycle(early.replace(retirement(5, 2), retirement(5, 1)))['presented'], 4)
+        for bad in (early, trace.replace(retirement(5, 2), retirement(5, 1)),
+                    trace.replace(fallback, ''), trace.replace(fallback, fallback * 2),
+                    trace.replace('fallback sync=123', 'fallback sync=124'),
+                    trace.replace('QueryInterface', 'gpu_fence_failed'), CYCLE + fallback,
+                    fallback + trace.replace(fallback, '')):
+            with self.assertRaises(ValueError):
+                cycle(bad)
+
+    def test_cycle_rejects_bad_evidence(self):
+        for old, new in [
+            (PRE, LOAD), (POST, ''), (TACTICAL, ''), (TACTICAL, galaxy(2, 4)),
+            ('scheduled=1', 'scheduled=0'), (TACTICAL, galaxy(5, 4) + TACTICAL),
+            (galaxy(1, 3), galaxy(1, 2)), (galaxy(1, 3), galaxy(1, 3) * 2),
+            (galaxy(4, 5), galaxy(4, 6)), (galaxy(4, 5), galaxy(4, 4)),
+            (galaxy(4, 5), galaxy(5, 5)), (galaxy(4, 5), galaxy(4, 5, 0)),
+            (galaxy(4, 5), ''), (galaxy(4, 5), TACTICAL), (galaxy(4, 5), 'Fork galaxy invalid\n'),
+            (replay(4, 5, 0), ''), ('present_id=14', 'present_id=13'),
+            ('generation=5 baseline', 'generation=6 baseline'), ('present id=14', 'present id=12'),
+            ('awaiting=1', 'awaiting=0'), (retirement(5, 1), retirement(5, 2)),
+            (retirement(5, 1), ''), (retirement(3, 1), ''), ('generation=6 serial=4', 'generation=7 serial=4'),
+            (SAMPLE, ''), ('frame storage serial=3', 'frame storage serial=2'),
+            (SAMPLE, SAMPLE.replace('source=2', 'source=1')), (SAMPLE, SAMPLE.replace('serial=3', 'serial=4')),
+            (SAMPLE, SAMPLE.replace('present_id=13', 'present_id=14')), (SAMPLE, SAMPLE * 2),
+            (SHUTDOWN, galaxy(5, 7) + replay(5, 7, 0) + retirement(7, 1) + SHUTDOWN),
+        ]:
+            with self.subTest(old=old, new=new), self.assertRaises(ValueError):
+                cycle(CYCLE.replace(old, new, 1))
+        for record in ('resample', 'borrowed geometry', 'frame storage', 'view snapshot', 'mapped view'):
+            with self.subTest(record=record), self.assertRaises(ValueError):
+                cycle(CYCLE.replace(POST, f'Fork {record} serial=4 source=3\n' + POST))
+
     def test_galactic_cold_load(self):
         for name in ('ForkArrival', 'ForkPostbattle'):
             stats = galactic(GALAXY.replace('ForkArrival', name))
@@ -108,6 +178,14 @@ class ScoutGenerations(unittest.TestCase):
         for record in ('resample', 'borrowed geometry', 'frame storage', 'view snapshot', 'mapped view'):
             with self.subTest(record=record), self.assertRaises(ValueError):
                 galactic(f'Fork {record} serial=2 source=1\n' + GALAXY)
+
+    def test_cycle_only_on_stock_withdrawal_writer(self):
+        from test_rebuild_checkpoint import campaign
+        for args in (dict(scout='idle'), dict(saved='existing'), dict(mod='rr'), dict(merge=True),
+                     dict(leg='travel'), dict(cohort='other'), dict(fixed_step=False),
+                     dict(dxvk_replay=True), dict(galactic_replay=True)):
+            with self.subTest(args=args), self.assertRaisesRegex(RuntimeError, 'stock withdrawal cycle'):
+                campaign(None, None, campaign_cycle=True, **(dict(scout='withdraw', fixed_step=True) | args))
 
     def test_vulkan_only_on_stock_withdrawal_writer(self):
         from test_rebuild_checkpoint import campaign

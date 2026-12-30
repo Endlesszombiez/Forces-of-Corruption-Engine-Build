@@ -795,7 +795,7 @@ def dxvk_failed(report, driver_log):
             or (driver_log.exists() and 'VK_ERROR_DEVICE_LOST' in driver_log.read_text(errors='replace')))
 
 
-def verify_dxvk_replay(report, driver, *, campaign=False, galactic=False):
+def verify_dxvk_replay(report, driver, *, campaign=False, galactic=False, campaign_cycle=False):
     """Verify the actual private device and require a single owner across the run."""
     require('Graphics backend: Vulkan (DXVK)' in report and 'Vulkan unavailable' not in report
             and 'Graphics backend: Direct3D 9' not in report and 'Scene target: 1280x720 viewport=1280x720' in report
@@ -820,18 +820,20 @@ def verify_dxvk_replay(report, driver, *, campaign=False, galactic=False):
     result = re.compile(r'Fork vk result presenter=([1-9][0-9]*) frame=([1-9][0-9]*) status=0')
     acquired, presented, gameplay = {}, {}, {}
     offers, results, seen = set(), set(), set()
-    require(not (campaign and galactic), 'Select one Vulkan replay mode')
-    # A galactic probe includes both the opening map and the restored map.
-    # Its lifecycle verifier checks each replay against the mode-clear boundary.
-    ready, popped = galactic, False
-    boundary = 'Fork generation reason=battle_load phase=after ' if campaign else 'Skirmish battle ready:'
+    require(sum(map(bool, (campaign, galactic, campaign_cycle))) <= 1, 'Select one Vulkan replay mode')
+    # A completed drain separates the old mode's final replay from the next
+    # generation. Async queue results can still arrive across either boundary.
+    withdrawal = campaign or campaign_cycle
+    boundary = 'Fork generation reason=battle_load phase=after ' if withdrawal else 'Skirmish battle ready:'
+    phase = 1 if galactic else 0
+    replay_phases = set()
     for line in report.splitlines():
         if line.startswith(boundary):
-            require(not ready, 'Ambiguous DXVK gameplay boundary')
-            ready = True
-        elif campaign and line.startswith('Fork generation reason=mode_pop phase=after '):
-            require(ready and not popped, 'Unmatched Vulkan campaign mode pop')
-            popped = True
+            require(phase == 0, 'Ambiguous DXVK gameplay boundary')
+            phase = 1
+        elif withdrawal and line.startswith('Fork generation reason=mode_pop phase=after '):
+            require(phase == 1, 'Unmatched Vulkan campaign mode pop')
+            phase = 2
         elif 'Fork vk' in line:
             if match := enqueue.fullmatch(line):
                 pid, presenter, frame = match.groups()
@@ -853,16 +855,19 @@ def verify_dxvk_replay(report, driver, *, campaign=False, galactic=False):
                     f'Invalid DXVK worker or repeated replay ID {line}')
             seen.add(row[22])
             if campaign:
-                require(ready and not popped, 'Vulkan replay outside tactical generation')
-            if ready:
+                require(phase == 1, 'Vulkan replay outside tactical generation')
+            if campaign_cycle or phase:
                 require(row[13] == row[14] == '0', f'Unsuccessful DXVK replay {line}')
                 gameplay[row[22]] = row[1]
+                replay_phases.add(phase)
         elif line.startswith('Fork present '):
             row = PRESENT.fullmatch(line)
             require(row and row[1] not in presented, f'Invalid or duplicate DXVK presentation {line}')
             presented[row[1]] = row[2], row[3]
 
-    require(gameplay and (not campaign or popped), 'Missing DXVK battle or mode exit')
+    require(gameplay and (not withdrawal or phase == 2), 'Missing DXVK battle or mode exit')
+    if campaign_cycle:
+        require(replay_phases == {0, 1, 2}, 'Missing Vulkan replay before, during or after the campaign battle')
     # The queue can lag the final replay. Count only exact gameplay matches,
     # even if other swapchains or non-replayed frames also reported results.
     for pid, sync in gameplay.items():
