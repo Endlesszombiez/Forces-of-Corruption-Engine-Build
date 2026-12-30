@@ -137,8 +137,11 @@ def pose_motion(log, start=0, stop=2**32-1):
                 cameras[key] = (values['eye'], values['forward'])
         elif line.startswith('Fork object motion '):
             motion = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
-        elif line.startswith('Fork rigid '):
-            used += int(re.search(r'\bused=(\d+)', line)[1])
+        elif line.startswith('Fork rigid sync='):
+            match = re.search(r' used=(\d+)(?: |$)', line)
+            if not match:
+                raise ValueError(f'Malformed rigid pose count in {line}')
+            used += int(match[1])
         elif line.startswith('Fork region '):
             region = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
         elif line.startswith('Fork present '):
@@ -279,7 +282,7 @@ def analyze(log, start, stop):
             row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
             if start <= row['sync'] <= stop:
                 clocks.append(row)
-        elif line.startswith('Fork rigid '):
+        elif line.startswith('Fork rigid sync='):
             row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
             if start <= row['sync'] <= stop:
                 poses.append(row)

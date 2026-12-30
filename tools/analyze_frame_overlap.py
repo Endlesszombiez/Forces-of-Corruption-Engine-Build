@@ -102,10 +102,12 @@ def analyze(log, mode):
                 views = None
             else:
                 views[key] = vector
-        elif line.startswith('Fork rigid '):
-            match = re.search(r'\bused=(\d+)', line)
+        elif line.startswith('Fork rigid sync='):
+            match = re.search(r' used=(\d+)(?: |$)', line)
             if match:
                 used += int(match[1])
+            else:
+                problems.append(f'line {number} malformed rigid pose count')
         elif line.startswith('Fork region '):
             region = REGION.fullmatch(line)
         elif line.startswith('Fork object motion '):

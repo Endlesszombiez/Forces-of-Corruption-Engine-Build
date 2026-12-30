@@ -789,7 +789,28 @@ def camera_contact(play):
         int(tracked) >= 4 and 0 < int(nearby) <= int(moved) for _, tracked, moved, nearby in rows) >= 12
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False, transparent_pass=None, wait_for_contact=False, rigid_runs=False, offscreen_worlds=False, offscreen_views=False, share_assets=False, independent_registers=False, tick_assets=False):
+def verify_dxvk_replay(report, driver):
+    """Verify the actual private device and require a single owner across the run."""
+    require('Graphics backend: Vulkan (DXVK)' in report and 'Vulkan unavailable' not in report
+            and 'Graphics backend: Direct3D 9' not in report and 'Scene target: 1280x720 viewport=1280x720' in report
+            and 'Vulkan: Found vkGetInstanceProcAddr' in driver and 'VK_FORMAT_' in driver
+            and not any(x in driver for x in ('unhandled opcode:', 'err:', 'VK_ERROR_DEVICE_LOST')),
+            'Unverified Vulkan swapchain, unexpected fallback or driver error')
+    flags = re.findall(r'^Development D3D CreateDevice: status=0x00000000 .*? flags=0x([0-9a-fA-F]+) '
+                       r'window=\S+ size=1280x720 windowed=1 .*? multisample=0 ', report, re.M)
+    devices = [line for line in report.splitlines() if line.startswith('Fork frame device ')]
+    require(len(flags) == len(devices) == 1 and int(flags[0], 16) & 0x804 == 0x804,
+            'Missing multithreaded private windowed device')
+    device = re.fullmatch(r'Fork frame device backend=dxvk owner=([1-9]\d*) worker=1 attached=1 mesh_worker=0',
+                          devices[0])
+    owners = re.findall(r'^Fork retirement .*? owner=(\d+)$', report, re.M)
+    threads = re.findall(r'^Fork replay .*? mode=worker .*? producer=(\d+) consumer=(\d+) ', report, re.M)
+    require(device and owners and threads and set(owners) == {device[1]}
+            and all(p == device[1] and c != p and int(c) for p, c in threads),
+            'Unexpected DXVK owner or missing worker submission')
+
+
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_replay=False, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False, transparent_pass=None, wait_for_contact=False, rigid_runs=False, offscreen_worlds=False, offscreen_views=False, share_assets=False, independent_registers=False, tick_assets=False):
     require(not wait_for_contact or release_camera, 'Contact check requires camera release')
     require(not offscreen_views or (offscreen_worlds and release_camera),
             'Offscreen views require offscreen worlds and camera release')
@@ -800,10 +821,13 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
     if release_camera:
         require(camera_frames and follow_combat and scene_reuse and rigid_frames,
                 'Camera release requires translated stock camera and scene reuse')
+    if dxvk_replay:
+        require(vulkan and scene_reuse and verify_visibility and frame_replay == 'worker',
+                'DXVK replay requires a verified stock worker scene')
     if scene_reuse:
-        require(frame_replay == 'worker' and fixed_step and draw_clock and not vulkan
+        require(frame_replay == 'worker' and fixed_step and draw_clock and (not vulkan or dxvk_replay)
                 and mod == 'base' and kind == 'space' and not overlay and not bounty,
-                'Scene reuse requires worker replay in scheduled fixed-step D3D9 stock space combat')
+                'Scene reuse requires worker replay in scheduled fixed-step stock space combat')
     case = "space" if kind == "space" else "battle"
     label = f"{mod}-{kind}" + ("-bounty" if bounty else "")
     if overlay:
@@ -814,7 +838,11 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
     log = folder / "fight.log"
     print(label, folder, flush=True)
     (folder / "package.txt").write_text(f"{digest}\n{label}\n")
-    (root / "enhancements.ini").write_text(f"Enabled=1\nVerboseLogging=1\nVulkan={int(vulkan)}\n")
+    settings = f"Enabled=1\nVerboseLogging=1\nVulkan={int(vulkan)}\n"
+    if dxvk_replay:
+        settings += "ExplicitMSAA=1\nSamples=0\n"
+    (root / "enhancements.ini").write_text(settings)
+    driver_log = root / 'StarWarsG_vulkan.log'
     env = {k: v for k, v in os.environ.items() if not k.startswith(("EAW_FORK_", "EAW_DEV_", "DXVK_"))}
     env.update(LOCALAPPDATA=str(folder), EAW_DEV_BACKGROUND="1", EAW_FORK_MOUSE_INPUT="1",
                EAW_FORK_MENU_INPUT=case, EAW_FORK_COMBAT="1", EAW_FORK_CAPTURE_FRAME="600")
@@ -860,8 +888,11 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
         require(fixed_step, "Rigid frames require a fixed-step clock")
         env.update(EAW_FORK_RIGID_FRAMES="1", EAW_FORK_WORKERS="4", EAW_FORK_FRAME_METRICS="regions")
     if frame_replay:
-        require(frame_replay in ('inline', 'worker') and not vulkan and kind == 'space' and fixed_step and draw_clock,
-                'Frame replay requires scheduled fixed-step D3D9 space combat')
+        require(frame_replay in ('inline', 'worker') and (not vulkan or dxvk_replay)
+                and kind == 'space' and fixed_step and draw_clock,
+                'Frame replay requires scheduled fixed-step space combat')
+        if dxvk_replay:
+            env['EAW_FORK_DXVK_REPLAY'] = '1'
         env['EAW_FORK_FRAME_REPLAY'] = frame_replay
         env.setdefault('EAW_FORK_FRAME_METRICS', '1')
     if scene_reuse:
@@ -907,6 +938,11 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
                 time.sleep(.4)
                 report = log.read_text(errors="replace")
                 if "UNRESOLVED" in report or "probe failed" in report:
+                    break
+                if dxvk_replay and ('Vulkan unavailable' in report or 'Fork replay failure' in report
+                                    or 'reason=gpu_drain' in report or 'reason=gpu_fence' in report
+                                    or (driver_log.exists() and 'VK_ERROR_DEVICE_LOST' in
+                                        driver_log.read_text(errors='replace'))):
                     break
                 # The menu itself simulates combat. Discard all pre-skirmish events.
                 _, ready, play = report.partition("Skirmish battle ready:")
@@ -990,6 +1026,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
             and "[exit] result=0 steam=1" in verbose and "missing=0" in verbose
             and not any(s in verbose for s in ("[guard]", "[crash]", "sync_error=1")), log)
     gameplay = report.partition("Skirmish battle ready:")[2]
+    if dxvk_replay:
+        verify_dxvk_replay(report, driver_log.read_text(errors='replace'))
     if frame_replay:
         from analyze_frame_overlap import accepted, analyze
         require('Fork replay failure' not in report and not re.search(r'Fork fallback sync=\d+ reason=gpu_(?:fence|drain)', report),

@@ -293,12 +293,38 @@ class SceneReuse(unittest.TestCase):
                     with self.subTest(line=bad[i]), self.assertRaises(RuntimeError):
                         scene_reuse_coverage('\n'.join(bad))
 
+    def test_dxvk_device_and_ownership(self):
+        from test_combat import verify_dxvk_replay
+
+        driver = "Vulkan: Found vkGetInstanceProcAddr\nVK_FORMAT_B8G8R8A8_UNORM\n"
+        report = ("Graphics backend: Vulkan (DXVK)\nScene target: 1280x720 viewport=1280x720\n"
+                  "Development D3D CreateDevice: status=0x00000000 adapter=0 flags=0x844 window=1 "
+                  "size=1280x720 windowed=1 format=21 multisample=0 quality=0 swap=1\n"
+                  "Fork frame device backend=dxvk owner=123 worker=1 attached=1 mesh_worker=0\n"
+                  "Fork retirement generation=2 submitted=1 reclaimed=1 owner=123\n" + replay(1))
+        verify_dxvk_replay(report, driver)
+        for token, changed in (("owner=123", "owner=9"), ("worker=1", "worker=0"),
+                               ("attached=1", "attached=0"), ("mesh_worker=0", "mesh_worker=1"),
+                               ("flags=0x844", "flags=0x840"), ("flags=0x844", "flags=0x44"),
+                               ("consumer=456", "consumer=123"), ("producer=123", "producer=98"),
+                               ("windowed=1", "windowed=0"), ("multisample=0", "multisample=4"),
+                               ("backend=dxvk", "backend=d3d9"), ("viewport=1280", "viewport=1920"),
+                               ("Graphics backend", "Vulkan unavailable\nGraphics backend")):
+            with self.subTest(token=token), self.assertRaises(RuntimeError):
+                verify_dxvk_replay(report.replace(token, changed, 1), driver)
+        for bad in ("", driver + "VK_ERROR_DEVICE_LOST", driver + "err:", driver + "unhandled opcode:"):
+            with self.assertRaises(RuntimeError):
+                verify_dxvk_replay(report, bad)
+
     def test_invalid_options_stop_before_staging(self):
         base = ['checkpoint', '.', '--scene-reuse']
         needed = ['--frame-replay', 'worker', '--fixed-step', '--draw-clock', '--d3d9']
         cases = [[], needed[2:], ['--frame-replay', 'inline', *needed[2:]],
                  needed + ['--only', 'land'], needed + ['--skirmish', 'tr']]
         cases.extend([arg for arg in needed if arg != missing] for missing in needed[2:])
+        dxvk = needed[:-1] + ['--dxvk-replay', '--only', 'space', '--verify-visibility']
+        cases.extend([dxvk + ['--d3d9'], dxvk + ['--skirmish', 'tr'], dxvk[:-1],
+                      dxvk[:-3], dxvk + ['--only', 'land'], dxvk + ['--frame-replay', 'inline']])
         with patch.object(checkpoint, 'idle', side_effect=AssertionError) as idle, contextlib.redirect_stderr(io.StringIO()):
             for args in cases:
                 with self.subTest(args=args), patch('sys.argv', base + args), self.assertRaises(SystemExit):

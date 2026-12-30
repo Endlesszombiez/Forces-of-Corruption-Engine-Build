@@ -242,6 +242,16 @@ class BattleFrames(unittest.TestCase):
         self.assertEqual((row['used'], row['poses'], row['late']), (7, 17, 1))
         self.assertEqual(row['age_ms']['n'], 1)
 
+    def test_rigid_diagnostics_are_not_poses(self):
+        log = (present(1, 5, 0, 10) + 'Fork rigid runs serial=2\nFork rigid setters serial=2 used=80\n'
+               'Fork rigid sync=5 poses=8 submitted=1 ready=1 used=0 late=0 rejected=0 worker=900 age=6200\n'
+               'Fork region id=2 tiles=2 changed=53 area=10000\n' + present(2, 5, 10, 11))
+        self.assertEqual(analyze(log, 5, 5)['rigid']['used'], 0)
+        self.assertEqual(pose_motion(log)['multi_tile'], 0)
+        for field in ('', 'unused=3', 'used=5x'):
+            with self.assertRaisesRegex(ValueError, 'rigid pose count'):
+                pose_motion(log.replace('used=0', field))
+
     def test_pose_motion(self):
         sample = 'Fork rigid sync=5 poses=8 submitted=1 ready=1 used=7 late=0 rejected=0 worker=900 age=6200\n'
         region = 'Fork region id=2 tiles=2 changed=53 area=10000\n'

@@ -212,7 +212,9 @@ HRESULT Create_Device(UINT adapter,D3DDEVTYPE type,HWND focus,DWORD flags,D3DPRE
         if(!parameters->Windowed || IsWindowVisible(focus) || IsWindowVisible(parameters->hDeviceWindow)) return D3DERR_INVALIDCALL;
         flags|=D3DCREATE_NOWINDOWCHANGES;
     }
-    // D3D9 scene submission and DXVK mesh submission are mutually exclusive.
+    // The full frame and legacy mesh workers cannot share a device.
+    // DXVK exposes the same D3D9 command interface. Its own command stream
+    // stays below the proxy and its GPU event queries still gate retirement.
     // Keep window operations, creation, reset and final Release on this thread.
     submission::mode=submission::Mode::Off;
     if (vulkan && development::Background() && !HD_Units_Active()) {
@@ -226,11 +228,19 @@ HRESULT Create_Device(UINT adapter,D3DDEVTYPE type,HWND focus,DWORD flags,D3DPRE
         if (submission::mode!=submission::Mode::Off) flags|=D3DCREATE_MULTITHREADED;
     }
     bool replay=false,worker=false;
-    if (!vulkan && development::Background() && parameters->Windowed && !HD_Units_Active()) {
+    if (development::Background() && parameters->Windowed && !HD_Units_Active() &&
+        submission::mode==submission::Mode::Off) {
         try {
             const auto option=development::Environment("EAW_FORK_FRAME_REPLAY");
-            worker=option=="worker";
-            replay=worker || option=="inline";
+            const bool dxvk=development::Environment("EAW_FORK_DXVK_REPLAY")=="1";
+            // Never silently switch a DXVK replay request to native D3D9
+            // when initialization fell back. Ordinary selection is unchanged.
+            if (vulkan==dxvk && (!dxvk || (development::Current().Installed &&
+                development::Environment("EAW_FORK_MESH_SUBMIT").empty() &&
+                development::Environment("EAW_FORK_WORKERS")!="0"))) {
+                worker=option=="worker";
+                replay=worker || (!dxvk && option=="inline");
+            }
         } catch (...) {}
         if (replay) flags|=D3DCREATE_MULTITHREADED;
     }
@@ -249,7 +259,15 @@ HRESULT Create_Device(UINT adapter,D3DDEVTYPE type,HWND focus,DWORD flags,D3DPRE
     if(engine::development::Current().Enabled)std::fprintf(stderr,"Development D3D CreateDevice: status=0x%08x adapter=%u type=%u focus=%p flags=0x%08x window=%p size=%ux%u windowed=%d format=%u depth=%u multisample=%u quality=%u swap=%u\n",static_cast<unsigned>(status),adapter,static_cast<unsigned>(type),static_cast<void*>(focus),flags,static_cast<void*>(parameters->hDeviceWindow),parameters->BackBufferWidth,parameters->BackBufferHeight,parameters->Windowed,static_cast<unsigned>(parameters->BackBufferFormat),static_cast<unsigned>(parameters->AutoDepthStencilFormat),static_cast<unsigned>(parameters->MultiSampleType),parameters->MultiSampleQuality,static_cast<unsigned>(parameters->SwapEffect));
     verbose::Log("graphics", "create status=0x%08x size=%ux%u windowed=%d", unsigned(status),
                  parameters->BackBufferWidth, parameters->BackBufferHeight, parameters->Windowed);
-    if(SUCCEEDED(status)) { device=replay ? frames::Attach(created,worker) : created; Reset_Device_Cache(); Bind_Render_Thread(); }
+    if(SUCCEEDED(status)) {
+        device=replay ? frames::Attach(created,worker) : created;
+        Reset_Device_Cache();
+        Bind_Render_Thread();
+        if (replay) std::fprintf(stderr,
+            "Fork frame device backend=%s owner=%lu worker=%u attached=%u mesh_worker=%u\n",
+            vulkan ? "dxvk" : "d3d9",GetCurrentThreadId(),unsigned(worker),
+            unsigned(device!=created && frames::Enabled()),unsigned(submission::mode!=submission::Mode::Off));
+    }
     else if(created) created->Release();
     return status;
 }

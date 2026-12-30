@@ -201,6 +201,14 @@ class FrameOverlap(unittest.TestCase):
         self.assertEqual(stats['presented'], 1)
         self.assertFalse(accepted(stats))
 
+    def test_only_sync_records_contribute_pose_counts(self):
+        log = (visual(11, 10) + replay(1, inside=0, sample=0) + 'Fork rigid runs serial=2 used=9\n'
+               + visual(12, 12).replace('used=6', 'used=0') + replay(2) + tick())
+        stats = analyze(log, 'worker')
+        self.assertTrue(accepted(stats))
+        self.assertEqual(stats['motion_example']['used'], 0)
+        self.assertFalse(accepted(analyze(log.replace('used=0', 'used=4x'), 'worker')))
+
     def test_motion_intersection(self):
         prev = visual(11, 10) + replay(1, inside=0, sample=0)
         current = visual(12, 12) + replay(2)

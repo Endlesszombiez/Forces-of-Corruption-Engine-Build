@@ -273,7 +273,9 @@ def main():
     parser.add_argument('--type-index', choices=('verify', '1'))
     parser.add_argument('--draw-clock', action='store_true')
     parser.add_argument('--frame-replay', choices=('inline', 'worker'),
-                        help='Check full-frame replay in normal-speed D3D9 space combat')
+                        help='Check full-frame replay in normal-speed space combat')
+    parser.add_argument('--dxvk-replay', action='store_true',
+                        help='Use the bundled Vulkan backend for the stock worker replay check')
     parser.add_argument('--transparent-pass', choices=TRANSPARENT_MODES)
     parser.add_argument('--rigid-runs', action='store_true')
     parser.add_argument('--independent-registers', action='store_true')
@@ -321,9 +323,12 @@ def main():
         parser.error('--wait-for-contact requires --release-camera')
     if args.release_camera and not (args.camera_frames and args.follow_combat and args.scene_reuse and args.rigid_frames):
         parser.error('--release-camera needs --camera-frames --follow-combat --scene-reuse --rigid-frames')
-    if args.frame_replay and not (args.d3d9 and args.fixed_step and args.draw_clock
+    if args.dxvk_replay and (args.d3d9 or args.only != 'space' or args.skirmish != 'base'
+                             or args.frame_replay != 'worker' or not args.scene_reuse or not args.verify_visibility):
+        parser.error('--dxvk-replay requires Vulkan, --only space, --frame-replay worker, --scene-reuse and --verify-visibility on stock')
+    if args.frame_replay and not ((args.d3d9 or args.dxvk_replay) and args.fixed_step and args.draw_clock
                                   and args.only in (None, 'space') and not args.cross_load):
-        parser.error('--frame-replay requires --d3d9 --fixed-step --draw-clock and a space battle')
+        parser.error('--frame-replay requires --d3d9 or --dxvk-replay, --fixed-step --draw-clock and a space battle')
     if args.scene_reuse and not (args.frame_replay == 'worker' and args.skirmish == 'base'):
         parser.error('--scene-reuse requires --frame-replay worker and the base skirmish')
     idle()
@@ -344,7 +349,7 @@ def main():
                     battle(exe, BUILD, sha, args.skirmish, kind, vulkan=not args.d3d9, fixed_step=args.fixed_step,
                            rigid_frames=args.rigid_frames and kind == 'space', particle_stream=args.particle_stream,
                            aim=args.aim, type_index=args.type_index, threat_terms=args.threat_terms,
-                           frame_replay=args.frame_replay if kind == 'space' else None,
+                           frame_replay=args.frame_replay if kind == 'space' else None, dxvk_replay=args.dxvk_replay,
                            scene_reuse=args.scene_reuse and kind == 'space',
                            rigid_runs=args.rigid_runs and kind == 'space', offscreen_worlds=args.offscreen_worlds,
                            offscreen_views=args.offscreen_views, share_assets=args.share_assets,
