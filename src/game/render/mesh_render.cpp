@@ -344,8 +344,8 @@ std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pa
 }
 
 // Collect a bounded, consecutive part of the current sorted pass. All task
-// reads finish before the first binding. The descriptors remain local to ACT.
-// Capture_Mesh independently pins geometry and emits an ordered DrawMesh for
+// reads finish before the first binding. Proxies remain local to ACT.
+// Capture_Mesh uses tape-owned pins and emits an ordered DrawMesh for
 // each draw, with its own timestamps and lifetime ticket. No task, proxy,
 // transform context or effect object is passed to the graphics thread.
 unsigned Draw_Rigid_Run(void** first,void** last,void* effect,void* context) {
@@ -469,6 +469,19 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
     }
     if (low) std::memcpy(storage,bindings.constants,16*low);
     if (high) std::memcpy(storage+16*low,bindings.constants+4*first,16*high);
+    if (frames::independent_registers && shared && pose && check && check->writes[check->index].Valid() && tape.offer) {
+        const auto& state=Transforms();
+        if (mesh_world::Record_Independent(tape,mesh,*pose,state.World_Rows,state.View,state.Projection,
+                                           reinterpret_cast<float*>(storage))) {
+            check->last=nullptr;
+            check->compacted=true;
+            ++check->stats.maps;
+            ++check->stats.compact;
+            check->stats.bytes+=144;
+            result=S_OK;
+            return true;
+        }
+    }
     if (tape.view_open) {
         const auto& state=Transforms();
         if (mesh_world::Share(tape,mesh,pose,state.World_Rows,state.View,state.Projection,

@@ -148,8 +148,10 @@ struct View_Draw {
 struct Mapped_Index {
     const Mapped_Draw* entries[512]{};
     static void Publish(frames::Tape& tape,const Mapped_Draw& draw) noexcept {
+        if (!tape.offer) return;
+        if (!tape.mesh_index) tape.mesh_index=tape.Optional<Library>();
         auto* library=static_cast<Library*>(tape.mesh_index);
-        if (!library || !tape.offer) return;
+        if (!library) return;
         if (!library->mapped) library->mapped=tape.Optional<Mapped_Index>();
         if (!library->mapped) return;
         const auto key=Library::Key(draw.mesh,draw.pair.id);
@@ -169,6 +171,71 @@ struct Mapped_Index {
     }
 };
 
+// Independent source format for moving objects without a compatible
+// neighbor. The earlier native commit, including all pixel state, stays
+// in order. No static lane is inherited. Only publish after the graphics
+// decoder exactly reproduces the entire effective native upload.
+inline bool Record_Independent(frames::Tape& tape,const frames::Mesh& mesh,const Capture& capture,
+                               const void* rows,const void* view,const void* projection,
+                               float* storage) noexcept {
+    const auto& pair=capture.endpoints;
+    if (!mesh.shared || !tape.Publishing_Assets() || capture.serial!=tape.serial ||
+        !capture.grouped || !pair.id || capture.semantics!=(World|Clip|Eye|Light) ||
+        mesh.count || mesh.low>255 || mesh.high_count>255-mesh.low ||
+        (mesh.high_count && (mesh.high_first<mesh.low || mesh.high_first>255-mesh.high_count)) ||
+        mesh.low+mesh.high_count<=9 || !storage || mesh.constants!=storage ||
+        ((_mm_getcsr()^tape.controls)&~63u)) return false;
+    if (pair.previous.row[3]==pair.current.row[3] && pair.previous.row[7]==pair.current.row[7] &&
+        pair.previous.row[11]==pair.current.row[11]) return false;
+    const auto bytes=16*(mesh.low+mesh.high_count);
+    if (!tape.Last_Reservation(storage,bytes)) return false;
+    Snapshot pose{};
+    if (!pair.Interpolate(capture.alpha,pose.sampled) || std::memcmp(&pose.sampled,rows,sizeof pose.sampled) ||
+        std::memcmp(&pose.sampled,capture.sampled,sizeof pose.sampled)) return false;
+    pose.semantics=capture.semantics;
+    pose.inputs=capture.inputs;
+    float reference[3][16];
+    Snapshot::Reference(capture,pose.sampled,view,projection,reference);
+    Snapshot::Binding clip{};
+    if (!Snapshot::Locate(mesh,reference[2],clip) || clip.ambiguous) return false;
+    alignas(16) float scratch[4*255],packed[4*255];
+    std::memcpy(scratch,storage,bytes);
+    auto layout=mesh;
+    layout.constants=scratch;
+    pose.output={scratch+4*clip.offset,2,tape.controls,clip.transpose};
+    Register_Map map;
+    if (!pose.Compile_Object(layout,reference[0],clip,scratch) || !Register_Map::Read(pose,layout,map)) return false;
+    unsigned w=0;
+    if (!map.Static_Registers(storage,packed,w,false)) return false;
+    const auto saved=tape.optional_used;
+    auto* last=tape.pose_camera;
+    const auto* camera=Pose_Camera::Intern(tape,view,projection);
+    auto* own=camera ? tape.Optional<Mapped_Draw::Independent>() : nullptr;
+    if (own) {
+        *own={camera,&tape.result,capture.inputs,w};
+        Mapped_Draw cmd{mesh,nullptr,map,pair,capture.alpha,capture.observe,own};
+        cmd.mesh.table=nullptr;
+        cmd.mesh.constants=packed;
+        if (cmd.Build(pose,scratch) && !std::memcmp(scratch,storage,bytes)) {
+            cmd.mesh.constants=storage;
+            tape.used-=144;
+            if (auto* stored=tape.Store("DrawMesh",std::move(cmd))) {
+                std::memcpy(storage,packed,bytes-144);
+                Mapped_Index::Publish(tape,*stored);
+                ++tape.result.independent_expected;
+                ++tape.result.mapped_expected;
+                ++tape.result.deferred_sources;
+                ++tape.result.object_outputs;
+                return true;
+            }
+            tape.used+=144;
+        }
+    }
+    tape.optional_used=saved;
+    tape.pose_camera=last;
+    return false;
+}
+
 // Translated views retain their actual state operations and bind flags.
 // Validate against the fresh native upload before removing it. The worker
 // reconstructs all object lanes from the source pose and new camera, plus
@@ -184,26 +251,24 @@ struct Mapped_View {
     bool indices=false,stream=false,observe=false,moving=false;
 
     bool Project(Snapshot& pose,const void* view,float alpha,const Object_Inputs& values,float* packed) const noexcept {
-        pose=*source->base;
-        pose.output={};
+        if (!source->Base(pose)) return false;
         pose.endpoints=source->pair;
         pose.alpha=alpha;
         pose.inputs=values;
         std::memcpy(pose.view,view,sizeof pose.view);
         if (alpha==1.f) pose.sampled=source->pair.current;
         else if (!source->pair.Interpolate(alpha,pose.sampled)) return false;
-        const auto& mesh=source->mesh;
-        std::memcpy(packed,mesh.constants,16*(mesh.low+mesh.high_count));
-        return source->map.Expand(pose,packed);
+        return source->Registers(pose,packed);
     }
     bool Compile(const frames::Mesh& fresh,const Capture& capture,const void* rows,
                  const void* view,const void* projection) noexcept {
-        if (!source || !output || !source->base || !source->mesh.constants || !fresh.constants ||
+        if (!source || !output || !source->mesh.constants || !fresh.constants ||
             capture.serial!=output->serial || !capture.endpoints.id || fresh.count ||
             !(capture.alpha>source->alpha && capture.alpha<=1.f) ||
             !Library::Same(source->mesh,fresh) || fresh.low>255 || fresh.high_count>255-fresh.low ||
             ((_mm_getcsr()^output->controls)&~63u)) return false;
-        const auto& base=*source->base;
+        Snapshot base;
+        if (!source->Base(base)) return false;
         const auto& pair=source->pair;
         const auto& other=capture.endpoints;
         if (pair.id!=other.id || pair.laser!=other.laser ||
@@ -273,6 +338,10 @@ struct Mapped_View {
         const auto status=mesh.Submit_View(device,packed,indices,stream);
         if (FAILED(status)) return status;
         auto& stats=output->result;
+        if (source->own) {
+            ++stats.independent_views;
+            stats.independent_moved+=moving;
+        }
         ++stats.mapped_view_draws;
         ++stats.view_meshes;
         ++stats.view_poses;
@@ -282,7 +351,11 @@ struct Mapped_View {
         if (moving) {
             ++stats.mapped_view_moved;
             ++stats.view_moved;
-            if (observe) output->Observe(pose.endpoints.id,pose.sampled.row,frames::Stamp());
+            if (observe) {
+                const auto at=frames::Stamp();
+                if (source->own && !stats.independent_at) stats.independent_at=at;
+                output->Observe(pose.endpoints.id,pose.sampled.row,at);
+            }
         }
         return status;
     }

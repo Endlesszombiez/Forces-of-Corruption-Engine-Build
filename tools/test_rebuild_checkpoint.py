@@ -266,6 +266,7 @@ def main():
                         help='Check full-frame replay in normal-speed D3D9 space combat')
     parser.add_argument('--transparent-pass', choices=TRANSPARENT_MODES)
     parser.add_argument('--rigid-runs', action='store_true')
+    parser.add_argument('--independent-registers', action='store_true')
     parser.add_argument('--share-assets', action='store_true')
     parser.add_argument('--offscreen-views', action='store_true',
                         help='Check fresh translated views against fenced offscreen snapshots')
@@ -289,6 +290,8 @@ def main():
     args = parser.parse_args()
     if args.continue_campaign and (args.only != 'campaign' or args.cross_load or args.skirmish != 'base'):
         parser.error('--continue-campaign requires --only campaign on stock FoC')
+    if args.independent_registers and not (args.share_assets and args.rigid_runs):
+        parser.error('--independent-registers requires --share-assets --rigid-runs')
     if args.share_assets and not (args.scene_reuse and args.release_camera and args.only == 'space'):
         parser.error('--share-assets requires --only space --scene-reuse --release-camera')
     if args.offscreen_views and not (args.offscreen_worlds and args.release_camera):
@@ -332,6 +335,7 @@ def main():
                            scene_reuse=args.scene_reuse and kind == 'space',
                            rigid_runs=args.rigid_runs and kind == 'space', offscreen_worlds=args.offscreen_worlds,
                            offscreen_views=args.offscreen_views, share_assets=args.share_assets,
+                           independent_registers=args.independent_registers,
                            transparent_pass=args.transparent_pass if kind == 'space' else None,
                            verify_visibility=args.verify_visibility and kind == 'space',
                            release_camera=args.release_camera and kind == 'space',

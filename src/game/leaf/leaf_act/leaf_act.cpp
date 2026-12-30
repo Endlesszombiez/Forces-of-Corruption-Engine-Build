@@ -1347,6 +1347,8 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                         engine::development::Environment("EAW_FORK_SCENE_REUSE")=="1";
                     engine::graphics::frames::share_assets=engine::graphics::frames::scene_reuse &&
                         engine::development::Environment("EAW_FORK_SHARE_ASSETS")=="1";
+                    engine::graphics::frames::independent_registers=engine::graphics::frames::share_assets &&
+                        engine::development::Environment("EAW_FORK_INDEPENDENT_REGISTERS")=="1";
                     engine::graphics::frames::offscreen_worlds=engine::graphics::frames::scene_reuse &&
                         engine::development::Environment("EAW_FORK_OFFSCREEN_WORLDS")=="1";
                     engine::graphics::frames::offscreen_views=engine::graphics::frames::offscreen_worlds &&

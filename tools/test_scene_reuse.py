@@ -58,6 +58,21 @@ class SceneReuse(unittest.TestCase):
             with self.subTest(change=old), self.assertRaises(RuntimeError):
                 offscreen_coverage(log.replace(old, new, 1))
 
+    def test_independent_registers(self):
+        from test_combat import independent_coverage
+        from test_view_snapshot import valid
+
+        log = (valid() + 'Fork mapped draws sync=123 serial=1 expected=3 submitted=3\n'
+               + 'Fork mapped view sync=123 source=1 serial=2 expected=2 submitted=2 moved=1\n'
+               + 'Fork independent registers serial=1 expected=2 submitted=2 views=0 moved=0 first=0\n'
+               + 'Fork independent registers serial=2 expected=0 submitted=0 views=2 moved=1 first=391\n')
+        self.assertEqual(independent_coverage(log), dict(packed=2, translated=2, moved=1, first_inside=1))
+        for old, new in [('first=391', 'first=320'), ('submitted=2 views=0', 'submitted=1 views=0'),
+                         ('views=2 moved=1', 'views=2 moved=0'), ('source=1', 'source=2'),
+                         ('views=2', 'views=4'), ('generation=4', 'generation=6')]:
+            with self.subTest(change=old), self.assertRaises(RuntimeError):
+                independent_coverage(log.replace(old, new, 1))
+
     def test_asset_ownership(self):
         from test_combat import asset_coverage
         from test_view_snapshot import valid

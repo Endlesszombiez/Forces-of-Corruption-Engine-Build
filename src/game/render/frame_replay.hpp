@@ -357,6 +357,7 @@ static bool Offscreen_Candidate(const Slot& slot,HRESULT status) noexcept {
         t.world.before && t.world.through && !t.rejected && display_updates.Closed() &&
         t.revision==resource_revision && t.generation==channel.generation && t.device==channel.real &&
         t.result.deferred_sources==t.result.source_draws && t.result.object_outputs==t.result.object_draws &&
+        t.result.independent_expected==t.result.independent_draws &&
         t.result.mapped_expected==t.result.mapped_draws;
 }
 static Slot* World_Source(unsigned long long serial,float alpha,bool translated) noexcept {
@@ -613,6 +614,9 @@ void Complete(const char* reason) noexcept {
     if (scene_reuse) std::fprintf(stderr,
         "Fork transparent sync=%u serial=%llu runs=%u ops=%u bytes=%u draws=%u heat=%u reused=%u recorded=%u submitted=%u capacity=%u\n",
         sync,serial,r.pass_runs,r.pass_ops,r.pass_bytes,r.pass_draws,r.heat_draws,r.pass_reused,packed.ops,packed.draws,packed.capacity);
+    if (r.independent_expected || r.independent_views) std::fprintf(stderr,
+        "Fork independent registers serial=%llu expected=%u submitted=%u views=%u moved=%u first=%lld\n",
+        serial,r.independent_expected,r.independent_draws,r.independent_views,r.independent_moved,r.independent_at);
     if (r.mapped_expected) std::fprintf(stderr,"Fork mapped draws sync=%u serial=%llu expected=%u submitted=%u\n",
         sync,serial,r.mapped_expected,r.mapped_draws);
     if (r.object_outputs) std::fprintf(stderr,"Fork object registers sync=%u serial=%llu compiled=%u draws=%u\n",
@@ -640,7 +644,8 @@ void Complete(const char* reason) noexcept {
         q.available=&slot;
     } else if (status==S_OK && !q.failed && generation==q.generation && t.world.through && !slot.Dependent()) {
         const char* veto=t.rejected ? t.rejected : !slot.acquired ? "entry_state" :
-            (r.deferred_sources!=r.source_draws || r.object_outputs!=r.object_draws || r.mapped_draws!=r.mapped_expected) ? "unwritten_registers" :
+            (r.deferred_sources!=r.source_draws || r.object_outputs!=r.object_draws || r.mapped_draws!=r.mapped_expected ||
+             r.independent_expected!=r.independent_draws) ? "unwritten_registers" :
             !t.world.meshes ? "no_mesh" : t.revision!=resource_revision ? "resource_write" : nullptr;
         if (!veto) q.available=&slot;
         else std::fprintf(stderr,"Fork scene miss sync=%u serial=%llu reason=%s\n",sync,serial,veto);

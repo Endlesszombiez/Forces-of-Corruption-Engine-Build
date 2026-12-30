@@ -70,7 +70,9 @@ void Translated(const mw::Mapped_Draw& draw,bool transpose,float alpha) {
     destination.serial=75;
     destination.controls=_mm_getcsr();
     auto pair=draw.pair;
-    Snapshot camera=*draw.base;
+    Snapshot camera;
+    CHECK(draw.Base(camera));
+    const auto projection=camera.projection[0];
     camera.view[12]-=3;
     camera.view[13]+=1;
     camera.inputs.eye[0]+=3;
@@ -80,7 +82,8 @@ void Translated(const mw::Mapped_Draw& draw,bool transpose,float alpha) {
     const auto target=camera.sampled;
     Mesh fresh=draw.mesh;
     Upload expected,upload;
-    std::memcpy(expected,draw.mesh.constants,sizeof expected);
+    Snapshot prior;
+    CHECK(draw.Build(prior,expected));
     expected[16]=-21; expected[43]=-0.f;
     if (camera.inputs.light_lanes==3) expected[39]=47;
     Encode(expected,camera,transpose);
@@ -116,7 +119,7 @@ void Translated(const mw::Mapped_Draw& draw,bool transpose,float alpha) {
     ++fresh.stride; reject(); --fresh.stride;
     --capture.serial; reject(); ++capture.serial;
     capture.semantics|=mw::Fixed_Pose; reject(); capture.semantics=camera.semantics;
-    camera.projection[0]+=1; reject(); camera.projection[0]=draw.base->projection[0];
+    camera.projection[0]+=1; reject(); camera.projection[0]=projection;
     for (float invalid:{draw.alpha,.25f,1.1f,std::numeric_limits<float>::quiet_NaN()}) {
         capture.alpha=invalid;
         reject();
@@ -174,6 +177,8 @@ void Translated(const mw::Mapped_Draw& draw,bool transpose,float alpha) {
         const unsigned success=unsigned(SUCCEEDED(status));
         CHECK(destination.result.mapped_view_draws==success);
         CHECK(destination.result.mapped_view_moved==success);
+        CHECK(destination.result.independent_views==(draw.own ? success : 0));
+        CHECK(destination.result.independent_moved==destination.result.independent_views);
         CHECK(destination.points==success);
         if (success) {
             const auto& receipt=destination.receipts[0];
@@ -238,6 +243,62 @@ void Mapped(const Snapshot& base,const Mesh& mesh,const Register_Map& map,
           base.result->world_draws==1 && !std::memcmp(mesh.constants,original,sizeof original));
 }
 
+void Independent(const Snapshot& pose,const Mesh& layout,const Upload& original,bool transpose) {
+    const auto saved=std::exchange(gfx::frames::share_assets,true);
+    for (unsigned capacity:{unsigned(sizeof(Upload)),4096u}) {
+        gfx::frames::Tape tape;
+        CHECK(tape.Init(capacity));
+        tape.serial=74;
+        tape.controls=_mm_getcsr();
+        tape.Start_World(pose.alpha);
+        auto pins=std::make_shared<gfx::mesh_inputs::Pins>();
+        tape.geometry_page=pins;
+        Mesh mesh=layout;
+        mesh.shared=pins.get();
+        auto* storage=static_cast<float*>(tape.Space(sizeof original));
+        std::memcpy(storage,original,sizeof original);
+        mesh.constants=storage;
+        mw::Capture capture(&mesh,pose.endpoints,&pose.sampled,pose.alpha);
+        capture.serial=tape.serial;
+        capture.semantics=pose.semantics;
+        capture.inputs=pose.inputs;
+        capture.grouped=capture.observe=true;
+        const auto record=[&] {
+            return mw::Record_Independent(tape,mesh,capture,&pose.sampled,pose.view,pose.projection,storage);
+        };
+        ++capture.serial;
+        CHECK(!record());
+        --capture.serial;
+        for (unsigned i:{3u,12u,20u,36u}) {
+            storage[i]+=1;
+            CHECK(!record());
+            storage[i]=original[i];
+        }
+        tape.optional_used=1024*1024;
+        CHECK(!record() && !tape.pose_camera);
+        tape.optional_used=0;
+        CHECK(!tape.count && !tape.result.independent_expected && !tape.mesh_index);
+        if (capacity==sizeof original) {
+            CHECK(!record() && !tape.optional_used && !tape.pose_camera && !tape.count);
+            CHECK(tape.used==sizeof original && !std::memcmp(storage,original,sizeof original));
+            continue;
+        }
+        CHECK(record() && tape.result.independent_expected==1 && tape.result.mapped_expected==1);
+        auto* library=static_cast<mw::Library*>(tape.mesh_index);
+        CHECK(library && library->mapped);
+        const auto* cmd=library->mapped->Find(mesh,pose.endpoints.id);
+        CHECK(cmd && cmd->own && !cmd->base && cmd->mesh.constants==storage);
+        CHECK(!std::memcmp(storage,original+16,16) && !std::memcmp(storage+4,original+40,16));
+        Device failed{original,D3DERR_DEVICELOST};
+        CHECK(cmd->Submit(&failed)==D3DERR_DEVICELOST && !tape.result.independent_draws);
+        Device success{original,S_OK};
+        CHECK(cmd->Submit(&success)==S_OK && tape.result.independent_draws==1 && tape.result.mapped_draws==1);
+        Translated(*cmd,transpose,.75f);
+        Translated(*cmd,transpose,1.f);
+    }
+    gfx::frames::share_assets=saved;
+}
+
 void Cases(unsigned lanes,bool transpose) {
     Snapshot pose{};
     pose.endpoints.id=5;
@@ -282,6 +343,7 @@ void Cases(unsigned lanes,bool transpose) {
     CHECK(map.Expand(pose,packed) && !std::memcmp(packed,expected,sizeof packed));
     CHECK(pose.Materialize() && !std::memcmp(packed,storage,sizeof packed));
     Mapped(pose,mesh,map,expected,transpose);
+    Independent(pose,mesh,expected,transpose);
 
     // A later pass has different pose data and inherited scalar values.
     // Discard every original placement pointer before expanding it.

@@ -262,6 +262,64 @@ def offscreen_coverage(log):
     return dict(samples=len(sources), mapped=total, retimed=retimed, overlapping_packets=inside)
 
 
+def independent_coverage(log):
+    """Count only successful independently packed uploads with real source and worker receipts."""
+    from analyze_frame_overlap import FRAME, TICK
+    from analyze_scene_reuse import fields
+
+    frames, sources, translated, receipts, ticks, snapshots = {}, {}, {}, {}, {}, {}
+    for line in log.splitlines():
+        if match := TICK.fullmatch(line):
+            sync, start, end = map(int, match.groups())
+            ticks.setdefault(sync, []).append((start, end))
+        for prefix, table in (('Fork replay ', frames), ('Fork mapped draws ', sources),
+                              ('Fork mapped view ', translated), ('Fork view snapshot ', snapshots),
+                              ('Fork independent registers ', receipts)):
+            if not line.startswith(prefix):
+                continue
+            if table is frames:
+                require(FRAME.fullmatch(line), f'Malformed replay {line}')
+            if table is receipts:
+                require(re.fullmatch(r'Fork independent registers serial=\d+ expected=\d+ submitted=\d+ '
+                                     r'views=\d+ moved=\d+ first=\d+', line), f'Invalid packed receipt {line}')
+            row = fields(line)
+            require(row['serial'] not in table, f'Duplicate packed record {line}')
+            table[row['serial']] = row
+            break
+    packed = views = moved = inside = 0
+    for serial, row in receipts.items():
+        frame = frames.get(serial)
+        require(frame and frame['mode'] == 'worker' and frame['producer'] != frame['consumer']
+                and not frame['errors'], f'Invalid packed frame {serial}')
+        if row['expected']:
+            source = sources.get(serial)
+            require(source and source['sync'] == frame['sync'] and not (row['views'] or row['moved'] or row['first'])
+                    and row['expected'] == row['submitted'] <= source['submitted'] == source['expected']
+                    <= frame['meshes'], f'Invalid packed source {serial}')
+            packed += row['submitted']
+            continue
+        view = translated.get(serial)
+        prior = receipts.get(serial - 1)
+        snapshot = snapshots.get(serial)
+        require(view and prior and prior['expected'] and snapshot and not snapshot['errors']
+                and view['source'] == snapshot['source'] == serial - 1 and not row['submitted']
+                and snapshot['sync'] == frame['sync'] and snapshot['present_id'] == frame['present_id']
+                and snapshot['moved'] >= view['moved']
+                and view['sync'] == frame['sync'] == frames[serial - 1]['sync']
+                and frame['generation'] == frames[serial - 1]['generation']
+                and 0 < row['views'] <= view['expected'] == view['submitted'] <= frame['meshes']
+                and row['moved'] <= min(row['views'], view['moved']), f'Invalid packed view {serial}')
+        views += row['views']
+        moved += row['moved']
+        at = row['first']
+        if at:
+            require(row['moved'] and frame['first_draw'] <= at <= frame['last_draw'], f'Bad packed stamp {serial}')
+            if any(a < at < b for a, b in ticks.get(frame['sync'] + 1, ())):
+                inside += 1
+    require(packed and views and moved, 'No moving independently packed mesh in a translated view')
+    return dict(packed=packed, translated=views, moved=moved, first_inside=inside)
+
+
 def asset_coverage(log):
     """Join ACT ownership, translated leases and successful graphics submissions."""
     from analyze_frame_overlap import FRAME
@@ -515,7 +573,7 @@ def camera_contact(play):
         int(tracked) >= 4 and 0 < int(nearby) <= int(moved) for _, tracked, moved, nearby in rows) >= 12
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False, transparent_pass=None, wait_for_contact=False, rigid_runs=False, offscreen_worlds=False, offscreen_views=False, share_assets=False):
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False, transparent_pass=None, wait_for_contact=False, rigid_runs=False, offscreen_worlds=False, offscreen_views=False, share_assets=False, independent_registers=False):
     require(not wait_for_contact or release_camera, 'Contact check requires camera release')
     require(not offscreen_views or (offscreen_worlds and release_camera),
             'Offscreen views require offscreen worlds and camera release')
@@ -594,6 +652,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
         env.update(EAW_FORK_SCENE_REUSE='1', EAW_FORK_FRAME_METRICS='regions')
         if share_assets:
             env['EAW_FORK_SHARE_ASSETS'] = '1'
+            if independent_registers:
+                env['EAW_FORK_INDEPENDENT_REGISTERS'] = '1'
         if offscreen_worlds:
             env['EAW_FORK_OFFSCREEN_WORLDS'] = '1'
             if offscreen_views:
@@ -724,6 +784,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
         print('Retirement', retirement, flush=True)
         if share_assets:
             print('Translated assets', asset_coverage(gameplay), flush=True)
+        if independent_registers:
+            print('Independent packed registers', independent_coverage(gameplay), flush=True)
         if offscreen_views:
             print('Offscreen translated CPU replay', offscreen_view_coverage(gameplay), flush=True)
         if offscreen_worlds:

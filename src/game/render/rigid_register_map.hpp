@@ -1,5 +1,5 @@
 #pragma once
-#include "mesh_world.hpp"
+#include "pose_command.hpp"
 
 namespace engine::graphics::mesh_world {
 // Decode one proven object output into offsets only. The tape may already
@@ -67,6 +67,22 @@ public:
         return at-clip<4 || at-world<3 || at==eye || (at==light && lane<lanes);
     }
 
+    // An independent draw can remove all nine registers while retaining
+    // the scalar sharing float3 light. Keep the two device spans packed.
+    bool Static_Registers(const float* source,float* target,unsigned& light_w,bool unpack) const noexcept {
+        if (!lanes || !source || !target) return false;
+        if (!unpack) std::memcpy(&light_w,source+4*light+3,4);
+        unsigned n=0;
+        for (unsigned i=0;i<unsigned(low)+high_count;++i) {
+            if (i-clip<4 || i-world<3 || i==eye || i==light) continue;
+            if (unpack) std::memcpy(target+4*i,source+4*n,16);
+            else std::memcpy(target+4*n,source+4*i,16);
+            ++n;
+        }
+        if (unpack && lanes==3) std::memcpy(target+4*light+3,&light_w,4);
+        return n+9==unsigned(low)+high_count;
+    }
+
     // Later commits need only owned pose data and the packed constant copy.
     // Validate all derived values before changing even one register.
     bool Expand(const Snapshot& pose,float* packed) const noexcept {
@@ -96,15 +112,46 @@ struct Mapped_Draw {
     float alpha;
     bool observe;
 
+    // A pass with different native state gets its own static registers
+    // and fresh inputs. It cannot inherit a neighboring mesh's bindings.
+    struct Independent {
+        const Pose_Camera* camera;
+        frames::Tape::Result* result;
+        Object_Inputs inputs;
+        unsigned light_w;
+    };
+    const Independent* own=nullptr;
+    bool Base(Snapshot& pose) const noexcept {
+        if (own) {
+            if (base || !own->camera) return false;
+            pose={};
+            pose.semantics=World|Clip|Eye|Light;
+            pose.inputs=own->inputs;
+            pose.result=own->result;
+            std::memcpy(pose.view,own->camera->view,64);
+            std::memcpy(pose.projection,own->camera->projection,64);
+        } else {
+            if (!base) return false;
+            pose=*base;
+            pose.output={};
+        }
+        return true;
+    }
+    bool Registers(const Snapshot& pose,float* packed) const noexcept {
+        if (!mesh.constants || mesh.low>255 || mesh.high_count>255-mesh.low) return false;
+        if (own) {
+            unsigned w=own->light_w;
+            if (!map.Static_Registers(mesh.constants,packed,w,true)) return false;
+        } else std::memcpy(packed,mesh.constants,16*(mesh.low+mesh.high_count));
+        return map.Expand(pose,packed);
+    }
     bool Build(Snapshot& pose,float* packed) const noexcept {
-        pose=*base;
-        pose.output={};
+        if (!Base(pose)) return false;
         pose.endpoints=pair;
         pose.alpha=alpha;
         pose.observe=observe;
         if (!pair.Interpolate(alpha,pose.sampled)) return false;
-        std::memcpy(packed,mesh.constants,16*(mesh.low+mesh.high_count));
-        return map.Expand(pose,packed);
+        return Registers(pose,packed);
     }
     template<class Device> HRESULT Submit(Device* device) const noexcept {
         alignas(16) float packed[4*255];
@@ -126,7 +173,8 @@ struct Mapped_Draw {
         }
         const auto hr=mesh.Submit(device,packed);
         if (SUCCEEDED(hr)) {
-            auto& stats=*base->result;
+            auto& stats=*pose.result;
+            if (own) ++stats.independent_draws;
             ++stats.mapped_draws;
             ++stats.source_draws;
             ++stats.object_draws;

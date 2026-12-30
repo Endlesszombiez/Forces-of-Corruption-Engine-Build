@@ -45,7 +45,7 @@ inline thread_local Display_Updates display_updates;
 // command values, retained D3D references and declared output spans. A
 // first-view register output becomes read-only at the worker join.
 inline thread_local unsigned long long resource_revision=0;
-inline thread_local bool share_assets=false;
+inline thread_local bool share_assets=false,independent_registers=false;
 inline thread_local float sample_alpha=-1.f;
 
 class Tape {
@@ -88,6 +88,8 @@ public:
         unsigned pose_draws=0,pose_endpoints=0;
         unsigned deferred_sources=0,cached_sources=0,source_draws=0;
         unsigned object_outputs=0,object_draws=0;
+        long long independent_at=0;
+        unsigned independent_expected=0,independent_draws=0,independent_views=0,independent_moved=0;
         unsigned mapped_draws=0,mapped_expected=0;
         unsigned mapped_samples=0,mapped_retimed=0;
         unsigned mapped_view_expected=0,mapped_view_draws=0,mapped_view_moved=0;
