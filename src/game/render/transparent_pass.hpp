@@ -10,9 +10,10 @@ namespace engine::graphics::frames {
 class Transparent_Pass {
     enum class Kind : DWORD {
         Reference,Render,Sampler,Stage,Fvf,Frequency,Primitive,Indexed,
-        VertexF,PixelF,VertexI,PixelI,VertexB,PixelB,
+        VertexF,PixelF,VertexI,PixelI,VertexB,PixelB,Material,
         Texture,Declaration,Stream,Indices,VertexShader,PixelShader
     };
+    static constexpr unsigned material_bytes=(sizeof(D3DMATERIAL9)+15u)&~15u;
     struct Pair { DWORD b,c; };
     struct Op {
         Kind kind;
@@ -26,6 +27,7 @@ class Transparent_Pass {
         bool Issue(Pass_Bindings& bindings) const noexcept {
             ++bindings.stats->states;
             switch (kind) {
+            case Kind::Material: ++bindings.stats->materials; break;
             case Kind::Texture:
                 return a>=16 || bindings.Resource(bindings.textures[a],pin);
             case Kind::VertexShader: return bindings.Resource(bindings.vs,pin);
@@ -45,6 +47,7 @@ class Transparent_Pass {
             case Kind::VertexF: case Kind::PixelF: case Kind::VertexI: case Kind::PixelI:
                 return 16*values.b;
             case Kind::VertexB: case Kind::PixelB: return (4*values.b+15)&~15u;
+            case Kind::Material: return material_bytes;
             case Kind::Indexed: case Kind::Stream: return 16;
             default: return 0;
             }
@@ -69,6 +72,7 @@ class Transparent_Pass {
             case Kind::PixelI: return d->SetPixelShaderConstantI(a,reinterpret_cast<const int*>(extra),values.b);
             case Kind::VertexB: return d->SetVertexShaderConstantB(a,reinterpret_cast<const BOOL*>(extra),values.b);
             case Kind::PixelB: return d->SetPixelShaderConstantB(a,reinterpret_cast<const BOOL*>(extra),values.b);
+            case Kind::Material: return d->SetMaterial(reinterpret_cast<const D3DMATERIAL9*>(extra));
             case Kind::Texture: return d->SetTexture(a,static_cast<IDirect3DBaseTexture9*>(pin));
             case Kind::Declaration: return d->SetVertexDeclaration(static_cast<IDirect3DVertexDeclaration9*>(pin));
             case Kind::Stream: {
@@ -283,6 +287,13 @@ public:
     }
     Transparent_Pass(const Transparent_Pass&)=delete;
     Transparent_Pass& operator=(const Transparent_Pass&)=delete;
+    static bool Material(const D3DMATERIAL9* value) noexcept {
+        if (!current || current->phase || !value) return false;
+        // Preserve float bits. Only the tape owns the alignment padding.
+        std::byte payload[material_bytes]{};
+        std::memcpy(payload,value,sizeof(*value));
+        return Append({Kind::Material,0},payload,material_bytes);
+    }
     static bool Render(D3DRENDERSTATETYPE key,DWORD value) noexcept {
         return unsigned(key)<256 && Append({Kind::Render,DWORD(key),value});
     }

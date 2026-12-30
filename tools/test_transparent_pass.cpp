@@ -56,6 +56,11 @@ struct Device {
         depth=7;
     }
     IDirect3DDevice9* Ptr() { return reinterpret_cast<IDirect3DDevice9*>(this); }
+    static HRESULT STDMETHODCALLTYPE Material(Device* d,const D3DMATERIAL9* value) {
+        CHECK(value->Power==3.f && value->Diffuse.g==1.f);
+        d->Mark(value->Specular.b==0.f ? 'M' : 'L');
+        return S_OK;
+    }
     static HRESULT STDMETHODCALLTYPE Render(Device* d,D3DRENDERSTATETYPE state,DWORD value) {
         CHECK(state==D3DRS_ZWRITEENABLE && value<=1);
         d->depth=value;
@@ -100,6 +105,7 @@ struct Device {
     }
     Device() {
         static_assert(sizeof(void*)==8);
+        slots[49]=reinterpret_cast<void*>(&Material);
         slots[57]=reinterpret_cast<void*>(&Render);
         slots[65]=reinterpret_cast<void*>(&Bind);
         slots[69]=reinterpret_cast<void*>(&Sampler);
@@ -288,6 +294,9 @@ void SortedState() {
     auto source=std::make_unique<Tape>(),view=std::make_unique<Tape>();
     share_assets=independent_registers=true;
     Begin(*source,d);
+    D3DMATERIAL9 data{};
+    data.Power=3.f;
+    data.Diffuse.g=1.f;
     source->serial=8;
     source->tick_geometry=std::make_shared<int>(1);
     source->tick_material=std::make_shared<int>(2);
@@ -298,14 +307,15 @@ void SortedState() {
         Pass sorted(Pass::Sorted{});
         CHECK(Pass::Texture(2,d.texture.Ptr()));
         CHECK(Pass::Constants(false,5,values,2));
+        CHECK(Pass::Material(&data));
         CHECK(!Pass::Draw(D3DPT_TRIANGLESTRIP,1,2));
         CHECK(Pass::Fvf(fvf));
     }
     source->Close_World();
     End(*source,d);
     source->Execute();
-    CHECK(!std::strcmp(d.order,"BTVFE") && d.texture.refs==2);
-    CHECK(source->result.state_applied==3 && source->world.packed.states==3 && source->state_index);
+    CHECK(!std::strcmp(d.order,"BTVMFE") && d.texture.refs==2);
+    CHECK(source->result.state_applied==4 && source->world.packed.states==4 && source->state_index);
     CHECK(!source->packed.ops && !source->result.state_borrowed);
     d.Restart();
     Begin(*view,d);
@@ -319,6 +329,10 @@ void SortedState() {
         CHECK(Pass::Constants(false,5,values,2));
         CHECK(Pass::Texture(2,d.texture.Ptr()));
         CHECK(d.texture.refs==2);
+        CHECK(Pass::Material(&data));
+        data.Specular.b=5.f;
+        CHECK(Pass::Material(&data)); // Same slot, different interior bytes.
+        data={};
         CHECK(view->Push("Marker",[&](IDirect3DDevice9*) noexcept {d.Mark('N');return S_OK;}));
         CHECK(Pass::Constants(true,3,values+4,1));
         ++resource_revision;
@@ -331,9 +345,9 @@ void SortedState() {
     End(*view,d);
     std::memset(values,0xff,sizeof values);
     view->Execute();
-    CHECK(!std::strcmp(d.order,"BVTNPTFFE"));
-    CHECK(view->packed.states==6 && view->result.state_applied==6);
-    CHECK(view->result.state_borrowed==4 && view->result.state_bytes==32 && view->result.state_pins==1);
+    CHECK(!std::strcmp(d.order,"BVTMLNPTFFE"));
+    CHECK(view->packed.states==8 && view->result.state_applied==8);
+    CHECK(view->result.state_borrowed==5 && view->result.state_bytes==112 && view->result.state_pins==1);
     CHECK(!view->result.pass_ops && !view->packed.ops);
     view->Clear();
     CHECK(d.texture.refs==2);

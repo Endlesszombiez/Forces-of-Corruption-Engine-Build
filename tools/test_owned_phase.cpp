@@ -49,6 +49,7 @@ struct Device {
 
     Device() {
         static_assert(sizeof(void*)==8);
+        slots[49]=reinterpret_cast<void*>(&Material);
         slots[57]=reinterpret_cast<void*>(&Render);
         slots[82]=reinterpret_cast<void*>(&Draw);
         slots[87]=reinterpret_cast<void*>(&Declaration);
@@ -60,6 +61,14 @@ struct Device {
         CHECK(n<sizeof trace);
         trace[n++]=c;
         return fail==c ? D3DERR_DEVICELOST : S_OK;
+    }
+    static HRESULT STDMETHODCALLTYPE Material(Device* d,const D3DMATERIAL9* value) {
+        D3DMATERIAL9 expected{};
+        expected.Diffuse.g=std::bit_cast<float>(0x7fc05a5au);
+        expected.Ambient.b=-0.f;
+        expected.Power=17.f+float(d->draws);
+        CHECK(!std::memcmp(value,&expected,sizeof expected));
+        return d->Mark('M');
     }
     static HRESULT STDMETHODCALLTYPE Render(Device* d,D3DRENDERSTATETYPE key,DWORD value) {
         CHECK(key==D3DRS_ZWRITEENABLE && value==1);
@@ -168,6 +177,34 @@ struct Fixture {
     }
 };
 
+void Material_Order(bool fail) {
+    Fixture f;
+    D3DMATERIAL9 data{};
+    data.Diffuse.g=std::bit_cast<float>(0x7fc05a5au);
+    data.Ambient.b=-0.f;
+    data.Power=17.f;
+    CHECK(!Pass::Material(&data));
+    {
+        Pass other(8);
+        CHECK(!Pass::Material(&data));
+    }
+    {
+        Tape::Phase phase(&f.tape,2);
+        Pass sorted(Pass::Sorted{});
+        CHECK(!Pass::Material(nullptr));
+        CHECK(Pass::Material(&data));
+        CHECK(Pass::Render(D3DRS_ZWRITEENABLE,1));
+        f.Mesh_Draw(0,24,false);
+        data.Power=18.f;
+        CHECK(Pass::Material(&data));
+        f.Mesh_Draw();
+        CHECK(phase.Close());
+    }
+    std::memset(&data,0xff,sizeof data);
+    if (fail) f.Execute("BMEC",'M');
+    else f.Execute("BMRISVDMDEC");
+}
+
 void Projection_Boundary() {
     Fixture f;
     f.Mark("Bias",'N');
@@ -266,6 +303,8 @@ void Failure(char fail,std::string_view expected) {
 
 int main() {
     share_assets=independent_registers=Pass::enabled=true;
+    Material_Order(false);
+    Material_Order(true);
     Projection_Boundary();
     Exact_Bindings();
     for (auto reason:{Cut::Empty,Cut::Partial,Cut::Excess,Cut::Generic,Cut::Untracked,

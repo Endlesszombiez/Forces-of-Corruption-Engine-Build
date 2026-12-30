@@ -417,6 +417,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE SetMaterial(const D3DMATERIAL9* pMaterial) noexcept override {
         if (!Recording() || !pMaterial) { Barrier("SetMaterial"); return real->SetMaterial(pMaterial); }
+        if (Transparent_Pass::Material(pMaterial)) return D3D_OK;
         const auto* data=static_cast<const D3DMATERIAL9*>(Copy(pMaterial,sizeof(*pMaterial)));
         if (!data) return real->SetMaterial(pMaterial);
         return Record("SetMaterial",[=](IDirect3DDevice9* d) noexcept {

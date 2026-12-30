@@ -11,8 +11,9 @@ from tick_assets import LEASE, schema
 
 
 def verify(log):
-    phases, frames, ticks, leases, opaque, presents = ({} for _ in range(6))
+    phases, frames, ticks, leases, opaque, presents, materials = ({} for _ in range(7))
     patterns = [
+        ('phase materials', schema('phase materials', 'serial writes'), 'serial', materials),
         ('owned phase', schema('owned phase', 'serial offered closed partial unknown nested expected began ended '
                                'meshes states geometry retained resources inherited first_use conflicts first last errors'),
          'serial', phases),
@@ -32,6 +33,7 @@ def verify(log):
                 require(row[key] not in store, 'Duplicate ' + line)
                 store[row[key]] = row
                 break
+    require(materials.keys() <= phases.keys(), 'Material without phase')
     totals, cases = Counter(), []
     for serial, p in phases.items():
         frame, groups, lease = frames.get(serial), opaque.get(serial), leases.get(serial)
@@ -48,6 +50,10 @@ def verify(log):
                 and p['closed'] == p['began'] == p['ended']
                 and p['expected'] == p['meshes'] <= groups['closed']
                 and not (p['conflicts'] or p['errors']), f'Incomplete phase {serial}')
+        if serial in materials:
+            writes = materials[serial]['writes']
+            require(0 < writes <= p['states'] - p['resources'], f'Invalid material count {serial}')
+            totals['materials'] += writes
         require(3 * p['meshes'] == p['geometry'] + p['retained']
                 and p['inherited'] <= p['resources'] <= p['states']
                 and p['first_use'] <= p['geometry'], f'Lost transition {serial}')
