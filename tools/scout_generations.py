@@ -162,7 +162,81 @@ def movie_transitions(report: str) -> dict:
     return dict(count=len(transfers), draws=len(transfers.keys() & drawn))
 
 
-def tactical_snapshots(report: str) -> dict:
+def display_admissions(report: str) -> dict:
+    """Join a repeat display to the fixed step admitted from the same pump."""
+    from analyze_frame_overlap import TICK
+    from analyze_scene_reuse import fields
+    from endpoint_assets import DRAW, ENDPOINT, PATTERNS
+    from test_vulkan import require
+    step = re.compile(r'Fork fixed step sync=(\d+) hz=(\d+) credit=(\d+) mode=(\d+)')
+    admission = re.compile(r'Fork display admission sync=(\d+) sampled=(\d+) credit=(\d+)')
+    admitted, intervals, frames, endpoints, draws, phases = {}, {}, {}, {}, {}, set()
+    eligible = pending = None
+    checked, applied = set(), set()
+    for line in report.splitlines():
+        if match := _DISPATCH.fullmatch(line):
+            eligible = int(match[1]) if match.groups()[1:] == ('1', '1', '1', 'scheduled') else None
+            pending = None
+        elif line.startswith('Fork mouse update returned:'):
+            eligible = pending = None
+        elif match := step.fullmatch(line):
+            pending = (eligible, *map(int, match.groups()))
+            eligible = None
+        elif match := TICK.fullmatch(line):
+            row = fields(line)
+            intervals[row['sync']] = row
+        elif line.startswith('Fork display admission'):
+            match = admission.fullmatch(line)
+            require(match and pending and pending[0], 'Unscheduled or duplicate admission')
+            sync, _, credit = map(int, match.groups())
+            pid, frame, hz, paid, mode = pending
+            pending = None
+            require(sync == frame and mode == 2 and 0 < hz <= 1000 and credit == paid < 1000
+                    and sync in intervals and pid not in admitted and sync not in admitted.values(),
+                    'Incorrect admitted step')
+            admitted[pid] = sync
+        elif FRAME.fullmatch(line):
+            row = fields(line)
+            frames[row['present_id']] = row
+        elif ENDPOINT.fullmatch(line):
+            row = fields(line)
+            endpoints[row['serial']] = row
+        elif PATTERNS['visibility sync='].fullmatch(line):
+            row = fields(line)
+            if not row['tree'] and row['checked'] and row['visible'] and row['endpoint']:
+                checked.add(row['serial'])
+        elif PATTERNS['endpoint material'].fullmatch(line):
+            row = fields(line)
+            if row['applied']:
+                applied.add(row['serial'])
+        elif DRAW.fullmatch(line):
+            row = fields(line)
+            draws[row['serial']] = row
+        elif PATTERNS['endpoint phase'].fullmatch(line):
+            phases.add(fields(line)['serial'])
+    matched = closed = 0
+    example = None
+    for pid, sync in admitted.items():
+        frame = frames.get(pid)
+        require(frame and frame['sync']+1 == sync and frame['mode'] == 'worker' and not frame['status']
+                and not frame['errors'] and frame['queued'] <= intervals[sync]['start'],
+                f'Invalid admitted display {pid}')
+        serial = frame['serial']
+        if serial not in draws or serial not in checked or serial not in applied:
+            continue
+        draw, tick = draws[serial], intervals[sync]
+        require(serial in endpoints and endpoints[serial]['sync'] == frame['sync']
+                and tick['start'] < draw['at'] < tick['end'], 'Incorrect admitted draw')
+        matched += 1
+        closed += serial in phases
+        if not example:
+            example = dict(**draw, present_id=pid, sync=sync-1, sequence=endpoints[serial]['sequence'],
+                           start=tick['start'], end=tick['end'])
+    require(example, 'No direct paid draw during a step admitted after publication')
+    return dict(admitted=len(admitted), matched=matched, closed=closed, example=example)
+
+
+def tactical_snapshots(report: str, *, require_admission=False) -> dict:
     """Join endpoint receipts only inside the verified battle generation."""
     from endpoint_assets import coverage
     from test_vulkan import require
@@ -180,7 +254,10 @@ def tactical_snapshots(report: str) -> dict:
                 require(f' generation={generation} ' in line + ' ', 'Wrong tactical asset generation')
     battle = '\n'.join(lines[begin+1:end])
     movies = movie_transitions(battle)
-    return dict(coverage(battle), movie_transitions=movies)
+    proof = dict(coverage(battle), movie_transitions=movies)
+    if require_admission:
+        proof['admissions'] = display_admissions(battle)
+    return proof
 
 
 def cycle(report: str) -> dict:

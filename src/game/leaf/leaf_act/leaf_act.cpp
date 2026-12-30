@@ -1107,20 +1107,26 @@ struct Space_Admission_ACT {
     unsigned long long epoch=0,generation=0;
     U32 boundary=0;
     I32 kind=0;
-    U8 input=0;
+    U8 input=0,active=0,media_paused=0;
     void Observe(Game_Mode_ACT* owner) noexcept {
         mode=owner;
         epoch=engine::graphics::rigid::epoch;
         generation=engine::graphics::frames::Device_Generation();
         boundary=*engine::simulation::Synchronizer_Field<U32,0x50>();
         kind=*engine::modes::Manager_Field<I32,0x18>();
-        input=engine::application::Current().Input_Enabled;
+        const auto& app=engine::application::Current();
+        input=app.Input_Enabled;
+        active=app.Active;
+        media_paused=app.Focus_Paused;
     }
     const char* Blocked(U32 frame,const engine::timing::Campaign_Clock& timeline) const {
         using namespace engine;
         const auto& app=application::Current();
         if (app.Quit || !app.UI_Ready || app.Input_Enabled!=input) return "input";
-        if (app.Focus_Paused) return "focus";
+        // Focus_Paused belongs to the audio/movie activation handler.
+        // A change requires servicing the window. The mode and SL own
+        // simulation pause, including on a stable background pump.
+        if (app.Active!=active || app.Focus_Paused!=media_paused) return "activation";
         if (app.Reload_Request_Ticks) return "reload";
         if (timeline.observed!=timing::load_sequence || graphics::rigid::epoch!=epoch ||
             graphics::frames::Device_Generation()!=generation || !graphics::frames::Enabled())

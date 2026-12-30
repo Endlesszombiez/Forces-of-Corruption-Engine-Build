@@ -73,6 +73,23 @@ class ScoutGenerations(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 tactical_snapshots(bad)
 
+    def test_display_admission(self):
+        from scout_generations import tactical_snapshots
+        from test_endpoint_assets import VALID, DRAW
+        step = 'Fork fixed step sync=124 hz=30 credit=20 mode=2\n'
+        paid = 'Fork display admission sync=124 sampled=199 credit=20\n'
+        end = transition('mode_pop', 'after', 5, 2)
+        report = LOAD + VALID.replace(TICK, TACTICAL + step + TICK + paid) + end
+        proof = tactical_snapshots(report, require_admission=True)['admissions']
+        self.assertEqual((proof['admitted'], proof['matched'], proof['example']['sync']), (1, 1, 123))
+        for old, new in ((paid, ''), (step, ''), (paid, paid * 2), (TACTICAL, ''),
+                         (paid, paid.replace('credit=20', 'credit=21')), (TACTICAL, TACTICAL.replace('12', '13')),
+                         (step, step.replace('mode=2', 'mode=1')), (step, step.replace('hz=30', 'hz=0')),
+                         (step, 'Fork mouse update returned: frame=123 application_active=0\n' + step),
+                         (TICK + paid, paid + TICK), (DRAW, '')):
+            with self.subTest(old=old), self.assertRaises(RuntimeError):
+                tactical_snapshots(report.replace(old, new, 1), require_admission=True)
+
     def test_movie_transitions(self):
         import re
         from scout_generations import tactical_snapshots

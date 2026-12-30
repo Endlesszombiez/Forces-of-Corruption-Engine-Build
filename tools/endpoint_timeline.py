@@ -15,25 +15,43 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('profile')
     parser.add_argument('build')
+    parser.add_argument('--campaign', action='store_true',
+                        help='Validate a stock withdrawal and show a display that admitted the next tick')
     args = parser.parse_args()
     require(re.fullmatch('[a-z0-9_]{8}', args.profile), 'Invalid profile')
-    root = BUILD / ('check-base-space-' + args.profile)
+    prefix = 'check-campaign-write-' if args.campaign else 'check-base-space-'
+    root = BUILD / (prefix + args.profile)
     exe, sha = retained(args.build)
     require(root.resolve() == root and (root / 'package.txt').read_text().splitlines()[0] == sha,
             'Unexpected battle profile')
-    log = (root / 'fight.log').read_text(errors='replace')
-    verify_dxvk_replay(log, (root / 'EngineFork/FoC/StarWarsG_vulkan.log').read_text(errors='replace'))
-    game = log.partition('Skirmish battle ready:')[2]
-    stats = analyze(game, 'worker')
-    require(accepted(stats) and stats['exact_matches'] == stats['presented'], 'Incomplete replay')
-    paid = gameplay_assets(log)
-    verify_paid(paid)
-    asset_coverage(paid)
-    proof = coverage(paid)
+    location = 'Geonosis'
+    if args.campaign:
+        import scout_generations as scout
+        location = 'Equal Footing campaign'
+        log = (root / 'campaign.log').read_text(errors='replace')
+        queue = verify_dxvk_replay(log, (root / 'EngineFork/FoC/StarWarsG_vulkan.log').read_text(errors='replace'),
+                                   campaign_cycle=True)
+        require(queue['queued'] == scout.cycle(log)['presented'], 'Incomplete campaign presentation')
+        proof = scout.tactical_snapshots(log, require_admission=True)
+        game = log.partition('Fork generation reason=battle_load phase=after')[2].partition(
+            'Fork generation reason=mode_pop phase=after')[0]
+    else:
+        log = (root / 'fight.log').read_text(errors='replace')
+        verify_dxvk_replay(log, (root / 'EngineFork/FoC/StarWarsG_vulkan.log').read_text(errors='replace'))
+        game = log.partition('Skirmish battle ready:')[2]
+        stats = analyze(game, 'worker')
+        require(accepted(stats) and stats['exact_matches'] == stats['presented'], 'Incomplete replay')
+        paid = gameplay_assets(log)
+        verify_paid(paid)
+        asset_coverage(paid)
+        proof = coverage(paid)
     print(proof)
-    draw = proof['phase_example'] or proof['example']
+    draw = proof['admissions']['example'] if args.campaign else proof['example']
+    phase = proof['phase_example']
+    if phase and (not args.campaign or phase['serial'] == draw['serial']):
+        draw = phase
     detail = ''
-    if proof['phase_example']:
+    if draw is phase:
         detail = (f"<p>The marked return came from a closed opaque pass. The display drew {draw['meshes']} "
                   f"meshes in closed passes and applied {draw['groups']} effect orders from worker {draw['worker']}. "
                   "The order count covers all groups on the display.</p>")
@@ -48,6 +66,14 @@ def main():
         require(len(rows) == 1, 'Missing or duplicate ' + prefix)
         return rows[0]
 
+    if args.campaign:
+        tick = draw['sync'] + 1
+        admission = receipt('display admission', 'sync', tick)
+        step = receipt('fixed step', 'sync', tick)
+        require(step['credit'] == admission['credit'] and step['mode'] == 2 and
+                proof['admissions']['example']['serial'] == serial, 'Missing matched campaign admission')
+        detail += (f"<p>After publishing this display, the owner admitted tick {tick} through the "
+                   f"ordinary {step['hz']} Hz scheduler. The input pump had already run.</p>")
     frame = receipt('replay')
     present = receipt('present', 'id', pid)
     queue = receipt('vk enqueue', 'id', pid)
@@ -77,11 +103,11 @@ def main():
                     f'<text x="14" y="{y+44}">{us(begin):.1f} to {us(finish):.1f} μs</text>')
     marker = x(draw['at'])
     html = f"""<!DOCTYPE html><html lang="en"><meta charset="utf-8">
-<title>Geonosis | Simulation and graphics</title>
+<title>{location} | Simulation and graphics</title>
 <style>body{{font:17px/1.5 Segoe UI,sans-serif;color:#152e44;max-width:1020px;margin:4% auto;padding:0 3%}}
 header,footer{{font-size:15px;color:#456079}}svg{{width:100%;font-size:16px;fill:#173144;background:#f5f8fd}}
 footer{{border-top:1px solid #c2d4df;padding-top:12px;overflow-wrap:anywhere}}</style>
-<header>STOCK SPACE BATTLE &nbsp; / &nbsp; GEONOSIS &nbsp; / &nbsp; CPU TIMELINE</header>
+<header>STOCK SPACE BATTLE &nbsp; / &nbsp; {location.upper()} &nbsp; / &nbsp; CPU TIMELINE</header>
 <h1>Snapshot {serial} overlapped tick {draw['sync'] + 1} by {overlap/1000:.1f} μs</h1>
 <p>Simulation published assets for tick {draw['sync']} in sequence {draw['sequence']}.
 The graphics worker submitted {frame['draws']} draws. Of these, {frame['inside']} returned during the next tick.</p>
@@ -100,7 +126,8 @@ scanout or individual pixel visibility. Scene callbacks, HUD preparation and pre
 <footer>{args.build} · {root.name} · {origin} ns · device generation {frame['generation']}
 <br>StarWarsG.exe SHA-256 {sha}</footer></html>
 """
-    target = exe.parent / f'endpoint-{args.profile}.html'
+    name = 'campaign' if args.campaign else 'endpoint'
+    target = exe.parent / f'{name}-{args.profile}.html'
     require(target.resolve() == target, 'Unexpected output destination')
     target.write_text(html, encoding='utf-8', newline='\r\n')
     print(target, 'overlap ns', overlap)

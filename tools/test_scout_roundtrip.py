@@ -277,7 +277,7 @@ def main():
     # rollback check and must still fail this probe.
     if args.snapshot_scene:
         print('Tactical snapshots', scout_generations.tactical_snapshots(
-            (writer / 'campaign.log').read_text(errors='replace')), flush=True)
+            (writer / 'campaign.log').read_text(errors='replace'), require_admission=True), flush=True)
 
 
 if __name__ == '__main__':
