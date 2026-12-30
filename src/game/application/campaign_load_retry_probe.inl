@@ -1,7 +1,9 @@
 // Private cold reader only. Both Begin clicks use the ordinary load stages below.
 // A unique bad filename keeps the staged donor and its recorded hash unchanged.
- static const bool load_retry=engine::development::Background() &&
-     engine::development::Environment("EAW_FORK_LOAD_RETRY")=="1";
+ static const bool player_retry=engine::development::Background() &&
+     engine::development::Environment("EAW_FORK_LOAD_RETRY")=="player";
+ static const bool load_retry=player_retry || (engine::development::Background() &&
+     engine::development::Environment("EAW_FORK_LOAD_RETRY")=="1");
  if(load_retry && stage>=11 && stage<=17) {
   namespace fs=std::filesystem;
   if(!restore_existing || write_game || !load_game || ground_save || overwrite || tactical_restore ||
@@ -19,6 +21,24 @@
   const auto dir=root/"userdata"/"Save";
   const auto donor=dir/"ForkCampaignProbe.PetroglyphFoC64Save";
   const auto damaged=dir/"ForkIncomplete.PetroglyphFoC64Save";
+  if(!staged && player_retry) {
+   // The installed test harness stages both files before launch. Never
+   // create, resize or replace a file in an installed profile here.
+   const auto* local=_wgetenv(L"LOCALAPPDATA");
+   const auto profile=local?fs::path(local):fs::path{};
+   auto isolated=[](const fs::path& path) {
+    return fs::is_regular_file(path) && fs::canonical(path)==path && fs::hard_link_count(path)==1;
+   };
+   if(stage!=11 || observed_save_load!=-1 || !engine::development::Current().Installed ||
+      !profile.is_absolute() || !profile.filename().string().starts_with("check-") ||
+      root!=profile/"EngineFork"/"FoC" || fs::canonical(dir)!=dir ||
+      !isolated(donor) || !isolated(damaged) || fs::equivalent(damaged,donor) ||
+      fs::file_size(donor)<=0x2028 || fs::file_size(damaged)!=fs::file_size(donor))
+    throw std::runtime_error("Unsafe installed player retry inputs");
+   for(const auto& item:fs::directory_iterator(dir))if(item.path()!=donor && item.path()!=damaged)
+    throw std::runtime_error("Unexpected installed player retry slot");
+   staged=true;
+  }
   if(!staged) {
    if(stage!=11 || root.parent_path().filename()!="sessions" || fs::canonical(dir)!=dir ||
       !fs::is_regular_file(donor) || fs::canonical(donor)!=donor || fs::hard_link_count(donor)!=1 ||
@@ -55,7 +75,7 @@
   if(stage==16 && renders>at_render+1) {
    const int slot=selected();
    control(load.Dialog,"IDC_LOAD_GAME_BUTTON");
-   if(observed_save_load!=-1 || fs::file_size(damaged)+1!=fs::file_size(donor))
+   if(observed_save_load!=-1 || fs::file_size(damaged)+(player_retry?0:1)!=fs::file_size(donor))
     throw std::runtime_error("Unexpected retry result or save size before Begin");
    if(!retry) {
     dialog_id=load.Dialog;bad_row=load_row;bad_slot=slot;

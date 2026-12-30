@@ -59,6 +59,12 @@ int main(int argc,char** argv) {
     const auto record=chunk(0,{10,8,1,2,3,4,5,6,7,8,20,4,1,2,3,4,99,0});
     const auto player=chunk(1,record+chunk(0x13,{9,4,0,1,2,3})+chunk(88,{1,2}));
     assert(valid(chunk(1002,player+player)));
+    const auto ai=chunk(0,{1,8,1,2,3,4,5,6,7,8,2,4,1,2,3,4,99,0})+chunk(1,{1,2});
+    assert(valid(chunk(1002,player+chunk(1,record+chunk(1,ai)))));
+    for (const auto& bad:{chunk(0,{1,4,1,2,3,4}),chunk(0,{2,2,1,2}),
+                          chunk(0,{1,8,1,2}),chunk(0,{1}),ai+Bytes{2,2}}) {
+        assert(!valid(chunk(1002,player+chunk(1,record+chunk(1,bad)))));
+    }
     assert(!valid(chunk(1002,{})));
     assert(!valid(chunk(1002,player+chunk(1,{}))));
     for (const auto& bad:{chunk(0,{10,4,1,2,3,4}),chunk(0,{20,2,1,2}),

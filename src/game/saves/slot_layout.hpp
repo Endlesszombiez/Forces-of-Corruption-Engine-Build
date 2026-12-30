@@ -58,12 +58,34 @@ inline bool Player_Field(std::uint32_t chunk,std::uint32_t field,std::uint32_t b
     default:return true;
     }
 }
+// Load_Tactical_AI_Owner_TV registers the saved address in field 1.
+// A truncated identity must fail before the previous mode is torn down.
+template<class Reader> bool AI_Owner(Reader& reader) {
+    const auto end=reader.Get_Position()+reader.Cur_Chunk_Length();
+    while(reader.Open_Chunk()) {
+        if(reader.Cur_Chunk_Id()==0) {
+            const auto stop=reader.Get_Position()+reader.Cur_Chunk_Length();
+            while(reader.Open_Micro_Chunk()) {
+                const auto field=reader.Cur_Micro_Chunk_Id();
+                const auto bytes=reader.Cur_Micro_Chunk_Length();
+                if((field==1 && bytes<8) || (field==2 && bytes<4) ||
+                   !reader.Close_Micro_Chunk())return false;
+            }
+            if(reader.Get_Position()!=stop)return false;
+        }
+        if(!reader.Close_Chunk())return false;
+    }
+    return reader.Get_Position()==end;
+}
 template<class Reader> bool Player(Reader& reader) {
     const auto end=reader.Get_Position()+reader.Cur_Chunk_Length();
     bool record=false;
     while(reader.Open_Chunk()) {
         const auto id=reader.Cur_Chunk_Id();
         switch(id) {
+        case 1:
+            if(!AI_Owner(reader))return false;
+            break;
         case 0: case 0x22: case 0x24: case 0x26: case 0xf: case 0x10: case 0x13: case 0x16: {
             const auto stop=reader.Get_Position()+reader.Cur_Chunk_Length();
             while(reader.Open_Micro_Chunk()) {

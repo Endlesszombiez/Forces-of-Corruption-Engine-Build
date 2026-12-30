@@ -74,6 +74,7 @@
 // Round 141 held callers; descriptive names are used where the original is unknown.
 #include "game/timing/clock.hpp"
 #include "game/players/registry_access.hpp"
+#include "game/players/required_players.hpp"
 #include "game/leaf/leaf_a/float4_access.hpp"
 #include "leaf_api_acv.hpp"
 #include "core/hook.hpp"
@@ -488,7 +489,7 @@ std::uint32_t Load_Player_List_ACV(void* self, void* input, std::uint8_t flags) 
                 if (reference) reinterpret_cast<void(*)(void*)>(reference->Vtable[1])(reference);
             }
         } else reader->Cur_Chunk_Id();
-        reader->Close_Chunk();
+        if (!reader->Close_Chunk() || !success) return 0;
     }
     ::players::Rebuild_Index(self);
     return success;
@@ -609,7 +610,21 @@ static std::uint32_t Load_Slot_ACV(void* self, std::int32_t slot, const char* fo
             manager->AutoSave=0;
             foundation::reset_reference_fixups();
             foundation::set_load_flag(0);
-            Reset_Pause_State_After_Load();
+            if (!players_ready) {
+                // Player restoration precedes mode construction. The old
+                // campaign is gone and the candidate list may be partial.
+                Reset_Players_And_Colors_AAP(::players::Primary_Field<void>(), 0);
+                ::players::Required_Players()=nullptr;
+                Clear_Global_Identity_Map_KI();
+                if (from_dialog) {
+                    Clear_Link_SB(engine::ui::HUD_Field<void,0x0>());
+                    engine::ui::Close_All_Dialogs(engine::ui::Primary_GUI_Field<void,0>());
+                    Show_Main_Menu_AAY();
+                }
+                engine::verbose::Log("load","discarded partial players remaining=%d",::players::Primary_Count());
+            } else {
+                Reset_Pause_State_After_Load();
+            }
             return reject();
         };
         auto* active=*engine::modes::Manager_Field<Mode_ACV*,0x38>();
@@ -959,7 +974,10 @@ void Start_Multiplayer_Game_ACV() {
         if (selected != -1) {
             String name;
             reimpl::original<void*(*)(void*, void*, std::int32_t)>(0x140054c60)(&engine::saves::Metadata(), &name, selected);
-            Load_Save_Game_ACV(&engine::saves::Metadata(), -1, nullptr, name.c_str());
+            if (!(Load_Save_Game_ACV(&engine::saves::Metadata(), -1, nullptr, name.c_str()) & 0xff)) {
+                game_stl::Tidy(&name);
+                return;
+            }
             Fixup_Loaded_Connections_SR();
             if (campaign) Global_ACV<std::int32_t>(0x140a11758) = -1;
             engine::ui::Release_Menu_Background();
