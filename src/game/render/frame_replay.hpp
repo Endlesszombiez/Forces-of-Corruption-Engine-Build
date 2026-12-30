@@ -554,8 +554,8 @@ bool Seal() noexcept {
     q.armed=false;
     q.producing=false;
     if (!capturing) return false;
-    if (capturing->view_open) {
-        Barrier("unfinished_view");
+    if (capturing->view_open || capturing->endpoint_open) {
+        Barrier(capturing->view_open ? "unfinished_view" : "unfinished_endpoint");
         return false;
     }
     if (!display_updates.Closed()) {

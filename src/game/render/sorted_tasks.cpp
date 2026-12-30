@@ -90,6 +90,19 @@ struct Prepared_Groups {
         return nullptr;
     }
 
+    bool Apply_Endpoint(void* effect,void** first,std::size_t n) const noexcept {
+        auto* t=frames::capturing;
+        if (!work || !t || !t->Endpoint_Assets() || t->serial!=work->serial ||
+            t->generation!=work->generation || work->lease.Poll()!=packet) return false;
+        for (unsigned i=0;i<section->groups;++i) {
+            if (effects[i]!=effect) continue;
+            if (!packet->Apply_Wide(packet->groups[section->start+i],first,n)) return false;
+            ++t->result.endpoint_orders;
+            return true;
+        }
+        return false;
+    }
+
     bool Install(const opaque::Work& job,unsigned phase,mesh_batch::Arena::Bucket bucket) noexcept {
         auto* t=frames::capturing;
         if (!(job.captured&(1u<<phase)) || !t || job.serial!=t->serial || job.generation!=t->generation)
@@ -362,9 +375,11 @@ static void Process_Group(void* self,void* context,const Prepared_Groups* groups
         frames::Transparent_Pass state(frames::Transparent_Pass::Sorted{});
         Sorted_Effect_Run run{p,range};
         const auto count=range.Last()-range.First();
-        const auto* prepared=groups ? groups->Find(self,range.First(),count) : nullptr;
-        if (!Paid_Effect_Order(range.First(),count,prepared))
-            Sort_Object_Keys(range.First(),range.Last(),count,0);
+        if (!(groups && count>effect_order::Page::limit && groups->Apply_Endpoint(self,range.First(),count))) {
+            const auto* prepared=groups ? groups->Find(self,range.First(),count) : nullptr;
+            if (!Paid_Effect_Order(range.First(),count,prepared))
+                Sort_Object_Keys(range.First(),range.Last(),count,0);
+        }
         *engine::graphics::Alternate_Effect_Bindings_Storage()=1;
         // Signatures from call sites 0x1401b0442/45b/491/4b5/4ca:
         // RCX receiver throughout; EDX=0,R8D=0 for slot 8, EDX=index for
@@ -438,6 +453,7 @@ opaque::Writer opaque::Work::Open(void* context) noexcept {
     if (!packet) { ++stats.busy; return {nullptr}; }
     packet->Clear();
     packet->sort=sort;
+    packet->endpoint=t->Endpoint_Assets();
     serial=t->serial;
     generation=t->generation;
     return {packet};

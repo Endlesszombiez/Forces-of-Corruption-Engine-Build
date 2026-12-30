@@ -537,6 +537,44 @@ static void Check_Translated_Views(Marker (&markers)[3]) {
     for (unsigned i=0;i<3;++i) channel.slots[i].done=&markers[i];
 }
 
+template<class T> concept Can_Freeze=requires (T input) { frame_device_detail::device_call::Freeze(input); };
+struct Borrowed { unsigned* original; };
+static_assert(!Can_Freeze<float*> && !Can_Freeze<const void*> && !Can_Freeze<Borrowed> &&
+              !frame_device_detail::device_call::Layout<Borrowed>);
+
+static HRESULT Check_Inputs(IDirect3DDevice9* device,unsigned count,const float* rows,
+                            const void* bytes,const RECT* optional,IDirect3DQuery9* pin) noexcept {
+    assert(device && GetCurrentThreadId()!=owner && count==4 && !optional && pin);
+    assert(rows[0]==4.f && rows[3]==19.f && static_cast<const unsigned char*>(bytes)[2]==42);
+    return S_OK;
+}
+static void Check_Device_Inputs(Marker& marker) {
+    namespace call=frame_device_detail::device_call;
+    auto* source=static_cast<float*>(VirtualAlloc(nullptr,4096,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE));
+    assert(source);
+    source[0]=4.f;
+    source[3]=19.f;
+    auto* bytes=reinterpret_cast<unsigned char*>(source+4);
+    bytes[2]=42;
+    Tape packet;
+    assert(packet.Init(4096) && !capturing && !awaiting);
+    packet.device=channel.real;
+    capturing=&packet;
+    const auto refs=marker.refs;
+    assert(call::Emit<Check_Inputs>(packet.device,"TestInputs",4u,call::Read(source,4),
+        call::Bytes(bytes,3),call::Read(static_cast<const RECT*>(nullptr),0),
+        call::Pin(static_cast<IDirect3DQuery9*>(&marker)))==S_OK);
+    capturing=nullptr;
+    assert(marker.refs==refs+1 && packet.count==1);
+    DWORD old=0;
+    assert(VirtualProtect(source,4096,PAGE_NOACCESS,&old));
+    std::thread reader([&]{packet.Execute();});
+    reader.join();
+    assert(!packet.result.errors && marker.refs==refs+1);
+    packet.Clear();
+    assert(marker.refs==refs && VirtualFree(source,0,MEM_RELEASE));
+}
+
 static void Check_Display_Admission(Marker (&markers)[3]) {
     auto& q=channel;
     const auto before=q.serial;
@@ -576,6 +614,24 @@ static void Check_Display_Admission(Marker (&markers)[3]) {
     Begin();
     assert(!Recording() && !q.current && !awaiting && !display_updates.Closed());
     display_updates={}; // Isolate the synthetic failed unlock from subsequent cases.
+    Arm(true,704);
+    Begin();
+    assert(capturing);
+    auto* open=q.current;
+    capturing->endpoint_only=capturing->endpoint_open=true;
+    unsigned returned=0;
+    auto on_owner=[&](IDirect3DDevice9*) noexcept {
+        assert(GetCurrentThreadId()==owner);
+        ++returned;
+        return S_OK;
+    };
+    Record("BeginScene",on_owner);
+    Record("DrawPrimitive",on_owner);
+    Record("EndScene",on_owner);
+    assert(!Seal() && returned==3 && !awaiting && !q.current);
+    assert(open->busy && open->issued);
+    markers[open-q.slots].ready=true;
+    q.Release(*open);
 }
 static void Check_Paid_Inheritance() {
     Paid_Assets current;
@@ -691,6 +747,7 @@ int main() {
     Check_Body();
     Check_Offscreen(markers[0]);
     Check_Translated_Views(markers);
+    Check_Device_Inputs(markers[0]);
     Check_Display_Admission(markers);
     Test_Optional_Arena(channel.slots[0].tape,channel.slots[1].tape);
     unsigned retired=0;

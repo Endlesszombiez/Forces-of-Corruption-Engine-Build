@@ -146,12 +146,24 @@ public:
 // destructor until Clear_Render_Tasks. Never put these rows in the tape,
 // which may have flushed and retired before that cleanup takes place.
 class Arena {
-    static constexpr unsigned capacity=2048;
+    // Keep native link addresses stable. Grow only on demand, up to
+    // the mesh seal budget. No live row moves during a callback.
+    static constexpr unsigned block=2048,capacity=4*block;
+    struct Page {
+        alignas(16) Mesh_Render_Task tasks[block];
+        Slots hints[block];
+        bool live[block];
+        std::uint16_t order[12][block];
+    };
     struct Storage {
-        alignas(16) Mesh_Render_Task tasks[capacity];
-        Slots hints[capacity];
-        bool live[capacity];
-        std::uint16_t order[12][capacity];
+        std::unique_ptr<Page> pages[capacity/block];
+        Page& operator[](unsigned i) const noexcept { return *pages[i/block]; }
+        Mesh_Render_Task& Row(unsigned i) const noexcept { return (*this)[i].tasks[i%block]; }
+        bool Ensure(unsigned i) noexcept {
+            auto& p=pages[i/block];
+            if (!p) p.reset(new(std::nothrow) Page);
+            return p!=nullptr;
+        }
     };
     static inline thread_local std::unique_ptr<Storage> spare;
     static inline thread_local Arena* current=nullptr;
@@ -160,26 +172,32 @@ class Arena {
     unsigned long long serial=0;
     std::shared_ptr<const Index> index;
     std::unique_ptr<Storage> storage;
-    unsigned issued=0,retired=0,overflow=0,unmatched=0;
+    unsigned issued=0,retired=0,overflow=0,unmatched=0,limit=block;
     unsigned routed=0,changed=0,dirty=0,missing=0,issued_parts=0;
     void* table=nullptr;
     unsigned sizes[12]{},tracked=0,recycled=0,consumed[4]{},missed=0;
     unsigned Position(const void* task) const noexcept {
-        const auto offset=reinterpret_cast<std::uintptr_t>(task)-reinterpret_cast<std::uintptr_t>(storage->tasks);
-        if (offset>=issued*sizeof(Mesh_Render_Task) || offset%sizeof(Mesh_Render_Task)) return capacity;
-        return unsigned(offset/sizeof(Mesh_Render_Task));
+        for (unsigned base=0;base<issued;base+=block) {
+            const auto& page=(*storage)[base];
+            const auto offset=reinterpret_cast<std::uintptr_t>(task)-reinterpret_cast<std::uintptr_t>(page.tasks);
+            if (offset>=sizeof page.tasks) continue;
+            const auto i=base+unsigned(offset/sizeof(Mesh_Render_Task));
+            return i<issued && !(offset%sizeof(Mesh_Render_Task)) ? i : capacity;
+        }
+        return capacity;
     }
 public:
     Arena()=default;
     Arena(const Arena&)=delete;
-    void Begin(const void* owner,unsigned long long id,const std::shared_ptr<Index>& hints) noexcept {
+    void Begin(const void* owner,unsigned long long id,const std::shared_ptr<Index>& hints,bool paged=false) noexcept {
         if (!owner || !id || !hints || context || current) return;
         storage=std::move(spare);
         if (!storage) storage.reset(new(std::nothrow) Storage);
-        if (!storage) {
+        if (!storage || !storage->Ensure(0)) {
             std::fprintf(stderr,"Fork mesh arena unavailable serial=%llu reason=allocation\n",id);
             return;
         }
+        limit=paged ? capacity : block;
         context=owner;
         serial=id;
         index=hints;
@@ -203,9 +221,8 @@ public:
                           const Part* route=nullptr,bool allow_unindexed=false) noexcept {
         auto* a=current;
         if (!a || a->context!=owner) return nullptr;
-        if (a->issued==capacity) { ++a->overflow; return nullptr; }
+        if (a->issued==a->limit) { ++a->overflow; return nullptr; }
         auto slots=route ? route->slots : a->index->Find(matrix,ordinal,count);
-        if (route) ++a->issued_parts;
         if (!slots.geometry) {
             ++a->unmatched;
             // A native opaque task needs storage even if a new attachment
@@ -214,33 +231,43 @@ public:
             slots={};
         }
         if (!primary) slots.material=0;
-        const auto i=a->issued++;
-        a->storage->hints[i]=slots;
-        a->storage->live[i]=true;
-        auto& task=a->storage->tasks[i];
+        const auto i=a->issued;
+        if (!(i%block) && !a->storage->Ensure(i)) {
+            a->limit=i; // Do not retry under pressure in this collection.
+            ++a->overflow;
+            return nullptr;
+        }
+        ++a->issued;
+        if (route) ++a->issued_parts;
+        auto& page=(*a->storage)[i];
+        page.hints[i%block]=slots;
+        page.live[i%block]=true;
+        auto& task=page.tasks[i%block];
         task={};
         return &task;
     }
     // Native links remain available to arbitrary callbacks. The contiguous
     // indices are ACT-only. Never hold a node pointer after a callback.
     struct Bucket {
-        Mesh_Render_Task* rows=nullptr;
-        const std::uint16_t* order=nullptr;
+        const Storage* rows=nullptr;
+        unsigned phase=0;
         unsigned size=0;
         explicit operator bool() const noexcept { return size!=0; }
-        Mesh_Render_Task& operator[](unsigned i) const noexcept { return rows[order[i]]; }
+        unsigned Index_At(unsigned i) const noexcept { return (*rows)[i].order[phase][i%block]; }
+        Mesh_Render_Task& operator[](unsigned i) const noexcept { return rows->Row(Index_At(i)); }
     };
     enum class Use { Seal, Geometry, Effect, Cleanup };
     static void Track(Render_Task_Context& owner,unsigned phase,void* task,bool reused) noexcept {
         auto* a=current;
         if (!a || a->context!=&owner || phase>=12 || phase==8 || phase==11) return;
         const auto i=a->Position(task);
-        if (i==capacity || !a->storage->live[i]) return;
-        auto& row=a->storage->tasks[i];
+        if (i==capacity || !(*a->storage)[i].live[i%block]) return;
+        auto& row=a->storage->Row(i);
         if (!a->table) a->table=row.Base.VTable;
         auto& n=a->sizes[phase];
-        if (n==capacity || row.Base.VTable!=a->table) return;
-        a->storage->order[phase][n++]=std::uint16_t(i);
+        if (n>=a->issued || row.Base.VTable!=a->table) return;
+        (*a->storage)[n].order[phase][n%block]=std::uint16_t(i);
+        ++n;
         ++a->tracked;
         a->recycled+=reused;
     }
@@ -251,7 +278,7 @@ public:
         if (use==Use::Seal && (a->serial!=id || a->index.get()!=expected)) return {};
         auto& list=static_cast<Render_Task_Context*>(owner)->Lists[phase];
         auto& data=*a->storage;
-        const Bucket result{data.tasks,data.order[phase],a->sizes[phase]};
+        const Bucket result{&data,phase,a->sizes[phase]};
         auto miss=[&]() noexcept { ++a->missed; return Bucket{}; };
         if (list.Count!=result.size) return miss();
         // The +8 direction follows insertion order. Check each live link
@@ -259,10 +286,10 @@ public:
         // This also rejects remove/reinsert in the middle at equal count.
         auto* prior=&list.Sentinel;
         for (unsigned j=0;j<result.size;++j) {
-            const auto i=result.order[j];
-            auto& task=data.tasks[i];
+            const auto i=result.Index_At(j);
+            auto& task=data.Row(i);
             auto* node=reinterpret_cast<Render_Context_Node*>(task.Base.Link);
-            if (!data.live[i] || task.Base.VTable!=a->table || !node ||
+            if (!data[i].live[i%block] || task.Base.VTable!=a->table || !node ||
                 prior->Prev!=node || node->Next!=prior || node->Links[0] ||
                 node->Links[1]!=&task || node->Links[2]!=&list ||
                 (use==Use::Geometry && (task.Base.Pending || task.Base.Status))) return miss();
@@ -282,16 +309,17 @@ public:
         auto* a=current;
         if (!a || a->context!=owner || a->serial!=id || a->index.get()!=expected) return {};
         const auto i=a->Position(task);
-        return i==capacity ? Slots{} : a->storage->hints[i];
+        return i==capacity ? Slots{} : (*a->storage)[i].hints[i%block];
     }
     static bool Retire(const void* task) noexcept {
         auto* a=current;
         if (!a) return false;
         const auto i=a->Position(task);
         if (i==capacity) return false;
-        if (a->storage->live[i]) {
-            a->storage->live[i]=false;
-            a->storage->hints[i]={};
+        auto& page=(*a->storage)[i];
+        if (page.live[i%block]) {
+            page.live[i%block]=false;
+            page.hints[i%block]={};
             ++a->retired;
         }
         return true;
@@ -306,6 +334,8 @@ public:
         if (tracked) std::fprintf(stderr,
             "Fork dense buckets serial=%llu tracked=%u recycled=%u sealed=%u geometry=%u effects=%u cleanup=%u misses=%u\n",
             serial,tracked,recycled,consumed[0],consumed[1],consumed[2],consumed[3],missed);
+        if (issued>block) std::fprintf(stderr,"Fork task pages serial=%llu blocks=%u limit=%u\n",
+            serial,(issued+block-1)/block,limit);
         if (retired==issued) spare=std::move(storage);
     }
 };

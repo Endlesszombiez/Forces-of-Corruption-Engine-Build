@@ -58,6 +58,7 @@ def batches(log, *, check_dense=False):
 
     traces = {}
     for name, keys in [('mesh arena', 'serial issued retired unmatched overflow'),
+                       ('task pages', 'serial blocks limit'),
                        ('indexed geometry', 'serial direct'), ('indexed material', 'serial direct'),
                        ('tick geometry', 'serial hits distinct misses'), ('tick material', 'serial hits values misses'),
                        ('tick bindings', 'serial shared submitted'), ('tick lease', 'serial sequence sync generation')]:
@@ -97,11 +98,20 @@ def batches(log, *, check_dense=False):
     geometry, material = traces['indexed geometry'], traces['indexed material']
     require(leases and leases.keys() == geometry.keys() == material.keys() and leases.keys() <= arena.keys(),
             'Missing batch or lease evidence')
+    pages = traces['task pages']
+    require(pages.keys() <= arena.keys(), 'Orphaned task page')
     for serial, row in arena.items():
+        page = pages.get(serial)
+        limit = 2048
+        if page:
+            limit = page['limit']
+            require(2 <= page['blocks'] == (row['issued'] + 2047) // 2048 <= 4
+                    and limit in (4096, 6144, 8192) and (limit == 8192 or row['overflow']),
+                    f'Invalid task page {serial}')
         route = routes[serial]
         require(route['tasks'] <= row['issued'] and (not route['tasks'] or route['accepted']),
                 f'Unbacked route tasks {serial}')
-        require(row['retired'] == row['issued'] <= 2048 and (not row['overflow'] or row['issued'] == 2048),
+        require(row['retired'] == row['issued'] <= limit and (not row['overflow'] or row['issued'] == limit),
                 f'Unbalanced arena {serial}')
     used = set()
     for serial in leases:

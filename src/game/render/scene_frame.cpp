@@ -535,7 +535,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
   sample.draining_endpoint=!sample.packet && sample.key.serial && sample.paid_sequence==paid.sequence &&
       paid.Matches_Drain(*sample.collection,sample.key.membership);
   if (paid.membership==sample.key.membership || sample.draining_endpoint)
-   batch.Begin(&context,sample.collection->serial,paid.assets.batches);
+   batch.Begin(&context,sample.collection->serial,paid.assets.batches,!sample.packet && sample.key.serial);
  }
  // A mode transition can clear the camera in a collection callback.
  // Do not fit the old visual copy, publish a partial range, or render a

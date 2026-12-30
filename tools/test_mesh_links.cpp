@@ -132,8 +132,59 @@ void Test() {
     }
     CHECK(calls==4098 && retired==4096);
 }
+void Test_Pages() {
+    auto owner=std::make_unique<Render_Task_Context>();
+    auto ix=std::make_shared<mesh_batch::Index>();
+    auto& list=owner->Lists[3];
+    auto& head=list.Sentinel;
+    head.Next=head.Prev=&head;
+    int table=1;
+    mesh_batch::Free_Links pool;
+    for (unsigned count:{4437u,8192u,2048u,2049u}) {
+        Arena work;
+        work.Begin(owner.get(),10,ix,count!=2048);
+        auto add=[&] { return static_cast<Mesh_Render_Task*>(
+            Arena::Allocate(owner.get(),nullptr,0,1,true,nullptr,true)); };
+        auto noop=[](void*) noexcept {};
+        Mesh_Render_Task* first=nullptr;
+        for (unsigned i=0;i<count;++i) {
+            auto* row=add();
+            CHECK(row);
+            if (!i) first=row;
+            row->Base.VTable=&table;
+            row->Base.Flags=i;
+            const bool recycled=pool.Attach(list,*row,noop);
+            if (!recycled) {
+                auto* n=static_cast<Render_Context_Node*>(foundation::Allocate(sizeof(Render_Context_Node)));
+                *n={head.Next,&head,{nullptr,row,&list}};
+                head.Next=n;
+                n->Next->Prev=n;
+                row->Base.Link=reinterpret_cast<std::uintptr_t>(n);
+                ++list.Count;
+            }
+            Arena::Track(*owner,3,row,recycled);
+        }
+        if (count==8192 || count==2048) CHECK(!add());
+        auto b=Arena::Ordered(owner.get(),3,Arena::Use::Seal,10,ix.get());
+        CHECK(b.size==count && &b[0]==first);
+        for (unsigned i=0;i<count;++i) CHECK(b[i].Base.Flags==i);
+        CHECK(!Arena::Retire(reinterpret_cast<const char*>(&b[count-1])+1));
+        auto& tail=b[count-1].Base;
+        tail.Pending=1;
+        CHECK(!Arena::Ordered(owner.get(),3,Arena::Use::Geometry));
+        tail.Pending=0;
+        unsigned removed=0;
+        std::uintptr_t result=0;
+        CHECK(pool.Drain(owner.get(),3,result,noop,[&](Mesh_Render_Task* task) noexcept {
+            CHECK(!task->Base.Link && task->Base.Flags==removed++);
+        }));
+        CHECK(removed==count && pool.Size()==2048 && !list.Count);
+        CHECK(!Arena::Ordered(owner.get(),3,Arena::Use::Effect));
+    }
+}
 int main() {
     Test();
+    Test_Pages();
     CHECK(!foundation::testing::Outstanding_Allocations());
     std::puts("Verified dense queue, forward/reverse order, mutation, native early frees and bounded reuse");
 }

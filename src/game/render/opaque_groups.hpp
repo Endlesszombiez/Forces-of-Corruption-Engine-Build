@@ -54,7 +54,16 @@ struct Packet {
     std::uint16_t members[capacity];
     std::uint8_t order[capacity];
     unsigned used=0,last=0,thread=0;
-    bool sort=true;
+    // Only a fresh endpoint can consume a wide permutation. The shared
+    // order directory and translated-view plan remain byte-sized.
+    struct Wide {
+        effect_order::SortKey keys[capacity];
+        effect_order::SortObject nodes[capacity];
+        void* sorted[capacity];
+        std::uint16_t order[capacity];
+    };
+    std::unique_ptr<Wide> wide;
+    bool sort=true,endpoint=false;
     void Clear() noexcept {
         used=last=thread=exhausted=0;
         requested=false;
@@ -64,6 +73,7 @@ struct Packet {
         if (bank && bank.use_count()>1) bank.reset();
         if (bank) bank->Clear();
         sort=true;
+        endpoint=false;
         for (auto& section:sections) section={};
     }
     bool Add(unsigned phase,unsigned tag,unsigned key) noexcept {
@@ -95,11 +105,30 @@ struct Packet {
     // A prior effect may have replaced, extended or reordered the list.
     // The permutation is reusable only for this exact unsigned key sequence.
     const std::uint8_t* Permutation(const Group& g,void** live,std::size_t size) const noexcept {
-        if ((!sort && !g.reused) || size!=g.count || size<2) return nullptr;
+        if ((!sort && !g.reused) || size!=g.count || size<2 || size>effect_order::Page::limit) return nullptr;
         for (unsigned i=0;i<g.count;++i)
             if (static_cast<effect_order::SortObject*>(live[i])->Type->Key!=rows[members[g.first+i]].key)
                 return nullptr;
         return order+g.first;
+    }
+    bool Apply_Wide(const Group& g,void** live,std::size_t size) const noexcept {
+        if (!endpoint || !sort || !wide || !live || size!=g.count || size<=effect_order::Page::limit ||
+            g.first>used || size>used-g.first) return false;
+        // Do not modify a native group until every key still matches and
+        // the permutation contains exactly one entry for every task.
+        void* ordered[capacity];
+        std::uint64_t seen[capacity/64]{};
+        for (unsigned i=0;i<size;++i) {
+            const unsigned from=wide->order[g.first+i];
+            if (from>=size || static_cast<effect_order::SortObject*>(live[i])->Type->Key!=
+                rows[members[g.first+i]].key) return false;
+            const auto bit=1ull<<(from%64);
+            if (seen[from/64]&bit) return false;
+            seen[from/64]|=bit;
+            ordered[i]=live[from];
+        }
+        std::memcpy(live,ordered,size*sizeof(void*));
+        return true;
     }
 private:
     void Save(unsigned phase,const Section& s) noexcept {
@@ -151,7 +180,11 @@ private:
                 slots[at]=group+1;
             }
             index[i]=slots[at]-1;
-            if (++groups[index[i]].count>effect_order::Page::limit) return false;
+            if (++groups[index[i]].count>effect_order::Page::limit) {
+                if (!endpoint || !sort || output || prior) return false;
+                if (!wide) wide.reset(new(std::nothrow) Wide);
+                if (!wide) return false;
+            }
         }
         auto start=s.first;
         for (unsigned i=s.start;i<s.start+s.groups;++i) {
@@ -186,6 +219,17 @@ private:
     void Sort(const Group& group) noexcept {
         using namespace effect_order;
         if (group.count==1) { order[group.first]=0; return; }
+        if (group.count>Page::limit) {
+            for (unsigned i=0;i<group.count;++i) {
+                wide->keys[i].Key=rows[members[group.first+i]].key;
+                wide->nodes[i].Type=wide->keys+i;
+                wide->sorted[i]=wide->nodes+i;
+            }
+            Sort_Object_Keys(wide->sorted,wide->sorted+group.count,group.count);
+            for (unsigned i=0;i<group.count;++i)
+                wide->order[group.first+i]=std::uint16_t(static_cast<SortObject*>(wide->sorted[i])-wide->nodes);
+            return;
+        }
         SortKey keys[Page::limit];
         SortObject nodes[Page::limit];
         void* sorted[Page::limit];

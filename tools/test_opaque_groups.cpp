@@ -195,6 +195,49 @@ void Cases(Packet& p) {
     Compare(p,{});
 }
 
+void Wide_Orders(Packet& p) {
+    std::mt19937 rng(571);
+    for (unsigned n:{257u,511u,1024u,2048u}) for (unsigned mode=0;mode<5;++mode) {
+        Rows rows;
+        if (n<Packet::capacity) rows.push_back({0,5,99});
+        std::vector<SortKey> keys(n);
+        std::vector<SortObject> nodes(n);
+        std::vector<void*> original(n);
+        for (unsigned i=0;i<n;++i) {
+            keys[i].Key=mode==0 ? n-i : mode==1 ? ~0u : mode==2 ? rng()%3 :
+                        mode==3 ? (i|0x80000000u) : rng();
+            rows.push_back({1,9,keys[i].Key});
+            nodes[i].Type=&keys[i];
+            original[i]=&nodes[i];
+        }
+        Fill(p,rows);
+        CHECK(!p.endpoint);
+        p.endpoint=true;
+        p.Prepare();
+        const auto& s=p.sections[1];
+        CHECK(s.valid && s.groups==1 && p.wide);
+        const auto& g=p.groups[s.start];
+        auto live=original;
+        CHECK(!p.Permutation(g,live.data(),n));
+        keys.back().Key^=1;
+        CHECK(!p.Apply_Wide(g,live.data(),n) && live==original);
+        keys.back().Key^=1;
+        auto& last=p.wide->order[g.first+n-1];
+        const auto save=last;
+        last=std::uint16_t(n);
+        CHECK(!p.Apply_Wide(g,live.data(),n) && live==original);
+        last=p.wide->order[g.first];
+        CHECK(!p.Apply_Wide(g,live.data(),n) && live==original);
+        last=save;
+        CHECK(p.Apply_Wide(g,live.data(),n));
+        const auto expected=Native(rows)[1].groups.at(9).order;
+        for (unsigned i=0;i<n;++i) CHECK(live[i]==original[expected[i]]);
+        Fill(p,rows);
+        p.Prepare();
+        CHECK(!p.sections[1].valid && !p.endpoint);
+    }
+}
+
 void Rebind(Packet& p) {
     Rows rows{{1,3,~0u},{1,1,5},{1,3,0},{1,3,0},{1,3,7}};
     SortKey keys[4]{};
@@ -570,6 +613,7 @@ void Workers() {
 int main() {
     auto packet=std::make_unique<Packet>();
     Cases(*packet);
+    Wide_Orders(*packet);
     Rebind(*packet);
     Retained_Order(*packet);
     Retained_Palettes(*packet);
