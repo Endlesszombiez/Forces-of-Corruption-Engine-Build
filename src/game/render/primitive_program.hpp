@@ -41,6 +41,28 @@ public:
         std::memcpy(constants+used,source,16*count);
         used+=4*count;
     }
+    // ACT only. Validate all state operations before cache suppression.
+    // Variable lanes are independently checked against the native upload.
+    template<class Map>
+    bool Same_Bindings(const Program& other,const Map& map) const noexcept {
+        if (!valid || !other.valid || !length || length!=other.length || used!=other.used) return false;
+        bool vertex=false;
+        for (unsigned i=0;i<length;++i) {
+            const auto& x=ops[i];
+            const auto& y=other.ops[i];
+            if (x.code!=y.code || x.a!=y.a || x.b!=y.b || x.c!=y.c || x.pin!=y.pin) return false;
+            if (x.code==Code::VertexF) {
+                if (x.a+x.b>255) return false;
+                vertex=true;
+            } else if (x.code!=Code::PixelF) continue;
+            if (!x.b || x.c>=used || x.b>(used-x.c)/4) return false;
+            for (unsigned j=0;j<4*x.b;++j) {
+                if (x.code==Code::VertexF && map.Dynamic(x.a+j/4,j%4)) continue;
+                if (std::memcmp(constants+x.c+j,other.constants+x.c+j,sizeof(float))) return false;
+            }
+        }
+        return vertex;
+    }
     bool Same(const Program& other) const noexcept {
         if (!valid || !other.valid || length!=other.length || used!=other.used ||
             std::memcmp(constants,other.constants,used*sizeof(float))) return false;

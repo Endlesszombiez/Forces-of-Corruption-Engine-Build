@@ -255,6 +255,36 @@ void Limits() {
     noCalls();
 }
 
+void Rigid_Bindings() {
+    struct Layout {
+        bool Dynamic(unsigned reg,unsigned lane) const noexcept { return reg==76 && lane<3; }
+    } map;
+    float a[]={1,2,3,4},b[]={8,7,6,4};
+    Program x,y;
+    x.Upload(Code::VertexF,76,a,1);
+    y.Upload(Code::VertexF,76,b,1);
+    CHECK(!x.Same(y) && x.Same_Bindings(y,map));
+    x.Upload(Code::PixelF,76,a,1);
+    y.Upload(Code::PixelF,76,b,1);
+    CHECK(!x.Same_Bindings(y,map));
+    x.Clear();
+    y.Clear();
+    b[3]=5;
+    x.Upload(Code::VertexF,76,a,1);
+    y.Upload(Code::VertexF,76,b,1);
+    CHECK(!x.Same_Bindings(y,map));
+    y.Clear();
+    y.Upload(Code::VertexF,75,a,1);
+    CHECK(!x.Same_Bindings(y,map));
+    x.Clear();
+    x.Upload(Code::VertexF,255,a,1);
+    CHECK(!x.Same_Bindings(x,map));
+    x.Clear();
+    x.Upload(Code::VertexF,76,a,1);
+    x.Reject();
+    CHECK(!x.Same_Bindings(x,map));
+}
+
 void Pass_Audit() {
     const Audit warmup{false,false}, check{false,true}, replay{true,true};
     CHECK(warmup.Native_Close(true) && check.Native_Close(true));
@@ -303,6 +333,7 @@ int main() {
     Equality();
     Limits();
     Nesting();
+    Rigid_Bindings();
     Pass_Audit();
     std::puts("Primitive program replay, COM retirement, equality, limits and nested capture passed");
 }

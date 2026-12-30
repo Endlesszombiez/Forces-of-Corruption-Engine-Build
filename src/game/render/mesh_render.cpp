@@ -7,6 +7,8 @@
 #include "frame_handoff.hpp"
 #include "view_mesh.hpp"
 #include "pose_command.hpp"
+#include "primitive_program.hpp"
+#include "rigid_register_map.hpp"
 #include "device_cache.hpp"
 #include "game/leaf/leaf_bn/leaf_api_bn.hpp"
 #include "mesh_render.hpp"
@@ -122,12 +124,122 @@ void* Construct_Mesh_Render_Task(void* self, void* context, void* renderable, st
     if (rigid::active) rigid::active->Capture(context,renderable,task->Geometry);
     return self;
 }
+namespace { struct Commit_Check; }
 static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferred,
                                  const mesh_world::Capture* pose=nullptr,
-                                 IDirect3DVertexDeclaration9* pinned=nullptr);
+                                 IDirect3DVertexDeclaration9* pinned=nullptr,Commit_Check* check=nullptr);
+namespace {
+// A pass never retains a native effect pointer or a program across frames.
+// A full native packet anchors subsequent compatible draws in this group.
+struct Commit_Check {
+    programs::Program writes[2];
+    unsigned index=0;
+    const mesh_world::Draw* last=nullptr;
+    mesh_world::Register_Map previous{};
+    bool interior=false,compacted=false;
+    bool Compact(frames::Tape&,frames::Mesh&,const mesh_world::Capture&,std::size_t,const float*);
+    mesh_inputs::Frame::Programs& stats;
+
+    explicit Commit_Check(mesh_inputs::Frame::Programs& out) noexcept : stats(out) {}
+    programs::Program* Open() noexcept {
+        compacted=false;
+        index^=1;
+        writes[index].Clear();
+        return &writes[index];
+    }
+    void Close(const mesh_world::Capture& capture,bool inherited,bool clean) noexcept {
+        const auto* old=std::exchange(last,nullptr);
+        const auto* draw=capture.placed;
+        if (!draw || !draw->pose || !clean || !writes[index].Valid()) {
+            ++stats.invalid;
+            return;
+        }
+        const auto& mesh=draw->mesh;
+        const auto& pose=*draw->pose;
+        mesh_world::Register_Map map{};
+        if (!mesh_world::Register_Map::Read(pose,mesh,map)) { ++stats.invalid; return; }
+        ++stats.maps;
+        // The producer cache still holds the native commit. The packet
+        // already has holes where the worker will assemble object outputs.
+        alignas(16) float scratch[4*255];
+        const unsigned bytes=(mesh.low+mesh.high_count)*16;
+        std::memcpy(scratch,mesh.constants,bytes);
+        const auto* cache=Device_Cache_Field<float,0xce0>();
+        if (!map.Expand(pose,scratch) ||
+            std::memcmp(scratch,cache,mesh.low*16) ||
+            (mesh.high_count && std::memcmp(scratch+4*mesh.low,cache+4*mesh.high_first,mesh.high_count*16))) {
+            ++stats.mismatch;
+            return;
+        }
+        const bool same=old && previous==map && old->mesh.low==mesh.low &&
+            old->mesh.high_first==mesh.high_first && old->mesh.high_count==mesh.high_count;
+        last=draw;
+        previous=map;
+        if (!same) return;
+        ++stats.pairs;
+        if (!writes[index].Same_Bindings(writes[index^1],map)) { ++stats.state; return; }
+        if (std::memcmp(mesh.constants,old->mesh.constants,bytes)) { ++stats.registers; return; }
+        ++stats.compatible;
+        stats.distinct+=std::memcmp(&pose.sampled,&old->pose->sampled,sizeof pose.sampled)!=0;
+        stats.inherited+=inherited;
+    }
+};
+
+bool Commit_Check::Compact(frames::Tape& tape,frames::Mesh& mesh,const mesh_world::Capture& capture,
+                           std::size_t before,const float* native) {
+    if (!interior || !last || !tape.offer || tape.source || tape.view_source ||
+        capture.serial!=tape.serial || !capture.endpoints.id || mesh.count ||
+        ((_mm_getcsr()^tape.controls)&~63u)) return false;
+    const auto& base=*last->pose;
+    const auto& state=Transforms();
+    const unsigned bytes=16*(mesh.low+mesh.high_count);
+    if (base.result!=&tape.result || base.semantics!=capture.semantics ||
+        mesh.low!=last->mesh.low || mesh.high_first!=last->mesh.high_first ||
+        mesh.high_count!=last->mesh.high_count || !tape.Last_Reservation(mesh.constants,bytes) ||
+        std::memcmp(state.World_Rows,capture.sampled,sizeof base.sampled) ||
+        std::memcmp(state.View,base.view,sizeof base.view) ||
+        std::memcmp(state.Projection,base.projection,sizeof base.projection) ||
+        std::memcmp(&capture.inputs,&base.inputs,sizeof base.inputs) ||
+        !writes[index].Same_Bindings(writes[index^1],previous)) return false;
+
+    // Retain all native state commands. Only replace the vertex constant
+    // payload when the entire effective upload matches, including padding.
+    const auto* original=mesh.constants;
+    const auto* table=mesh.table;
+    mesh_world::Mapped_Draw cmd{std::move(mesh),&base,previous,capture.endpoints,capture.alpha,capture.observe};
+    cmd.mesh.constants=last->mesh.constants;
+    cmd.mesh.table=nullptr;
+    alignas(16) float staging[4*255];
+    mesh_world::Snapshot predicted;
+    if (cmd.Build(predicted,staging) &&
+        !std::memcmp(&predicted.sampled,capture.sampled,sizeof predicted.sampled) &&
+        !std::memcmp(staging,native,cmd.mesh.low*16) &&
+        (!cmd.mesh.high_count || !std::memcmp(staging+4*cmd.mesh.low,native+4*cmd.mesh.high_first,cmd.mesh.high_count*16))) {
+        const auto end=tape.used;
+        tape.used=before;
+        if (tape.Store("DrawMesh",std::move(cmd))) {
+            ++tape.result.mapped_expected;
+            ++tape.result.deferred_sources;
+            ++tape.result.object_outputs;
+            ++stats.compact;
+            stats.bytes+=bytes;
+            // Keep comparing against the actual template until replaced.
+            index^=1;
+            compacted=true;
+            return true;
+        }
+        tape.used=end;
+    }
+    mesh=std::move(cmd.mesh);
+    mesh.constants=original;
+    mesh.table=table;
+    return false;
+}
+}
+
 template<bool Sealed>
 static std::uintptr_t Render_Mesh(void* self,void* argument,std::uintptr_t pass_r8,std::uintptr_t pass_r9,
-                                  const mesh_inputs::Local* frozen,materials::Run* run) {
+                                  const mesh_inputs::Local* frozen,materials::Run* run,Commit_Check* check=nullptr) {
     auto* p=static_cast<Task_Draw_Layout*>(self);
     // A nested draw masks the outer palette from its first callback.
     skin_inputs::Binding palette(frozen ? frozen->pool : nullptr,
@@ -194,6 +306,8 @@ static std::uintptr_t Render_Mesh(void* self,void* argument,std::uintptr_t pass_
     pose.observe=motion_check::active && rigid::active && rigid::active->Main_Pass();
     // Signature from call site 14015e22c: RCX renderer, RDX argument, R8 self, EAX count.
     using Count=std::int32_t(*)(void*,void*,void*);
+    const auto inherited=Sealed ? run->inherited : 0u;
+    if (check) run->commit=check->Open();
     const auto count=Sealed ? int(run->Begin(p->Renderer,argument,self)) :
         (*static_cast<Count**>(p->Renderer))[8](p->Renderer,argument,self);
     for(std::int32_t i=0;i<count;++i) {
@@ -203,7 +317,8 @@ static std::uintptr_t Render_Mesh(void* self,void* argument,std::uintptr_t pass_
         const auto draws=tape ? tape->draws : 0u,meshes=tape ? tape->meshes : 0u;
         if (geometry) ++*frozen->uses;
         const auto status=Draw_Level(geometry ? &geometry->view : p->Mesh,snapshot,!snapshot && submission::active,
-                                     pose.task ? &pose : nullptr,geometry ? geometry->declaration.Get() : nullptr);
+                                     pose.task ? &pose : nullptr,geometry ? geometry->declaration.Get() : nullptr,
+                                     check && run->previous ? check : nullptr);
         if (tape && !status && tape==frames::capturing && mesh_lifetime::active)
             mesh_lifetime::active->Record(ticket,*tape,draws,meshes);
         // Translated snapshot observations must come from a successful
@@ -215,7 +330,11 @@ static std::uintptr_t Render_Mesh(void* self,void* argument,std::uintptr_t pass_
     }
     // Signature from tail call 14015e285: RAX forwarded, other integer positions volatile/don't-care.
     using End=std::uintptr_t(*)(void*,std::uintptr_t,std::uintptr_t,std::uintptr_t);
-    if constexpr (Sealed) return 0;
+    if constexpr (Sealed) {
+        if (check && !check->compacted && pose.serial==frames::Serial())
+            check->Close(pose,inherited!=run->inherited,run->previous && count==1);
+        return 0;
+    }
     return (*static_cast<End**>(p->Renderer))[11](p->Renderer,0,0,0);
 }
 std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pass_r8,std::uintptr_t pass_r9) {
@@ -266,6 +385,7 @@ unsigned Draw_Rigid_Run(void** first,void** last,void* effect,void* context) {
     if (count<2) return 0;
     const auto serial=frames::Serial();
     materials::Run run;
+    Commit_Check check(frame->programs);
     unsigned taken=0,commands=0;
     while (taken<count && serial==frames::Serial() && *Alternate_Effect_Bindings_Storage()) {
         auto& e=entries[taken];
@@ -279,7 +399,8 @@ unsigned Draw_Rigid_Run(void** first,void** last,void* effect,void* context) {
             std::memcmp(e.draw.Gap20+0xc,reinterpret_cast<const std::byte*>(task)+0x2c,32) ||
             !materials::Rigid_Material(e.draw.Renderer,effect)) break;
         const auto start=frames::capturing->meshes;
-        Render_Mesh<true>(&e.draw,context,0,0,e.input,&run);
+        check.interior=taken+1<count;
+        Render_Mesh<true>(&e.draw,context,0,0,e.input,&run,frames::capturing->offer ? &check : nullptr);
         ++taken;
         if (serial!=frames::Serial() || frames::capturing->meshes!=start+1) break;
         ++commands;
@@ -296,7 +417,7 @@ std::uintptr_t Draw_Mesh_Level(void* object,std::uint8_t snapshot) {
 // and full-scene capture are mutually exclusive. Reserve before touching
 // bindings so an unsupported range can take the ordinary path intact.
 static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result,
-                         const mesh_world::Capture* pose,IDirect3DVertexDeclaration9* pinned) {
+                         const mesh_world::Capture* pose,IDirect3DVertexDeclaration9* pinned,Commit_Check* check) {
     const auto low=*Device_Cache_Field<unsigned,0x18>();
     const auto first=*High_Constant_Begin(),end=*High_Constant_End();
     if (low>255 || end>255 || first<72 || first>end) return false;
@@ -307,6 +428,7 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
     if ((!count && geometry.Levels>1 && level>geometry.Levels) || count>256 || (count && vertices.size()<count)) return false;
     auto* declaration=pinned ? pinned : model::Vertex_Declaration(static_cast<std::size_t>(geometry.Format));
     if (!declaration || !geometry.Indices || !geometry.Vertices_Buffer) return false;
+    const auto before=frames::capturing->used;
     const auto bytes=(low+high)*16;
     auto* storage=static_cast<std::byte*>(frames::Reserve(bytes+count*sizeof(frames::Mesh::Level)));
     if (!storage) return false;
@@ -324,8 +446,6 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
         leaf::Set_Stream_Source_MS(0,geometry.Vertices_Buffer,0,geometry.Stride);
         leaf::Flush_Vertex_Shader_Constants();
     }
-    if (low) std::memcpy(storage,bindings.constants,16*low);
-    if (high) std::memcpy(storage+16*low,bindings.constants+4*first,16*high);
     if (!bindings.change_indices) bindings.indices=static_cast<IDirect3DIndexBuffer9*>(geometry.Indices);
     if (!bindings.change_stream) bindings.stream=static_cast<IDirect3DVertexBuffer9*>(geometry.Vertices_Buffer);
     frames::Mesh mesh{std::move(bindings.indices),std::move(bindings.stream),{},bindings.change_indices,
@@ -334,6 +454,12 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
         reinterpret_cast<const float*>(storage),low,first,high};
     mesh.declaration=declaration;
     auto& tape=*frames::capturing;
+    if (pose && check && check->Compact(tape,mesh,*pose,before,bindings.constants)) {
+        result=S_OK;
+        return true;
+    }
+    if (low) std::memcpy(storage,bindings.constants,16*low);
+    if (high) std::memcpy(storage+16*low,bindings.constants+4*first,16*high);
     if (tape.view_open) {
         const auto& state=Transforms();
         if (mesh_world::Share(tape,mesh,pose,state.World_Rows,state.View,state.Projection,
@@ -365,7 +491,7 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
     return true;
 }
 static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferred,
-                                 const mesh_world::Capture* pose,IDirect3DVertexDeclaration9* pinned) {
+                                 const mesh_world::Capture* pose,IDirect3DVertexDeclaration9* pinned,Commit_Check* check) {
     auto* self=static_cast<Mesh_Geometry*>(object);
     auto& stats=engine::graphics::Statistics_Field<Draw_Stats_TJ,16>()[*engine::graphics::Statistics_Field<std::int32_t,0>()];
     stats.Vertices=static_cast<float>(self->Vertices)+stats.Vertices; stats.Calls+=1.0f;
@@ -409,7 +535,7 @@ static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferre
     // Draw_Mesh_Level API and HD/snapshot paths stay synchronous.
     if (frames::Recording() && !submission::active && !submission::recording) {
         HRESULT status;
-        if (Capture_Mesh(*self,level,status,pose,pinned)) return static_cast<std::uint32_t>(status);
+        if (Capture_Mesh(*self,level,status,pose,pinned,check)) return static_cast<std::uint32_t>(status);
         // Unusual level tables and shader ranges retain their ordered
         // individual device commands when capture is still active.
         if (frames::Recording()) ++frames::capturing->legacy_meshes;

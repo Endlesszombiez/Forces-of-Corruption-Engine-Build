@@ -570,6 +570,8 @@ void Complete(const char* reason) noexcept {
     if (scene_reuse) std::fprintf(stderr,
         "Fork transparent sync=%u serial=%llu runs=%u ops=%u bytes=%u draws=%u heat=%u reused=%u recorded=%u submitted=%u capacity=%u\n",
         sync,serial,r.pass_runs,r.pass_ops,r.pass_bytes,r.pass_draws,r.heat_draws,r.pass_reused,packed.ops,packed.draws,packed.capacity);
+    if (r.mapped_expected) std::fprintf(stderr,"Fork mapped draws sync=%u serial=%llu expected=%u submitted=%u\n",
+        sync,serial,r.mapped_expected,r.mapped_draws);
     if (r.object_outputs) std::fprintf(stderr,"Fork object registers sync=%u serial=%llu compiled=%u draws=%u\n",
         sync,serial,r.object_outputs,r.object_draws);
     if (r.deferred_sources) std::fprintf(stderr,"Fork source commands sync=%u serial=%llu outputs=%u cached=%u draws=%u\n",
@@ -583,7 +585,7 @@ void Complete(const char* reason) noexcept {
         sync,source,serial,present_id,r.retimed_worlds,r.retimed_quads,static_cast<long>(status),r.errors);
     if (status==S_OK && !q.failed && generation==q.generation && t.world.through && !slot.Dependent()) {
         const char* veto=t.rejected ? t.rejected : !slot.acquired ? "entry_state" :
-            (r.deferred_sources!=r.source_draws || r.object_outputs!=r.object_draws) ? "unwritten_registers" :
+            (r.deferred_sources!=r.source_draws || r.object_outputs!=r.object_draws || r.mapped_draws!=r.mapped_expected) ? "unwritten_registers" :
             !t.world.meshes ? "no_mesh" : t.revision!=resource_revision ? "resource_write" : nullptr;
         if (!veto) q.available=&slot;
         else std::fprintf(stderr,"Fork scene miss sync=%u serial=%llu reason=%s\n",sync,serial,veto);

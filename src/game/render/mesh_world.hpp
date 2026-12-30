@@ -17,6 +17,7 @@ constexpr unsigned Supported=World|World_View|Clip;
 // those applied by CommitChanges inside a sorted material pass. Nested mesh
 // callbacks mask the outer scope even if the nested mesh is ineligible.
 struct Capture;
+struct Draw;
 inline thread_local Capture* active=nullptr;
 struct Capture {
     Capture* outer=active;
@@ -26,6 +27,8 @@ struct Capture {
     float alpha;
     unsigned semantics=0;
     bool observe=false,grouped=false;
+    // ACT verification receipt. Never copied into a snapshot.
+    mutable const Draw* placed=nullptr;
     Object_Inputs inputs{};
     unsigned long long serial=frames::Serial();
 
@@ -341,7 +344,7 @@ struct Draw {
     frames::Mesh mesh;
     const Snapshot* pose;
 
-    template<class Device> HRESULT Submit(Device* device) const noexcept {
+    template<class Device> static HRESULT Execute(Device* device,const frames::Mesh& mesh,const Snapshot* pose) noexcept {
         if (!pose) return mesh.Submit(device);
         if (pose->output.registers && !frames::sample_result) {
             if (!pose->Materialize()) return D3DERR_INVALIDCALL;
@@ -373,6 +376,7 @@ struct Draw {
         }
         return hr;
     }
+    template<class Device> HRESULT Submit(Device* device) const noexcept { return Execute(device,mesh,pose); }
     HRESULT operator()(IDirect3DDevice9* device) const noexcept { return Submit(device); }
 };
 // The pointer fits the existing command alignment gap on the x64 target.
@@ -446,6 +450,7 @@ inline bool Record(frames::Mesh& mesh,const Capture& capture,const void* rows,
             Draw draw{std::move(mesh),pose};
             if (auto* stored=tape->Store("DrawMesh",std::move(draw))) {
                 pose->Compile_Source(*tape,stored->mesh,capture,storage);
+                capture.placed=stored;
                 Library::Publish(*tape,stored);
                 return true;
             }

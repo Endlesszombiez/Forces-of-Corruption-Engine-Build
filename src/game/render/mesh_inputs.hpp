@@ -53,6 +53,10 @@ class Frame {
     unsigned skin_reads=0,skin_misses=0;
     unsigned pinned=0,uses=0,bypass=0,invalid=0,disabled=0;
 public:
+    struct Programs {
+        unsigned maps=0,pairs=0,compatible=0,distinct=0,inherited=0;
+        unsigned invalid=0,state=0,registers=0,mismatch=0,compact=0,bytes=0;
+    } programs;
     Frame()=default;
     Frame(const Frame&)=delete;
     ~Frame() {
@@ -68,6 +72,10 @@ public:
         if (serial && (runs || cut)) std::fprintf(stderr,
             "Fork rigid runs serial=%llu groups=%u tasks=%u recorded=%u inherited=%u cut=%u\n",
             serial,runs,batched,recorded,retained,cut);
+        if (serial && (programs.maps || programs.invalid)) std::fprintf(stderr,
+            "Fork rigid programs serial=%llu maps=%u pairs=%u compatible=%u distinct=%u inherited=%u invalid=%u state=%u registers=%u mismatch=%u compact=%u bytes=%u\n",
+            serial,programs.maps,programs.pairs,programs.compatible,programs.distinct,programs.inherited,
+            programs.invalid,programs.state,programs.registers,programs.mismatch,programs.compact,programs.bytes);
         for (unsigned i=0;i<pinned;++i) storage->geometry[i].Release();
         storage->levels.used=0;
         if (!spare) spare=std::move(storage);

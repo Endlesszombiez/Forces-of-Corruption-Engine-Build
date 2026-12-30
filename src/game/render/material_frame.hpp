@@ -3,6 +3,7 @@
 #include <cstring>
 #include <cstdint>
 
+namespace engine::graphics::programs { class Program; }
 namespace engine::graphics::materials {
 // Match the precise native table without calling mod callbacks during Seal.
 struct Table {
@@ -28,6 +29,7 @@ bool Rigid_Material(const void* renderer,const void* asset) noexcept;
 struct Run {
     void* previous=nullptr;
     unsigned inherited=0;
+    programs::Program* commit=nullptr;
     unsigned Begin(void* renderer,void* context,void* constants);
 };
 

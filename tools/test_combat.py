@@ -487,6 +487,24 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
             registers = [tuple(map(int, row)) for row in re.findall(
                 r'^Fork object registers sync=\d+ serial=(\d+) compiled=(\d+) draws=(\d+)$', gameplay, re.M)]
             grouped = {row[0] for row in observed}
+            programs = [tuple(map(int, row)) for row in re.findall(
+                r'^Fork rigid programs serial=(\d+) maps=(\d+) pairs=\d+ compatible=\d+ distinct=\d+ inherited=\d+ '
+                r'invalid=\d+ state=\d+ registers=\d+ mismatch=(\d+) compact=(\d+) bytes=(\d+)$', gameplay, re.M)]
+            mapped = [tuple(map(int, row)) for row in re.findall(
+                r'^Fork mapped draws sync=\d+ serial=(\d+) expected=(\d+) submitted=(\d+)$', gameplay, re.M)]
+            planned = {}
+            for serial, maps, mismatch, compact, size in programs:
+                require(not mismatch and (not compact or (maps and size >= 144*compact)),
+                        f'Unverified rigid program for serial {serial} in {log}')
+                if compact:
+                    planned[serial] = planned.get(serial, 0) + compact
+            require(planned and len(mapped) == len(planned)
+                    and all(expected == submitted for _, expected, submitted in mapped)
+                    and planned == {serial: expected for serial, expected, _ in mapped},
+                    f'Missing or incomplete mapped draw in {log}')
+            compacted = sum(draws for serial, _, draws in mapped if serial in grouped)
+            print('Mapped draws submitted/presented', sum(planned.values()), compacted, flush=True)
+            require(compacted, f'No successful presentation of mapped draws in {log}')
             materialized = sum(draws for serial, _, draws in registers if serial in grouped)
             require(materialized and all(compiled == draws for _, compiled, draws in registers),
                     f'Incomplete object registers or no successful presentation in {log}')

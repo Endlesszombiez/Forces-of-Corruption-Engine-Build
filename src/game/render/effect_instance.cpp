@@ -4,6 +4,7 @@
 #include "game/render/effect_instance.hpp"
 #include "material_frame.hpp"
 #include "material_values.hpp"
+#include "primitive_program.hpp"
 #include "texture.hpp"
 #include <memory>
 #include <optional>
@@ -181,6 +182,7 @@ unsigned Run::Begin(void* renderer,void* context,void* constants) {
     // interface, as in Begin_Bound_Effect, and cut inheritance on reload.
     auto* current=asset->Effect;
     if (!current) return 0;
+    programs::Capture capture(commit);
     if (Slot<HRESULT(*)(void*)>(current,65)(current)==S_OK && clean &&
         current==raw && Rigid_Material(renderer,asset)) previous=renderer;
     return 1;
