@@ -180,6 +180,14 @@ static void Check_Offscreen(Marker& marker) {
     marker.ready=true;
     channel.available=&source;
     assert(!Pin_View(77,.5f) && channel.available==&source);
+    offscreen_views=true;
+    marker.ready=false;
+    assert(!Pin_View(77,.5f) && !channel.available && !destination.Dependent());
+    marker.ready=true;
+    channel.available=&source;
+    assert(!Pin_View(77,.5f) && !channel.available && !destination.Dependent());
+    offscreen_views=false;
+    channel.available=&source;
     // Even a signalled event does not supersede output validation.
     assert(!Reuse_World(77,.5f) && !channel.available && !destination.Dependent());
     assert(!channel.failed);

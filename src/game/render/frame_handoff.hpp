@@ -20,7 +20,7 @@ bool Enabled() noexcept;
 inline thread_local bool scene_reuse=false;
 // Private verification of a completed offscreen world. Never changes
 // Present status or eligibility for displayed-frame or motion evidence.
-inline thread_local bool offscreen_worlds=false;
+inline thread_local bool offscreen_worlds=false,offscreen_views=false;
 bool Open_World(float alpha) noexcept;
 bool Reuse_World(unsigned long long source,float alpha) noexcept;
 // A translated view still collects its own visible set, sorting, camera

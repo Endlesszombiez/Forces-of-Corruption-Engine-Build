@@ -3,6 +3,7 @@
 #define NOMINMAX
 #endif
 #include "game/render/rigid_register_map.hpp"
+#include "game/render/view_mesh.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -33,7 +34,8 @@ void Encode(Upload& data,const Snapshot& pose,bool transpose) {
     if (transpose) engine::math::Matrix_Transpose(data+20,clip);
     else std::memcpy(data+20,clip,64);
     std::memcpy(data,rows,48);
-    data[12]=13-x; data[13]=19-y; data[14]=31-z; data[15]=1;
+    data[12]=pose.inputs.eye[0]-x; data[13]=pose.inputs.eye[1]-y;
+    data[14]=pose.inputs.eye[2]-z; data[15]=1;
     const float a=13-x,b=17-y,c=23-z;
     const float length=std::sqrt(((a*a+b*b)+c*c)+1);
     data[36]=a/length; data[37]=b/length; data[38]=c/length;
@@ -62,6 +64,124 @@ struct Device {
         return status;
     }
 };
+
+void Translated(const mw::Mapped_Draw& draw,bool transpose,float alpha) {
+    gfx::frames::Tape destination;
+    destination.serial=75;
+    destination.controls=_mm_getcsr();
+    auto pair=draw.pair;
+    Snapshot camera=*draw.base;
+    camera.view[12]-=3;
+    camera.view[13]+=1;
+    camera.inputs.eye[0]+=3;
+    camera.inputs.eye[1]-=1;
+    if (alpha==1) camera.sampled=pair.current;
+    else CHECK(pair.Interpolate(alpha,camera.sampled));
+    const auto target=camera.sampled;
+    Mesh fresh=draw.mesh;
+    Upload expected,upload;
+    std::memcpy(expected,draw.mesh.constants,sizeof expected);
+    expected[16]=-21; expected[43]=-0.f;
+    if (camera.inputs.light_lanes==3) expected[39]=47;
+    Encode(expected,camera,transpose);
+    std::memcpy(upload,expected,sizeof upload);
+    fresh.constants=upload;
+    mw::Capture capture(&fresh,pair,&camera.sampled,alpha);
+    capture.serial=destination.serial;
+    capture.grouped=capture.observe=true;
+    capture.semantics=camera.semantics;
+    capture.inputs=camera.inputs;
+    auto compile=[&](mw::Mapped_View& cmd) {
+        cmd.source=&draw;
+        cmd.output=&destination;
+        return cmd.Compile(fresh,capture,&camera.sampled,camera.view,camera.projection);
+    };
+    auto reject=[&] {
+        mw::Mapped_View bad{};
+        CHECK(!compile(bad));
+    };
+    // Each dynamic span must match bit for bit, even in a register
+    // whose fourth component can independently accept a static patch.
+    for (unsigned at:{3u,12u,20u,36u,35u}) {
+        upload[at]+=1;
+        reject();
+        upload[at]=expected[at];
+    }
+    if (camera.inputs.light_lanes==4) {
+        upload[39]+=1; reject(); upload[39]=expected[39];
+    }
+    ++pair.id; reject(); pair=draw.pair;
+    pair.previous.row[3]+=1; reject(); pair=draw.pair;
+    pair.current.row[7]+=1; reject(); pair=draw.pair;
+    ++fresh.stride; reject(); --fresh.stride;
+    --capture.serial; reject(); ++capture.serial;
+    capture.semantics|=mw::Fixed_Pose; reject(); capture.semantics=camera.semantics;
+    camera.projection[0]+=1; reject(); camera.projection[0]=draw.base->projection[0];
+    for (float invalid:{draw.alpha,.25f,1.1f,std::numeric_limits<float>::quiet_NaN()}) {
+        capture.alpha=invalid;
+        reject();
+    }
+    capture.alpha=alpha;
+    mw::Mapped_View cmd{};
+    CHECK(compile(cmd));
+    CHECK(!std::memcmp(upload,expected,sizeof upload));
+
+    // Exercise publication and rollback through the actual two-tape path.
+    // The compact entry is the only candidate, so on admission failure
+    // the caller must still be able to submit the original upload.
+    gfx::frames::Tape src,dst;
+    CHECK(src.Init(4096) && dst.Init(4096));
+    src.serial=destination.serial-1;
+    dst.serial=destination.serial;
+    src.controls=dst.controls=destination.controls;
+    src.offer=true;
+    src.mesh_index=src.Optional<mw::Library>();
+    auto* stored=src.Store("DrawMesh",draw);
+    CHECK(stored);
+    mw::Mapped_Index::Publish(src,*stored);
+    src.offer=false;
+    dst.view_source=&src;
+    dst.view_open=true;
+    auto* storage=static_cast<float*>(dst.Space(sizeof upload));
+    CHECK(storage);
+    std::memcpy(storage,upload,sizeof upload);
+    fresh.constants=storage;
+    const auto share=[&] {
+        return mw::Share(dst,fresh,&capture,&camera.sampled,camera.view,camera.projection,storage,sizeof upload);
+    };
+    CHECK(!share());
+    src.result.mapped_expected=1;
+    CHECK(!share());
+    src.result.mapped_draws=1;
+    dst.optional_used=1024*1024-sizeof(mw::Mapped_View::Patch)*3;
+    const auto before=dst.optional_used;
+    CHECK(!share() && dst.optional_used==before && !dst.view_camera && !dst.count);
+    CHECK(dst.Last_Reservation(storage,sizeof upload) && !std::memcmp(storage,upload,sizeof upload));
+    dst.optional_used=0;
+    ++src.generation;
+    CHECK(!share());
+    --src.generation;
+    CHECK(share() && dst.result.mapped_view_expected==1 && dst.draws==1 && dst.meshes==1);
+    dst.Clear();
+    src.Clear();
+
+    // Leave the earlier tape intact but invalidate every fresh input.
+    pair={}; camera={}; fresh={}; capture.inputs={}; capture.alpha=0;
+    std::memset(upload,0xcd,sizeof upload);
+    for (HRESULT status:{D3DERR_DEVICELOST,S_OK}) {
+        Device device{expected,status};
+        CHECK(cmd.Submit(&device)==status && device.draws==1);
+        const unsigned success=unsigned(SUCCEEDED(status));
+        CHECK(destination.result.mapped_view_draws==success);
+        CHECK(destination.result.mapped_view_moved==success);
+        CHECK(destination.points==success);
+        if (success) {
+            const auto& receipt=destination.receipts[0];
+            CHECK(receipt.id==draw.pair.id && receipt.at>0);
+            for (unsigned i=0;i<3;++i) CHECK(receipt.xyz[i]==target.row[4*i+3]);
+        }
+    }
+}
 
 void Mapped(const Snapshot& base,const Mesh& mesh,const Register_Map& map,
             const Upload& original,bool transpose) {
@@ -106,6 +226,8 @@ void Mapped(const Snapshot& base,const Mesh& mesh,const Register_Map& map,
         CHECK(!target.world_rejected && target.retimed_worlds==unsigned(SUCCEEDED(hr)));
         CHECK(target.mapped_samples==target.retimed_worlds && target.mapped_retimed==target.retimed_worlds);
     }
+    Translated(draw,transpose,.75f);
+    Translated(draw,transpose,1.f);
     Device untouched{source,S_OK};
     draw.alpha=1;
     CHECK(!draw.Build(built,packed) && draw.Submit(&untouched)==D3DERR_INVALIDCALL);
@@ -223,5 +345,5 @@ void Cases(unsigned lanes,bool transpose) {
 
 int main() {
     for (unsigned lanes:{3u,4u}) for (bool transpose:{false,true}) Cases(lanes,transpose);
-    std::puts("Rigid register placement, split uploads, mapped draws, retiming, restoration and rejection passed");
+    std::puts("Rigid register placement, split uploads, mapped draws, translated views, retiming, restoration and rejection passed");
 }

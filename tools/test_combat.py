@@ -262,6 +262,121 @@ def offscreen_coverage(log):
     return dict(samples=len(sources), mapped=total, retimed=retimed, overlapping_packets=inside)
 
 
+def offscreen_view_coverage(log):
+    """Audit the worker's translated submissions without granting presentation credit."""
+    from analyze_frame_overlap import BORROWED, FRAME, PRESENT, STORAGE, TICK
+    from analyze_scene_reuse import fields
+    from analyze_view_snapshot import VIEW
+
+    dependency = re.compile(r'Fork offscreen view sync=(\d+) source=(\d+) serial=(\d+) generation=(\d+) fence=1')
+    mapped = re.compile(r'Fork mapped draws sync=(\d+) serial=(\d+) expected=(\d+) submitted=(\d+)')
+    receipt = re.compile(r'Fork mapped view sync=(\d+) source=(\d+) serial=(\d+) expected=(\d+) submitted=(\d+) moved=(\d+)')
+    templates = re.compile(r'Fork view templates sync=(\d+) source=(\d+) serial=(\d+) candidates=(\d+) '
+                           r'unmatched=(\d+) rejected=(\d+) capacity=(\d+) recorded=(\d+)')
+    attempts = {}
+    frames, presents, storage, borrowed, views = {}, {}, {}, {}, {}
+    fences, draws, receipts, samples, ticks = {}, {}, {}, {}, {}
+    records = (
+        ('Fork replay ', FRAME, frames, 'serial'), ('Fork present ', PRESENT, presents, 'id'),
+        ('Fork frame storage ', STORAGE, storage, 'serial'), ('Fork borrowed geometry ', BORROWED, borrowed, 'serial'),
+        ('Fork view snapshot ', VIEW, views, 'serial'), ('Fork offscreen view ', dependency, fences, 'serial'),
+        ('Fork mapped draws ', mapped, draws, 'serial'), ('Fork mapped view ', receipt, receipts, 'serial'),
+        ('Fork view templates ', templates, attempts, 'serial'),
+        ('Fork resample ', RESAMPLE, samples, 'serial'),
+    )
+    previous, last = {}, None
+    for line in log.splitlines():
+        if match := TICK.fullmatch(line):
+            sync, a, b = map(int, match.groups())
+            require(0 < a <= b, f'Invalid tick interval {line}')
+            ticks.setdefault(sync, []).append((a, b))
+            continue
+        for prefix, pattern, table, key in records:
+            if not line.startswith(prefix):
+                continue
+            require(pattern.fullmatch(line), f'Malformed offscreen trace {line}')
+            row = fields(line)
+            require(row[key] not in table, f'Duplicate offscreen trace {line}')
+            if table is frames:
+                previous[row[key]], last = last, row[key]
+            table[row[key]] = row
+            break
+
+    occluded = 141953144
+    require(fences.keys() == {s for s, v in views.items() if frames.get(v['source'], {}).get('status') == occluded},
+            'Missing or unexpected offscreen view fence')
+    require(receipts.keys() <= views.keys() == borrowed.keys(), 'Unmatched mapped view or borrowed geometry')
+    total = moved = inside = 0
+    require(attempts.keys() <= views.keys()
+            and {serial for serial, row in attempts.items() if row['recorded']} == receipts.keys(),
+            'Missing or unmatched mapped view receipt')
+    for serial in fences.keys() | attempts.keys():
+        view = views[serial]
+        source, sync, pid = view['source'], view['sync'], view['present_id']
+        first, second = frames.get(source), frames.get(serial)
+        require(first and second and 0 < source == serial - 1 == previous[serial]
+                and source not in storage and source not in views
+                and source not in samples and serial not in samples and pid > 1 and not view['errors']
+                and first['status'] in (0, occluded) and second['status'] == view['status'] in (0, occluded)
+                and 0 < first.get('generation', 0) == second.get('generation')
+                and first['producer'] == second['producer'] != second['consumer'] == first['consumer']
+                and first['producer'] and first['consumer'], f'Invalid view dependency {serial}')
+        for frame, display in ((first, pid - 1), (second, pid)):
+            present = presents.get(display)
+            require(present and frame.get('present_id') == display and frame['mode'] == 'worker'
+                    and frame['sync'] == present['sync'] == sync and frame['status'] == present['status']
+                    and not frame['errors'] and 0 < frame['draws'] <= frame['commands']
+                    and 0 < frame['queued'] <= frame['start'] <= frame['first_draw'] <= frame['last_draw']
+                    <= frame['end'] <= present['at'] and frame['inside'] <= frame['draws']
+                    and bool(frame['sample']) == bool(frame['inside'])
+                    and (not frame['sample'] or frame['first_draw'] <= frame['sample'] <= frame['last_draw']),
+                    f'Invalid worker timeline {display}')
+        arena, geometry = storage.get(serial), borrowed.get(serial)
+        require(arena and geometry and geometry['source'] == source and presents[pid - 1]['at'] <= second['queued']
+                and arena['own'] == second['bytes'] > 0 and arena['pinned'] == first['bytes'] > 0
+                and all(geometry[key] == view[key] for key in ('uploads', 'bytes', 'quads'))
+                and view['uploads'] <= second['commands'] and bool(view['uploads']) == bool(geometry['unique'])
+                and geometry['unique'] <= first['bytes'] - first.get('optional', 0)
+                and geometry['unique'] <= view['bytes'] <= min(0xffffffff, view['uploads'] * geometry['unique'])
+                and view['quads'] <= min(second.get('quads', 0), view['uploads'] * first.get('quads', 0))
+                and 96 * view['quads'] <= view['bytes'], f'Invalid borrowed geometry {serial}')
+        require(view['inside'] <= view['points'] <= min(view['moved'], 2048)
+                and view['moved'] <= view['poses'] <= view['meshes'] <= second.get('meshes', 0) <= second['draws']
+                and view['poses'] <= second.get('worlds', 0) and bool(view['inside']) == bool(view['first']),
+                f'Invalid translated mesh coverage {serial}')
+        if view['inside']:
+            stamp, sample = view['first'], second['sample']
+            intervals = ticks.get((sync + 1) & 0xffffffff, ())
+            require(second['first_draw'] <= stamp <= second['last_draw']
+                    and sum(a < stamp < b and a < sample < b for a, b in intervals) == 1,
+                    f'Unmatched translated draw on next tick {serial}')
+        # Only admitted mapped poses produce a receipt. Several poses can use one source draw.
+        attempt = attempts.get(serial)
+        if attempt:
+            require(attempt['sync'] == sync and attempt['source'] == source
+                    and attempt['candidates'] == sum(attempt[k] for k in ('unmatched', 'rejected', 'capacity', 'recorded'))
+                    and 0 < attempt['candidates'] <= second['meshes'], f'Incomplete translated template accounting {serial}')
+        result = receipts.get(serial)
+        if result:
+            original = draws.get(source)
+            require(original and original['sync'] == result['sync'] == sync and result['source'] == source
+                    and 0 < original['expected'] == original['submitted'] <= first['draws']
+                    and 0 < attempt['recorded'] == result['expected'] == result['submitted'] <= view['poses']
+                    and result['moved'] <= min(result['submitted'], view['moved']),
+                    f'Invalid mapped view receipt {serial}')
+        if serial in fences:
+            fence = fences[serial]
+            require(fence['source'] == source and fence['generation'] == first['generation'] and fence['sync'] == sync,
+                    f'Wrong fenced view {serial}')
+            inside += bool(view['inside'])
+            if result:
+                total += result['submitted']
+                moved += result['moved']
+    if any(frame['status'] == occluded for frame in frames.values()):
+        require(fences and moved, 'No mapped object motion in offscreen views')
+    return dict(views=len(fences), mapped=total, moved=moved, overlapping_packets=inside)
+
+
 def scene_reuse_coverage(log):
     """Join independent resample records to the exact stock replay and region traces."""
     from analyze_frame_overlap import FRAME, PRESENT, REGION
@@ -340,8 +455,10 @@ def camera_contact(play):
         int(tracked) >= 4 and 0 < int(nearby) <= int(moved) for _, tracked, moved, nearby in rows) >= 12
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False, transparent_pass=None, wait_for_contact=False, rigid_runs=False, offscreen_worlds=False):
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False, transparent_pass=None, wait_for_contact=False, rigid_runs=False, offscreen_worlds=False, offscreen_views=False):
     require(not wait_for_contact or release_camera, 'Contact check requires camera release')
+    require(not offscreen_views or (offscreen_worlds and release_camera),
+            'Offscreen views require offscreen worlds and camera release')
     if offscreen_worlds:
         require(rigid_runs and verify_visibility, 'Offscreen verification requires rigid runs and visibility checks')
     if verify_visibility:
@@ -417,6 +534,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
         env.update(EAW_FORK_SCENE_REUSE='1', EAW_FORK_FRAME_METRICS='regions')
         if offscreen_worlds:
             env['EAW_FORK_OFFSCREEN_WORLDS'] = '1'
+            if offscreen_views:
+                env['EAW_FORK_OFFSCREEN_VIEWS'] = '1'
         if rigid_runs:
             env['EAW_FORK_RIGID_RUNS'] = '1'
         if transparent_pass:
@@ -541,6 +660,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
                                    for total, retired, cancelled, peak, unresolved in retirement)
                 and 'Fork graphics shutdown: registered=0 device_refs=0' in report, f'Unverified frame retirement in {log}')
         print('Retirement', retirement, flush=True)
+        if offscreen_views:
+            print('Offscreen translated CPU replay', offscreen_view_coverage(gameplay), flush=True)
         if offscreen_worlds:
             print('Offscreen CPU replay', offscreen_coverage(gameplay), flush=True)
         if rigid_runs:

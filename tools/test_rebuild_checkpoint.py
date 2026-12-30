@@ -266,6 +266,8 @@ def main():
                         help='Check full-frame replay in normal-speed D3D9 space combat')
     parser.add_argument('--transparent-pass', choices=TRANSPARENT_MODES)
     parser.add_argument('--rigid-runs', action='store_true')
+    parser.add_argument('--offscreen-views', action='store_true',
+                        help='Check fresh translated views against fenced offscreen snapshots')
     parser.add_argument('--offscreen-worlds', action='store_true',
                         help='Exercise same-camera resampling after a signalled GPU event during occlusion')
     parser.add_argument('--scene-reuse', action='store_true',
@@ -286,6 +288,8 @@ def main():
     args = parser.parse_args()
     if args.continue_campaign and (args.only != 'campaign' or args.cross_load or args.skirmish != 'base'):
         parser.error('--continue-campaign requires --only campaign on stock FoC')
+    if args.offscreen_views and not (args.offscreen_worlds and args.release_camera):
+        parser.error('--offscreen-views requires --offscreen-worlds and --release-camera')
     if args.offscreen_worlds and not (args.rigid_runs and args.only == 'space' and args.verify_visibility):
         parser.error('--offscreen-worlds requires --only space --rigid-runs --verify-visibility')
     if args.rigid_runs and not (args.scene_reuse and args.rigid_frames):
@@ -324,6 +328,7 @@ def main():
                            frame_replay=args.frame_replay if kind == 'space' else None,
                            scene_reuse=args.scene_reuse and kind == 'space',
                            rigid_runs=args.rigid_runs and kind == 'space', offscreen_worlds=args.offscreen_worlds,
+                           offscreen_views=args.offscreen_views,
                            transparent_pass=args.transparent_pass if kind == 'space' else None,
                            verify_visibility=args.verify_visibility and kind == 'space',
                            release_camera=args.release_camera and kind == 'space',

@@ -345,7 +345,8 @@ static bool Matches_Recorded_Output(const frame_state_detail::Starting_State& en
 }
 // A successful Present remains mandatory on the normal path. In a
 // private hidden test a completed offscreen range may instead be sampled
-// once, only at the same camera and after its GPU marker has signalled.
+// once after its GPU marker signals. A translated camera always builds
+// its own ordered pass and may borrow only verified immutable inputs.
 static bool Offscreen_Candidate(const Slot& slot,HRESULT status) noexcept {
     const auto& t=slot.tape;
     return offscreen_worlds && scene_reuse && channel.worker && status==S_PRESENT_OCCLUDED &&
@@ -381,7 +382,7 @@ static Slot* World_Source(unsigned long long serial,float alpha,bool translated)
         return nullptr;
     }
     if (slot->offscreen) {
-        if (translated || !offscreen_worlds) {
+        if (!offscreen_worlds || (translated && !offscreen_views)) {
             Reject_World("offscreen_view");
             return nullptr;
         }
@@ -406,7 +407,11 @@ static Slot* World_Source(unsigned long long serial,float alpha,bool translated)
     return slot;
 }
 bool Pin_View(unsigned long long serial,float alpha) noexcept {
-    if (!World_Source(serial,alpha,true)) return false;
+    auto* slot=World_Source(serial,alpha,true);
+    if (!slot) return false;
+    if (slot->offscreen) std::fprintf(stderr,
+        "Fork offscreen view sync=%u source=%llu serial=%llu generation=%llu fence=1\n",
+        capturing->frame,serial,capturing->serial,capturing->generation);
     channel.Pin_Available_View();
     return true;
 }
@@ -614,6 +619,12 @@ void Complete(const char* reason) noexcept {
         sync,serial,r.deferred_sources,r.cached_sources,r.source_draws);
     if (r.pose_draws) std::fprintf(stderr,"Fork pose commands sync=%u serial=%llu draws=%u endpoints=%u inside=%u sourced=%u id=%llu at=%lld\n",
         sync,serial,r.pose_draws,r.pose_endpoints,endpoint_inside,authoritative,endpoint_id,endpoint_at);
+    if (view_source && r.mapped_candidates) std::fprintf(stderr,
+        "Fork view templates sync=%u source=%llu serial=%llu candidates=%u unmatched=%u rejected=%u capacity=%u recorded=%u\n",
+        sync,view_source,serial,r.mapped_candidates,r.mapped_unmatched,r.mapped_rejected,r.mapped_capacity,r.mapped_view_expected);
+    if (view_source && r.mapped_view_expected) std::fprintf(stderr,
+        "Fork mapped view sync=%u source=%llu serial=%llu expected=%u submitted=%u moved=%u\n",
+        sync,view_source,serial,r.mapped_view_expected,r.mapped_view_draws,r.mapped_view_moved);
     if (view_source) std::fprintf(stderr,"Fork view snapshot sync=%u source=%llu serial=%llu present_id=%u meshes=%u poses=%u moved=%u uploads=%u bytes=%u quads=%u points=%u inside=%u first=%lld status=%ld errors=%u\n",
         sync,view_source,serial,present_id,r.view_meshes,r.view_poses,r.view_moved,r.shared_uploads,r.shared_bytes,
         r.shared_quads,points,during,first,static_cast<long>(status),r.errors);

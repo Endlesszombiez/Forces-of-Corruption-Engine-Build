@@ -217,7 +217,8 @@ bool Commit_Check::Compact(frames::Tape& tape,frames::Mesh& mesh,const mesh_worl
         (!cmd.mesh.high_count || !std::memcmp(staging+4*cmd.mesh.low,native+4*cmd.mesh.high_first,cmd.mesh.high_count*16))) {
         const auto end=tape.used;
         tape.used=before;
-        if (tape.Store("DrawMesh",std::move(cmd))) {
+        if (auto* stored=tape.Store("DrawMesh",std::move(cmd))) {
+            mesh_world::Mapped_Index::Publish(tape,*stored);
             ++tape.result.mapped_expected;
             ++tape.result.deferred_sources;
             ++tape.result.object_outputs;

@@ -384,8 +384,10 @@ static_assert(sizeof(Draw)==((sizeof(frames::Mesh)+15u)&~std::size_t(15)));
 
 // Index the actual commands after placement, never the transient task or
 // native renderer. A collision only increases the number of fresh draws.
+struct Mapped_Index;
 struct Library {
     const Draw* entries[2048]{};
+    Mapped_Index* mapped=nullptr;
     static unsigned Key(const frames::Mesh& mesh,rigid::Id id) noexcept {
         const auto key=(reinterpret_cast<std::uintptr_t>(mesh.stream.Get())>>4)^id;
         return static_cast<unsigned>((key*11400714819323198485ull)>>53);

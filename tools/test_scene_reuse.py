@@ -58,6 +58,58 @@ class SceneReuse(unittest.TestCase):
             with self.subTest(change=old), self.assertRaises(RuntimeError):
                 offscreen_coverage(log.replace(old, new, 1))
 
+    def test_offscreen_views(self):
+        from test_combat import offscreen_view_coverage
+        from test_view_snapshot import valid
+
+        # One compact source command can supply more than one destination draw.
+        source = 'Fork mapped draws sync=123 serial=1 expected=1 submitted=1\n'
+        fence = 'Fork offscreen view sync=123 source=1 serial=2 generation=4 fence=1\n'
+        arena = 'Fork frame storage serial=2 own=12345 pinned=12345\n'
+        shared = 'Fork borrowed geometry serial=2 source=1 uploads=1 bytes=384 unique=384 quads=4\n'
+        attempts = ('Fork view templates sync=123 source=1 serial=2 candidates=4 unmatched=1 rejected=0 '
+                    'capacity=0 recorded=3\n')
+        mapped = 'Fork mapped view sync=123 source=1 serial=2 expected=3 submitted=3 moved=2\n'
+        log = (valid().replace('status=0', 'status=141953144')
+               .replace('Fork replay sync=123 serial=1', source + 'Fork replay sync=123 serial=1')
+               .replace('Fork present id=12', fence + arena + shared + 'Fork present id=12')
+               .replace('Fork view snapshot', attempts + mapped + 'Fork view snapshot'))
+        expected = dict(views=1, mapped=3, moved=2, overlapping_packets=1)
+        self.assertEqual(offscreen_view_coverage(log), expected)
+        prefix, after = log.split('Fork present id=12')
+        visible_destination = prefix + 'Fork present id=12' + after.replace('status=141953144', 'status=0')
+        self.assertEqual(offscreen_view_coverage(visible_destination), expected)
+        # A draw elsewhere in the packet cannot establish a moving mesh overlap.
+        outside = log.replace('inside=1 first=390', 'inside=0 first=0')
+        self.assertEqual(offscreen_view_coverage(outside), dict(expected, overlapping_packets=0))
+        self.assertFalse(accepted(analyze(log, 'worker')))
+        for row in (source, fence, arena, shared, attempts, mapped, tick()):
+            with self.subTest(missing=row), self.assertRaises(RuntimeError):
+                offscreen_view_coverage(log.replace(row, ''))
+            with self.subTest(duplicate=row), self.assertRaises(RuntimeError):
+                offscreen_view_coverage(log + row)
+        for old, new in (
+                ('unmatched=1', 'unmatched=0'), ('recorded=3', 'recorded=1'),
+                ('fence=1', 'fence=0'), ('generation=4 fence', 'generation=7 fence'),
+                ('status=141953144', 'status=0'), ('consumer=456', 'consumer=123'),
+                ('producer=123', 'producer=234'), ('mode=worker', 'mode=inline'),
+                ('sync=123 source=1', 'sync=122 source=1'), ('source=1 serial=2', 'source=2 serial=2'),
+                ('present_id=12', 'present_id=17'), ('at=100', 'at=112'), ('errors=0', 'errors=1'),
+                ('pinned=12345', 'pinned=123'), ('own=12345', 'own=1'), ('unique=384', 'unique=128'),
+                ('bytes=384 quads=4', 'bytes=382 quads=4'), ('source=1 uploads', 'source=3 uploads'),
+                ('expected=1 submitted=1', 'expected=1 submitted=0'), ('submitted=3', 'submitted=2'),
+                ('expected=3 submitted=3', 'expected=4 submitted=4'), ('submitted=3 moved=2', 'submitted=3 moved=0'),
+                ('submitted=3 moved=2', 'submitted=3 moved=3'), ('serial=2 expected', 'serial=3 expected'),
+                ('first=390', 'first=360'), ('first=390', 'first=500'), ('sample=380', 'sample=354'),
+                ('tick interval sync=124', 'tick interval sync=125'), ('points=2', 'points=3')):
+            with self.subTest(old=old, new=new), self.assertRaises(RuntimeError):
+                offscreen_view_coverage(log.replace(old, new, 1))
+
+    def test_offscreen_view_dependency(self):
+        from test_combat import battle
+        with self.assertRaisesRegex(RuntimeError, 'Offscreen views require'):
+            battle(None, None, None, 'base', 'space', offscreen_views=True)
+
     def test_exact_visible_pair(self):
         for worlds, quads in ((1, 0), (0, 1), (1, 1)):
             log = pair(worlds=worlds, quads=quads)

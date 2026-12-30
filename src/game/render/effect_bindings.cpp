@@ -94,7 +94,12 @@ void Append_Binding(void* self,Effect_Binding* binding){
 // fourth component in a float3 register. Never retain handles on the tape.
 void Observe_Object_Vector(void* effect,void* handle,mesh_world::Capture& capture,
                            unsigned semantic,const void* input,HRESULT status) {
-    if (!frames::capturing || !frames::capturing->offer || capture.serial!=frames::Serial()) return;
+    auto* tape=frames::capturing;
+    // A translated pass has new eye and light values. Capture them from
+    // this binding, never inherit them from the compact source template.
+    if (!tape || capture.serial!=tape->serial ||
+        !(tape->offer || (capture.grouped && tape->view_open && tape->view_source &&
+                          tape->view_source->result.mapped_draws))) return;
     Effect_Parameter_Description desc{};
     if (FAILED(status) || (capture.semantics&semantic) ||
         FAILED(Slot<HRESULT(*)(void*,void*,Effect_Parameter_Description*)>(effect,4)(effect,handle,&desc)) ||
