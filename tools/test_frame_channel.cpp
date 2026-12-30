@@ -94,6 +94,14 @@ static void Check_Resample() {
     auto& a=source.tape;
     auto& b=later.tape;
     unsigned calls=0,owner_calls=0;
+    auto child=std::make_unique<Tape>();
+    assert(child->Init(4096));
+    child->controls=_mm_getcsr();
+    assert(child->Push("Nested",[&](IDirect3DDevice9*) noexcept -> HRESULT {
+        assert(!sampling && !sample_result && sample_alpha<0);
+        ++Results(child->result).world_draws;
+        return S_OK;
+    }));
     a.controls=b.controls=_mm_getcsr();
     a.frame=b.frame=18;
     a.generation=b.generation=5;
@@ -102,6 +110,11 @@ static void Check_Resample() {
     a.Start_World(.25f);
     assert(a.Push("DrawMesh",[&](IDirect3DDevice9*) noexcept -> HRESULT {
         ++calls;
+        if (sample_alpha==.75f) {
+            child->Execute();
+            assert(child->result.world_draws==1 && sample_alpha==.75f);
+            assert(sampling==&b && sample_result==&b.result);
+        }
         ++Results(a.result).world_draws;
         return sample_alpha==1 ? D3DERR_DEVICELOST : S_OK;
     }));
@@ -403,6 +416,43 @@ static void Check_Translated_Views(Marker (&markers)[3]) {
     for (unsigned i=0;i<3;++i) channel.slots[i].done=&markers[i];
 }
 
+static void Check_Display_Admission(Marker (&markers)[3]) {
+    auto& q=channel;
+    const auto before=q.serial;
+    display_updates.Begin(&markers[0]);
+    Arm(true,701);
+    Begin();
+    assert(!Recording() && !q.current && !awaiting && q.serial==before);
+    display_updates.End(&markers[0],S_OK);
+    for (bool dependent:{false,true}) {
+        Arm(true,702);
+        Begin();
+        assert(Recording() && q.current && !q.current->Dependent());
+        if (dependent) capturing->view_source=&q.slots[2].tape;
+        unsigned returned=0;
+        auto on_owner=[&](IDirect3DDevice9*) noexcept {
+            assert(GetCurrentThreadId()==owner);
+            ++returned;
+            return S_OK;
+        };
+        Record("BeginScene",on_owner);
+        Record("DrawPrimitive",on_owner);
+        Record("EndScene",on_owner);
+        auto* slot=q.current;
+        assert(slot!=&q.slots[2]);
+        display_updates.Begin(&markers[1]);
+        assert(!Seal() && !Recording() && !awaiting && !q.current);
+        assert(returned==3 && slot->busy && slot->issued);
+        display_updates.End(&markers[1],dependent ? E_FAIL : S_OK);
+        assert(display_updates.Closed()!=dependent);
+        markers[slot-q.slots].ready=true;
+        q.Release(*slot);
+    }
+    Arm(true,703);
+    Begin();
+    assert(!Recording() && !q.current && !awaiting && !display_updates.Closed());
+    display_updates={}; // Isolate the synthetic failed unlock from subsequent cases.
+}
 static void Check_Paid_Inheritance() {
     Paid_Assets current;
     current.device=reinterpret_cast<IDirect3DDevice9*>(1);
@@ -484,6 +534,7 @@ int main() {
     Check_Resample();
     Check_Offscreen(markers[0]);
     Check_Translated_Views(markers);
+    Check_Display_Admission(markers);
     Test_Optional_Arena(channel.slots[0].tape,channel.slots[1].tape);
     unsigned retired=0;
     DWORD worker=0;

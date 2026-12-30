@@ -316,6 +316,9 @@ void Begin() noexcept {
         std::fprintf(stderr,"Fork fallback sync=%u reason=%s\n",q.frame,reason);
     };
     if (capturing || awaiting || q.current || q.inside || Has_Open_Uploads()) return fallback("nested");
+    // Radar can hold a mapping across multiple owner callbacks. No
+    // baseline or fresh frame may lend this texture to the graphics owner.
+    if (!display_updates.Closed()) return fallback("unfinished_display_texture");
     if ((_mm_getcsr()&_MM_MASK_MASK)!=_MM_MASK_MASK) return fallback("fp_environment");
     if (q.worker && !q.consumer.Start()) return fallback("worker_creation");
     // Prefer reclaiming finished dependents. Skipping a pinned slot
@@ -514,7 +517,7 @@ bool Seal() noexcept {
         Barrier("unfinished_view");
         return false;
     }
-    if (q.current->Dependent() && !display_updates.Closed()) {
+    if (!display_updates.Closed()) {
         Barrier("unfinished_display_texture");
         return false;
     }

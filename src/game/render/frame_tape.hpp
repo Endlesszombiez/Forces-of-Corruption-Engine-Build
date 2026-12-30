@@ -400,7 +400,17 @@ public:
         result.endpoint_id=0;
     }
     HRESULT Resample(const Tape& previous,float alpha) noexcept;
+    // A nested device submission owns its receipts even if the caller
+    // is replaying a range into a different destination.
+    struct Sample_Scope {
+        Tape* outer;
+        Result* output;
+        float alpha;
+        Sample_Scope() noexcept;
+        ~Sample_Scope();
+    };
     void Execute() noexcept {
+        Sample_Scope standalone;
         auto saved=_mm_getcsr();
         _mm_setcsr(controls);
         result.thread=GetCurrentThreadId();
@@ -450,6 +460,14 @@ inline void Observe_Retimed(unsigned long long id,const float* rows,long long at
     if (sampling) sampling->Observe(id,rows,at);
 }
 inline thread_local Tape::Result* sample_result=nullptr;
+inline Tape::Sample_Scope::Sample_Scope() noexcept :
+    outer(std::exchange(sampling,nullptr)),output(std::exchange(sample_result,nullptr)),
+    alpha(std::exchange(sample_alpha,-1.f)) {}
+inline Tape::Sample_Scope::~Sample_Scope() {
+    sampling=outer;
+    sample_result=output;
+    sample_alpha=alpha;
+}
 inline Tape::Result& Results(Tape::Result& original) noexcept {
     return sample_result ? *sample_result : original;
 }
