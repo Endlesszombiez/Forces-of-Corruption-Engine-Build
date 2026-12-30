@@ -147,6 +147,34 @@ RESAMPLE = re.compile(
     r'worlds=(\d+) quads=(\d+) status=(-?\d+) errors=(\d+)')
 
 
+def transparent_coverage(log, policy, start=0, stop=2**32):
+    from analyze_frame_overlap import FRAME
+
+    keys = 'sync serial runs ops bytes draws heat reused recorded submitted capacity'.split()
+    pattern = '^Fork transparent ' + ' '.join(k + r'=(\d+)' for k in keys) + r'$'
+    records = re.findall(pattern, log, re.M)
+    require(len(records) == log.count('Fork transparent '), 'Malformed transparent pass trace')
+    frames = [m for m in FRAME.finditer(log) if start <= int(m[1]) < stop]
+    rows = [dict(zip(keys, map(int, r), strict=True)) for r in records if start <= int(r[0]) < stop]
+    require(frames and len(frames) == len(rows), 'Incomplete transparent pass trace')
+    for m, row in zip(frames, rows, strict=True):
+        require((row['sync'], row['serial']) == (int(m[1]), int(m[2])) and m[3] == 'worker'
+                and int(m[15]) != int(m[16]) and not int(m[13]) and not int(m[14]),
+                f'Unmatched transparent graphics owner {row}')
+        require(row['heat'] <= row['draws'] == row['submitted'] <= int(m[4])
+                and row['draws'] + row['reused'] <= row['ops'] == row['recorded'] <= int(m[5])
+                and row['runs'] <= row['ops'] and bool(row['runs']) == bool(row['ops'])
+                and 16 * row['ops'] <= row['bytes'] <= int(m[6]) and not row['capacity'],
+                f'Unaccounted transparent work {row}')
+    stats = {k: sum(r[k] for r in rows) for k in keys[2:]}
+    if policy == 'closures':
+        require(not any(stats.values()), 'Unexpected compact pass in closure control')
+    else:
+        require(stats['draws'] and stats['ops'] > stats['runs'], 'No compact transparent draw sequences')
+        require(bool(stats['reused']) == (policy == 'resolve'), 'Unexpected transparent state reuse')
+    return dict(policy=policy, frames=len(rows), **stats)
+
+
 def scene_reuse_coverage(log):
     """Join independent resample records to the exact stock replay and region traces."""
     from analyze_frame_overlap import FRAME, PRESENT, REGION
@@ -213,7 +241,7 @@ def scene_reuse_coverage(log):
                 worlds=world_count, quads=quad_count, example=example)
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False):
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False, transparent_pass=None):
     if verify_visibility:
         require(scene_reuse, 'Visibility verification requires the snapshot path')
     if release_camera:
@@ -285,6 +313,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
         env.setdefault('EAW_FORK_FRAME_METRICS', '1')
     if scene_reuse:
         env.update(EAW_FORK_SCENE_REUSE='1', EAW_FORK_FRAME_METRICS='regions')
+        if transparent_pass:
+            env['EAW_FORK_TRANSPARENT_PASS'] = transparent_pass
         if verify_visibility:
             env['EAW_FORK_TICK_CULL'] = 'verify'
             env['EAW_FORK_MESH_LIFETIME'] = '1'
@@ -403,6 +433,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
                                    for total, retired, cancelled, peak, unresolved in retirement)
                 and 'Fork graphics shutdown: registered=0 device_refs=0' in report, f'Unverified frame retirement in {log}')
         print('Retirement', retirement, flush=True)
+        if transparent_pass:
+            print('Transparent passes', transparent_coverage(gameplay, transparent_pass), flush=True)
         if verify_visibility:
             checked = re.findall(r'Fork visibility sync=(\d+) source=0 serial=(\d+) tree=([01]) entries=(\d+) '
                                  r'visible=(\d+) worker=(\d+) start=(\d+) end=(\d+) checked=1', gameplay)

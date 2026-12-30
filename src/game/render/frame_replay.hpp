@@ -391,6 +391,7 @@ bool Reuse_World(unsigned long long serial,float alpha) noexcept {
     t->meshes+=range.meshes;
     t->legacy_meshes+=range.other;
     t->count+=range.count;
+    t->packed.Include(range.packed);
     channel.available=nullptr;
     return true;
 }
@@ -490,6 +491,7 @@ void Complete(const char* reason) noexcept {
     const auto queued=t.queued,baseline=t.baseline;
     const auto generation=t.generation;
     const auto source=t.sampled_serial;
+    const auto packed=t.packed;
     q.available=nullptr;
     const auto present_id=frame_metrics::Current_Id();
     unsigned inside=0,endpoint_inside=0,authoritative=0;
@@ -550,6 +552,9 @@ void Complete(const char* reason) noexcept {
         frame_metrics::Finish();
     }
     q.inside=false;
+    if (scene_reuse) std::fprintf(stderr,
+        "Fork transparent sync=%u serial=%llu runs=%u ops=%u bytes=%u draws=%u heat=%u reused=%u recorded=%u submitted=%u capacity=%u\n",
+        sync,serial,r.pass_runs,r.pass_ops,r.pass_bytes,r.pass_draws,r.heat_draws,r.pass_reused,packed.ops,packed.draws,packed.capacity);
     if (r.deferred_sources) std::fprintf(stderr,"Fork source commands sync=%u serial=%llu outputs=%u cached=%u draws=%u\n",
         sync,serial,r.deferred_sources,r.cached_sources,r.source_draws);
     if (r.pose_draws) std::fprintf(stderr,"Fork pose commands sync=%u serial=%llu draws=%u endpoints=%u inside=%u sourced=%u id=%llu at=%lld\n",

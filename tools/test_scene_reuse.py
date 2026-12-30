@@ -22,6 +22,25 @@ def pair(source=1, worlds=1, quads=1, tiles=3):
 
 
 class SceneReuse(unittest.TestCase):
+    def test_transparent_pass_accounting(self):
+        from test_combat import transparent_coverage
+        packet = replay(7)
+        record = ('Fork transparent sync=123 serial=7 runs=3 ops=14 bytes=400 draws=4 heat=1 reused=2 '
+                  'recorded=14 submitted=4 capacity=0\n')
+        good = packet + record
+        self.assertEqual(transparent_coverage(good, 'resolve')['draws'], 4)
+        self.assertEqual(transparent_coverage(good.replace('reused=2', 'reused=0'), 'exact')['ops'], 14)
+        for bad in (packet, record, good + record, good.replace('recorded=14', 'recorded=13'),
+                    good.replace('capacity=0', 'capacity=1'), good.replace('reused=2', 'reused=12'),
+                    good.replace('heat=1', 'heat=5'), good.replace('submitted=4', 'submitted=2'),
+                    good.replace('consumer=456', 'consumer=123'), good.replace('bytes=400', 'bytes=190'),
+                    good.replace('reused=2', 'reused=0'), packet + record.replace('serial=7', 'serial=8')):
+            with self.assertRaises(RuntimeError):
+                transparent_coverage(bad, 'resolve')
+        for policy in ('closures', 'exact'):
+            with self.assertRaises(RuntimeError):
+                transparent_coverage(good, policy)
+
     def test_exact_visible_pair(self):
         for worlds, quads in ((1, 0), (0, 1), (1, 1)):
             log = pair(worlds=worlds, quads=quads)

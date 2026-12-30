@@ -48,16 +48,17 @@ inline thread_local unsigned long long resource_revision=0;
 inline thread_local float sample_alpha=-1.f;
 
 class Tape {
+    friend class Transparent_Pass;
     struct Command {
         Command* next;
-        HRESULT (*run)(Command*,IDirect3DDevice9*) noexcept;
+        HRESULT (*run)(Tape&,Command*,IDirect3DDevice9*) noexcept;
         void (*destroy)(Command*) noexcept;
         bool draw,begin,end,cleanup;
     };
     template<class F> struct Item : Command {
         F action;
         Item(bool draw,bool begin,bool end,bool cleanup,F fn) noexcept : Command{nullptr,
-            [](Command* c,IDirect3DDevice9* real) noexcept -> HRESULT {
+            [](Tape&,Command* c,IDirect3DDevice9* real) noexcept -> HRESULT {
                 return static_cast<Item*>(c)->action(real);
             },
             [](Command* c) noexcept { static_cast<Item*>(c)->~Item(); },draw,begin,end,cleanup},
@@ -67,11 +68,15 @@ class Tape {
     std::unique_ptr<std::byte[]> optional_storage;
     Command* head=nullptr;
     Command* last=nullptr;
+    // Only extend an uninterrupted typed pass at the exact tail. World
+    // boundaries are cuts even when they do not emit a command.
+    Command* transparent=nullptr;
     std::size_t limit=0;
 public:
     struct Result {
         long long start=0,first=0,final=0,end=0;
         unsigned thread=0,errors=0;
+        unsigned pass_runs=0,pass_ops=0,pass_bytes=0,pass_draws=0,heat_draws=0,pass_reused=0;
         HRESULT failure=S_OK,lost=S_OK;
         unsigned long long cycles=0;
         unsigned samples=0,quads=0,interpolated=0,billboards=0;
@@ -85,10 +90,19 @@ public:
     } result;
     // A second submission owns its own results and timestamps. Source
     // commands are read-only and remain pinned through the second GPU event.
+    struct Pass_Totals {
+        unsigned ops=0,draws=0,capacity=0;
+        void Include(const Pass_Totals& p) noexcept {
+            ops+=p.ops;
+            draws+=p.draws;
+            capacity+=p.capacity;
+        }
+    } packed;
     struct Range {
         Command *before=nullptr,*through=nullptr;
         unsigned draws=0,meshes=0,other=0,count=0;
         float alpha=0;
+        Pass_Totals packed;
     } world;
     bool offer=false,uploaded=false;
     const char* rejected=nullptr;
@@ -120,7 +134,9 @@ public:
         if (offer && !rejected) rejected=reason;
     }
     void Start_World(float alpha) noexcept {
+        transparent=nullptr;
         world={last,nullptr,draws,meshes,legacy_meshes,count,alpha};
+        world.packed=packed;
         offer=true;
         revision=resource_revision;
         world_bytes=used;
@@ -129,6 +145,7 @@ public:
     }
     void Close_World() noexcept {
         offer=false;
+        transparent=nullptr;
         world.through=last;
         world_bytes=used-world_bytes;
         world_optional=optional_used-world_optional;
@@ -137,6 +154,8 @@ public:
         world.meshes=meshes-world.meshes;
         world.other=legacy_meshes-world.other;
         world.count=count-world.count;
+        world.packed={packed.ops-world.packed.ops,packed.draws-world.packed.draws,
+                      packed.capacity-world.packed.capacity};
     }
     // Instrument only successful calls, never a gap between state changes.
     long long completed[8192];
@@ -193,9 +212,10 @@ public:
             p->destroy(p);
             p=next;
         }
-        head=last=nullptr;
+        head=last=transparent=nullptr;
         count=draws=begins=ends=meshes=legacy_meshes=0;
         world={};
+        packed={};
         offer=uploaded=false;
         source=view_source=nullptr;
         view_open=false;
@@ -235,6 +255,7 @@ public:
         if (last) last->next=item;
         else head=item;
         last=item;
+        transparent=nullptr;
         ++count;
         draws+=draw;
         meshes+=draw && !std::strcmp(method,"DrawMesh");
@@ -266,7 +287,7 @@ public:
         for (auto* c=head;c;c=c->next) {
             if (result.errors && !c->cleanup && !(c->end && open)) continue;
             if (c->draw && !result.first) result.first=Stamp();
-            const auto hr=c->run(c,device);
+            const auto hr=c->run(*this,c,device);
             if (c->draw) Note_Draw(hr);
             if (c->begin) open=SUCCEEDED(hr);
             if (c->end) open=false;
@@ -299,7 +320,7 @@ inline HRESULT Tape::Resample(const Tape& previous,float alpha) noexcept {
     for (auto* c=range.before->next;c;c=c->next) {
         if (c->begin || c->end) { hr=D3DERR_INVALIDCALL; break; }
         if (c->draw && !result.first) result.first=Stamp();
-        hr=c->run(c,device);
+        hr=c->run(*this,c,device);
         if (c->draw) Note_Draw(hr);
         if (FAILED(hr) || c==range.through) break;
         hr=D3DERR_INVALIDCALL;

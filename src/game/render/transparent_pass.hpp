@@ -1,0 +1,231 @@
+#pragma once
+#include "frame_tape.hpp"
+#include <bit>
+
+namespace engine::graphics::frames {
+// Resolve native effect callbacks and legacy shadow reads on ACT. The
+// graphics owner interprets each uninterrupted span in the sorted pass.
+// Resource references retire with the tape, even the tail after a fault.
+// State is deliberately continuous across draws, including cleanup writes.
+class Transparent_Pass {
+    enum class Kind : DWORD {
+        Render,Sampler,Stage,Fvf,Frequency,Primitive,Indexed,
+        VertexF,PixelF,VertexI,PixelI,VertexB,PixelB,
+        Texture,Declaration,Stream,Indices,VertexShader,PixelShader
+    };
+    struct Pair { DWORD b,c; };
+    struct Op {
+        Kind kind;
+        DWORD a;
+        union { Pair values; IUnknown* pin; };
+        Op(Kind k,DWORD x,DWORD y=0,DWORD z=0) noexcept : kind(k),a(x),values{y,z} {}
+        Op(Kind k,DWORD x,IUnknown* p) noexcept : kind(k),a(x),pin(p) {}
+        bool Resource() const noexcept { return kind>=Kind::Texture; }
+        bool Draws() const noexcept { return kind==Kind::Primitive || kind==Kind::Indexed; }
+        unsigned Extra() const noexcept {
+            switch (kind) {
+            case Kind::VertexF: case Kind::PixelF: case Kind::VertexI: case Kind::PixelI:
+                return 16*values.b;
+            case Kind::VertexB: case Kind::PixelB: return (4*values.b+15)&~15u;
+            case Kind::Indexed: case Kind::Stream: return 16;
+            default: return 0;
+            }
+        }
+        HRESULT Apply(IDirect3DDevice9* d,const std::byte* extra) const noexcept {
+            switch (kind) {
+            case Kind::Render: return d->SetRenderState(D3DRENDERSTATETYPE(a),values.b);
+            case Kind::Sampler: return d->SetSamplerState(a,D3DSAMPLERSTATETYPE(values.b),values.c);
+            case Kind::Stage: return d->SetTextureStageState(a,D3DTEXTURESTAGESTATETYPE(values.b),values.c);
+            case Kind::Fvf: return d->SetFVF(a);
+            case Kind::Frequency: return d->SetStreamSourceFreq(a,values.b);
+            case Kind::Primitive: return d->DrawPrimitive(D3DPRIMITIVETYPE(a),values.b,values.c);
+            case Kind::Indexed: {
+                const auto* range=reinterpret_cast<const UINT*>(extra);
+                return d->DrawIndexedPrimitive(D3DPRIMITIVETYPE(a),std::bit_cast<INT>(values.b),
+                                               values.c,range[0],range[1],range[2]);
+            }
+            case Kind::VertexF: return d->SetVertexShaderConstantF(a,reinterpret_cast<const float*>(extra),values.b);
+            case Kind::PixelF: return d->SetPixelShaderConstantF(a,reinterpret_cast<const float*>(extra),values.b);
+            case Kind::VertexI: return d->SetVertexShaderConstantI(a,reinterpret_cast<const int*>(extra),values.b);
+            case Kind::PixelI: return d->SetPixelShaderConstantI(a,reinterpret_cast<const int*>(extra),values.b);
+            case Kind::VertexB: return d->SetVertexShaderConstantB(a,reinterpret_cast<const BOOL*>(extra),values.b);
+            case Kind::PixelB: return d->SetPixelShaderConstantB(a,reinterpret_cast<const BOOL*>(extra),values.b);
+            case Kind::Texture: return d->SetTexture(a,static_cast<IDirect3DBaseTexture9*>(pin));
+            case Kind::Declaration: return d->SetVertexDeclaration(static_cast<IDirect3DVertexDeclaration9*>(pin));
+            case Kind::Stream: {
+                const auto* params=reinterpret_cast<const UINT*>(extra);
+                return d->SetStreamSource(a,static_cast<IDirect3DVertexBuffer9*>(pin),params[0],params[1]);
+            }
+            case Kind::Indices: return d->SetIndices(static_cast<IDirect3DIndexBuffer9*>(pin));
+            case Kind::VertexShader: return d->SetVertexShader(static_cast<IDirect3DVertexShader9*>(pin));
+            case Kind::PixelShader: return d->SetPixelShader(static_cast<IDirect3DPixelShader9*>(pin));
+            }
+            return D3DERR_INVALIDCALL;
+        }
+    };
+    static_assert(sizeof(Op)==16 && std::is_trivially_copyable_v<Op>);
+    // Run-local state belongs to the graphics owner. Never carry it past
+    // a generic command, another pass, or a change of replay destination.
+    // Compare register bytes rather than float equality (NaNs, signed zero).
+    struct State {
+        struct Upload {
+            const std::byte* bytes=nullptr;
+            DWORD first=0,length=0;
+            bool Same(const Op& op,const std::byte* values) noexcept {
+                if (bytes && first==op.a && length==op.values.b &&
+                    !std::memcmp(bytes,values,16*length)) return true;
+                *this={values,op.a,op.values.b};
+                return false;
+            }
+        } vertex,pixel;
+        DWORD format=0;
+        // A failed call terminates the run, so any previously recorded
+        // candidate here has already been applied successfully.
+        bool Reuse(const Op& op,const std::byte* extra) noexcept {
+            switch (op.kind) {
+            case Kind::Fvf:
+                if (format && format==op.a) return true;
+                format=op.a;
+                break;
+            case Kind::Declaration: format=0; break;
+            case Kind::VertexF: return vertex.Same(op,extra);
+            case Kind::PixelF: return pixel.Same(op,extra);
+            default: break;
+            }
+            return false;
+        }
+    };
+    struct alignas(16) Run : Tape::Command {
+        const std::byte* data;
+        unsigned size,phase;
+        bool resolve;
+        Run(const std::byte* begin,unsigned pass,bool optimize) noexcept :
+            Command{nullptr,Execute,Release,false,false,false,false},data(begin),size(0),phase(pass),resolve(optimize) {}
+        static HRESULT Execute(Tape& out,Command* command,IDirect3DDevice9* device) noexcept {
+            const auto& run=*static_cast<Run*>(command);
+            auto& r=out.result;
+            State state;
+            ++r.pass_runs;
+            r.pass_bytes+=unsigned(sizeof(Run))+run.size;
+            for (unsigned offset=0;offset<run.size;) {
+                const auto& op=*reinterpret_cast<const Op*>(run.data+offset);
+                ++r.pass_ops;
+                offset+=sizeof(Op);
+                if (run.resolve && state.Reuse(op,run.data+offset)) {
+                    ++r.pass_reused;
+                    offset+=op.Extra();
+                    continue;
+                }
+                if (op.Draws() && !r.first) r.first=Stamp();
+                const auto hr=op.Apply(device,run.data+offset);
+                if (op.Draws()) {
+                    out.Note_Draw(hr);
+                    ++r.pass_draws;
+                    r.heat_draws+=run.phase==11;
+                }
+                if (FAILED(hr)) return hr;
+                offset+=op.Extra();
+            }
+            return S_OK;
+        }
+        static void Release(Command* command) noexcept {
+            auto& run=*static_cast<Run*>(command);
+            for (unsigned offset=0;offset<run.size;) {
+                const auto& op=*reinterpret_cast<const Op*>(run.data+offset);
+                if (op.Resource() && op.pin) op.pin->Release();
+                offset+=unsigned(sizeof(Op))+op.Extra();
+            }
+            run.~Run();
+        }
+    };
+    static inline thread_local Transparent_Pass* current=nullptr;
+    Transparent_Pass* outer=current;
+    Tape* tape=capturing;
+    unsigned long long serial=Serial();
+    unsigned phase;
+
+    static bool Append(Op op,const void* payload=nullptr,unsigned bytes=0) noexcept {
+        auto* p=current;
+        auto* t=capturing;
+        if (!p || !t || t!=p->tape || t->serial!=p->serial) return false;
+        auto* run=static_cast<Run*>(t->transparent);
+        if (run && !t->Last_Reservation(run->data,run->size)) run=nullptr;
+        const auto total=unsigned(sizeof(Op))+op.Extra();
+        // Reserve the whole record before linking or taking a COM pin.
+        // A full arena falls through to the normal closure and barrier.
+        auto* cursor=static_cast<std::byte*>(t->Space(total+(run ? 0 : sizeof(Run))));
+        if (!cursor) { ++t->packed.capacity; return false; }
+        if (!run) {
+            run=::new(cursor) Run(cursor+sizeof(Run),p->phase,resolve_states);
+            if (t->last) t->last->next=run;
+            else t->head=run;
+            t->transparent=t->last=run;
+            cursor+=sizeof(Run);
+        }
+        ::new(cursor) Op(op);
+        if (bytes) std::memcpy(cursor+sizeof(Op),payload,bytes);
+        run->size+=total;
+        ++t->count;
+        ++t->packed.ops;
+        if (op.Draws()) {
+            ++t->draws;
+            ++t->packed.draws;
+            if (t->begins!=t->ends+1) t->malformed=true;
+        }
+        if (op.Resource() && op.pin) op.pin->AddRef();
+        return true;
+    }
+public:
+    static inline thread_local bool enabled=false,resolve_states=false;
+    explicit Transparent_Pass(unsigned pass) noexcept : phase(pass) {
+        current=enabled && tape && (pass==8 || pass==11) ? this : nullptr;
+        if (tape) tape->transparent=nullptr;
+    }
+    ~Transparent_Pass() {
+        if (capturing) capturing->transparent=nullptr;
+        current=outer;
+    }
+    Transparent_Pass(const Transparent_Pass&)=delete;
+    Transparent_Pass& operator=(const Transparent_Pass&)=delete;
+    static bool Render(D3DRENDERSTATETYPE key,DWORD value) noexcept {
+        return unsigned(key)<256 && Append({Kind::Render,DWORD(key),value});
+    }
+    static bool Sampler(DWORD stage,D3DSAMPLERSTATETYPE key,DWORD value) noexcept {
+        return stage<16 && unsigned(key)<14 && Append({Kind::Sampler,stage,DWORD(key),value});
+    }
+    static bool Stage(DWORD stage,D3DTEXTURESTAGESTATETYPE key,DWORD value) noexcept {
+        return Append({Kind::Stage,stage,DWORD(key),value});
+    }
+    static bool Fvf(DWORD format) noexcept { return Append({Kind::Fvf,format}); }
+    static bool Frequency(UINT stream,UINT value) noexcept { return Append({Kind::Frequency,stream,value}); }
+    static bool Draw(D3DPRIMITIVETYPE type,UINT first,UINT count) noexcept {
+        return Append({Kind::Primitive,DWORD(type),first,count});
+    }
+    static bool Indexed(D3DPRIMITIVETYPE type,INT base,UINT low,UINT size,UINT first,UINT count) noexcept {
+        const UINT range[]={size,first,count};
+        return Append({Kind::Indexed,DWORD(type),std::bit_cast<DWORD>(base),low},range,sizeof range);
+    }
+    static bool Constants(bool pixel,UINT first,const float* data,UINT n) noexcept {
+        return data && n && n<=256 && Append({pixel ? Kind::PixelF : Kind::VertexF,first,n},data,16*n);
+    }
+    static bool Integers(bool pixel,UINT first,const int* data,UINT n) noexcept {
+        return data && n && n<=256 && Append({pixel ? Kind::PixelI : Kind::VertexI,first,n},data,16*n);
+    }
+    static bool Booleans(bool pixel,UINT first,const BOOL* data,UINT n) noexcept {
+        return data && n && n<=256 && Append({pixel ? Kind::PixelB : Kind::VertexB,first,n},data,4*n);
+    }
+    static bool Texture(DWORD stage,IDirect3DBaseTexture9* texture) noexcept {
+        return Append({Kind::Texture,stage,texture});
+    }
+    static bool Declaration(IDirect3DVertexDeclaration9* declaration) noexcept {
+        return Append({Kind::Declaration,0,declaration});
+    }
+    static bool Stream(UINT index,IDirect3DVertexBuffer9* data,UINT offset,UINT stride) noexcept {
+        const UINT params[]={offset,stride};
+        return Append({Kind::Stream,index,data},params,sizeof params);
+    }
+    static bool Indices(IDirect3DIndexBuffer9* indices) noexcept { return Append({Kind::Indices,0,indices}); }
+    static bool Vertex(IDirect3DVertexShader9* shader) noexcept { return Append({Kind::VertexShader,0,shader}); }
+    static bool Pixel(IDirect3DPixelShader9* shader) noexcept { return Append({Kind::PixelShader,0,shader}); }
+};
+}

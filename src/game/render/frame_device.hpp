@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <climits>
 #include "frame_tape.hpp"
+#include "transparent_pass.hpp"
 
 namespace engine::graphics::frames {
 namespace frame_device_detail {
@@ -404,6 +405,7 @@ public:
         if (!Recording() || unsigned(State)>=256) { Barrier("SetRenderState"); return real->SetRenderState(State,Value); }
         auto& value=Current().render[State];
         value={true,Value};
+        if (Transparent_Pass::Render(State,Value)) return S_OK;
         return Record("SetRenderState",[=](IDirect3DDevice9* d) noexcept {
             return d->SetRenderState(State,Value);
         });
@@ -447,6 +449,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE SetTexture(DWORD Stage,IDirect3DBaseTexture9* pTexture) noexcept override {
         if (!Recording()) { Barrier("SetTexture"); return real->SetTexture(Stage,pTexture); }
+        if (Transparent_Pass::Texture(Stage,pTexture)) return S_OK;
         return Record("SetTexture",[=,held=ComPtr<IDirect3DBaseTexture9>(pTexture)](IDirect3DDevice9* d) noexcept {
             return d->SetTexture(Stage,held.Get());
         });
@@ -457,6 +460,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE SetTextureStageState(DWORD Stage,D3DTEXTURESTAGESTATETYPE Type,DWORD Value) noexcept override {
         if (!Recording()) { Barrier("SetTextureStageState"); return real->SetTextureStageState(Stage,Type,Value); }
+        if (Transparent_Pass::Stage(Stage,Type,Value)) return S_OK;
         return Record("SetTextureStageState",[=](IDirect3DDevice9* d) noexcept {
             return d->SetTextureStageState(Stage,Type,Value);
         });
@@ -472,6 +476,7 @@ public:
         if (!Recording() || Sampler>=16 || unsigned(Type)>=14) { Barrier("SetSamplerState"); return real->SetSamplerState(Sampler,Type,Value); }
         auto& value=Current().sampler[Sampler][Type];
         value={true,Value};
+        if (Transparent_Pass::Sampler(Sampler,Type,Value)) return S_OK;
         return Record("SetSamplerState",[=](IDirect3DDevice9* d) noexcept {
             return d->SetSamplerState(Sampler,Type,Value);
         });
@@ -539,6 +544,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE DrawPrimitive(D3DPRIMITIVETYPE PrimitiveType,UINT StartVertex,UINT PrimitiveCount) noexcept override {
         if (!Recording()) { Barrier("DrawPrimitive"); return real->DrawPrimitive(PrimitiveType,StartVertex,PrimitiveCount); }
+        if (Transparent_Pass::Draw(PrimitiveType,StartVertex,PrimitiveCount)) return S_OK;
         return Record("DrawPrimitive",[=](IDirect3DDevice9* d) noexcept {
             return d->DrawPrimitive(PrimitiveType,StartVertex,PrimitiveCount);
         });
@@ -546,6 +552,7 @@ public:
     HRESULT STDMETHODCALLTYPE DrawIndexedPrimitive(D3DPRIMITIVETYPE PrimitiveType,INT BaseVertexIndex,
         UINT MinVertexIndex,UINT NumVertices,UINT startIndex,UINT primCount) noexcept override {
         if (!Recording()) { Barrier("DrawIndexedPrimitive"); return real->DrawIndexedPrimitive(PrimitiveType,BaseVertexIndex,MinVertexIndex,NumVertices,startIndex,primCount); }
+        if (Transparent_Pass::Indexed(PrimitiveType,BaseVertexIndex,MinVertexIndex,NumVertices,startIndex,primCount)) return S_OK;
         return Record("DrawIndexedPrimitive",[=](IDirect3DDevice9* d) noexcept {
             return d->DrawIndexedPrimitive(PrimitiveType,BaseVertexIndex,MinVertexIndex,NumVertices,startIndex,primCount);
         });
@@ -589,6 +596,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE SetVertexDeclaration(IDirect3DVertexDeclaration9* pDecl) noexcept override {
         if (!Recording()) { Barrier("SetVertexDeclaration"); return real->SetVertexDeclaration(pDecl); }
+        if (Transparent_Pass::Declaration(pDecl)) return S_OK;
         return Record("SetVertexDeclaration",[held=ComPtr<IDirect3DVertexDeclaration9>(pDecl)](IDirect3DDevice9* d) noexcept {
             return d->SetVertexDeclaration(held.Get());
         });
@@ -599,6 +607,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE SetFVF(DWORD FVF) noexcept override {
         if (!Recording()) { Barrier("SetFVF"); return real->SetFVF(FVF); }
+        if (Transparent_Pass::Fvf(FVF)) return S_OK;
         return Record("SetFVF",[=](IDirect3DDevice9* d) noexcept {
             return d->SetFVF(FVF);
         });
@@ -613,6 +622,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE SetVertexShader(IDirect3DVertexShader9* pShader) noexcept override {
         if (!Recording()) { Barrier("SetVertexShader"); return real->SetVertexShader(pShader); }
+        if (Transparent_Pass::Vertex(pShader)) return S_OK;
         return Record("SetVertexShader",[held=ComPtr<IDirect3DVertexShader9>(pShader)](IDirect3DDevice9* d) noexcept {
             return d->SetVertexShader(held.Get());
         });
@@ -624,6 +634,7 @@ public:
     HRESULT STDMETHODCALLTYPE SetVertexShaderConstantF(UINT StartRegister,const float* pConstantData,
         UINT Vector4fCount) noexcept override {
         if (!Recording() || !pConstantData || !Vector4fCount || Vector4fCount>256) { Barrier("SetVertexShaderConstantF"); return real->SetVertexShaderConstantF(StartRegister,pConstantData,Vector4fCount); }
+        if (Transparent_Pass::Constants(false,StartRegister,pConstantData,Vector4fCount)) return S_OK;
         const auto* data=static_cast<const float*>(Copy(pConstantData,sizeof(*pConstantData)*Vector4fCount*4ull));
         if (!data) return real->SetVertexShaderConstantF(StartRegister,pConstantData,Vector4fCount);
         return Record("SetVertexShaderConstantF",[=](IDirect3DDevice9* d) noexcept {
@@ -637,6 +648,7 @@ public:
     HRESULT STDMETHODCALLTYPE SetVertexShaderConstantI(UINT StartRegister,const int* pConstantData,
         UINT Vector4iCount) noexcept override {
         if (!Recording() || !pConstantData || !Vector4iCount || Vector4iCount>256) { Barrier("SetVertexShaderConstantI"); return real->SetVertexShaderConstantI(StartRegister,pConstantData,Vector4iCount); }
+        if (Transparent_Pass::Integers(false,StartRegister,pConstantData,Vector4iCount)) return S_OK;
         const auto* data=static_cast<const int*>(Copy(pConstantData,sizeof(*pConstantData)*Vector4iCount*4ull));
         if (!data) return real->SetVertexShaderConstantI(StartRegister,pConstantData,Vector4iCount);
         return Record("SetVertexShaderConstantI",[=](IDirect3DDevice9* d) noexcept {
@@ -649,6 +661,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE SetVertexShaderConstantB(UINT StartRegister,const BOOL* pConstantData,UINT BoolCount) noexcept override {
         if (!Recording() || !pConstantData || !BoolCount || BoolCount>256) { Barrier("SetVertexShaderConstantB"); return real->SetVertexShaderConstantB(StartRegister,pConstantData,BoolCount); }
+        if (Transparent_Pass::Booleans(false,StartRegister,pConstantData,BoolCount)) return S_OK;
         const auto* data=static_cast<const BOOL*>(Copy(pConstantData,sizeof(*pConstantData)*BoolCount));
         if (!data) return real->SetVertexShaderConstantB(StartRegister,pConstantData,BoolCount);
         return Record("SetVertexShaderConstantB",[=](IDirect3DDevice9* d) noexcept {
@@ -662,6 +675,7 @@ public:
     HRESULT STDMETHODCALLTYPE SetStreamSource(UINT StreamNumber,IDirect3DVertexBuffer9* pStreamData,
         UINT OffsetInBytes,UINT Stride) noexcept override {
         if (!Recording()) { Barrier("SetStreamSource"); return real->SetStreamSource(StreamNumber,pStreamData,OffsetInBytes,Stride); }
+        if (Transparent_Pass::Stream(StreamNumber,pStreamData,OffsetInBytes,Stride)) return S_OK;
         return Record("SetStreamSource",[=,held=ComPtr<IDirect3DVertexBuffer9>(pStreamData)](IDirect3DDevice9* d) noexcept {
             return d->SetStreamSource(StreamNumber,held.Get(),OffsetInBytes,Stride);
         });
@@ -673,6 +687,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE SetStreamSourceFreq(UINT StreamNumber,UINT Setting) noexcept override {
         if (!Recording()) { Barrier("SetStreamSourceFreq"); return real->SetStreamSourceFreq(StreamNumber,Setting); }
+        if (Transparent_Pass::Frequency(StreamNumber,Setting)) return S_OK;
         return Record("SetStreamSourceFreq",[=](IDirect3DDevice9* d) noexcept {
             return d->SetStreamSourceFreq(StreamNumber,Setting);
         });
@@ -683,6 +698,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE SetIndices(IDirect3DIndexBuffer9* pIndexData) noexcept override {
         if (!Recording()) { Barrier("SetIndices"); return real->SetIndices(pIndexData); }
+        if (Transparent_Pass::Indices(pIndexData)) return S_OK;
         return Record("SetIndices",[held=ComPtr<IDirect3DIndexBuffer9>(pIndexData)](IDirect3DDevice9* d) noexcept {
             return d->SetIndices(held.Get());
         });
@@ -697,6 +713,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE SetPixelShader(IDirect3DPixelShader9* pShader) noexcept override {
         if (!Recording()) { Barrier("SetPixelShader"); return real->SetPixelShader(pShader); }
+        if (Transparent_Pass::Pixel(pShader)) return S_OK;
         return Record("SetPixelShader",[held=ComPtr<IDirect3DPixelShader9>(pShader)](IDirect3DDevice9* d) noexcept {
             return d->SetPixelShader(held.Get());
         });
@@ -708,6 +725,7 @@ public:
     HRESULT STDMETHODCALLTYPE SetPixelShaderConstantF(UINT StartRegister,const float* pConstantData,
         UINT Vector4fCount) noexcept override {
         if (!Recording() || !pConstantData || !Vector4fCount || Vector4fCount>256) { Barrier("SetPixelShaderConstantF"); return real->SetPixelShaderConstantF(StartRegister,pConstantData,Vector4fCount); }
+        if (Transparent_Pass::Constants(true,StartRegister,pConstantData,Vector4fCount)) return S_OK;
         const auto* data=static_cast<const float*>(Copy(pConstantData,sizeof(*pConstantData)*Vector4fCount*4ull));
         if (!data) return real->SetPixelShaderConstantF(StartRegister,pConstantData,Vector4fCount);
         return Record("SetPixelShaderConstantF",[=](IDirect3DDevice9* d) noexcept {
@@ -720,6 +738,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE SetPixelShaderConstantI(UINT StartRegister,const int* pConstantData,UINT Vector4iCount) noexcept override {
         if (!Recording() || !pConstantData || !Vector4iCount || Vector4iCount>256) { Barrier("SetPixelShaderConstantI"); return real->SetPixelShaderConstantI(StartRegister,pConstantData,Vector4iCount); }
+        if (Transparent_Pass::Integers(true,StartRegister,pConstantData,Vector4iCount)) return S_OK;
         const auto* data=static_cast<const int*>(Copy(pConstantData,sizeof(*pConstantData)*Vector4iCount*4ull));
         if (!data) return real->SetPixelShaderConstantI(StartRegister,pConstantData,Vector4iCount);
         return Record("SetPixelShaderConstantI",[=](IDirect3DDevice9* d) noexcept {
@@ -732,6 +751,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE SetPixelShaderConstantB(UINT StartRegister,const BOOL* pConstantData,UINT BoolCount) noexcept override {
         if (!Recording() || !pConstantData || !BoolCount || BoolCount>256) { Barrier("SetPixelShaderConstantB"); return real->SetPixelShaderConstantB(StartRegister,pConstantData,BoolCount); }
+        if (Transparent_Pass::Booleans(true,StartRegister,pConstantData,BoolCount)) return S_OK;
         const auto* data=static_cast<const BOOL*>(Copy(pConstantData,sizeof(*pConstantData)*BoolCount));
         if (!data) return real->SetPixelShaderConstantB(StartRegister,pConstantData,BoolCount);
         return Record("SetPixelShaderConstantB",[=](IDirect3DDevice9* d) noexcept {

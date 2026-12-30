@@ -190,6 +190,7 @@ def main():
     parser.add_argument('--draw-clock', action='store_true')
     parser.add_argument('--frame-replay', choices=('inline', 'worker'),
                         help='Check full-frame replay in normal-speed D3D9 space combat')
+    parser.add_argument('--transparent-pass', choices=('closures', 'exact', 'resolve'))
     parser.add_argument('--scene-reuse', action='store_true',
                         help='Verify visible retiming of a reused stock space snapshot')
     parser.add_argument('--draw-carry', action='store_true')
@@ -204,6 +205,8 @@ def main():
     parser.add_argument('--only', choices=('archive', 'space', 'campaign', 'land'))
     parser.add_argument('--cross-load', nargs=3, metavar=('PREVIOUS_BUILD', 'OLD_WRITER', 'NEW_WRITER'))
     args = parser.parse_args()
+    if args.transparent_pass and not args.scene_reuse:
+        parser.error('--transparent-pass requires --scene-reuse')
     if args.verify_visibility and not args.scene_reuse:
         parser.error('--verify-visibility needs --scene-reuse')
     if args.release_camera and not (args.camera_frames and args.follow_combat and args.scene_reuse and args.rigid_frames):
@@ -233,6 +236,7 @@ def main():
                            aim=args.aim, type_index=args.type_index, threat_terms=args.threat_terms,
                            frame_replay=args.frame_replay if kind == 'space' else None,
                            scene_reuse=args.scene_reuse and kind == 'space',
+                           transparent_pass=args.transparent_pass if kind == 'space' else None,
                            verify_visibility=args.verify_visibility and kind == 'space',
                            release_camera=args.release_camera and kind == 'space',
                            draw_carry=args.draw_carry and kind == 'space',
