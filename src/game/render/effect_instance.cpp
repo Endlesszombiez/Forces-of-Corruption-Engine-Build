@@ -207,14 +207,9 @@ unsigned Run::Begin(void* renderer,void* context,void* constants) {
     // interface, as in Begin_Bound_Effect, and cut inheritance on reload.
     auto* current=asset->Effect;
     if (!current) return 0;
-    // No authored setter, engine setter or external callback has run.
-    // D3DX stays clean, including the shared pool. The next native draw
-    // never has to repair deferred changes, even on an early barrier.
-    if (compiled && !numeric->changed && current==raw && Rigid_Material(renderer,asset)) {
-        ++numeric->stats->unchanged;
-        previous=renderer;
-        return 1;
-    }
+    // Preserve the full native transaction, including implicit state
+    // dependencies not represented by numeric parameter getters.
+    if (compiled && !numeric->changed) ++numeric->stats->unchanged;
     programs::Capture capture(commit);
     if (Slot<HRESULT(*)(void*)>(current,65)(current)==S_OK && clean &&
         current==raw && Rigid_Material(renderer,asset)) previous=renderer;

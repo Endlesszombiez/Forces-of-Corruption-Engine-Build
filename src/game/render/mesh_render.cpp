@@ -407,17 +407,6 @@ static std::uintptr_t Render_Mesh(void* self,void* argument,std::uintptr_t pass_
     if (check) run->commit=check->Open();
     const auto count=Sealed ? int(run->Begin(p->Renderer,argument,self)) :
         (*static_cast<Count**>(p->Renderer))[8](p->Renderer,argument,self);
-    if constexpr (Sealed) {
-        if (auto* numeric=run->numeric; numeric && run->previous && count==1 && pose.serial==frames::Serial()) {
-            // An unchanged low register may still carry a rigid input for
-            // resampling. Preserve the contiguous range across this pass,
-            // even when D3DX no longer emits its highest setter. No draw
-            // can intervene in the verified run. High end is already sticky.
-            auto& low=*Device_Cache_Field<unsigned,0x18>();
-            if (numeric->reused && low<numeric->low && numeric->low<=72) low=numeric->low;
-            numeric->low=low;
-        }
-    }
     for(std::int32_t i=0;i<count;++i) {
         // Signature from call sites 14015e249/261: slot 9 RCX+EDX index, slot 10 RCX only.
         if constexpr (!Sealed) (*static_cast<void(***)(void*,std::int32_t)>(p->Renderer))[9](p->Renderer,i);
@@ -536,7 +525,6 @@ unsigned Draw_Rigid_Run(void** first,void** last,void* effect,void* context) {
         const auto paid=frames::capturing->result.tick_bindings;
         check.interior=taken+1<count;
         numeric.interior=taken && check.interior;
-        numeric.reused=false;
         Render_Mesh<true>(&e.draw,context,0,0,e.input,&run,frames::capturing->offer ? &check : nullptr);
         ++taken;
         if (serial!=frames::Serial() || frames::capturing->meshes!=start+1 ||
@@ -602,13 +590,28 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
         mesh.paid=true;
         ++tape.result.tick_bindings;
     }
-    if (pose && check && check->Compact(tape,mesh,*pose,before,bindings.constants)) {
-        result=S_OK;
-        return true;
+    // Moving sources get first refusal on their own immutable register
+    // packet. The adjacent template cannot supersede a complete independent
+    // upload just because the two native commits have matching static state.
+    bool independent=false;
+    if (frames::independent_registers && tape.offer && pose) {
+        const auto& pair=pose->endpoints;
+        if (pair.previous.row[3]!=pair.current.row[3] || pair.previous.row[7]!=pair.current.row[7] ||
+            pair.previous.row[11]!=pair.current.row[11]) {
+            auto& a=tape.result.admission;
+            ++a.moving;
+            if (!shared) ++a.private_mesh;
+            else if (!check || !pose->grouped) ++a.unsealed;
+            else if (!check->writes[check->index].Valid()) ++a.program;
+            else independent=true;
+        }
     }
-    if (low) std::memcpy(storage,bindings.constants,16*low);
-    if (high) std::memcpy(storage+16*low,bindings.constants+4*first,16*high);
-    if (frames::independent_registers && shared && pose && check && check->writes[check->index].Valid() && tape.offer) {
+    auto copy_ranges=[&] {
+        if (low) std::memcpy(storage,bindings.constants,16*low);
+        if (high) std::memcpy(storage+16*low,bindings.constants+4*first,16*high);
+    };
+    if (independent) {
+        copy_ranges();
         const auto& state=Transforms();
         if (mesh_world::Record_Independent(tape,mesh,*pose,state.World_Rows,state.View,state.Projection,
                                            reinterpret_cast<float*>(storage))) {
@@ -621,6 +624,11 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
             return true;
         }
     }
+    if (pose && check && check->Compact(tape,mesh,*pose,before,bindings.constants)) {
+        result=S_OK;
+        return true;
+    }
+    if (!independent) copy_ranges();
     if (tape.view_open) {
         const auto& state=Transforms();
         if (mesh_world::Share(tape,mesh,pose,state.World_Rows,state.View,state.Projection,

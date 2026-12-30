@@ -389,11 +389,22 @@ def independent_coverage(log):
     from analyze_frame_overlap import FRAME, TICK
     from analyze_scene_reuse import fields
 
+    from tick_assets import schema
     frames, sources, translated, receipts, ticks, snapshots = {}, {}, {}, {}, {}, {}
+    admissions = {}
+    reasons = 'private unsealed program semantics layout pose clip object registers capacity packed'.split()
+    pattern = schema('moving inputs', 'serial moving ' + ' '.join(reasons))
     for line in log.splitlines():
         if match := TICK.fullmatch(line):
             sync, start, end = map(int, match.groups())
             ticks.setdefault(sync, []).append((start, end))
+        if line.startswith('Fork moving inputs'):
+            require(pattern.fullmatch(line), f'Invalid admission record {line}')
+            row = fields(line)
+            serial = row['serial']
+            require(serial not in admissions and row['moving'] == sum(row[k] for k in reasons) > 0,
+                    f'Unbalanced source admission {serial}')
+            admissions[serial] = row
         for prefix, table in (('Fork replay ', frames), ('Fork mapped draws ', sources),
                               ('Fork mapped view ', translated), ('Fork view snapshot ', snapshots),
                               ('Fork independent registers ', receipts)):
@@ -408,6 +419,12 @@ def independent_coverage(log):
             require(row['serial'] not in table, f'Duplicate packed record {line}')
             table[row['serial']] = row
             break
+    for n, row in admissions.items():
+        frame = frames.get(n)
+        require(frame and frame['mode'] == 'worker' and frame['producer'] != frame['consumer']
+                and not frame['errors'] and row['moving'] <= frame['meshes']
+                and row['packed'] == receipts.get(n, {}).get('expected', 0) and n not in snapshots,
+                f'Unmatched source admission {n}')
     packed = views = moved = inside = 0
     for serial, row in receipts.items():
         frame = frames.get(serial)
@@ -415,7 +432,8 @@ def independent_coverage(log):
                 and not frame['errors'], f'Invalid packed frame {serial}')
         if row['expected']:
             source = sources.get(serial)
-            require(source and source['sync'] == frame['sync'] and not (row['views'] or row['moved'] or row['first'])
+            require(serial in admissions and source and source['sync'] == frame['sync']
+                    and not (row['views'] or row['moved'] or row['first'])
                     and row['expected'] == row['submitted'] <= source['submitted'] == source['expected']
                     <= frame['meshes'], f'Invalid packed source {serial}')
             packed += row['submitted']

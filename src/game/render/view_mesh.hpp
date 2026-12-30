@@ -311,35 +311,40 @@ struct Mapped_Index {
 inline bool Record_Independent(frames::Tape& tape,const frames::Mesh& mesh,const Capture& capture,
                                const void* rows,const void* view,const void* projection,
                                float* storage) noexcept {
+    auto& rejected=tape.result.admission;
     const auto& pair=capture.endpoints;
     if (!mesh.shared || !tape.Publishing_Assets() || capture.serial!=tape.serial ||
-        !capture.grouped || !pair.id || capture.semantics!=(World|Clip|Eye|Light) ||
+        !capture.grouped || !pair.id ||
         mesh.count || mesh.low>255 || mesh.high_count>255-mesh.low ||
         (mesh.high_count && (mesh.high_first<mesh.low || mesh.high_first>255-mesh.high_count)) ||
         mesh.low+mesh.high_count<=9 || !storage || mesh.constants!=storage ||
-        ((_mm_getcsr()^tape.controls)&~63u)) return false;
+        ((_mm_getcsr()^tape.controls)&~63u)) { ++rejected.layout; return false; }
+    if (capture.semantics!=(World|Clip|Eye|Light)) { ++rejected.semantics; return false; }
     if (pair.previous.row[3]==pair.current.row[3] && pair.previous.row[7]==pair.current.row[7] &&
         pair.previous.row[11]==pair.current.row[11]) return false;
     const auto bytes=16*(mesh.low+mesh.high_count);
-    if (!tape.Last_Reservation(storage,bytes)) return false;
+    if (!tape.Last_Reservation(storage,bytes)) { ++rejected.layout; return false; }
     Snapshot pose{};
     if (!pair.Interpolate(capture.alpha,pose.sampled) || std::memcmp(&pose.sampled,rows,sizeof pose.sampled) ||
-        std::memcmp(&pose.sampled,capture.sampled,sizeof pose.sampled)) return false;
+        std::memcmp(&pose.sampled,capture.sampled,sizeof pose.sampled)) { ++rejected.pose; return false; }
     pose.semantics=capture.semantics;
     pose.inputs=capture.inputs;
     float reference[3][16];
     Snapshot::Reference(capture,pose.sampled,view,projection,reference);
     Snapshot::Binding clip{};
-    if (!Snapshot::Locate(mesh,reference[2],clip) || clip.ambiguous) return false;
+    if (!Snapshot::Locate(mesh,reference[2],clip) || clip.ambiguous) { ++rejected.clip; return false; }
     alignas(16) float scratch[4*255],packed[4*255];
     std::memcpy(scratch,storage,bytes);
     auto layout=mesh;
     layout.constants=scratch;
     pose.output={scratch+4*clip.offset,2,tape.controls,clip.transpose};
     Register_Map map;
-    if (!pose.Compile_Object(layout,reference[0],clip,scratch) || !Register_Map::Read(pose,layout,map)) return false;
+    if (!pose.Compile_Object(layout,reference[0],clip,scratch) || !Register_Map::Read(pose,layout,map)) {
+        ++rejected.object;
+        return false;
+    }
     unsigned w=0;
-    if (!map.Static_Registers(storage,packed,w,false)) return false;
+    if (!map.Static_Registers(storage,packed,w,false)) { ++rejected.registers; return false; }
     const auto saved=tape.optional_used;
     auto* last=tape.pose_camera;
     const auto* camera=Pose_Camera::Intern(tape,view,projection);
@@ -362,8 +367,9 @@ inline bool Record_Independent(frames::Tape& tape,const frames::Mesh& mesh,const
                 return true;
             }
             tape.used+=144;
-        }
-    }
+            ++rejected.capacity;
+        } else ++rejected.registers;
+    } else ++rejected.capacity;
     tape.optional_used=saved;
     tape.pose_camera=last;
     return false;

@@ -101,6 +101,10 @@ public:
         unsigned object_outputs=0,object_draws=0;
         long long projected_at=0;
         unsigned projected_planned=0,projected_submitted=0,projected_exact=0,projected_moved=0,projected_fallback=0;
+        struct Admission {
+            unsigned moving=0,private_mesh=0,unsealed=0,program=0,semantics=0;
+            unsigned layout=0,pose=0,clip=0,object=0,registers=0,capacity=0;
+        } admission;
         long long independent_at=0;
         unsigned independent_expected=0,independent_draws=0,independent_views=0,independent_moved=0;
         unsigned mapped_draws=0,mapped_expected=0;

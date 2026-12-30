@@ -26,8 +26,8 @@ struct Numeric_Run {
         unsigned material=0,layout=0,external=0,stale=0;
     };
     Stats* stats=nullptr;
-    bool interior=false,changed=true,reused=false;
-    unsigned width=0,low=0;
+    bool interior=false,changed=true;
+    unsigned width=0;
     bool Prepare(void* owner);
     HRESULT Apply(void* owner,void* context,void* task);
 
@@ -38,7 +38,6 @@ struct Numeric_Run {
         alignas(16) unsigned char current[64];
         if (width && width<=available && width<=sizeof current &&
             read(current,width)==S_OK && !std::memcmp(current,value,width)) {
-            reused=true;
             ++stats->retained;
             return true;
         }

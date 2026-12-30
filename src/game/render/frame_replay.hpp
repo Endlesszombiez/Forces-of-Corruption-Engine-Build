@@ -628,6 +628,11 @@ void Complete(const char* reason) noexcept {
         "Fork projected view sync=%u source=%llu serial=%llu planned=%u submitted=%u exact=%u moved=%u fallback=%u first=%lld\n",
         sync,view_source,serial,r.projected_planned,r.projected_submitted,r.projected_exact,r.projected_moved,
         r.projected_fallback,r.projected_at);
+    const auto& admit=r.admission;
+    if (admit.moving) std::fprintf(stderr,
+        "Fork moving inputs serial=%llu moving=%u private=%u unsealed=%u program=%u semantics=%u layout=%u pose=%u clip=%u object=%u registers=%u capacity=%u packed=%u\n",
+        serial,admit.moving,admit.private_mesh,admit.unsealed,admit.program,admit.semantics,
+        admit.layout,admit.pose,admit.clip,admit.object,admit.registers,admit.capacity,r.independent_expected);
     if (r.independent_expected || r.independent_views) std::fprintf(stderr,
         "Fork independent registers serial=%llu expected=%u submitted=%u views=%u moved=%u first=%lld\n",
         serial,r.independent_expected,r.independent_draws,r.independent_views,r.independent_moved,r.independent_at);

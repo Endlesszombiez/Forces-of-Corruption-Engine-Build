@@ -256,8 +256,15 @@ unsigned Numeric_Width(void* effect,void* handle,Kind_Id kind) {
     Effect_Parameter_Description d{};
     if (!handle || Slot<HRESULT(*)(void*,void*,Effect_Parameter_Description*)>(effect,4)(effect,handle,&d)!=S_OK ||
         d.Flags || d.Type!=3 || d.StructMembers || d.Elements || d.Rows*d.Columns*4!=d.Bytes) return 0;
-    if (kind>=Kind_Id::World)
+    // The physical world, clip, eye and light lanes are inputs for
+    // independent poses even when this particular sample did not change.
+    // Never narrow their native dirty ranges based on a parameter getter.
+    if (kind==Kind_Id::Eye_Object_Position) return 0;
+    if (kind>=Kind_Id::World) {
+        if (kind!=Kind_Id::View && kind!=Kind_Id::Projection &&
+            kind!=Kind_Id::View_Inverse && kind!=Kind_Id::View_Projection) return 0;
         return (d.Class==2 || d.Class==3) && d.Rows==4 && d.Columns==4 ? 64 : 0;
+    }
     if (kind==Kind_Id::Time || kind==Kind_Id::Shadow_Distance)
         return d.Class==0 && d.Bytes==4 ? 4 : 0;
     return d.Class==1 && d.Rows==1 && (d.Columns==3 || d.Columns==4) ? d.Bytes : 0;
@@ -303,7 +310,7 @@ bool materials::Numeric_Run::Prepare(void* owner) {
         if (effect && handle!=lights[i]) return reject("stale");
         if (!effect) {
             lights[i]=handle;
-            widths[i]=Numeric_Width(raw,handle,K::Eye_Position);
+            widths[i]=i==5 ? 0 : Numeric_Width(raw,handle,K::Eye_Position);
         }
     }
     count=unsigned(size);

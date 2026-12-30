@@ -60,7 +60,7 @@ void Numeric_Inputs() {
         std::memcpy(out,raw,n);
         return S_OK;
     };
-    CHECK(run.Keep(input,16,get) && !run.changed && run.reused);
+    CHECK(run.Keep(input,16,get) && !run.changed);
     run.width=16;
     CHECK(!run.Keep(input,16,get) && run.changed);
     raw[3]=0;

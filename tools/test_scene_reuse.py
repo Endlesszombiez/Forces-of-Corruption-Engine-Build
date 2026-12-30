@@ -62,12 +62,16 @@ class SceneReuse(unittest.TestCase):
         from test_combat import independent_coverage
         from test_view_snapshot import valid
 
-        log = (valid() + 'Fork mapped draws sync=123 serial=1 expected=3 submitted=3\n'
+        admission = ('Fork moving inputs serial=1 moving=5 private=0 unsealed=1 program=0 semantics=2 '
+                     'layout=0 pose=0 clip=0 object=0 registers=0 capacity=0 packed=2\n')
+        log = (valid() + admission + 'Fork mapped draws sync=123 serial=1 expected=3 submitted=3\n'
                + 'Fork mapped view sync=123 source=1 serial=2 expected=2 submitted=2 moved=1\n'
                + 'Fork independent registers serial=1 expected=2 submitted=2 views=0 moved=0 first=0\n'
                + 'Fork independent registers serial=2 expected=0 submitted=0 views=2 moved=1 first=391\n')
         self.assertEqual(independent_coverage(log), dict(packed=2, translated=2, moved=1, first_inside=1))
-        for old, new in [('first=391', 'first=320'), ('submitted=2 views=0', 'submitted=1 views=0'),
+        for old, new in [(admission, ''), (admission, admission * 2), ('moving=5', 'moving=6'),
+                         ('semantics=2', 'semantics=3'), ('packed=2', 'packed=1'),
+                         ('first=391', 'first=320'), ('submitted=2 views=0', 'submitted=1 views=0'),
                          ('views=2 moved=1', 'views=2 moved=0'), ('source=1', 'source=2'),
                          ('views=2', 'views=4'), ('generation=4', 'generation=6')]:
             with self.subTest(change=old), self.assertRaises(RuntimeError):
