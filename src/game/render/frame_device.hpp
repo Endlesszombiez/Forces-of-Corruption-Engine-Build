@@ -7,6 +7,7 @@
 #include <climits>
 #include <cstdio>
 #include "frame_tape.hpp"
+#include "pixel_texture.hpp"
 #include "transparent_pass.hpp"
 
 namespace engine::graphics::frames {
@@ -67,6 +68,15 @@ inline std::size_t Elements(D3DPRIMITIVETYPE type,UINT count) noexcept {
     }
 }
 
+// A new, unshared managed image cannot be reachable from a sealed tape.
+// It has no implicit binding, transfer, render-target or shared-handle
+// side effects. Keep updates of existing images and all copies fenced.
+inline bool Private_Image(UINT levels,DWORD usage,D3DFORMAT format,D3DPOOL pool,
+                          const HANDLE* shared) noexcept {
+    return !shared && !usage && pool==D3DPOOL_MANAGED && levels==1 &&
+        (format==D3DFMT_A8R8G8B8 || format==D3DFMT_X8R8G8B8);
+}
+
 class Device_Proxy final : public IDirect3DDevice9 {
     // Adopt the reference returned by CreateDevice. D3DX effects may outlive
     // renderer shutdown. Every proxy reference pins this exact device, even
@@ -83,7 +93,7 @@ class Device_Proxy final : public IDirect3DDevice9 {
     const bool no_extended;
     // Recording is owner-only. Repeated D3DX probes can occur on every
     // draw, so log a single negative witness per device generation.
-    unsigned long long negative_generation=0;
+    unsigned long long negative_generation=0,image_generation[2]{};
     std::atomic<ULONG> references{1};
     bool Recording() const noexcept {
         return capturing && capturing->device==real;
@@ -216,8 +226,22 @@ public:
     }
     HRESULT STDMETHODCALLTYPE CreateTexture(UINT Width,UINT Height,UINT Levels,DWORD Usage,D3DFORMAT Format,
         D3DPOOL Pool,IDirect3DTexture9** ppTexture,HANDLE* pSharedHandle) noexcept override {
-        if (!Recording()) Barrier("CreateTexture");
-        return real->CreateTexture(Width,Height,Levels,Usage,Format,Pool,ppTexture,pSharedHandle);
+        // The replay device is created with D3DCREATE_MULTITHREADED.
+        // Return the real result to the owner immediately. No output
+        // pointer or allocator callback is ever sent to the consumer.
+        const bool pending=awaiting && Native_Device()==real;
+        const bool fresh=Pixel_Allocation::Claim() && pending && ppTexture && Width && Height &&
+                         Private_Image(Levels,Usage,Format,Pool,pSharedHandle);
+        if (!Recording() && !fresh) Barrier("CreateTexture");
+        const auto hr=real->CreateTexture(Width,Height,Levels,Usage,Format,Pool,ppTexture,pSharedHandle);
+        auto& observed=image_generation[unsigned(fresh)];
+        if (pending && (observed!=Device_Generation() || FAILED(hr))) {
+            observed=Device_Generation();
+            std::fprintf(stderr,"Fork image creation generation=%llu fresh=%u size=%ux%u levels=%u usage=%lu "
+                "format=%u pool=%u shared=%u status=%ld\n",observed,unsigned(fresh),Width,Height,
+                Levels,Usage,unsigned(Format),unsigned(Pool),unsigned(pSharedHandle!=nullptr),static_cast<long>(hr));
+        }
+        return hr;
     }
     HRESULT STDMETHODCALLTYPE CreateVolumeTexture(UINT Width,UINT Height,UINT Depth,UINT Levels,DWORD Usage,
         D3DFORMAT Format,D3DPOOL Pool,IDirect3DVolumeTexture9** ppVolumeTexture,HANDLE* pSharedHandle) noexcept override {

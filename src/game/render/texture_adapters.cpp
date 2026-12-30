@@ -1,4 +1,5 @@
 #include "texture_budget.hpp"
+#include "pixel_texture.hpp"
 #include "game/render/texture.hpp"
 #include "game/render/device.hpp"
 #include "game/render/memory_usage.hpp"
@@ -70,7 +71,10 @@ REIMPL_REPLACE(0x1401861b0,leaf::alD3dTexture_Save_DDS_ME);
 void* Construct_D3d_Texture_2D_OW(void* self,std::int32_t width,std::int32_t height,const void* pixels,std::int32_t format) {
     auto* object=::new(self) alD3dTexture2D;
     ComPtr<IDirect3DTexture9> created;
-    if(FAILED(g::Create_Empty_Texture(static_cast<UINT>(width),static_cast<UINT>(height),1,static_cast<D3DFORMAT>(format),&created)))return object;
+    {
+        g::Pixel_Allocation allocation(pixels!=nullptr);
+        if(FAILED(g::Create_Empty_Texture(static_cast<UINT>(width),static_cast<UINT>(height),1,static_cast<D3DFORMAT>(format),&created)))return object;
+    }
     D3DSURFACE_DESC desc{};if(FAILED(created->GetLevelDesc(0,&desc)))return object;
     D3DLOCKED_RECT locked{};if(FAILED(created->LockRect(0,&locked,nullptr,0)))return object;
     const auto bytes_per_pixel=desc.Format==D3DFMT_R8G8B8?3u:4u;

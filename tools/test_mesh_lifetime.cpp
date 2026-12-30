@@ -159,6 +159,31 @@ struct Capability final:IUnknown {
 };
 
 void Check_Capabilities() {
+    assert(!Pixel_Allocation::Claim());
+    {
+        Pixel_Allocation outer(true);
+        {
+            Pixel_Allocation empty(false);
+            assert(!Pixel_Allocation::Claim());
+        }
+        std::thread consumer([]{ assert(!Pixel_Allocation::Claim()); });
+        consumer.join();
+        assert(Pixel_Allocation::Claim() && !Pixel_Allocation::Claim());
+    }
+    assert(!Pixel_Allocation::Claim());
+    using frame_device_detail::Private_Image;
+    HANDLE shared=nullptr;
+    for (auto format:{D3DFMT_A8R8G8B8,D3DFMT_X8R8G8B8}) {
+        assert(Private_Image(1,0,format,D3DPOOL_MANAGED,nullptr));
+        assert(!Private_Image(1,0,format,D3DPOOL_MANAGED,&shared));
+        assert(!Private_Image(1,D3DUSAGE_DYNAMIC,format,D3DPOOL_MANAGED,nullptr));
+        assert(!Private_Image(1,D3DUSAGE_RENDERTARGET,format,D3DPOOL_DEFAULT,nullptr));
+        assert(!Private_Image(1,0,format,D3DPOOL_DEFAULT,nullptr));
+        assert(!Private_Image(1,0,format,D3DPOOL_SYSTEMMEM,nullptr));
+        assert(!Private_Image(0,0,format,D3DPOOL_MANAGED,nullptr));
+        assert(!Private_Image(2,0,format,D3DPOOL_MANAGED,nullptr));
+    }
+    assert(!Private_Image(1,0,D3DFMT_DXT1,D3DPOOL_MANAGED,nullptr));
     for (const auto status : {E_NOINTERFACE,S_OK,E_FAIL}) {
         Capability device;
         device.status=status;

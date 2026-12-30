@@ -441,6 +441,7 @@ inline void* Copy(const void* src,std::size_t bytes) noexcept {
     return dst;
 }
 IDirect3DDevice9* Native_Device() noexcept;
+unsigned long long Device_Generation() noexcept;
 template<class Fn> HRESULT Record(const char* method,Fn&& fn) noexcept {
     if (capturing && capturing->Push(method,std::forward<Fn>(fn))) return S_OK;
     Barrier(capturing ? "capacity" : method);
