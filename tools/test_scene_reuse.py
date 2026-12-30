@@ -58,6 +58,31 @@ class SceneReuse(unittest.TestCase):
             with self.subTest(change=old), self.assertRaises(RuntimeError):
                 offscreen_coverage(log.replace(old, new, 1))
 
+    def test_asset_ownership(self):
+        from test_combat import asset_coverage
+        from test_view_snapshot import valid
+
+        lines = [
+            'Fork geometry page serial=1 bytes=1200 published=2 levels=0 shared=6 borrowed=0 misses=0 allocation=0',
+            'Fork geometry page serial=2 bytes=0 published=0 levels=0 shared=0 borrowed=5 misses=1 allocation=0',
+            'Fork material page serial=1 bytes=3400 published=3 stored=8 reused=0 borrowed=0 misses=0 mismatch=0 full=0 allocation=0',
+            'Fork material page serial=2 bytes=0 published=0 stored=0 reused=2 borrowed=6 misses=1 mismatch=0 full=0 allocation=0',
+            'Fork geometry bindings serial=1 shared=6 submitted=6 meshes=6 errors=0',
+            'Fork geometry bindings serial=2 shared=5 submitted=5 meshes=6 errors=0',
+        ]
+        log = valid() + '\n'.join(lines) + '\n'
+        self.assertEqual(asset_coverage(log), dict(views=1, meshes=5, lists=2, values=6, submitted=5))
+        for line in lines:
+            with self.subTest(missing=line), self.assertRaises(RuntimeError):
+                asset_coverage(log.replace(line, ''))
+            with self.subTest(duplicate=line), self.assertRaises(RuntimeError):
+                asset_coverage(log + line)
+        for old, new in [('bytes=0 published=0', 'bytes=1 published=0'), ('submitted=6', 'submitted=5'),
+                         ('submitted=5', 'submitted=0'), ('borrowed=5', 'borrowed=0'), ('reused=2', 'reused=0'),
+                         ('allocation=0', 'allocation=1'), ('source=1', 'source=2'), ('generation=4', 'generation=6')]:
+            with self.subTest(change=old), self.assertRaises(RuntimeError):
+                asset_coverage(log.replace(old, new, 1))
+
     def test_offscreen_views(self):
         from test_combat import offscreen_view_coverage
         from test_view_snapshot import valid

@@ -568,6 +568,8 @@ void Complete(const char* reason) noexcept {
             }
         }
     }
+    if (r.asset_bindings || r.asset_draws) std::fprintf(stderr,"Fork geometry bindings serial=%llu shared=%u submitted=%u meshes=%u errors=%u\n",
+        t.serial,r.asset_bindings,r.asset_draws,t.meshes,r.errors);
     const auto view_source=t.view_source ? t.view_source->serial : 0;
     const auto points=t.points;
     unsigned during=0;

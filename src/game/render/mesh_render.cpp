@@ -127,7 +127,7 @@ void* Construct_Mesh_Render_Task(void* self, void* context, void* renderable, st
 namespace { struct Commit_Check; }
 static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferred,
                                  const mesh_world::Capture* pose=nullptr,
-                                 IDirect3DVertexDeclaration9* pinned=nullptr,Commit_Check* check=nullptr);
+                                 const mesh_inputs::Local* input=nullptr,Commit_Check* check=nullptr);
 namespace {
 // A pass never retains a native effect pointer or a program across frames.
 // A full native packet anchors subsequent compatible draws in this group.
@@ -269,7 +269,7 @@ static std::uintptr_t Render_Mesh(void* self,void* argument,std::uintptr_t pass_
     rigid::Pose endpoints;
     const float alpha=rigid::fraction;
     auto* geometry=frozen ? frozen->geometry : nullptr;
-    if (geometry && (snapshot || geometry->key!=reinterpret_cast<std::uintptr_t>(p->Mesh) ||
+    if (geometry && (snapshot || frozen->mesh_key!=reinterpret_cast<std::uintptr_t>(p->Mesh) ||
                      (frozen->pool && frozen->skeleton!=p->Context))) {
         ++*frozen->bypass;
         geometry=nullptr;
@@ -317,8 +317,8 @@ static std::uintptr_t Render_Mesh(void* self,void* argument,std::uintptr_t pass_
         auto* tape=ticket.id && !snapshot ? frames::capturing : nullptr;
         const auto draws=tape ? tape->draws : 0u,meshes=tape ? tape->meshes : 0u;
         if (geometry) ++*frozen->uses;
-        const auto status=Draw_Level(geometry ? &geometry->view : p->Mesh,snapshot,!snapshot && submission::active,
-                                     pose.task ? &pose : nullptr,geometry ? geometry->declaration.Get() : nullptr,
+        const auto status=Draw_Level(geometry ? nullptr : p->Mesh,snapshot,!snapshot && submission::active,
+                                     pose.task ? &pose : nullptr,geometry ? frozen : nullptr,
                                      check && run->previous ? check : nullptr);
         if (tape && !status && tape==frames::capturing && mesh_lifetime::active)
             mesh_lifetime::active->Record(ticket,*tape,draws,meshes);
@@ -370,7 +370,7 @@ unsigned Draw_Rigid_Run(void** first,void** last,void* effect,void* context) {
         if (!task || task->Base.VTable!=Mesh_Task_Table) break;
         const auto* input=frame->Inspect(*task);
         if (!input || input->pool || !input->geometry ||
-            input->geometry->key!=reinterpret_cast<std::uintptr_t>(task->Mesh) ||
+            input->mesh_key!=reinterpret_cast<std::uintptr_t>(task->Mesh) ||
             !materials::Rigid_Material(task->Base.Context,effect)) break;
         auto& e=entries[count++];
         // Only light scale and wind bend read the task ABI (2c..4b).
@@ -418,7 +418,7 @@ std::uintptr_t Draw_Mesh_Level(void* object,std::uint8_t snapshot) {
 // and full-scene capture are mutually exclusive. Reserve before touching
 // bindings so an unsupported range can take the ordinary path intact.
 static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result,
-                         const mesh_world::Capture* pose,IDirect3DVertexDeclaration9* pinned,Commit_Check* check) {
+                         const mesh_world::Capture* pose,const mesh_inputs::Local* input,Commit_Check* check) {
     const auto low=*Device_Cache_Field<unsigned,0x18>();
     const auto first=*High_Constant_Begin(),end=*High_Constant_End();
     if (low>255 || end>255 || first<72 || first>end) return false;
@@ -427,7 +427,7 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
     const auto& vertices=geometry.Vertex_Levels;
     const auto count=geometry.Levels>1 ? triangles.size() : 0;
     if ((!count && geometry.Levels>1 && level>geometry.Levels) || count>256 || (count && vertices.size()<count)) return false;
-    auto* declaration=pinned ? pinned : model::Vertex_Declaration(static_cast<std::size_t>(geometry.Format));
+    auto* declaration=input ? input->geometry->declaration.Get() : model::Vertex_Declaration(static_cast<std::size_t>(geometry.Format));
     if (!declaration || !geometry.Indices || !geometry.Vertices_Buffer) return false;
     const auto before=frames::capturing->used;
     const auto bytes=(low+high)*16;
@@ -436,8 +436,15 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
     auto* table=reinterpret_cast<frames::Mesh::Level*>(storage+bytes);
     for (unsigned i=0;i<count;++i) table[i]={vertices.First[i],triangles.First[i]};
 
+    auto& tape=*frames::capturing;
+    const mesh_inputs::Pins* shared=nullptr;
+    if (input && input->page) {
+        const auto* owner=tape.Publishing_Assets() ? &tape : tape.View_Assets();
+        if (owner && owner->geometry_page.get()==input->page) shared=input->geometry;
+    }
     submission::Draw bindings;
     bindings.Begin();
+    bindings.external=shared!=nullptr;
     {
         struct Scope {
             explicit Scope(submission::Draw& out) { submission::recording=&out; }
@@ -447,14 +454,15 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
         leaf::Set_Stream_Source_MS(0,geometry.Vertices_Buffer,0,geometry.Stride);
         leaf::Flush_Vertex_Shader_Constants();
     }
-    if (!bindings.change_indices) bindings.indices=static_cast<IDirect3DIndexBuffer9*>(geometry.Indices);
-    if (!bindings.change_stream) bindings.stream=static_cast<IDirect3DVertexBuffer9*>(geometry.Vertices_Buffer);
-    frames::Mesh mesh{std::move(bindings.indices),std::move(bindings.stream),{},bindings.change_indices,
-        bindings.change_stream,geometry.Stride,{geometry.Vertices,geometry.Primitives},
-        geometry.Levels,level,static_cast<unsigned>(count),table,
-        reinterpret_cast<const float*>(storage),low,first,high};
-    mesh.declaration=declaration;
-    auto& tape=*frames::capturing;
+    if (!shared) {
+        if (!bindings.change_indices) bindings.indices=static_cast<IDirect3DIndexBuffer9*>(geometry.Indices);
+        if (!bindings.change_stream) bindings.stream=static_cast<IDirect3DVertexBuffer9*>(geometry.Vertices_Buffer);
+        bindings.declaration=declaration;
+    } else ++tape.result.asset_bindings;
+    frames::Mesh mesh{{std::move(bindings.indices),std::move(bindings.stream),std::move(bindings.declaration)},
+        shared,bindings.change_indices,bindings.change_stream,geometry.Stride,{geometry.Vertices,geometry.Primitives},
+        geometry.Levels,level,static_cast<unsigned>(count),low,table,
+        reinterpret_cast<const float*>(storage),first,high};
     if (pose && check && check->Compact(tape,mesh,*pose,before,bindings.constants)) {
         result=S_OK;
         return true;
@@ -488,12 +496,20 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
         }
         mesh=std::move(draw.mesh);
     }
+    // Reserve failure flushes the prefix synchronously. Keep a private
+    // pin set in the direct continuation even when the page is retired.
+    if (mesh.shared) {
+        if (tape.Push("DrawMesh",std::move(mesh))) { result=S_OK; return true; }
+        static_cast<mesh_inputs::Pins&>(mesh)=*mesh.shared;
+        mesh.shared=nullptr;
+    }
     result=frames::Check_Submission(frames::Record("DrawMesh",std::move(mesh)));
     return true;
 }
 static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferred,
-                                 const mesh_world::Capture* pose,IDirect3DVertexDeclaration9* pinned,Commit_Check* check) {
-    auto* self=static_cast<Mesh_Geometry*>(object);
+                                 const mesh_world::Capture* pose,const mesh_inputs::Local* input,Commit_Check* check) {
+    const auto* self=input ? &input->geometry->view : static_cast<const Mesh_Geometry*>(object);
+    auto* pinned=input ? input->geometry->declaration.Get() : nullptr;
     auto& stats=engine::graphics::Statistics_Field<Draw_Stats_TJ,16>()[*engine::graphics::Statistics_Field<std::int32_t,0>()];
     stats.Vertices=static_cast<float>(self->Vertices)+stats.Vertices; stats.Calls+=1.0f;
     if(snapshot) {
@@ -506,7 +522,7 @@ static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferre
             Initialize_Mesh_Snapshot(storage);
             try {Decode_Mesh_Snapshot(storage,vertices,self->Vertices,self->Format);}
             catch(...){Clear_Mesh_Snapshot(storage);foundation::Deallocate(storage);throw;}
-            self->Snapshot=storage;
+            static_cast<Mesh_Geometry*>(object)->Snapshot=storage;
         }
         Draw_Mesh_Snapshot(self->Snapshot,self->Indices,static_cast<std::uint32_t>(self->Primitives));
         return 0; // Void tail callee's residual RAX is not a result (rule 5).
@@ -536,7 +552,7 @@ static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferre
     // Draw_Mesh_Level API and HD/snapshot paths stay synchronous.
     if (frames::Recording() && !submission::active && !submission::recording) {
         HRESULT status;
-        if (Capture_Mesh(*self,level,status,pose,pinned,check)) return static_cast<std::uint32_t>(status);
+        if (Capture_Mesh(*self,level,status,pose,input,check)) return static_cast<std::uint32_t>(status);
         // Unusual level tables and shader ranges retain their ordered
         // individual device commands when capture is still active.
         if (frames::Recording()) ++frames::capturing->legacy_meshes;

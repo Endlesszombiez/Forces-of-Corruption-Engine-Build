@@ -262,6 +262,66 @@ def offscreen_coverage(log):
     return dict(samples=len(sources), mapped=total, retimed=retimed, overlapping_packets=inside)
 
 
+def asset_coverage(log):
+    """Join ACT ownership, translated leases and successful graphics submissions."""
+    from analyze_frame_overlap import FRAME
+    from analyze_scene_reuse import fields
+    from analyze_view_snapshot import VIEW
+
+    frames, views, geometry, material, bindings = {}, {}, {}, {}, {}
+    records = (
+        ('Fork replay ', FRAME, frames), ('Fork view snapshot ', VIEW, views),
+        ('Fork geometry page ', re.compile(
+            r'Fork geometry page serial=\d+ bytes=\d+ published=\d+ levels=\d+ shared=\d+ borrowed=\d+ '
+            r'misses=\d+ allocation=\d+'), geometry),
+        ('Fork material page ', re.compile(
+            r'Fork material page serial=\d+ bytes=\d+ published=\d+ stored=\d+ reused=\d+ borrowed=\d+ '
+            r'misses=\d+ mismatch=\d+ full=\d+ allocation=\d+'), material),
+        ('Fork geometry bindings ', re.compile(
+            r'Fork geometry bindings serial=\d+ shared=\d+ submitted=\d+ meshes=\d+ errors=\d+'), bindings),
+    )
+    for line in log.splitlines():
+        for prefix, pattern, table in records:
+            if line.startswith(prefix):
+                require(pattern.fullmatch(line), f'Invalid asset trace {line}')
+                row = fields(line)
+                require(row['serial'] not in table, f'Duplicate asset trace {line}')
+                table[row['serial']] = row
+                break
+    require(views and bindings and geometry and material, 'Missing translated asset coverage')
+    for serial, row in bindings.items():
+        frame = frames.get(serial)
+        require(frame and frame['mode'] == 'worker' and not row['errors'] and not frame['errors']
+                and frame['meshes'] == row['meshes'] >= max(row['shared'], row['submitted'])
+                and frame['producer'] != frame['consumer'], f'Invalid geometry receipt {serial}')
+    for table in (geometry, material):
+        for serial, row in table.items():
+            require(not row['allocation'] and bool(row['bytes']) == (serial not in views)
+                    and (not row['borrowed'] or serial in views), f'Invalid page owner {serial}')
+    meshes = lists = values = submitted = 0
+    for serial, view in views.items():
+        source = view['source']
+        first, second = frames.get(source), frames.get(serial)
+        require(first and second and serial == source + 1 and first['sync'] == second['sync'] == view['sync']
+                and 0 < first['generation'] == second['generation'] and source not in views
+                and not view['errors'], f'Invalid asset source {serial}')
+        a, b = geometry.get(source), geometry.get(serial)
+        m, n = material.get(source), material.get(serial)
+        draw, replay = bindings.get(source), bindings.get(serial)
+        require(a and b and m and n and draw and replay and 0 < a['published'] <= a['shared']
+                and not a['borrowed'] and not b['shared'] and not b['published'] and not b['levels']
+                and 0 < draw['shared'] == draw['submitted'] and replay['submitted'] and replay['shared']
+                and 0 < m['published'] <= m['stored'] and not m['borrowed'] and not m['reused']
+                and not n['published'] and not n['stored'] and n['reused'] <= n['borrowed']
+                and bool(n['reused']) == bool(n['borrowed']), f'Incomplete asset receipts {serial}')
+        meshes += b['borrowed']
+        lists += n['reused']
+        values += n['borrowed']
+        submitted += replay['submitted']
+    require(meshes and lists and submitted, 'No verified translated resource use')
+    return dict(views=len(views), meshes=meshes, lists=lists, values=values, submitted=submitted)
+
+
 def offscreen_view_coverage(log):
     """Audit the worker's translated submissions without granting presentation credit."""
     from analyze_frame_overlap import BORROWED, FRAME, PRESENT, STORAGE, TICK
@@ -455,7 +515,7 @@ def camera_contact(play):
         int(tracked) >= 4 and 0 < int(nearby) <= int(moved) for _, tracked, moved, nearby in rows) >= 12
 
 
-def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False, transparent_pass=None, wait_for_contact=False, rigid_runs=False, offscreen_worlds=False, offscreen_views=False):
+def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=None, fixed_step=False, rigid_frames=False, particle_stream=None, aim=None, effect_frames=False, type_index=None, draw_clock=False, threat_terms=None, laser_frames=None, follow_combat=False, camera_frames=False, bindings=False, projection=None, catch_up=False, rays=None, authored_mips=None, draw_carry=False, pose_bank=None, frame_replay=None, scene_reuse=False, release_camera=False, verify_visibility=False, transparent_pass=None, wait_for_contact=False, rigid_runs=False, offscreen_worlds=False, offscreen_views=False, share_assets=False):
     require(not wait_for_contact or release_camera, 'Contact check requires camera release')
     require(not offscreen_views or (offscreen_worlds and release_camera),
             'Offscreen views require offscreen worlds and camera release')
@@ -532,6 +592,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
         env.setdefault('EAW_FORK_FRAME_METRICS', '1')
     if scene_reuse:
         env.update(EAW_FORK_SCENE_REUSE='1', EAW_FORK_FRAME_METRICS='regions')
+        if share_assets:
+            env['EAW_FORK_SHARE_ASSETS'] = '1'
         if offscreen_worlds:
             env['EAW_FORK_OFFSCREEN_WORLDS'] = '1'
             if offscreen_views:
@@ -660,6 +722,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
                                    for total, retired, cancelled, peak, unresolved in retirement)
                 and 'Fork graphics shutdown: registered=0 device_refs=0' in report, f'Unverified frame retirement in {log}')
         print('Retirement', retirement, flush=True)
+        if share_assets:
+            print('Translated assets', asset_coverage(gameplay), flush=True)
         if offscreen_views:
             print('Offscreen translated CPU replay', offscreen_view_coverage(gameplay), flush=True)
         if offscreen_worlds:

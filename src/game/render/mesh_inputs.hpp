@@ -3,6 +3,7 @@
 #include "mesh_lifetime.hpp"
 #include "skin_inputs.hpp"
 #include "geometry_inputs.hpp"
+#include "frame_tape.hpp"
 #include "task_context.hpp"
 #include <cstdio>
 #include <memory>
@@ -28,7 +29,9 @@ struct Local {
     const void* skeleton=nullptr;
     const void* indices=nullptr;
     unsigned* reads=nullptr;
-    Geometry* geometry=nullptr;
+    const Geometry* geometry=nullptr;
+    std::uintptr_t mesh_key=0;
+    const Geometry_Page* page=nullptr;
     unsigned* uses=nullptr;
     unsigned* bypass=nullptr;
     bool lit=false;
@@ -52,6 +55,40 @@ class Frame {
     skin_inputs::Builder builder;
     unsigned skin_reads=0,skin_misses=0;
     unsigned pinned=0,uses=0,bypass=0,invalid=0,disabled=0;
+    std::shared_ptr<Geometry_Page> page;
+    bool publish=false;
+    unsigned shared=0,misses=0,allocation=0;
+    void Acquire_Page() noexcept {
+        auto* tape=frames::capturing;
+        if (!tape || !serial || tape->serial!=serial || outer) return;
+        if (tape->Publishing_Assets() && !tape->geometry_page) {
+            try {
+                page=std::make_shared_for_overwrite<Geometry_Page>();
+                tape->geometry_page=page;
+                publish=true;
+            } catch (const std::bad_alloc&) { ++allocation; }
+        } else if (const auto* source=tape->View_Assets()) {
+            page=std::static_pointer_cast<Geometry_Page>(source->geometry_page);
+        }
+    }
+    bool Capture_Geometry(Local& local,const Mesh_Geometry& mesh,IDirect3DVertexDeclaration9* layout) noexcept {
+        local.mesh_key=reinterpret_cast<std::uintptr_t>(&mesh);
+        if (page) {
+            unsigned vacant;
+            local.geometry=publish ? page->Intern(mesh,layout) : page->Find(mesh,layout,vacant);
+            if (local.geometry) {
+                local.page=page.get();
+                ++shared;
+                return true;
+            }
+            ++misses;
+        }
+        auto& entry=storage->geometry[pinned];
+        if (!entry.Capture(storage->levels,mesh,layout)) return false;
+        local.geometry=&entry;
+        ++pinned;
+        return true;
+    }
 public:
     struct Programs {
         unsigned maps=0,pairs=0,compatible=0,distinct=0,inherited=0;
@@ -68,7 +105,11 @@ public:
             std::fprintf(stderr,"Fork skin inputs serial=%llu tasks=%u shared=%u rows=%u indices=%u reads=%u misses=%u\n",
                          serial,builder.tasks,builder.shared,builder.rows,builder.indices,skin_reads,skin_misses);
         if (serial) std::fprintf(stderr,"Fork geometry inputs serial=%llu pinned=%u levels=%u uses=%u bypass=%u invalid=%u disabled=%u\n",
-                                 serial,pinned,storage->levels.used,uses,bypass,invalid,disabled);
+                                 serial,pinned+shared,storage->levels.used,uses,bypass,invalid,disabled);
+        if (page || allocation) std::fprintf(stderr,
+            "Fork geometry page serial=%llu bytes=%zu published=%u levels=%u shared=%u borrowed=%u misses=%u allocation=%u\n",
+            serial,publish ? sizeof(Geometry_Page) : std::size_t(0),publish ? page->used : 0u,
+            publish ? page->levels.used : 0u,publish ? shared : 0u,publish ? 0u : shared,misses,allocation);
         if (serial && (runs || cut)) std::fprintf(stderr,
             "Fork rigid runs serial=%llu groups=%u tasks=%u recorded=%u inherited=%u cut=%u\n",
             serial,runs,batched,recorded,retained,cut);
@@ -113,6 +154,7 @@ public:
         outer=current;
         current=this;
         serial=id;
+        if (layout && frames::share_assets) Acquire_Page();
         for (auto& list:context.Lists) {
             for (auto* n=list.Sentinel.Next;n!=&list.Sentinel;n=n->Next) {
                 auto* base=static_cast<Render_Task*>(n->Links[1]);
@@ -148,12 +190,9 @@ public:
                     local.reads=&skin_reads;
                 }
                 const auto& mesh=*static_cast<const Mesh_Geometry*>(task.Mesh);
-                auto& geometry=storage->geometry[pinned];
                 if (!layout) ++disabled;
-                else if (!geometry.Capture(storage->levels,mesh,layout(std::size_t(mesh.Format)))) ++invalid;
+                else if (!Capture_Geometry(local,mesh,layout(std::size_t(mesh.Format)))) ++invalid;
                 else {
-                    ++pinned;
-                    local.geometry=&geometry;
                     local.uses=&uses;
                     local.bypass=&bypass;
                     if constexpr (!std::is_same_v<Bind,std::nullptr_t>) bind(base->Context);

@@ -5,65 +5,147 @@
 #include <cstring>
 
 namespace engine::graphics::materials {
-// ACT-only D3DX handles. The device command stream takes its own COM
-// references and numeric copies at the normal effect state manager boundary.
+// Only these descriptors cross views. Handles are always captured from
+// the current instance and refreshed in separate, ACT-owned storage.
 template<class Resource>
 struct Record {
-    void* handle;
-    unsigned hash,bytes;
+    unsigned hash;
+    unsigned char kind,bytes;
     std::byte data[16];
     Microsoft::WRL::ComPtr<Resource> resource;
 };
-enum class Failure { None, Range, Unknown, Texture, Capacity };
+enum class Failure { None, Range, Unknown, Texture, Capacity, Miss, Mismatch };
 
-using Value=Record<IDirect3DBaseTexture9>;
+struct Inputs {
+    Instance_Parameter* const* first=nullptr;
+    unsigned count=0;
+    Inputs()=default;
+    Inputs(const game_stl::Vector<Instance_Parameter*>& parameters) noexcept : first(parameters.First) {
+        const auto begin=reinterpret_cast<std::uintptr_t>(first);
+        const auto last=reinterpret_cast<std::uintptr_t>(parameters.Last);
+        const auto end=reinterpret_cast<std::uintptr_t>(parameters.End);
+        const auto n=(last-begin)/sizeof(void*);
+        count=(!begin && end) || begin>last || last>end || (begin|last|end)%alignof(void*) || n>256
+            ? UINT32_MAX : unsigned(n);
+    }
+};
+
+template<class Resource>
+struct Binding {
+    const Record<Resource>* first;
+    void** handles;
+    unsigned count;
+};
+
 template<unsigned Capacity,class Resource=IDirect3DBaseTexture9>
 class Values {
     Record<Resource> records[Capacity];
     unsigned used=0;
+    // Both paths recognize the exact native table and resolve wrappers.
+    // Verify never takes an extra texture reference or writes a descriptor.
+    template<bool Verify,class Row,class Resolve>
+    static Failure Transfer(Row* rows,Inputs list,Resolve resolve,void** handles) noexcept {
+        constexpr unsigned char widths[]={4,8,12,16,0,4};
+        static const auto* const base=Instance_Parameter_Table(Instance_Parameter_Kind::Float);
+        for (unsigned i=0;i<list.count;++i) {
+            const auto* p=list.first[i];
+            if (!p) return Failure::Unknown;
+            const auto offset=reinterpret_cast<std::uintptr_t>(p->Methods)-reinterpret_cast<std::uintptr_t>(base);
+            if (offset>=6*sizeof(*base) || offset%sizeof(*base)) return Failure::Unknown;
+            const auto kind=static_cast<unsigned char>(offset/sizeof(*base));
+            const auto bytes=widths[kind];
+            auto& v=rows[i];
+            if constexpr (Verify) {
+                if (v.hash!=p->Hash || v.kind!=kind || v.bytes!=bytes) return Failure::Mismatch;
+            } else {
+                v.hash=p->Hash;
+                v.kind=kind;
+                v.bytes=bytes;
+            }
+            if (bytes) {
+                auto* data=reinterpret_cast<const std::byte*>(p)+sizeof(Instance_Parameter);
+                if constexpr (Verify) {
+                    if (std::memcmp(v.data,data,bytes)) return Failure::Mismatch;
+                } else std::memcpy(v.data,data,bytes);
+            } else {
+                auto* wrapper=reinterpret_cast<const Instance_Texture_Parameter*>(p)->Texture;
+                Resource* resource=nullptr;
+                if (wrapper && !resolve(wrapper,resource)) return Failure::Texture;
+                if constexpr (Verify) {
+                    if (v.resource.Get()!=resource) return Failure::Mismatch;
+                } else v.resource=resource;
+            }
+            handles[i]=p->Handle;
+        }
+        return Failure::None;
+    }
 public:
     Values()=default;
     Values(const Values&)=delete;
-    ~Values() { Clear(); }
     unsigned Size() const noexcept { return used; }
-    Record<Resource>* At(unsigned start) noexcept { return records+start; }
+    const Record<Resource>* At(unsigned start) const noexcept { return records+start; }
     void Clear() noexcept { while (used) records[--used].resource.Reset(); }
 
     template<class Resolve>
-    Failure Copy(const game_stl::Vector<Instance_Parameter*>& parameters, Resolve resolve) noexcept {
-        const auto first=reinterpret_cast<std::uintptr_t>(parameters.First);
-        const auto last=reinterpret_cast<std::uintptr_t>(parameters.Last);
-        const auto end=reinterpret_cast<std::uintptr_t>(parameters.End);
-        const auto n=(last-first)/sizeof(void*);
-        if ((!first && end) || first>last || last>end || (first|last|end)%alignof(void*) || n>256)
-            return Failure::Range;
-        if (n>Capacity-used) return Failure::Capacity;
-        unsigned next=used;
-        const auto reject=[&](Failure reason) {
-            while (next>used) records[--next].resource.Reset();
-            return reason;
-        };
-        constexpr unsigned widths[]={4,8,12,16,0,4};
-        static const auto* const base=Instance_Parameter_Table(Instance_Parameter_Kind::Float);
-        for (auto p=parameters.First;p!=parameters.Last;++p) {
-            if (!*p) return reject(Failure::Unknown);
-            const auto offset=reinterpret_cast<std::uintptr_t>((*p)->Methods)-reinterpret_cast<std::uintptr_t>(base);
-            if (offset>=6*sizeof(*base) || offset%sizeof(*base)) return reject(Failure::Unknown);
-            const unsigned bytes=widths[offset/sizeof(*base)];
-            auto& v=records[next++];
-            v.hash=(*p)->Hash;
-            v.handle=(*p)->Handle;
-            v.bytes=bytes;
-            if (bytes) std::memcpy(v.data,reinterpret_cast<const std::byte*>(*p)+0x18,bytes);
-            else {
-                auto* wrapper=reinterpret_cast<const Instance_Texture_Parameter*>(*p)->Texture;
-                Resource* resource=nullptr;
-                if (wrapper && !resolve(wrapper,resource)) return reject(Failure::Texture);
-                v.resource=resource;
-            }
+    Failure Copy(Inputs list,Resolve resolve,void** handles) noexcept {
+        if (list.count>256) return Failure::Range;
+        if (list.count>Capacity-used) return Failure::Capacity;
+        const auto result=Transfer<false>(records+used,list,resolve,handles);
+        if (result==Failure::None) used+=list.count;
+        else for (unsigned i=0;i<list.count;++i) records[used+i].resource.Reset();
+        return result;
+    }
+    template<class Resolve>
+    Failure Match(unsigned start,Inputs list,Resolve resolve,void** handles) const noexcept {
+        if (list.count>256 || start>used || list.count>used-start) return Failure::Range;
+        return Transfer<true>(records+start,list,resolve,handles);
+    }
+};
+
+// The tag is a lookup hint only. A collision or recycled object address
+// cannot substitute old handles, old shaders or a different write sequence.
+template<unsigned Capacity,unsigned Slots,class Resource=IDirect3DBaseTexture9>
+class Page {
+    static_assert(Slots && !(Slots&(Slots-1)));
+    struct Entry { unsigned tag,generation,start,count; };
+    Entry entries[Slots]{};
+    Values<Capacity,Resource> values;
+public:
+    // Default-initialize records (the ComPtr members start null), avoiding
+    // zero-filling the full numeric payload on every offered view.
+    Page() noexcept {}
+    unsigned Size() const noexcept { return values.Size(); }
+    template<class Resolve>
+    Failure Add(unsigned tag,unsigned generation,Inputs list,Resolve resolve,Binding<Resource>& out) noexcept {
+        if (!list.count || list.count>256) return Failure::Range;
+        for (unsigned i=0;i<8;++i) {
+            auto& e=entries[(tag+i)&(Slots-1)];
+            if (e.count) continue;
+            const auto start=values.Size();
+            const auto result=values.Copy(list,resolve,out.handles);
+            if (result!=Failure::None) return result;
+            e={tag,generation,start,list.count};
+            out.first=values.At(start);
+            out.count=list.count;
+            return Failure::None;
         }
-        used=next;
-        return Failure::None;
+        return Failure::Capacity;
+    }
+    template<class Resolve>
+    Failure Find(unsigned tag,unsigned generation,Inputs list,Resolve resolve,Binding<Resource>& out) const noexcept {
+        if (!list.count || list.count>256) return Failure::Range;
+        for (unsigned i=0;i<8;++i) {
+            const auto& e=entries[(tag+i)&(Slots-1)];
+            if (!e.count) break;
+            if (e.tag!=tag) continue;
+            if (e.generation!=generation || e.count!=list.count) return Failure::Mismatch;
+            const auto result=values.Match(e.start,list,resolve,out.handles);
+            if (result!=Failure::None) return result;
+            out.first=values.At(e.start);
+            out.count=e.count;
+            return Failure::None;
+        }
+        return Failure::Miss;
     }
 };
 
@@ -71,9 +153,14 @@ public:
 // sequence, including duplicate handles, texture identities and float bits.
 // The caller must have successfully applied it to this effect generation.
 template<class Resource>
-bool Same(const Record<Resource>* a,const Record<Resource>* b,unsigned count) noexcept {
+bool Same(const Binding<Resource>& left,const Binding<Resource>& right) noexcept {
+    if (left.count!=right.count) return false;
+    const auto* a=left.first;
+    const auto* b=right.first;
+    const auto count=left.count;
     for (unsigned i=0;i<count;++i) {
-        if (!a[i].handle || a[i].handle!=b[i].handle || a[i].bytes!=b[i].bytes ||
+        if (!left.handles[i] || left.handles[i]!=right.handles[i] || a[i].kind!=b[i].kind ||
+            a[i].bytes!=b[i].bytes ||
             a[i].hash!=b[i].hash) return false;
         if (a[i].bytes) {
             if (a[i].bytes>sizeof a[i].data || std::memcmp(a[i].data,b[i].data,a[i].bytes)) return false;
@@ -83,12 +170,13 @@ bool Same(const Record<Resource>* a,const Record<Resource>* b,unsigned count) no
 }
 
 template<class Resource,class Lookup,class Numeric,class Texture>
-void Apply(Record<Resource>* first,unsigned count,bool refresh,Lookup lookup,Numeric numeric,Texture texture) {
-    if (refresh) for (unsigned i=0;i<count;++i) first[i].handle=lookup(first[i].hash);
+void Apply(const Binding<Resource>& binding,bool refresh,Lookup lookup,Numeric numeric,Texture texture) {
+    const auto [first,handles,count]=binding;
+    if (refresh) for (unsigned i=0;i<count;++i) handles[i]=lookup(first[i].hash);
     for (unsigned i=0;i<count;++i) {
         const auto& v=first[i];
-        if (v.bytes) numeric(v.handle,v.data,v.bytes);
-        else texture(v.handle,v.resource.Get());
+        if (v.bytes) numeric(handles[i],v.data,v.bytes);
+        else texture(handles[i],v.resource.Get());
     }
 }
 }

@@ -77,7 +77,7 @@ std::int32_t Set_Cached_Indices_LY(void* value) {
     cached = indices;
     if (auto* draw=engine::graphics::submission::recording) {
         draw->change_indices=true;
-        draw->indices=indices;
+        if (!draw->external) draw->indices=indices;
         return 0;
     }
     return (*engine::graphics::Device_Field<IDirect3DDevice9*>())->SetIndices(indices);
@@ -150,7 +150,7 @@ std::uint32_t Set_Stream_Source_MS(std::uint32_t stream, void* buffer, std::uint
     cached[stream] = key;
     if (auto* draw=engine::graphics::submission::recording) {
         draw->change_stream=true;
-        draw->stream=static_cast<IDirect3DVertexBuffer9*>(buffer);
+        if (!draw->external) draw->stream=static_cast<IDirect3DVertexBuffer9*>(buffer);
         draw->stride=stride;
         return 0;
     }

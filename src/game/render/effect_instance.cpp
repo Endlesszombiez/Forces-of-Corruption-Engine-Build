@@ -4,6 +4,7 @@
 #include "game/render/effect_instance.hpp"
 #include "material_frame.hpp"
 #include "material_values.hpp"
+#include "frame_tape.hpp"
 #include "primitive_program.hpp"
 #include "texture.hpp"
 #include <memory>
@@ -94,8 +95,7 @@ namespace engine::graphics::materials {
 namespace {
 Table proxy_type;
 struct Proxy final : alD3dEffectInstance {
-    Value* first;
-    unsigned count;
+    Binding<IDirect3DBaseTexture9> binding;
     unsigned* applied;
     unsigned* refreshed;
     IUnknown* original;
@@ -106,7 +106,7 @@ struct Proxy final : alD3dEffectInstance {
         if (!raw) return 0;
         const auto generation=Effect->File_Generation;
         const bool reload=generation!=Cached_Generation || original!=raw || technique!=Effect->Technique;
-        Apply(first,count,reload,
+        Apply(binding,reload,
             [&](unsigned hash) { return Find_Effect_Parameter_Handle_Hash(Effect,hash); },
             [&](void* handle,const void* data,unsigned bytes) {
                 Slot<HRESULT(*)(void*,void*,const void*,unsigned)>(raw,20)(raw,handle,data,bytes);
@@ -142,16 +142,16 @@ bool Rigid_Material(const void* renderer,const void* asset) noexcept {
 // contain repeated handles. Require the actual D3DX pass state to agree
 // before omitting writes. A failed getter always takes the original path.
 static bool Still_Bound(const Proxy& p,IUnknown* raw) {
-    for (unsigned i=0;i<p.count;++i) {
-        const auto& v=p.first[i];
+    for (unsigned i=0;i<p.binding.count;++i) {
+        const auto& v=p.binding.first[i];
         if (v.bytes) {
             alignas(16) std::byte data[16]{};
             if (v.bytes>sizeof data || Slot<HRESULT(*)(void*,void*,void*,unsigned)>(raw,21)(
-                    raw,v.handle,data,v.bytes)!=S_OK || std::memcmp(data,v.data,v.bytes)) return false;
+                    raw,p.binding.handles[i],data,v.bytes)!=S_OK || std::memcmp(data,v.data,v.bytes)) return false;
         } else {
             Microsoft::WRL::ComPtr<IDirect3DBaseTexture9> texture;
             if (Slot<HRESULT(*)(void*,void*,IDirect3DBaseTexture9**)>(raw,53)(
-                    raw,v.handle,texture.GetAddressOf())!=S_OK || texture.Get()!=v.resource.Get()) return false;
+                    raw,p.binding.handles[i],texture.GetAddressOf())!=S_OK || texture.Get()!=v.resource.Get()) return false;
         }
     }
     return true;
@@ -165,15 +165,14 @@ unsigned Run::Begin(void* renderer,void* context,void* constants) {
     auto* raw=asset->Effect;
     ++*p.applied;
     bool clean=true;
-    if (prior && p.count && prior->count==p.count &&
-        Same(prior->first,p.first,p.count) && Still_Bound(p,raw)) {
+    if (prior && p.binding.count && Same(prior->binding,p.binding) && Still_Bound(p,raw)) {
         ++inherited;
     } else {
-        for (unsigned i=0;i<p.count;++i) {
-            const auto& v=p.first[i];
+        for (unsigned i=0;i<p.binding.count;++i) {
+            const auto& v=p.binding.first[i];
             const auto hr=v.bytes
-                ? Slot<HRESULT(*)(void*,void*,const void*,unsigned)>(raw,20)(raw,v.handle,v.data,v.bytes)
-                : Slot<HRESULT(*)(void*,void*,void*)>(raw,52)(raw,v.handle,v.resource.Get());
+                ? Slot<HRESULT(*)(void*,void*,const void*,unsigned)>(raw,20)(raw,p.binding.handles[i],v.data,v.bytes)
+                : Slot<HRESULT(*)(void*,void*,void*)>(raw,52)(raw,p.binding.handles[i],v.resource.Get());
             clean&=hr==S_OK;
         }
     }
@@ -191,14 +190,69 @@ unsigned Run::Begin(void* renderer,void* context,void* constants) {
 struct Frame::Storage {
     static constexpr unsigned limit=8192,slots=2*limit;
     static inline thread_local std::unique_ptr<Storage> spare;
-    Values<65536> values;
+    static constexpr unsigned max_values=65536;
+    Values<max_values> values;
+    void* handles[max_values];
+    unsigned used;
+    using Material_Page=Page<8192,2048>;
+    // The tape can be drained before task cleanup. Hold independent owners
+    // for the ACT proxies, never a pointer into another frame's scratch.
+    std::shared_ptr<Material_Page> writing;
+    std::shared_ptr<const Material_Page> reading;
+    unsigned published,reused,borrowed,misses,mismatch,full,allocation;
     std::optional<Proxy> entries[limit];
     struct Index { const void* source; unsigned index; };
     Index cache[slots];
     unsigned count,bound,hits,applied,refreshed,unsupported,stale,capacity,unknown,textures;
-    void Reset() noexcept {
+    void Reset(unsigned long long serial) noexcept {
         std::memset(cache,0,sizeof cache);
         count=bound=hits=applied=refreshed=unsupported=stale=capacity=unknown=textures=0;
+        published=reused=borrowed=misses=mismatch=full=allocation=used=0;
+        auto* tape=frames::capturing;
+        if (!tape || tape->serial!=serial) return;
+        if (const auto* source=tape->View_Assets()) {
+            reading=std::static_pointer_cast<const Material_Page>(source->material_page);
+        } else if (tape->Publishing_Assets() && !tape->material_page) {
+            // Bind is only called from the ACT seal, before callbacks or
+            // submission. Nested frames cannot append to an existing page.
+            try { writing=std::make_shared<Material_Page>(); }
+            catch (const std::bad_alloc&) { ++allocation; return; }
+            tape->material_page=writing;
+        }
+    }
+    Failure Capture(const alD3dEffectInstance& source,unsigned tag,Binding<IDirect3DBaseTexture9>& out) noexcept {
+        const Inputs list(source.Parameters);
+        if (list.count>256) return Failure::Range;
+        if (list.count>max_values-used) return Failure::Capacity;
+        out.handles=handles+used;
+        auto* tape=frames::capturing;
+        if (list.count && tape && writing && tape->material_page.get()==writing.get() && tape->Publishing_Assets()) {
+            const auto status=writing->Add(tag,source.Cached_Generation,list,Read_Texture,out);
+            if (status==Failure::None) { ++published; return status; }
+            if (status!=Failure::Capacity) return status;
+            ++full;
+        } else if (list.count && tape && reading) {
+            const auto* prior=tape->View_Assets();
+            if (prior && prior->material_page.get()==reading.get()) {
+                const auto status=reading->Find(tag,source.Cached_Generation,list,Read_Texture,out);
+                if (status==Failure::None) {
+                    ++reused;
+                    borrowed+=list.count;
+                    return status;
+                }
+                if (status==Failure::Miss) ++misses;
+                else ++mismatch;
+            }
+        }
+        // A changed list, page limit, invalidated view or missing page
+        // always takes a new local copy (including fresh texture pins).
+        const auto start=values.Size();
+        const auto status=values.Copy(list,Read_Texture,out.handles);
+        if (status==Failure::None) {
+            out.first=values.At(start);
+            out.count=list.count;
+        }
+        return status;
     }
     void Bind(void*& renderer) noexcept {
         if (!instance.Matches(renderer)) { ++unsupported; return; }
@@ -226,8 +280,8 @@ struct Frame::Storage {
             }
         }
         if (!slot || count==limit) { ++capacity; return; }
-        const unsigned start=values.Size();
-        switch (values.Copy(source.Parameters,Read_Texture)) {
+        Binding<IDirect3DBaseTexture9> binding{};
+        switch (Capture(source,unsigned(hash>>32),binding)) {
           case Failure::None: break;
           case Failure::Capacity: ++capacity; return;
           case Failure::Texture: ++textures; return;
@@ -242,8 +296,8 @@ struct Frame::Storage {
         target.Cached_Generation=source.Cached_Generation;
         target.original=asset->Effect;
         target.technique=asset->Technique;
-        target.first=values.At(start);
-        target.count=values.Size()-start;
+        target.binding=binding;
+        used+=binding.count;
         target.applied=&applied;
         target.refreshed=&refreshed;
         *slot={renderer,count++};
@@ -257,7 +311,7 @@ void Frame::Bind(void*& renderer,unsigned long long id) noexcept {
         serial=id;
         storage=Storage::spare.release();
         if (!storage) storage=new(std::nothrow) Storage;
-        if (storage) storage->Reset();
+        if (storage) storage->Reset(id);
         else std::fprintf(stderr,"Fork material unavailable serial=%llu reason=allocation\n",id);
     }
     if (storage) storage->Bind(renderer);
@@ -267,8 +321,14 @@ Frame::~Frame() {
     if (!storage) return;
     auto& s=*storage;
     std::fprintf(stderr,"Fork material inputs serial=%llu bound=%u unique=%u shared=%u values=%u applied=%u refreshed=%u unsupported=%u stale=%u capacity=%u unknown=%u textures=%u\n",
-        serial,s.bound,s.count,s.hits,s.values.Size(),s.applied,s.refreshed,s.unsupported,s.stale,s.capacity,s.unknown,s.textures);
+        serial,s.bound,s.count,s.hits,s.used,s.applied,s.refreshed,s.unsupported,s.stale,s.capacity,s.unknown,s.textures);
+    if (s.writing || s.reading || s.allocation) std::fprintf(stderr,
+        "Fork material page serial=%llu bytes=%zu published=%u stored=%u reused=%u borrowed=%u misses=%u mismatch=%u full=%u allocation=%u\n",
+        serial,s.writing ? sizeof(Storage::Material_Page) : 0,s.published,s.writing ? s.writing->Size() : 0,
+        s.reused,s.borrowed,s.misses,s.mismatch,s.full,s.allocation);
     while (s.count) s.entries[--s.count].reset();
+    s.reading.reset();
+    s.writing.reset();
     s.values.Clear();
     if (!Storage::spare) Storage::spare.reset(storage);
     else delete storage;

@@ -389,12 +389,14 @@ struct Library {
     const Draw* entries[2048]{};
     Mapped_Index* mapped=nullptr;
     static unsigned Key(const frames::Mesh& mesh,rigid::Id id) noexcept {
-        const auto key=(reinterpret_cast<std::uintptr_t>(mesh.stream.Get())>>4)^id;
+        const auto key=(reinterpret_cast<std::uintptr_t>(mesh.Resources().stream.Get())>>4)^id;
         return static_cast<unsigned>((key*11400714819323198485ull)>>53);
     }
     static bool Same(const frames::Mesh& a,const frames::Mesh& b) noexcept {
-        return a.indices.Get()==b.indices.Get() && a.stream.Get()==b.stream.Get() &&
-            a.declaration.Get()==b.declaration.Get() && a.stride==b.stride &&
+        const auto& x=a.Resources();
+        const auto& y=b.Resources();
+        return x.indices.Get()==y.indices.Get() && x.stream.Get()==y.stream.Get() &&
+            x.declaration.Get()==y.declaration.Get() && a.stride==b.stride &&
             a.base.vertices==b.base.vertices && a.base.triangles==b.base.triangles &&
             a.levels==b.levels && a.selected==b.selected && a.count==b.count &&
             (!a.count || !std::memcmp(a.table,b.table,a.count*sizeof(*a.table))) &&

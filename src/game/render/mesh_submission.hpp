@@ -16,12 +16,13 @@ struct Draw {
     Microsoft::WRL::ComPtr<IDirect3DVertexBuffer9> stream;
     Microsoft::WRL::ComPtr<IDirect3DVertexDeclaration9> declaration;
     bool change_indices, change_stream;
+    bool external=false; // A full-scene command already owns its bindings.
     unsigned stride, vertices, triangles;
     unsigned low, high_first, high_count;
     float constants[255*4];
 
     void Begin() noexcept {
-        change_indices=change_stream=false;
+        external=change_indices=change_stream=false;
         low=high_count=0;
     }
     void Upload(unsigned first,const float* data,unsigned count) noexcept {

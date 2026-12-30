@@ -45,6 +45,7 @@ inline thread_local Display_Updates display_updates;
 // command values, retained D3D references and declared output spans. A
 // first-view register output becomes read-only at the worker join.
 inline thread_local unsigned long long resource_revision=0;
+inline thread_local bool share_assets=false;
 inline thread_local float sample_alpha=-1.f;
 
 class Tape {
@@ -82,6 +83,7 @@ public:
         unsigned samples=0,quads=0,interpolated=0,billboards=0;
         unsigned retimed_worlds=0,retimed_quads=0;
         unsigned shared_uploads=0,shared_bytes=0,shared_quads=0;
+        unsigned asset_bindings=0,asset_draws=0;
         unsigned view_meshes=0,view_poses=0,view_moved=0;
         unsigned pose_draws=0,pose_endpoints=0;
         unsigned deferred_sources=0,cached_sources=0,source_draws=0;
@@ -93,6 +95,7 @@ public:
         unsigned long long endpoint_id=0;
         unsigned world_draws=0,world_rejected=0,tick_worlds=0,derived_worlds=0;
     } result;
+    inline static thread_local Result* executing=nullptr;
     // A second submission owns its own results and timestamps. Source
     // commands are read-only and remain pinned through the second GPU event.
     struct Pass_Totals {
@@ -116,6 +119,22 @@ public:
     // It has its own visibility, draw order, camera, state and completion.
     Tape* view_source=nullptr;
     bool view_open=false;
+    // One bounded immutable table per asset kind on an offered world.
+    // The ACT extraction also owns its page until task cleanup, including
+    // any synchronous prefix flush inside a native material callback.
+    std::shared_ptr<void> geometry_page,material_page;
+    bool Publishing_Assets() const noexcept {
+        return share_assets && offer && !rejected && !source && !view_source &&
+            revision==resource_revision && display_updates.Closed();
+    }
+    const Tape* View_Assets() const noexcept {
+        const auto* old=view_source;
+        if (!share_assets || !view_open || !old || source || old->source || old->view_source ||
+            old->rejected || old->offer || old->generation!=generation || old->frame!=frame ||
+            old->serial+1!=serial || old->device!=device || old->revision!=resource_revision ||
+            !display_updates.Closed()) return nullptr;
+        return old;
+    }
     const void* visibility=nullptr;
     void *upload_index=nullptr,*mesh_index=nullptr,*view_camera=nullptr,*pose_camera=nullptr;
     // Per-destination accounting only. Reusing the same source range twice
@@ -223,6 +242,8 @@ public:
         packed={};
         offer=uploaded=false;
         source=view_source=nullptr;
+        geometry_page.reset();
+        material_page.reset();
         view_open=false;
         borrowed={};
         visibility=nullptr;
@@ -288,6 +309,7 @@ public:
         ULONG64 before=0,after=0;
         QueryThreadCycleTime(GetCurrentThread(),&before);
         result.start=Stamp();
+        auto* outer=std::exchange(executing,&result);
         bool open=false;
         for (auto* c=head;c;c=c->next) {
             if (result.errors && !c->cleanup && !(c->end && open)) continue;
@@ -299,6 +321,7 @@ public:
             if (hr==D3DERR_DEVICELOST || hr==D3DERR_DEVICENOTRESET) result.lost=hr;
             if (FAILED(hr) && !result.errors++) result.failure=hr;
         }
+        executing=outer;
         result.end=Stamp();
         if (before && QueryThreadCycleTime(GetCurrentThread(),&after) && after>=before) result.cycles=after-before;
         _mm_setcsr(saved);
