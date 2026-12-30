@@ -33,19 +33,23 @@ private:
     }
 public:
     // On failure the caller must sort the untouched range normally.
-    bool Save_And_Sort(void** first,unsigned n) {
+    bool Save_And_Sort(void** first,unsigned n,const std::uint8_t* prepared=nullptr) {
         if (n<2 || n>limit || count==groups || n>capacity-used) return false;
         SortObject nodes[limit];
         void* order[limit];
         for (unsigned i=0;i<n;++i) {
-            nodes[i].Type=static_cast<SortObject*>(first[i])->Type;
-            keys[used+i]=nodes[i].Type->Key;
-            order[i]=&nodes[i];
+            auto* type=static_cast<SortObject*>(first[i])->Type;
+            keys[used+i]=type->Key;
+            if (!prepared) {
+                nodes[i].Type=type;
+                order[i]=&nodes[i];
+            }
         }
-        Sort_Object_Keys(order,order+n,n,0);
+        if (!prepared) Sort_Object_Keys(order,order+n,n,0);
         bool changed=false;
         for (unsigned i=0;i<n;++i) {
-            const auto ordinal=static_cast<SortObject*>(order[i])-nodes;
+            const auto ordinal=prepared ? prepared[i] : static_cast<SortObject*>(order[i])-nodes;
+            if (ordinal<0 || ordinal>=n) return false;
             ordinals[used+i]=static_cast<std::uint8_t>(ordinal);
             changed|=ordinal!=i;
         }

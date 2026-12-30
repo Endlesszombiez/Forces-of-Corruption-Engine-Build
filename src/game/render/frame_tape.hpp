@@ -86,6 +86,10 @@ public:
         long long start=0,first=0,final=0,end=0;
         unsigned thread=0,errors=0;
         Vertex_Registers::Stats vs{};
+        struct Opaque {
+            unsigned thread=0,offered=0,attempts=0,accepted=0,groups=0,tasks=0,sorted=0;
+            unsigned busy=0,unsupported=0,late=0,invalid=0,changed=0,capacity=0;
+        } opaque;
         unsigned order_saved=0,order_reused=0,order_changed=0,order_missed=0;
         unsigned state_applied=0,state_borrowed=0,state_bytes=0,state_pins=0;
         unsigned pass_runs=0,pass_ops=0,pass_bytes=0,pass_draws=0,heat_draws=0,pass_reused=0;

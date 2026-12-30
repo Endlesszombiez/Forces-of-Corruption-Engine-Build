@@ -989,7 +989,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
             print('Paid assets', coverage(assets), flush=True)
             print('Indexed tasks', batches(gameplay, check_dense=independent_registers), flush=True)
             if independent_registers:
-                from tick_assets import register_coverage
+                from tick_assets import opaque_coverage, register_coverage
+                print('Opaque worker groups', opaque_coverage(gameplay), flush=True)
                 print('Shader CPU replay', register_coverage(gameplay), flush=True)
                 from shader_channels import validate
                 print('Variable shader layouts', validate(gameplay), flush=True)

@@ -624,6 +624,11 @@ void Complete(const char* reason) noexcept {
         std::fprintf(stderr,"Fork sorted state sync=%u serial=%llu source=%llu sample=%llu saved=%u reused=%u permuted=%u missed=%u planned=%u applied=%u borrowed=%u bytes=%u pins=%u fallback=%u\n",
             sync,serial,view_source,source,r.order_saved,r.order_reused,r.order_changed,r.order_missed,
             packed.states,r.state_applied,r.state_borrowed,r.state_bytes,r.state_pins,packed.state_fallback);
+    const auto& groups=r.opaque;
+    if (groups.offered || groups.busy || groups.unsupported) std::fprintf(stderr,
+        "Fork opaque groups serial=%llu thread=%u offered=%u attempts=%u accepted=%u groups=%u tasks=%u sorted=%u busy=%u unsupported=%u late=%u invalid=%u changed=%u capacity=%u\n",
+        serial,groups.thread,groups.offered,groups.attempts,groups.accepted,groups.groups,groups.tasks,
+        groups.sorted,groups.busy,groups.unsupported,groups.late,groups.invalid,groups.changed,groups.capacity);
     if (r.projected_planned) std::fprintf(stderr,
         "Fork projected view sync=%u source=%llu serial=%llu planned=%u submitted=%u exact=%u moved=%u fallback=%u first=%lld\n",
         sync,view_source,serial,r.projected_planned,r.projected_submitted,r.projected_exact,r.projected_moved,

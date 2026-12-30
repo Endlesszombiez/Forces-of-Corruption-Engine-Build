@@ -4,6 +4,8 @@
 #include "mesh_batch.hpp"
 #include "material_frame.hpp"
 #include "depth_packet.hpp"
+#include "opaque_groups.hpp"
+#include <bit>
 #include "frame_tape.hpp"
 #include "transparent_pass.hpp"
 #include "primitive_program_session.hpp"
@@ -51,7 +53,83 @@ FIELD(Sort_List_XR,Sentinel,8);
 struct Key_Processor_XR { void** Vtable; std::uint8_t Pad08[0x1b8]; void** First; void** Last; };
 FIELD(Key_Processor_XR,Vtable,0); FIELD(Key_Processor_XR,First,0x1c0); FIELD(Key_Processor_XR,Last,0x1c8);
 
-bool Paid_Effect_Order(void** first,std::ptrdiff_t n) {
+// ACT never publishes the effect address. Tags route work only. Rebind
+// every member against the current native group before touching any array.
+static unsigned Group_Tag(const void* effect) noexcept {
+    return unsigned((reinterpret_cast<std::uintptr_t>(effect)*11400714819323198485ull)>>32);
+}
+
+struct Prepared_Groups {
+    const opaque::Work* work=nullptr;
+    const opaque::Packet* packet=nullptr;
+    const opaque::Packet::Section* section=nullptr;
+    alD3dEffect* effects[opaque::Packet::group_limit];
+
+    const std::uint8_t* Find(void* effect,void** first,std::size_t n) const noexcept {
+        if (!work || n<2 || !frames::capturing || frames::Serial()!=work->serial ||
+            frames::capturing->generation!=work->generation || work->lease.Poll()!=packet ||
+            !packet->sort) return nullptr;
+        for (unsigned i=0;i<section->groups;++i) {
+            if (effects[i]==effect)
+                return packet->Permutation(packet->groups[section->start+i],first,n);
+        }
+        return nullptr;
+    }
+
+    bool Install(const opaque::Work& job,unsigned phase,mesh_batch::Arena::Bucket bucket) noexcept {
+        auto* t=frames::capturing;
+        if (!(job.captured&(1u<<phase)) || !t || job.serial!=t->serial || job.generation!=t->generation)
+            return false;
+        auto& stats=t->result.opaque;
+        ++stats.attempts;
+        const auto* p=job.lease.Poll();
+        if (!p) { ++stats.late; return false; }
+        const auto& s=p->sections[phase];
+        if (!p->thread || p->thread==t->producer || !s.valid) { ++stats.invalid; return false; }
+        if (s.count!=bucket.size) { ++stats.changed; return false; }
+        // No callbacks or allocation during preflight or installation.
+        // Rebuild the original per-effect insertion order. Earlier effect
+        // callbacks may inspect later arrays before their actual sort.
+        for (unsigned i=0;i<s.groups;++i) {
+            const auto& g=p->groups[s.start+i];
+            alD3dEffect* target=nullptr;
+            for (unsigned k=0;k<g.count;++k) {
+                const auto ordinal=p->members[g.first+k];
+                auto* renderer=bucket[ordinal-s.first].Base.Context;
+                auto* effect=static_cast<alD3dEffect*>(materials::Native_Group(renderer));
+                if (!effect || (k ? effect!=target : Group_Tag(effect)!=g.tag) ||
+                    static_cast<alD3dEffectInstance*>(renderer)->Key_Hash!=p->rows[ordinal].key) {
+                    ++stats.changed;
+                    return false;
+                }
+                target=effect;
+            }
+            auto& range=target->Cached;
+            if (!range.First || range.Last!=range.First || range.capacity()<g.count) {
+                ++stats.capacity;
+                return false;
+            }
+            effects[i]=target;
+        }
+        for (unsigned i=0;i<s.groups;++i) {
+            const auto& g=p->groups[s.start+i];
+            auto& range=effects[i]->Cached;
+            for (unsigned k=0;k<g.count;++k)
+                range.First[k]=&bucket[p->members[g.first+k]-s.first];
+            range.Last=range.First+g.count;
+        }
+        work=&job;
+        packet=p;
+        section=&s;
+        stats.thread=p->thread;
+        ++stats.accepted;
+        stats.groups+=s.groups;
+        stats.tasks+=s.count;
+        return true;
+    }
+};
+
+bool Paid_Effect_Order(void** first,std::ptrdiff_t n,const std::uint8_t* prepared) {
     using Page=effect_order::Page;
     auto* tape=frames::capturing;
     if (n<2 || !tape || !tape->tick_geometry || !tape->tick_material) return false;
@@ -61,7 +139,8 @@ bool Paid_Effect_Order(void** first,std::ptrdiff_t n) {
             try { tape->effect_order=std::make_shared_for_overwrite<Page>(); }
             catch (const std::bad_alloc&) { return false; }
         }
-        if (!static_cast<Page*>(tape->effect_order.get())->Save_And_Sort(first,unsigned(n))) return false;
+        if (!static_cast<Page*>(tape->effect_order.get())->Save_And_Sort(first,unsigned(n),prepared)) return false;
+        if (prepared) ++tape->result.opaque.sorted;
         ++tape->result.order_saved;
         return true;
     }
@@ -169,12 +248,13 @@ public:
 void Render_One_Task(Queued_Render_Task* task,void* context){reinterpret_cast<void(*)(void*,void*)>(task->Vtable[2])(task,context);}
 }
 void Append_Effect_Task(void* effect,std::uint64_t task){foundation::Append_Qword(&static_cast<alD3dEffect*>(effect)->Cached,task);}
-void Process_Sorted_Effect_Tasks(void* self,void* context) {
+static void Process_Group(void* self,void* context,const Prepared_Groups* groups) {
     auto* p=static_cast<Key_Processor_XR*>(self);
     if((reinterpret_cast<std::uintptr_t>(p->Last)-reinterpret_cast<std::uintptr_t>(p->First)) & ~std::uintptr_t{7}) {
         frames::Transparent_Pass state(frames::Transparent_Pass::Sorted{});
         Sorted_Effect_Run run{p};
-        if (!Paid_Effect_Order(p->First,p->Last-p->First))
+        const auto* prepared=groups ? groups->Find(self,p->First,p->Last-p->First) : nullptr;
+        if (!Paid_Effect_Order(p->First,p->Last-p->First,prepared))
             Sort_Object_Keys(p->First,p->Last,p->Last-p->First,0);
         *engine::graphics::Alternate_Effect_Bindings_Storage()=1;
         // Signatures from call sites 0x1401b0442/45b/491/4b5/4ca:
@@ -205,16 +285,66 @@ void Process_Sorted_Effect_Tasks(void* self,void* context) {
     }
 }
 
-void Process_All_Sorted_Effect_Tasks(void* context) {
+void Process_Sorted_Effect_Tasks(void* self,void* context) {
+    Process_Group(self,context,nullptr);
+}
+static void Process_Groups(void* context,const Prepared_Groups* groups) {
     auto& registry=Effect_Cache_Registry();
     try {
         for (auto* node=registry.Sentinel.RingNext;node!=&registry.Sentinel;node=node->RingNext)
-            Process_Sorted_Effect_Tasks(Registered_Effect(node),context);
+            Process_Group(Registered_Effect(node),context,groups);
     } catch (...) {
         Discard_Sorted_Tasks();
         throw;
     }
 }
+void Process_All_Sorted_Effect_Tasks(void* context) {
+    Process_Groups(context,nullptr);
+}
+
+void opaque::Work::Start(void* context,unsigned passes) noexcept {
+    using Arena=mesh_batch::Arena;
+    auto* t=frames::capturing;
+    if (!t || !t->tick_geometry || !t->tick_material || !Arena::Active(context) ||
+        !Render_Features().Sort || !Is_Render_Thread()) return;
+    const bool publish=t->Publishing_Assets();
+    if (!publish && !t->View_Assets()) return;
+    static const bool enabled=[]() noexcept {
+        try { return development::Environment("EAW_FORK_WORKERS")!="0"; }
+        catch (...) { return false; }
+    }();
+    if (!enabled) return;
+    auto& stats=t->result.opaque;
+    auto* packet=lease.Acquire(Jobs());
+    if (!packet) { ++stats.busy; return; }
+    packet->Clear();
+    packet->sort=publish;
+    unsigned selected=0;
+    for (unsigned phase=0;phase<Packet::phases;++phase) {
+        if (!(passes&(1u<<phase)) || phase==8 || phase==11) continue;
+        const auto bucket=Arena::Ordered(context,phase,Arena::Use::Snapshot);
+        if (!bucket || bucket.size<2) continue;
+        const auto before=packet->used;
+        for (unsigned i=0;i<bucket.size;++i) {
+            auto* renderer=bucket[i].Base.Context;
+            const auto* asset=materials::Native_Group(renderer);
+            if (!asset || !packet->Add(phase,Group_Tag(asset),
+                                      static_cast<alD3dEffectInstance*>(renderer)->Key_Hash)) break;
+        }
+        if (packet->used-before!=bucket.size) {
+            packet->used=before;
+            packet->sections[phase]={};
+            ++stats.unsupported;
+        } else selected|=1u<<phase;
+    }
+    if (!selected) return;
+    if (!lease.Submit()) { ++stats.busy; return; }
+    captured=selected;
+    serial=t->serial;
+    generation=t->generation;
+    stats.offered=std::popcount(selected);
+}
+
 void Scene_Depth_Work::Start(void* self, unsigned passes) noexcept {
     enum class Mode { Off, Recording, Explicit, Verify };
     static const auto mode = []() noexcept {
@@ -329,12 +459,17 @@ std::uint64_t Draw_Depth_Sorted_Tasks(void* self,void* list) {
 // Collection can grow the native effect arrays. Finish all eligibility
 // checks before the first append. A throwing append goes to the existing
 // all-group discard path and must never fall through to native collection.
-static bool Collect_Mesh_Bucket(void* context,void* list,unsigned phase) {
+static bool Collect_Mesh_Bucket(void* context,void* list,unsigned phase,const opaque::Work& job,
+                                Prepared_Groups& groups) {
     using Arena=mesh_batch::Arena;
     if (!Arena::Active(context) || phase>=12 ||
         list!=&static_cast<Render_Task_Context*>(context)->Lists[phase]) return false;
     const auto bucket=Arena::Ordered(context,phase,Arena::Use::Effect);
     if (!bucket) return false;
+    if (groups.Install(job,phase,bucket)) {
+        Arena::Dispatched(bucket.size);
+        return true;
+    }
     for (unsigned i=0;i<bucket.size;++i) {
         if (!materials::Native_Group(bucket[i].Base.Context)) {
             Arena::Dispatched(0);
@@ -350,7 +485,7 @@ static bool Collect_Mesh_Bucket(void* context,void* list,unsigned phase) {
     return true;
 }
 
-void Draw_Queued_Bucket(void* context,void* list,bool depth_sorted,Scene_Depth_Work& depth,unsigned pass){
+void Draw_Queued_Bucket(void* context,void* list,bool depth_sorted,Scene_Depth_Work& depth,unsigned pass,opaque::Work& job){
  auto& bucket=*static_cast<net::MembershipListLayout*>(list);
             if(depth_sorted) Draw_Depth_Bucket(context,list,&depth,pass);
             else {
@@ -361,8 +496,9 @@ void Draw_Queued_Bucket(void* context,void* list,bool depth_sorted,Scene_Depth_W
                 } else {
                     auto* pending=engine::graphics::Postprocess_Pending<Queued_Render_Task*>();
                     Clear_Task_Scratch<Queued_Render_Task*> clear_scratch{pending};
+                    Prepared_Groups groups;
                     try {
-                        if (!Collect_Mesh_Bucket(context,list,pass)) for(;node!=&bucket.Sentinel;node=node->RingNext) {
+                        if (!Collect_Mesh_Bucket(context,list,pass,job,groups)) for(;node!=&bucket.Sentinel;node=node->RingNext) {
                             auto* task=static_cast<Queued_Render_Task*>(node->Reserved18); auto* material=static_cast<Render_Material_YA*>(task->Material);
                             // Signature from call site 0x1401811bb: rcx material only,
                             // slot 4 returns the type descriptor compared with 140a12a70.
@@ -374,7 +510,7 @@ void Draw_Queued_Bucket(void* context,void* list,bool depth_sorted,Scene_Depth_W
                         Discard_Sorted_Tasks();
                         throw;
                     }
-                    Process_All_Sorted_Effect_Tasks(context);
+                    Process_Groups(context,&groups);
                     for(std::uint32_t n=0;n<pending->size();++n) {
                         Render_One_Task(pending->First[n],context);
                         if(auto* task=pending->First[n]) {

@@ -16,6 +16,7 @@
 #include "frame_metrics.hpp"
 #include "shader_packet.hpp"
 #include "depth_packet.hpp"
+#include "opaque_groups.hpp"
 #include "texture_conversion.hpp"
 #include "core/hook.hpp"
 #include "game/render/render_thread.hpp"
@@ -83,6 +84,7 @@ void frames::End_Generation(const char* reason) {
     visibility::ticks.Reset();
     rigid::Reset();
     Depth_Jobs().Reset();
+    opaque::Jobs().Reset();
     trace.complete=true;
 }
 IDirect3D9** Api_Storage() noexcept { return &api; }
@@ -261,6 +263,7 @@ HRESULT Reset_Device(D3DPRESENT_PARAMETERS* parameters) noexcept {
     rigid::Reset();
     shader_jobs::Reset();
     Depth_Jobs().Reset();
+    opaque::Jobs().Reset();
     frame_metrics::Reset();
     engine::ui::enhancements::viewer.Drop_Depth();
     auto selected=*parameters;
@@ -289,6 +292,7 @@ ULONG Release_Device() noexcept {
     rigid::Reset();
     shader_jobs::Reset();
     Depth_Jobs().Reset();
+    opaque::Jobs().Reset();
     frame_metrics::Reset();
     engine::ui::enhancements::Release_Textures();
     auto* previous=std::exchange(device,nullptr);

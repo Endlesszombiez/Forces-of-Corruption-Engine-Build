@@ -7,6 +7,7 @@
 #include "queued_geometry.hpp"
 #include "sorted_tasks.hpp"
 #include "depth_packet.hpp"
+#include "opaque_groups.hpp"
 #include "primitive_buffers.hpp"
 #include "primitive_effects.hpp"
 #include "postprocess_resources.hpp"
@@ -52,6 +53,8 @@ template<class Quality>void Render_Passes(void* p,std::uint32_t passes,Quality q
  if (rigid::active) rigid::active->Submit(p,camera);
  // Both camera collections have finished. Geometry fills and earlier
  // passes may still change the live lists, so validate again at use.
+ opaque::Work groups;
+ groups.Start(p,passes);
  Scene_Depth_Work depth;
  depth.Start(p,passes);
  { Draw_Profile::Span geometry(Draw_Profile::Geometry); Prepare_Queued_Geometry(p,passes); }
@@ -65,7 +68,7 @@ template<class Quality>void Render_Passes(void* p,std::uint32_t passes,Quality q
    Draw_Profile::Span bucket_timer(pass==8||pass==11 ? Draw_Profile::Sorted : Draw_Profile::Opaque);
    context.Zero18=pass;Phase_Run phase(&effects[pass]);
    if(pass==6){cleanup.Previous_Bias=camera.NearScale;cleanup.Bias=true;camera.NearScale=.001f;Update_Camera_Projection(camera);leaf::Apply_Camera_Range_TD(&camera);}
-   Draw_Queued_Bucket(p,&bucket,pass==8||pass==11,depth,pass);context.Zero18=pass;phase.Finish();
+   Draw_Queued_Bucket(p,&bucket,pass==8||pass==11,depth,pass,groups);context.Zero18=pass;phase.Finish();
    if(pass==6){cleanup.Reset_Bias();Draw_Scene_Background(shader_level);continue;}
   }
   if(pass==8){

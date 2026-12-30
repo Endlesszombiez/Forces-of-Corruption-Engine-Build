@@ -34,6 +34,29 @@ def trace():
 
 
 class TickAssets(unittest.TestCase):
+    def test_opaque_groups(self):
+        from tick_assets import opaque_coverage
+        source = ('Fork sorted state sync=123 serial=1 source=0 sample=0 saved=1 reused=0 permuted=0 missed=0 '
+                  'planned=6 applied=6 borrowed=0 bytes=0 pins=0 fallback=0\n')
+        view = ('Fork sorted state sync=123 serial=2 source=1 sample=0 saved=0 reused=1 permuted=1 missed=1 '
+                'planned=7 applied=7 borrowed=4 bytes=32 pins=2 fallback=0\n')
+        def groups(n):
+            return (f'Fork opaque groups serial={n} thread=888 offered=2 attempts=2 accepted=1 groups=2 tasks=5 '
+                    f'sorted={2-n} busy=0 unsupported=1 late=1 invalid=0 changed=0 capacity=0\n'
+                    f'Fork dense buckets serial={n} tracked=7 recycled=7 sealed=7 geometry=7 effects=5 cleanup=7 '
+                    'misses=0\n')
+        report = trace() + source + view + groups(1) + groups(2)
+        stats = opaque_coverage(report)
+        self.assertEqual((stats['pairs'], stats['tasks'], stats['sorted'], stats['late']), (1, 10, 1, 2))
+        for old, new in [(groups(1), ''), (groups(2), ''), (groups(1), groups(1)*2),
+                         ('thread=888', 'thread=123'), ('thread=888', 'thread=456'),
+                         ('accepted=1', 'accepted=2'), ('late=1', 'late=2'), ('tasks=5', 'tasks=6'),
+                         ('saved=1', 'saved=0'), ('reused=1', 'reused=0'), ('sorted=1', 'sorted=0'),
+                         ('cleanup=7', 'cleanup=4'), ('lease serial=2 sequence=7', 'lease serial=2 sequence=8')]:
+            self.assertIn(old, report)
+            with self.subTest(old=old, new=new), self.assertRaises(RuntimeError):
+                opaque_coverage(report.replace(old, new, 1))
+
     def test_register_ownership(self):
         from tick_assets import register_coverage
 

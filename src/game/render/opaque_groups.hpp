@@ -1,0 +1,118 @@
+#pragma once
+#include "effect_order.hpp"
+#include "game/threading/snapshot_work.hpp"
+
+namespace engine::graphics::opaque {
+// This packet deliberately contains no address or native task identity.
+// Each section is an independent phase in insertion order. A tag collision
+// can only cause a whole-phase miss during rebind on the producer.
+struct Packet {
+    static constexpr unsigned capacity=2048,group_limit=128,phases=12;
+    struct Input { unsigned tag,key; };
+    struct Group { unsigned tag,first,count; };
+    struct Section {
+        unsigned first,count,start,groups;
+        bool valid;
+    };
+    Input rows[capacity];
+    Section sections[phases]{};
+    Group groups[group_limit];
+    std::uint16_t members[capacity];
+    std::uint8_t order[capacity];
+    unsigned used=0,last=0,thread=0;
+    bool sort=true;
+    void Clear() noexcept {
+        used=last=thread=0;
+        sort=true;
+        for (auto& section:sections) section={};
+    }
+    bool Add(unsigned phase,unsigned tag,unsigned key) noexcept {
+        if (phase>=phases || phase<last || used==capacity) return false;
+        auto& section=sections[phase];
+        if (!section.count) section.first=used;
+        rows[used++]={tag,key};
+        ++section.count;
+        last=phase;
+        return true;
+    }
+
+    void Prepare() noexcept {
+        thread=GetCurrentThreadId();
+        unsigned total=0;
+        for (auto& s:sections) {
+            if (!s.count) continue;
+            s.start=total;
+            s.valid=Partition(s);
+            if (s.valid) total+=s.groups;
+        }
+    }
+
+    // A prior effect may have replaced, extended or reordered the list.
+    // The permutation is reusable only for this exact unsigned key sequence.
+    const std::uint8_t* Permutation(const Group& g,void** live,std::size_t size) const noexcept {
+        if (!sort || size!=g.count || size<2) return nullptr;
+        for (unsigned i=0;i<g.count;++i)
+            if (static_cast<effect_order::SortObject*>(live[i])->Type->Key!=rows[members[g.first+i]].key)
+                return nullptr;
+        return order+g.first;
+    }
+private:
+    bool Partition(Section& s) noexcept {
+        // First count, then scatter stable ordinals into disjoint spans.
+        unsigned slots[256]{},index[capacity],cursor[group_limit];
+        s.groups=0;
+        for (unsigned i=s.first;i<s.first+s.count;++i) {
+            const unsigned tag=rows[i].tag;
+            unsigned at=(tag*2654435769u)>>24;
+            while (slots[at] && groups[slots[at]-1].tag!=tag) at=(at+1)&255;
+            if (!slots[at]) {
+                if (s.start+s.groups==group_limit) return false;
+                const auto group=s.start+s.groups++;
+                groups[group]={tag,0,0};
+                slots[at]=group+1;
+            }
+            index[i]=slots[at]-1;
+            if (++groups[index[i]].count>effect_order::Page::limit) return false;
+        }
+        auto start=s.first;
+        for (unsigned i=s.start;i<s.start+s.groups;++i) {
+            auto& group=groups[i];
+            cursor[i]=group.first=start;
+            start+=group.count;
+        }
+        for (unsigned i=s.first;i<s.first+s.count;++i)
+            members[cursor[index[i]]++]=static_cast<std::uint16_t>(i);
+        // Translated frames already have a sealed order page. Only compile
+        // their group spans. The existing page must still match at use.
+        if (sort) for (unsigned i=s.start;i<s.start+s.groups;++i) Sort(groups[i]);
+        return true;
+    }
+    void Sort(const Group& group) noexcept {
+        using namespace effect_order;
+        if (group.count==1) { order[group.first]=0; return; }
+        SortKey keys[Page::limit];
+        SortObject nodes[Page::limit];
+        void* sorted[Page::limit];
+        for (unsigned i=0;i<group.count;++i) {
+            keys[i].Key=rows[members[group.first+i]].key;
+            nodes[i].Type=keys+i;
+            sorted[i]=nodes+i;
+        }
+        Sort_Object_Keys(sorted,sorted+group.count,group.count);
+        for (unsigned i=0;i<group.count;++i)
+            order[group.first+i]=std::uint8_t(static_cast<SortObject*>(sorted[i])-nodes);
+    }
+};
+
+using Queue=jobs::Snapshot_Queue<Packet,2>;
+inline Queue& Jobs() noexcept {
+    static Queue jobs;
+    return jobs;
+}
+struct Work {
+    Queue::Lease lease;
+    unsigned long long serial=0,generation=0;
+    unsigned captured=0;
+    void Start(void* context,unsigned passes) noexcept;
+};
+}
