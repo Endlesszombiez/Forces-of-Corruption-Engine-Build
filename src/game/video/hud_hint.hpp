@@ -7,6 +7,8 @@ namespace engine::video {
 // A story can request exactly the same name and playback flags as the HUD.
 // Only the session created by Update_Light_Loop_WS has a hint owner.
 bool Play_Hud_Hint(void* bar);
+bool Play_Bar_Loop(void* bar,const char* name,std::uint8_t loop);
+bool Owns_Bar_Loop(void* bar,void* wrapper,const game_stl::String& displayed,bool updating);
 bool Owns_Hud_Hint(void* bar, void* draw_wrapper, const game_stl::String& displayed);
 
 inline bool Is_Cosmetic_Hint(const Playback_State& movie, const game_stl::String& playing,
@@ -31,4 +33,5 @@ inline bool Is_Cosmetic_Hint(const Playback_State& movie, const game_stl::String
 namespace leaf {
 bool Play_Command_Bar_Hint_WL(void* bar);
 bool Command_Bar_Hint_Playing_WL(void* bar);
+bool Recordable_Bar_Loop_WL(void* bar,bool updating);
 }

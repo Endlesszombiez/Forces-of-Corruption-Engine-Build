@@ -618,6 +618,7 @@ static bool Play_Bar_Movie_WL(void* self,const char* name,std::uint8_t loop,bool
     s->Playing=0;s->Visible=0;Resize_String_UA(&s->Name,0,0);
     auto callback=loop?nullptr:reimpl::original<void(*)()>(0x1402fb120);
     const bool started=hint ? engine::video::Play_Hud_Hint(self)
+                            : loop ? engine::video::Play_Bar_Loop(self,name,loop)
                             : Play_Movie_WI(engine::video::Field<void,0x140b306dd>(),name,loop,callback,0,1);
     if(!started)return false;
     Assign_String_TA(&s->Name,name,std::strlen(name));
@@ -673,6 +674,11 @@ bool Play_Command_Bar_Hint_WL(void* bar) {
     const auto* hint=engine::resources::Find_Movie(engine::resources::Movies(),engine::video::kLightLoopMovie);
     if(!hint || !hint->File.Size)return false;
     return Play_Bar_Movie_WL(bar,engine::video::kLightLoopMovie,1,true);
+}
+bool Recordable_Bar_Loop_WL(void* bar,bool updating) {
+    const auto* hud=static_cast<const Movie_System_WL*>(bar);
+    return hud && hud->Playing && hud->Visible && hud->Loop && hud->Draw && hud->Render_List &&
+           engine::video::Owns_Bar_Loop(bar,hud->Draw->Movie,hud->Name,updating);
 }
 bool Command_Bar_Hint_Playing_WL(void* bar) {
     const auto* hud=static_cast<const Movie_System_WL*>(bar);

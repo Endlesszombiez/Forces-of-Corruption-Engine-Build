@@ -25,6 +25,12 @@
 #include <windows.h>
 #include <d3d9.h>
 #include "game/render/frame_tape.hpp"
+#include "game/ui/command_bar_runtime.hpp"
+#include "game/video/hud_hint.hpp"
+#include <wrl/client.h>
+#include <stdexcept>
+#include <cstdio>
+#include "game/application/development_session.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -129,6 +135,77 @@ void* Adjust_Inspect_Heap_PT(void* base,std::int64_t hole,std::int64_t count,voi
     return Sift_Inspect_Record_Up_PK(base,hole,top,value,compare);
 }
 REIMPL_REPLACE(0x14010d830,leaf::Adjust_Inspect_Heap_PT);
+// This caller is inside video::Update on the owner. A decoder may only
+// overwrite dirty pixels, so seed the packet from the last completed frame.
+// Queue the upload at the original UI layer boundary, outside reusable world
+// commands. Earlier draws still see the old texture.
+bool Record_Bar_Frame_PT(void* texture,void* bink,unsigned width,unsigned height) {
+    namespace frames=engine::graphics::frames;
+    auto* tape=frames::capturing;
+    if(!tape||frames::awaiting||tape->view_open||(tape->world.before&&!tape->world.through)||
+       !texture||!bink||!width||!height||!Recordable_Bar_Loop_WL(engine::ui::Peek_Command_Bar(),true))
+        return false;
+    const auto& movie=*engine::video::Field<engine::video::Playback_State,0x140b30688>();
+    auto* t=static_cast<Texture*>(texture);
+    if(movie.Handle!=bink||movie.Texture!=texture||t->Locked||!t->Native)return false;
+    Microsoft::WRL::ComPtr<IDirect3DTexture9> target=t->Native;
+    D3DSURFACE_DESC desc{};
+    if(target->GetLevelCount()!=1||FAILED(target->GetLevelDesc(0,&desc))||
+       desc.Pool!=D3DPOOL_MANAGED||desc.Usage||width>desc.Width||height>desc.Height||
+       (desc.Format!=D3DFMT_X8R8G8B8&&desc.Format!=D3DFMT_A8R8G8B8))return false;
+
+    D3DLOCKED_RECT source{};
+    if(FAILED(target->LockRect(0,&source,nullptr,D3DLOCK_READONLY)))return false;
+    const std::size_t row=std::size_t(desc.Width)*4, stride=source.Pitch>0?source.Pitch:0;
+    const auto rows=desc.Height;
+    const auto bytes=stride*rows; // pitch and height are at most 32 bits each
+    auto* pixels=source.pBits&&stride>=row&&bytes<=4*1024*1024?
+        static_cast<std::byte*>(tape->Space(bytes)):nullptr;
+    if(pixels){
+        const auto* prior=static_cast<const std::byte*>(source.pBits);
+        for(unsigned y=0;y<rows;++y)std::memcpy(pixels+y*stride,prior+y*stride,row);
+    }
+    if(FAILED(target->UnlockRect(0)))throw std::runtime_error("Failed to release movie staging lock");
+    if(!pixels)return false;
+
+    // The frame slot owns both the bytes and the COM pin through retirement.
+    // Preflight the command before asking Bink for its single copy.
+    static const bool audit=engine::development::Background()&&engine::development::Current().Installed&&
+        engine::development::Environment("EAW_FORK_SCOUT_ROUNDTRIP")=="1";
+    if(!tape->Push("MovieUpload",[target,pixels,stride,row,rows,verify=audit](IDirect3DDevice9*) noexcept -> HRESULT {
+        D3DLOCKED_RECT dest{};
+        const auto hr=target->LockRect(0,&dest,nullptr,0);
+        if(FAILED(hr))return hr;
+        const bool valid=dest.pBits&&dest.Pitch>0&&std::size_t(dest.Pitch)>=row;
+        if(valid){
+            auto* out=static_cast<std::byte*>(dest.pBits);
+            for(unsigned y=0;y<rows;++y)
+                std::memcpy(out+std::size_t(y)*dest.Pitch,pixels+y*stride,row);
+        }
+        const auto done=target->UnlockRect(0);
+        if(FAILED(done))return done;
+        if(!valid)return D3DERR_INVALIDCALL;
+        if(!verify)return done;
+        // Private correctness run only. Compare the native managed bytes
+        // before allowing any later UI draw to use the upload.
+        D3DLOCKED_RECT check{};
+        const auto read=target->LockRect(0,&check,nullptr,D3DLOCK_READONLY);
+        if(FAILED(read))return read;
+        bool equal=check.pBits&&check.Pitch>0&&std::size_t(check.Pitch)>=row;
+        const auto* stored=static_cast<const std::byte*>(check.pBits);
+        for(unsigned y=0;equal&&y<rows;++y)
+            equal=std::memcmp(stored+std::size_t(y)*check.Pitch,pixels+y*stride,row)==0;
+        const auto close=target->UnlockRect(0);
+        if(FAILED(close))return close;
+        return equal?S_OK:E_FAIL;
+    }))return false;
+    using Copy=std::int32_t(*)(void*,void*,std::int32_t,std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t);
+    (*reimpl::at<Copy>(reimpl::Import::bink2w64_BinkCopyToBuffer))(bink,pixels,source.Pitch,rows,0,0,5);
+    ++frames::resource_revision;
+    if(audit)std::fprintf(stderr,"Fork movie upload serial=%llu generation=%llu width=%u height=%u bytes=%zu\n",
+                 tape->serial,tape->generation,width,height,bytes);
+    return true;
+}
 std::uintptr_t Copy_Bink_To_Texture_PT(void* self,void* bink) {
     if(!bink) return 0;
     auto* t=static_cast<Texture*>(self); D3DSURFACE_DESC desc;

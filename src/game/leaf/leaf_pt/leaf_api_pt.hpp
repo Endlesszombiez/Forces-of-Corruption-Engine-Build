@@ -2,6 +2,7 @@
 #include <cstdint>
 namespace leaf {
 void* Adjust_Inspect_Heap_PT(void* base, std::int64_t hole, std::int64_t count, void* value, bool (*compare)(void*, void*)); // 0x14010d830
+bool Record_Bar_Frame_PT(void* texture,void* bink,unsigned width,unsigned height);
 std::uintptr_t Copy_Bink_To_Texture_PT(void* self, void* bink); // 0x14018ddc0
 std::uintptr_t End_Ice_Effect_PT(void* self); // 0x140193e00
 std::uintptr_t Copy_Editbox_Selection_PT(void* self); // 0x1401f4180

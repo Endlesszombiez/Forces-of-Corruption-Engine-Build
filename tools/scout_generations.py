@@ -16,6 +16,34 @@ _RETIRE = re.compile(
 _SHUTDOWN = 'Fork graphics shutdown: registered=0 device_refs=0'
 
 
+def uploads(report: str) -> dict:
+    """Only count a recording if the checking command completed on a presented worker frame."""
+    queued = {}
+    completed = set()
+    for line in report.splitlines():
+        if line.startswith('Fork movie upload'):
+            match = re.fullmatch(r'Fork movie upload serial=(\d+) generation=(\d+) width=(\d+) height=(\d+) bytes=(\d+)', line)
+            if not match:
+                raise ValueError('Malformed movie command')
+            serial, generation, width, height, size = map(int, match.groups())
+            if not (serial and generation and width and height and width * height * 4 <= size <= 4 * 1024 * 1024
+                    and serial not in queued):
+                raise ValueError('Invalid or duplicate movie command')
+            queued[serial] = (generation, size)
+        elif match := FRAME.fullmatch(line):
+            serial = int(match[2])
+            if serial not in queued:
+                continue
+            generation, size = queued[serial]
+            if not (match[3] == 'worker' and match[13] == match[14] == '0' and int(match[6]) >= size
+                    and match[20] == str(generation) and match[22] and serial not in completed):
+                raise ValueError('Movie command replay mismatch')
+            completed.add(serial)
+    if not completed or completed != queued.keys():
+        raise ValueError('Missing independently replayed movie commands')
+    return dict(count=len(completed), bytes=sum(size for _, size in queued.values()))
+
+
 def verify(report: str) -> dict:
     """Require a successful worker timeline between battle load and the matching mode pop."""
     lines = report.splitlines()

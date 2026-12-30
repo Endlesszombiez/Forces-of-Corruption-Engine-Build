@@ -1,7 +1,7 @@
 """Synthetic campaign transition traces. No game installation is required."""
 import unittest
 
-from scout_generations import verify
+from scout_generations import uploads, verify
 
 
 def transition(reason, phase, generation, serial, submitted=0, busy=0, awaiting=0, attached=1):
@@ -35,6 +35,17 @@ TRACE = LOAD + replay(1, 4) + TICK + POP + retirement(4, 1) + RETURN + SHUTDOWN
 
 
 class ScoutGenerations(unittest.TestCase):
+    def test_uploads(self):
+        command = 'Fork movie upload serial=1 generation=4 width=48 height=64 bytes=12288\n'
+        frame = replay(1, 4)
+        self.assertEqual(uploads(command + frame), dict(count=1, bytes=12288))
+        for bad in (frame, command, command + command + frame, frame + command,
+                    command + replay(1, 5), command + replay(2, 4),
+                    command.replace('48', '49') + frame, command.replace('12288', '20000') + frame,
+                    command + frame.replace('errors=0', 'errors=1')):
+            with self.assertRaises(ValueError):
+                uploads(bad)
+
     def test_roundtrip(self):
         startup = transition('mode_clear', 'before', 0, 0, attached=0)
         startup += transition('mode_clear', 'after', 0, 0, attached=0)

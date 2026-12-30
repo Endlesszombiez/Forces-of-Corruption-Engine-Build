@@ -43,6 +43,7 @@ struct Session {
  Playback_State Value{};game_stl::String Name{};
  // Session provenance expires on replacement, including same-name story playback.
  void* Hint_Owner=nullptr;
+ void* Loop_Owner=nullptr;
  Node Heads[2]{};void* Scene=nullptr;engine::resources::Movie_Database* Database=nullptr;
  void(*After_Cleanup)()=nullptr;Session* Next=nullptr;HANDLE Decoder_File=INVALID_HANDLE_VALUE;bool Attached=false,Restore_Mode=false,Published=false;
  Session(){game_stl::Construct_Empty(&Name);for(auto& h:Heads)h.Next=h.Prev=&h;Value.Subtitles.Head=reinterpret_cast<game_stl::ListNode*>(&Heads[0]);Value.Credits.Head=reinterpret_cast<game_stl::ListNode*>(&Heads[1]);}
@@ -160,7 +161,7 @@ bool prepare(Session& s,const char* name,std::uint8_t loop,void(*callback)(),std
 }
 void* Storage_At(std::uintptr_t address){auto& o=owner();auto* s=o.View?o.View:o.Current;if(address==0x140a28ca0)return &s->Name;if(address==0x140b306dc)return &o.Sound_Initialized;if(address<0x140b30688||address>=0x140b30718)throw std::out_of_range("Movie state address");return reinterpret_cast<unsigned char*>(&s->Value)+(address-0x140b30688);}
 void* Receiver(){return Field<void,0x140b306dd>();}
-static bool Play_Session(const char* name,std::uint8_t loop,void(*callback)(),std::uint8_t suspend,std::uint8_t suppress,void* hint_owner){
+static bool Play_Session(const char* name,std::uint8_t loop,void(*callback)(),std::uint8_t suspend,std::uint8_t suppress,void* hint_owner,void* loop_owner=nullptr){
  if(!name)throw std::invalid_argument("Movie name");bool accepted=false,invoke=false;
  {Guard guard;if(!retry_pending())throw std::runtime_error("Movie cleanup pending");}
  drain_completed();
@@ -174,6 +175,7 @@ static bool Play_Session(const char* name,std::uint8_t loop,void(*callback)(),st
    if(!suppress){if(!d->Overlay&&!d->Alpha)engine::ui::Append_UI_Primitive(s.Scene,s.Value.Rectangle);else reimpl::original<void(*)(void*,void*)>(0x14025c220)(s.Scene,s.Value.Rectangle);s.Attached=true;}
    auto* old=std::exchange(o.Current,&o.Idle);if(old!=&o.Idle)old->Value.Completion=nullptr;retire(old);
    s.Hint_Owner=hint_owner;
+   s.Loop_Owner=hint_owner?hint_owner:loop_owner;
    o.Current=candidate.take();o.Current->Published=true;o.Stop_Requested=nullptr;
    // From here the published session owns all resources even if a later service throws.
    if(d->Credits){leaf::Initialize_Credits_VZ();leaf::Request_Cursor_Visibility_OS(engine::input::Get_Cursor_Manager(),0);}
@@ -189,6 +191,26 @@ bool Play(const char* name,std::uint8_t loop,void(*callback)(),std::uint8_t susp
 }
 bool Play_Hud_Hint(void* bar){
  return bar && Play_Session(kLightLoopMovie,1,nullptr,0,1,bar);
+}
+bool Play_Bar_Loop(void* bar,const char* name,std::uint8_t loop){
+ return bar && loop && Play_Session(name,loop,nullptr,0,1,nullptr,bar);
+}
+// Recording permission is separate from the Light_Loop exception for
+// campaign scoring. Check again inside the guarded movie update.
+bool Owns_Bar_Loop(void* bar,void* wrapper,const game_stl::String& displayed,bool updating){
+ const auto& o=owner();
+ if(o.Busy!=updating||o.View||o.Pending||o.Completed||o.Stop_Requested||o.Current==&o.Idle)return false;
+ const auto& s=*o.Current;
+ const auto& movie=s.Value;
+ if(!bar||s.Loop_Owner!=bar||!s.Published||s.Restore_Mode||s.Attached||!movie.Handle||
+    !movie.Texture||!wrapper||wrapper!=movie.Wrapper||!movie.Loop||!movie.Suppress_Append||
+    movie.Suspend_Gameplay||movie.Completion||movie.Timed_Text||!s.Name.Size||
+    s.Name.Size!=displayed.Size||std::memcmp(s.Name.c_str(),displayed.c_str(),displayed.Size))return false;
+ const auto* definition=static_cast<const resources::Movie_Definition*>(movie.Definition);
+ if(!definition||definition->Pause||definition->Credits||definition->Clear_Music||
+    definition->Cannot_Skip||definition->Crawl||definition->Crawl_Name.Size)return false;
+ for(const auto& events:definition->Events)if(events.Size)return false;
+ return true;
 }
 bool Owns_Hud_Hint(void* bar,void* draw_wrapper,const game_stl::String& displayed){
  const auto& o=owner();

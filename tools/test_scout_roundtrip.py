@@ -113,6 +113,7 @@ def verify(writer, reader, action):
     print('Verified campaign', units, 'frames', frame, loaded[1], resumed[1], 'controller', saved[0],
           'credits', credits, 'sha256', sha, flush=True)
     print('Graphics', scout_generations.verify(report), flush=True)
+    print('Movie uploads', scout_generations.uploads(report), flush=True)
 
 
 def main():

@@ -11,6 +11,7 @@
 #include <cstdint>
 namespace leaf {std::uint64_t Resolve_First_Entry_In_Id_Range_A(void*,std::int32_t,std::int32_t);std::uint64_t Resolve_First_Entry_In_Id_Range_B(void*,std::int32_t,std::int32_t);std::uint64_t Resolve_First_Entry_In_Id_Range_C(void*,std::int32_t,std::int32_t);}
 #include "game/video/playback.hpp"
+#include "game/leaf/leaf_pt/leaf_api_pt.hpp"
 #include "game/ui/command_bar_runtime.hpp"
 #include "game/ui/chat_dialog.hpp"
 #include "game/ai/perception_tokens.hpp"
@@ -314,7 +315,8 @@ static void Update_Movie_Frame_Body_YE() {
  (*reimpl::at<I32(*)(void*)>(reimpl::Import::bink2w64_BinkDoFrame))(*engine::video::Field<Bink_YE*,0x140b30690>());
  auto* b=*engine::video::Field<Bink_YE*,0x140b30690>();
  const auto previous=b->Frame;
- Copy_Bink_To_Texture_RV(b,(*engine::video::Field<Texture_YE*,0x140b306e8>())->Texture);
+ auto* texture=(*engine::video::Field<Texture_YE*,0x140b306e8>())->Texture;
+ if(!Record_Bar_Frame_PT(texture,b,b->Width,b->Height))Copy_Bink_To_Texture_RV(b,texture);
  b=*engine::video::Field<Bink_YE*,0x140b30690>();
  if(!*engine::video::Field<std::uint8_t,0x140b30698>()&&b->Frame>=b->Frames){engine::video::Request_Stop();return;}
  (*reimpl::at<void(*)(void*)>(reimpl::Import::bink2w64_BinkNextFrame))(b);
