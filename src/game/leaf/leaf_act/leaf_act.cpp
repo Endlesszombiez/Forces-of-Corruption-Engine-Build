@@ -1102,32 +1102,52 @@ Game_Mode_ACT* Local_Mode_ACT(I32 submode) {
 Game_Mode_ACT* Local_Space_Battle_ACT() { return Local_Mode_ACT(2); }
 // Retry only the local fixed-step admission that was waiting for time.
 // All native services and input dispatch have already run on this pump.
-bool Can_Resume_Space_Step_ACT(Game_Mode_ACT* mode,U32 frame,unsigned long long epoch,
-                               unsigned long long generation,U8 input,I32 kind,U32 boundary,
-                               const engine::timing::Campaign_Clock& timeline) {
-    using namespace engine;
-    const auto& app=application::Current();
-    if (!mode || app.Quit || !app.UI_Ready || app.Input_Enabled!=input || app.Focus_Paused ||
-        app.Reload_Request_Ticks || timeline.observed!=timing::load_sequence ||
-        graphics::rigid::epoch!=epoch || graphics::frames::Device_Generation()!=generation ||
-        !graphics::frames::Enabled() || kind!=*modes::Manager_Field<I32,0x18>() ||
-        Local_Space_Battle_ACT()!=mode || mode->Tactical_Paused ||
-        mode->Vtable!=modes::Native_Mode_Table(modes::Mode_Kind::Space).data() ||
-        *simulation::Synchronizer_Field<U32,0x0>()!=frame ||
-        *simulation::Synchronizer_Field<U32,0x50>()!=boundary ||
-        *simulation::Synchronizer_Field<U8,0x37>() || *simulation::Synchronizer_Field<U8,0xb0b5>() ||
-        *simulation::Synchronizer_Field<U8,0xb0b1>() || *simulation::Synchronizer_Field<U8,0xb0b2>() ||
-        *simulation::Synchronizer_Field<U8,0xb0b3>() || ui::Dialog_Activity().Disconnect ||
-        (*modes::Manager_Field<U8,0x1e4>() && *ui::Primary_GUI_Field<std::uint64_t,0x98>()) ||
-        ui::Splash_Control().Requested || ui::Splash_Control().Create_After_Frame ||
-        (*video::Field<void*,0x140b30690>() && !leaf::Recordable_Bar_Loop_WL(ui::Peek_Command_Bar(),false)))
-        return false;
-    const auto clear=[](const events::Event_Queue* q) { return q && !q->Count && !q->First && !q->Last; };
-    return clear(events::Outgoing_Field<events::Event_Queue>()) &&
-        clear(events::Scheduled_Field<events::Event_Queue,0>()) &&
-        !*events::Scheduled_Field<U8,0xbc>() && !*events::Scheduled_Field<U8,0xbd>() &&
-        !*events::Scheduled_Field<U8,0xbe>() && !HIWORD(GetQueueStatus(QS_ALLINPUT));
-}
+struct Space_Admission_ACT {
+    Game_Mode_ACT* mode=nullptr;
+    unsigned long long epoch=0,generation=0;
+    U32 boundary=0;
+    I32 kind=0;
+    U8 input=0;
+    void Observe(Game_Mode_ACT* owner) noexcept {
+        mode=owner;
+        epoch=engine::graphics::rigid::epoch;
+        generation=engine::graphics::frames::Device_Generation();
+        boundary=*engine::simulation::Synchronizer_Field<U32,0x50>();
+        kind=*engine::modes::Manager_Field<I32,0x18>();
+        input=engine::application::Current().Input_Enabled;
+    }
+    const char* Blocked(U32 frame,const engine::timing::Campaign_Clock& timeline) const {
+        using namespace engine;
+        const auto& app=application::Current();
+        if (app.Quit || !app.UI_Ready || app.Input_Enabled!=input) return "input";
+        if (app.Focus_Paused) return "focus";
+        if (app.Reload_Request_Ticks) return "reload";
+        if (timeline.observed!=timing::load_sequence || graphics::rigid::epoch!=epoch ||
+            graphics::frames::Device_Generation()!=generation || !graphics::frames::Enabled())
+            return "generation";
+        if (!mode || kind!=*modes::Manager_Field<I32,0x18>() || Local_Space_Battle_ACT()!=mode ||
+            mode->Vtable!=modes::Native_Mode_Table(modes::Mode_Kind::Space).data()) return "mode";
+        if (mode->Tactical_Paused || *simulation::Synchronizer_Field<U8,0x37>() ||
+            *simulation::Synchronizer_Field<U8,0xb0b5>() || *simulation::Synchronizer_Field<U8,0xb0b1>() ||
+            *simulation::Synchronizer_Field<U8,0xb0b2>() || *simulation::Synchronizer_Field<U8,0xb0b3>())
+            return "pacing";
+        if (*simulation::Synchronizer_Field<U32,0x0>()!=frame ||
+            *simulation::Synchronizer_Field<U32,0x50>()!=boundary) return "clock";
+        if (ui::Dialog_Activity().Disconnect ||
+            (*modes::Manager_Field<U8,0x1e4>() && *ui::Primary_GUI_Field<std::uint64_t,0x98>()) ||
+            ui::Splash_Control().Requested || ui::Splash_Control().Create_After_Frame) return "dialog";
+        if (*video::Field<void*,0x140b30690>() && !leaf::Recordable_Bar_Loop_WL(ui::Peek_Command_Bar(),false))
+            return "movie";
+        const auto clear=[](const events::Event_Queue* q) { return q && !q->Count && !q->First && !q->Last; };
+        if (!clear(events::Outgoing_Field<events::Event_Queue>())) return "outgoing";
+        if (!clear(events::Scheduled_Field<events::Event_Queue,0>())) return "scheduled";
+        if (*events::Scheduled_Field<U8,0xbc>()) return "suppressed";
+        if (*events::Scheduled_Field<U8,0xbd>()) return "recording";
+        if (*events::Scheduled_Field<U8,0xbe>()) return "replaying";
+        if (HIWORD(GetQueueStatus(QS_ALLINPUT))) return "messages";
+        return nullptr;
+    }
+};
 // Same native boundaries as Load_Space_Mode_ACN and Enable_Model_Cull_Trees_UR.
 // No virtual calls during publication. Separate workers own the copied
 // rig data and numeric cull trees. Camera motion after this tick is legal.
@@ -1474,14 +1494,9 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                     // One owner pump can service a repeat display and a newly due step.
                     // Reuse the entire scheduler and post-step render path, including
                     // the effect delta. Only the first pass owns the wall-clock delta.
-                    const auto schedule_frame=[&](U32 frame,U32& now,U32 elapsed,bool retry) -> bool {
+                    const auto schedule_frame=[&](U32& frame,U32& now,U32 elapsed,bool retry) -> bool {
                         bool render=true;
-                        Game_Mode_ACT* deferred_owner=nullptr;
-                        const auto epoch=engine::graphics::rigid::epoch;
-                        const auto generation=engine::graphics::frames::Device_Generation();
-                        const auto input=engine::application::Current().Input_Enabled;
-                        const auto kind=*engine::modes::Manager_Field<I32,0x18>();
-                        const auto boundary=*engine::simulation::Synchronizer_Field<U32,0x50>();
+                        Space_Admission_ACT admission;
                         bool repeated=false;
                         Game_Mode_ACT* galaxy=nullptr;
                         unsigned long long galaxy_generation=0;
@@ -1495,7 +1510,8 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                             if (fixed_step) {
                                 // Input and dialog callbacks above can replace the entire
                                 // campaign. Sample the restored sync and clock together.
-                                if (timeline.Refresh()) {
+                                const bool restored=timeline.Refresh();
+                                if (restored) {
                                     frame=*engine::simulation::Synchronizer_Field<U32,0x0>();
                                     now=Loading_Time_ACT();
                                     last_render_cost=0;
@@ -1526,17 +1542,17 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                     galaxy=owner;
                                     galaxy_generation=engine::graphics::frames::Device_Generation();
                                 }
-                                if (coupled_deadlines && !retry && submode==2 && hz && owner &&
+                                if (coupled_deadlines && !retry && !restored && submode==2 && hz && owner &&
                                     !*engine::simulation::Synchronizer_Field<U8,0xb0b5>() &&
                                     !*engine::simulation::Synchronizer_Field<U8,0x37>())
-                                    deferred_owner=owner;
+                                    admission.Observe(owner);
                                 clock.Sample(reinterpret_cast<std::uintptr_t>(owner),frame,now,hz,
                                     *engine::simulation::Synchronizer_Field<U32,0x50>());
                             }
                             const U8 advance=static_cast<U8>(Schedule_Frame_SL(
                                 engine::simulation::Synchronizer_Field<void,0x0>(),now,&delay,&command_wait,
                                 fixed_step ? &clock : nullptr));
-                            if (advance || delay<=0 || command_wait) deferred_owner=nullptr;
+                            if (advance || delay<=0 || command_wait) admission.mode=nullptr;
                             bool wait=false;
                             if(!advance) {
                                 if(previously_advanced&&command_wait){Display_Current_Event_XU();previously_advanced=advance;wait=true;}
@@ -1812,7 +1828,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                     if (galaxy) return {true,"galactic",galaxy,galaxy_generation};
                                     return {true,modal ? "modal" : "scheduled"};
                                 }();
-                                repeated=deferred_owner && deferred_owner==local && dispatch.Record && !modal &&
+                                repeated=admission.mode && admission.mode==local && dispatch.Record && !modal &&
                                     share_wait && regular && current_frame==frame;
                                 Render_Loop_Frame_ACQ(static_cast<U8>(regular && delta!=0.0f), midpoint,
                                                       share_wait ? &presentation : nullptr,draws.Active(),dispatch);
@@ -1843,15 +1859,22 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                     "Fork draw clock sync=%u cap=%d rest=%u carry=%u\n",current_frame,cap,rest,unsigned(carry_draws));
                                 // Complete owner extraction before re-entering SL. Never
                                 // bypass queued input, a replay, or a new mode/timeline.
-                                if (!rest && repeated && engine::graphics::frames::awaiting &&
-                                    Can_Resume_Space_Step_ACT(deferred_owner,frame,epoch,generation,input,kind,boundary,timeline)) {
+                                if (!rest && repeated && engine::graphics::frames::awaiting) {
                                     const auto sample=Loading_Time_ACT();
-                                    if (clock.Due_After_Draw(reinterpret_cast<std::uintptr_t>(deferred_owner),
-                                            frame,sample,*engine::simulation::Synchronizer_Field<U32,0x18>(),cap)) {
+                                    const auto* blocked=clock.Due_After_Draw(reinterpret_cast<std::uintptr_t>(admission.mode),
+                                        frame,sample,*engine::simulation::Synchronizer_Field<U32,0x18>(),cap)
+                                        ? admission.Blocked(frame,timeline) : "deadline";
+                                    if (!blocked) {
                                         now=sample;
                                         return true;
                                     }
+                                    if (measure_scale) std::fprintf(stderr,
+                                        "Fork admission bypass sync=%u reason=%s age=%u delay=%u\n",
+                                        frame,blocked,sample-now,clock.Delay());
                                 }
+                                // The next owner pump services messages and input before
+                                // waiting for another deadline. Do not sleep twice here.
+                                if (retry) return false;
                                 if (engine::graphics::frames::awaiting && rest) {
                                     // A wake can race the deadline. Leave the packet
                                     // pending for the next pump if the budget expired.
