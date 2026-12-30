@@ -407,6 +407,17 @@ static std::uintptr_t Render_Mesh(void* self,void* argument,std::uintptr_t pass_
     if (check) run->commit=check->Open();
     const auto count=Sealed ? int(run->Begin(p->Renderer,argument,self)) :
         (*static_cast<Count**>(p->Renderer))[8](p->Renderer,argument,self);
+    if constexpr (Sealed) {
+        if (auto* numeric=run->numeric; numeric && run->previous && count==1 && pose.serial==frames::Serial()) {
+            // An unchanged low register may still carry a rigid input for
+            // resampling. Preserve the contiguous range across this pass,
+            // even when D3DX no longer emits its highest setter. No draw
+            // can intervene in the verified run. High end is already sticky.
+            auto& low=*Device_Cache_Field<unsigned,0x18>();
+            if (numeric->reused && low<numeric->low && numeric->low<=72) low=numeric->low;
+            numeric->low=low;
+        }
+    }
     for(std::int32_t i=0;i<count;++i) {
         // Signature from call sites 14015e249/261: slot 9 RCX+EDX index, slot 10 RCX only.
         if constexpr (!Sealed) (*static_cast<void(***)(void*,std::int32_t)>(p->Renderer))[9](p->Renderer,i);
@@ -503,6 +514,11 @@ unsigned Draw_Rigid_Run(void** first,void** last,void* effect,void* context) {
                      !Shared_Pins(*frames::capturing,entries[0].input))) return 0;
     const auto serial=frames::Serial();
     materials::Run run;
+    materials::Numeric_Run numeric;
+    if (allow_single && count>=3) {
+        numeric.stats=&frame->numeric;
+        run.numeric=&numeric;
+    }
     Commit_Check check(frame->programs);
     unsigned taken=0,commands=0;
     while (taken<count && serial==frames::Serial() && *Alternate_Effect_Bindings_Storage()) {
@@ -519,6 +535,8 @@ unsigned Draw_Rigid_Run(void** first,void** last,void* effect,void* context) {
         const auto start=frames::capturing->meshes;
         const auto paid=frames::capturing->result.tick_bindings;
         check.interior=taken+1<count;
+        numeric.interior=taken && check.interior;
+        numeric.reused=false;
         Render_Mesh<true>(&e.draw,context,0,0,e.input,&run,frames::capturing->offer ? &check : nullptr);
         ++taken;
         if (serial!=frames::Serial() || frames::capturing->meshes!=start+1 ||

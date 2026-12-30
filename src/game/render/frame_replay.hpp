@@ -570,6 +570,9 @@ void Complete(const char* reason) noexcept {
             }
         }
     }
+    if (r.vs.requested) std::fprintf(stderr,
+        "Fork vertex file serial=%llu requested=%u submitted=%u skipped=%u trimmed=%u registers=%u written=%u errors=%u\n",
+        t.serial,r.vs.requested,r.vs.submitted,r.vs.skipped,r.vs.trimmed,r.vs.registers,r.vs.written,r.errors);
     if (r.tick_bindings) std::fprintf(stderr,"Fork tick bindings serial=%llu shared=%u submitted=%u\n",
         t.serial,r.tick_bindings,r.tick_draws);
     if (r.asset_bindings || r.asset_draws) std::fprintf(stderr,"Fork geometry bindings serial=%llu shared=%u submitted=%u meshes=%u errors=%u\n",

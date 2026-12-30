@@ -142,6 +142,62 @@ def batches(log, *, check_dense=False):
     return result
 
 
+def register_coverage(log):
+    """Verify the physical register file and ACT setters on paid source/view pairs."""
+    from analyze_scene_reuse import fields
+    from analyze_view_snapshot import VIEW
+
+    vertex, setters, leases, views, frames = {}, {}, {}, {}, {}
+    patterns = (
+        ('vertex file', schema('vertex file', 'serial requested submitted skipped trimmed registers written errors'), vertex),
+        ('rigid setters', schema('rigid setters', 'serial draws original issued retained unchanged failed '
+                                 'material layout external stale'), setters),
+        ('tick lease', LEASE, leases), ('view snapshot', VIEW, views), ('replay sync=', FRAME, frames))
+    for line in log.splitlines():
+        for name, pattern, table in patterns:
+            if not line.startswith('Fork ' + name):
+                continue
+            require(pattern.fullmatch(line), f'Malformed {name} evidence {line}')
+            row = fields(line)
+            serial = row['serial']
+            require(serial not in table, f'Duplicate {name} receipt {serial}')
+            table[serial] = row
+            break
+    for n, r in vertex.items():
+        f = frames.get(n)
+        lease = leases.get(n)
+        require(f and lease and f['mode'] == 'worker' and f['producer'] != f['consumer']
+                and not f['errors'] and not r['errors'] and lease['sync'] == f['sync']
+                and lease['generation'] == f['generation'] > 0
+                and 0 < r['requested'] == r['submitted'] + r['skipped'] <= 2 * f['meshes']
+                and 0 < r['submitted'] <= r['written'] and r['trimmed'] <= r['submitted']
+                and r['written'] + r['trimmed'] + r['skipped'] <= r['registers'] <= 255 * r['requested'],
+                f'Unbalanced vertex register writes {n}')
+    for n, r in setters.items():
+        require(n in leases and n in frames and not frames[n]['errors'] and not r['failed']
+                and r['draws'] + r['original'] <= frames[n]['meshes']
+                and r['unchanged'] <= r['draws'] <= r['issued'] + r['retained']
+                and r['original'] == sum(r[k] for k in ('material', 'layout', 'external', 'stale')),
+                f'Unbalanced numeric setters {n}')
+    pairs = 0
+    for n, r in views.items():
+        src = r['source']
+        if not all(k in setters and k in vertex and setters[k]['issued'] and setters[k]['retained']
+                   and vertex[k]['skipped'] and vertex[k]['trimmed'] for k in (src, n)):
+            continue
+        require(n == src + 1 and not r['errors'] and r['sync'] == leases[src]['sync'] == leases[n]['sync']
+                and leases[n]['sequence'] == leases[src]['sequence']
+                and leases[n]['generation'] == leases[src]['generation']
+                and frames[src]['end'] <= frames[n]['queued'], f'Unrelated shader pair {n}')
+        pairs += 1
+    require(pairs, 'No consecutive paid views with verified setter and register reductions')
+    return dict(pairs=pairs, frames=len(vertex), **{
+        key: sum(r[key] for r in table.values()) for table, keys in (
+            (vertex, 'requested submitted skipped trimmed registers written'),
+            (setters, 'draws original issued retained unchanged material layout external stale'))
+        for key in keys.split()})
+
+
 def coverage(log):
     """Count source/view pairs with matching paid binding and draw totals.
 

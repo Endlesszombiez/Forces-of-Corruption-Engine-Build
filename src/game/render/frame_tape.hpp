@@ -1,6 +1,7 @@
 #pragma once
 #include <d3d9.h>
 #include "motion_check.hpp"
+#include "vertex_registers.hpp"
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -55,6 +56,7 @@ class Tape {
         HRESULT (*run)(Tape&,Command*,IDirect3DDevice9*) noexcept;
         void (*destroy)(Command*) noexcept;
         bool draw,begin,end,cleanup;
+        bool track_vertex=false;
     };
     template<class F> struct Item : Command {
         F action;
@@ -73,10 +75,17 @@ class Tape {
     // boundaries are cuts even when they do not emit a command.
     Command* transparent=nullptr;
     std::size_t limit=0;
+    // The pointer is set only while executing admitted commands. Nested
+    // tapes cut the outer run even if they return without drawing.
+    inline static thread_local Vertex_Registers* active_vertex=nullptr;
+    static void Invalidate_Vertex() noexcept {
+        if (auto* file=std::exchange(active_vertex,nullptr)) file->Reset();
+    }
 public:
     struct Result {
         long long start=0,first=0,final=0,end=0;
         unsigned thread=0,errors=0;
+        Vertex_Registers::Stats vs{};
         unsigned order_saved=0,order_reused=0,order_changed=0,order_missed=0;
         unsigned state_applied=0,state_borrowed=0,state_bytes=0,state_pins=0;
         unsigned pass_runs=0,pass_ops=0,pass_bytes=0,pass_draws=0,heat_draws=0,pass_reused=0;
@@ -102,6 +111,13 @@ public:
         unsigned world_draws=0,world_rejected=0,tick_worlds=0,derived_worlds=0;
     } result;
     inline static thread_local Result* executing=nullptr;
+    template<class Device>
+    static HRESULT Upload_Vertex(Device* device,unsigned first,const float* data,unsigned count) noexcept {
+        if (active_vertex && sample_alpha<0)
+            return active_vertex->Upload(device,first,data,count,executing->vs);
+        if (active_vertex) Invalidate_Vertex();
+        return device->SetVertexShaderConstantF(first,data,count);
+    }
     // A second submission owns its own results and timestamps. Source
     // commands are read-only and remain pinned through the second GPU event.
     struct Pass_Totals {
@@ -299,7 +315,11 @@ public:
         transparent=nullptr;
         ++count;
         draws+=draw;
-        meshes+=draw && !std::strcmp(method,"DrawMesh");
+        const bool mesh=draw && !std::strcmp(method,"DrawMesh");
+        meshes+=mesh;
+        // Snapshot the opt-in on ACT. A tape can acquire a paid lease
+        // partway through recording, after an unrelated scene or overlay.
+        item->track_vertex=mesh && independent_registers && tick_geometry;
         return &item->action;
     }
     template<class Fn> bool Push(const char* method,Fn&& fn) noexcept {
@@ -325,17 +345,23 @@ public:
         QueryThreadCycleTime(GetCurrentThread(),&before);
         result.start=Stamp();
         auto* outer=std::exchange(executing,&result);
+        Invalidate_Vertex();
+        Vertex_Registers file; // Per execution, never inherited across generations.
         bool open=false;
         for (auto* c=head;c;c=c->next) {
             if (result.errors && !c->cleanup && !(c->end && open)) continue;
             if (c->draw && !result.first) result.first=Stamp();
+            if (c->track_vertex && !outer && sample_alpha<0) active_vertex=&file;
+            else if (active_vertex) Invalidate_Vertex();
             const auto hr=c->run(*this,c,device);
+            if (FAILED(hr)) Invalidate_Vertex();
             if (c->draw) Note_Draw(hr);
             if (c->begin) open=SUCCEEDED(hr);
             if (c->end) open=false;
             if (hr==D3DERR_DEVICELOST || hr==D3DERR_DEVICENOTRESET) result.lost=hr;
             if (FAILED(hr) && !result.errors++) result.failure=hr;
         }
+        active_vertex=nullptr;
         executing=outer;
         result.end=Stamp();
         if (before && QueryThreadCycleTime(GetCurrentThread(),&after) && after>=before) result.cycles=after-before;
@@ -351,6 +377,9 @@ inline Tape::Result& Results(Tape::Result& original) noexcept {
     return sample_result ? *sample_result : original;
 }
 inline HRESULT Tape::Resample(const Tape& previous,float alpha) noexcept {
+    // Retimed draws can issue direct register restores outside Submit_View.
+    // Keep the entire resample, including failure cleanup, untracked.
+    Invalidate_Vertex();
     const auto& range=previous.world;
     if (sample_result || !range.before || !range.through || !range.draws ||
         previous.device!=device || previous.generation!=generation || previous.frame!=frame ||

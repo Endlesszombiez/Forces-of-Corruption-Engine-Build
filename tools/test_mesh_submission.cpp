@@ -2,6 +2,10 @@
 // Link d3d9.lib and user32.lib. Add WINDOWED with EAW_DEV_BACKGROUND=1
 // to compare overlapping translucent test geometry on a private target.
 #include "game/render/mesh_submission.hpp"
+#include "game/render/frame_mesh.hpp"
+#include <d3dcompiler.h>
+#include <thread>
+#pragma comment(lib,"d3dcompiler.lib")
 #include <array>
 #ifdef NDEBUG
 #error Compile this test with assertions enabled
@@ -156,6 +160,98 @@ void Test_Device() {
             check(buffers[i]->Lock(0,0,&data,0));
             std::memcpy(data,triangle,sizeof triangle);
             check(buffers[i]->Unlock());
+        }
+        // Verify physical register deltas with a real shader. Each pair
+        // repeats both ranges, only the middle register of each range
+        // varies across pairs. A frozen-input render is the negative control.
+        {
+            using namespace engine::graphics::frames;
+            const char program[]=R"(
+                float4 offset : register(c1);
+                float4 tint : register(c73);
+                void main(float4 p : POSITION0, float4 c : COLOR0,
+                          out float4 pos : POSITION0, out float4 color : COLOR0) {
+                    pos=float4(p.x/64-1,1-p.y/64,p.z,1)+offset;
+                    color=c*tint;
+                })";
+            ComPtr<ID3DBlob> bytes,errors;
+            check(D3DCompile(program,sizeof(program)-1,nullptr,nullptr,nullptr,"main","vs_3_0",0,0,&bytes,&errors));
+            ComPtr<IDirect3DVertexShader9> shader;
+            check(device->CreateVertexShader(static_cast<const DWORD*>(bytes->GetBufferPointer()),&shader));
+            const char fragment[]="float4 main(float4 c : COLOR0) : COLOR0 { return c; }";
+            bytes.Reset();
+            errors.Reset();
+            check(D3DCompile(fragment,sizeof(fragment)-1,nullptr,nullptr,nullptr,"main","ps_3_0",0,0,&bytes,&errors));
+            ComPtr<IDirect3DPixelShader9> pixel;
+            check(device->CreatePixelShader(static_cast<const DWORD*>(bytes->GetBufferPointer()),&pixel));
+            check(device->SetPixelShader(pixel.Get()));
+            format[0].Usage=D3DDECLUSAGE_POSITION;
+            ComPtr<IDirect3DVertexDeclaration9> positions;
+            check(device->CreateVertexDeclaration(format,&positions));
+            check(device->SetVertexShader(shader.Get()));
+            auto render=[&](bool compact,bool freeze) {
+                check(device->Clear(0,nullptr,D3DCLEAR_TARGET,0xff000000u,1,0));
+                auto tape=std::make_unique<Tape>();
+                assert(tape->Init(65536));
+                tape->device=device.Get();
+                tape->controls=_mm_getcsr();
+                tape->tick_geometry=std::make_shared<int>(1);
+                independent_registers=compact;
+                assert(tape->Push("BeginScene",[](IDirect3DDevice9* d) noexcept {return d->BeginScene();}));
+                for (unsigned i=0;i<buffers.size();++i) {
+                    auto* data=tape->Optional<float>(24);
+                    assert(data);
+                    const float step=freeze ? 0.f : float(i/2)/32.f;
+                    data[4]=step;
+                    data[16]=1.f-step;
+                    data[17]=step;
+                    data[18]=.5f;
+                    data[19]=1.f;
+                    Mesh mesh{};
+                    mesh.indices=ib;
+                    mesh.stream=buffers[i];
+                    mesh.declaration=positions;
+                    mesh.change_indices=mesh.change_stream=true;
+                    mesh.stride=sizeof(Vertex);
+                    mesh.base={3,1};
+                    mesh.low=mesh.high_count=3;
+                    mesh.high_first=72;
+                    mesh.constants=data;
+                    assert(tape->Push("DrawMesh",std::move(mesh)));
+                }
+                assert(tape->Push("EndScene",[](IDirect3DDevice9* d) noexcept {return d->EndScene();}));
+                independent_registers=false;
+                std::thread worker([&]{ tape->Execute(); });
+                worker.join();
+                assert(!tape->result.errors && tape->result.samples==35 && tape->result.thread!=GetCurrentThreadId());
+                const auto& file=tape->result.vs;
+                if (compact) {
+                    assert(file.requested==70 && file.skipped==34 && file.trimmed==34);
+                    assert(file.registers==210 && file.written==40);
+                } else assert(!file.requested);
+                check(device->GetRenderTargetData(rt.Get(),cpu.Get()));
+                D3DLOCKED_RECT lock{};
+                check(cpu->LockRect(&lock,nullptr,D3DLOCK_READONLY));
+                std::vector<DWORD> pixels(128*128);
+                for (unsigned y=0;y<128;++y)
+                    std::memcpy(pixels.data()+128*y,static_cast<char*>(lock.pBits)+y*lock.Pitch,512);
+                check(cpu->UnlockRect());
+                return pixels;
+            };
+            auto reference=render(false,false);
+            auto frozen=render(false,true);
+            auto compact=render(true,false);
+            assert(reference==compact);
+            unsigned varying=0;
+            for (unsigned i=0;i<reference.size();++i) varying+=reference[i]!=frozen[i];
+            unsigned colored=0;
+            for (auto x:reference) colored+=(x&0xffffff)!=0;
+            std::fprintf(stderr,"Shader diagnostic colored=%u varying=%u\n",colored,varying);
+            assert(varying>2000);
+            std::printf("PASS D3D9 shader tape, 16384 identical pixels, %u changed by c1/c73, 40/210 float4s uploaded\n",
+                        varying);
+            check(device->SetVertexShader(nullptr));
+            check(device->SetPixelShader(nullptr));
         }
         auto paint=[&](bool queued) {
             check(device->Clear(0,nullptr,D3DCLEAR_TARGET,0xff000000u,1,0));

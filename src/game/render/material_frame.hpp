@@ -33,7 +33,9 @@ unsigned Publish_Tick_List(void* page,const void* renderer,unsigned& slot) noexc
 // thread sees only the resulting device state and independently pinned mesh.
 void* Native_Group(void* renderer) noexcept;
 bool Rigid_Material(const void* renderer,const void* asset) noexcept;
+struct Numeric_Run;
 struct Run {
+    Numeric_Run* numeric=nullptr;
     void* previous=nullptr;
     unsigned inherited=0;
     programs::Program* commit=nullptr;

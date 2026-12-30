@@ -1,5 +1,6 @@
 #pragma once
 #include "mesh_render.hpp"
+#include "rigid_parameters.hpp"
 #include "mesh_batch.hpp"
 #include "mesh_lifetime.hpp"
 #include "skin_inputs.hpp"
@@ -140,6 +141,7 @@ public:
         unsigned maps=0,pairs=0,compatible=0,distinct=0,inherited=0;
         unsigned invalid=0,state=0,registers=0,mismatch=0,compact=0,bytes=0;
     } programs;
+    materials::Numeric_Run::Stats numeric;
     Frame()=default;
     Frame(const Frame&)=delete;
     ~Frame() {
@@ -169,6 +171,10 @@ public:
         if (serial && (runs || cut)) std::fprintf(stderr,
             "Fork rigid runs serial=%llu groups=%u tasks=%u recorded=%u inherited=%u cut=%u\n",
             serial,runs,batched,recorded,retained,cut);
+        if (serial && (numeric.draws || numeric.original)) std::fprintf(stderr,
+            "Fork rigid setters serial=%llu draws=%u original=%u issued=%u retained=%u unchanged=%u failed=%u material=%u layout=%u external=%u stale=%u\n",
+            serial,numeric.draws,numeric.original,numeric.issued,numeric.retained,numeric.unchanged,numeric.failed,
+            numeric.material,numeric.layout,numeric.external,numeric.stale);
         if (serial && (programs.maps || programs.invalid)) std::fprintf(stderr,
             "Fork rigid programs serial=%llu maps=%u pairs=%u compatible=%u distinct=%u inherited=%u invalid=%u state=%u registers=%u mismatch=%u compact=%u bytes=%u\n",
             serial,programs.maps,programs.pairs,programs.compatible,programs.distinct,programs.inherited,

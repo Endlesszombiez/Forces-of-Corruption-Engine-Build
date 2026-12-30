@@ -34,6 +34,29 @@ def trace():
 
 
 class TickAssets(unittest.TestCase):
+    def test_register_ownership(self):
+        from tick_assets import register_coverage
+
+        def shader(n):
+            return (f'Fork vertex file serial={n} requested=9 submitted=6 skipped=3 trimmed=2 '
+                    'registers=30 written=12 errors=0\n'
+                    f'Fork rigid setters serial={n} draws=3 original=1 issued=7 retained=4 unchanged=1 '
+                    'failed=0 material=1 layout=0 external=0 stale=0\n')
+
+        log = trace() + shader(1) + shader(2)
+        stats = register_coverage(log)
+        self.assertEqual((stats['pairs'], stats['written'], stats['retained']), (1, 24, 8))
+        for change in ('skipped=4', 'submitted=2', 'trimmed=7', 'written=29', 'requested=30',
+                       'unchanged=4', 'failed=1', 'material=2', 'external=1', 'retained=0'):
+            key = change.partition('=')[0]
+            with self.subTest(change=change), self.assertRaises(RuntimeError):
+                import re
+                register_coverage(re.sub(r'\b' + key + r'=\d+', change, log))
+        for bad in (log + shader(2), trace() + shader(1), log.replace('sequence=7 sync=123 generation=4\n',
+                                                                    'sequence=6 sync=123 generation=4\n', 1)):
+            with self.assertRaises(RuntimeError):
+                register_coverage(bad)
+
     def test_one_publication_two_views(self):
         expected = dict(publications=1, continued=0, leases=2, pairs=1, source_draws=4, translated_draws=4,
                         material_lists=6, material_values=20, binding_differences=0, skipped=1,

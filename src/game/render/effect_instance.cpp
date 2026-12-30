@@ -3,6 +3,7 @@
 #include <cstdio>
 #include "game/render/effect_instance.hpp"
 #include "material_frame.hpp"
+#include "rigid_parameters.hpp"
 #include "material_values.hpp"
 #include "frame_tape.hpp"
 #include "primitive_program.hpp"
@@ -172,7 +173,8 @@ unsigned Run::Begin(void* renderer,void* context,void* constants) {
     auto* raw=asset->Effect;
     ++*p.applied;
     bool clean=true;
-    if (prior && p.binding.count && Same(prior->binding,p.binding) && Still_Bound(p,raw)) {
+    const bool held=prior && p.binding.count && Same(prior->binding,p.binding) && Still_Bound(p,raw);
+    if (held) {
         ++inherited;
     } else {
         for (unsigned i=0;i<p.binding.count;++i) {
@@ -183,11 +185,36 @@ unsigned Run::Begin(void* renderer,void* context,void* constants) {
             clean&=hr==S_OK;
         }
     }
-    if (FAILED(Apply_Effect_Bindings(asset,context,constants))) return 0;
+    // Keep native entry and exit commits. An interior can only inherit
+    // from a clean commit on the very same proxy generation and technique.
+    const bool candidate=numeric && numeric->interior;
+    const bool compiled=candidate && held && Rigid_Material(prior,asset) && numeric->Prepare(asset);
+    if (candidate && !compiled) {
+        auto& s=*numeric->stats;
+        ++s.original;
+        if (!held) ++s.material;
+        else if (!numeric->reason || !std::strcmp(numeric->reason,"stale")) ++s.stale;
+        else if (!std::strcmp(numeric->reason,"external")) ++s.external;
+        else ++s.layout;
+    }
+    const auto status=compiled ? numeric->Apply(asset,context,constants) :
+        Apply_Effect_Bindings(asset,context,constants);
+    if (FAILED(status)) {
+        if (compiled) ++numeric->stats->failed;
+        return 0;
+    }
     // Binding code can replace an effect. Commit only through the current
     // interface, as in Begin_Bound_Effect, and cut inheritance on reload.
     auto* current=asset->Effect;
     if (!current) return 0;
+    // No authored setter, engine setter or external callback has run.
+    // D3DX stays clean, including the shared pool. The next native draw
+    // never has to repair deferred changes, even on an early barrier.
+    if (compiled && !numeric->changed && current==raw && Rigid_Material(renderer,asset)) {
+        ++numeric->stats->unchanged;
+        previous=renderer;
+        return 1;
+    }
     programs::Capture capture(commit);
     if (Slot<HRESULT(*)(void*)>(current,65)(current)==S_OK && clean &&
         current==raw && Rigid_Material(renderer,asset)) previous=renderer;

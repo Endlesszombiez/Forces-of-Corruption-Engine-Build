@@ -1,4 +1,6 @@
 #include "effect_bindings.hpp"
+#include "rigid_parameters.hpp"
+#include <atomic>
 #include "skin_inputs.hpp"
 #include "mesh_world.hpp"
 #include "vulkan_display.hpp"
@@ -36,7 +38,19 @@ public:
     void* Handle;
 };
 static_assert(sizeof(Binding<Engine_Parameter_Kind::World>)==0x10);
-template<Engine_Parameter_Kind Kind> Effect_Binding* Create(void* handle){return new Binding<Kind>(handle);}
+using Kind_Id=Engine_Parameter_Kind;
+constexpr unsigned Kind_Count=unsigned(Kind_Id::World_View_Inverse)+1;
+std::atomic<const void*> known[Kind_Count]{};
+const void* Binding_Table(const void* binding) noexcept {
+    const void* table;
+    std::memcpy(&table,binding,sizeof table);
+    return table;
+}
+template<Engine_Parameter_Kind Kind> Effect_Binding* Create(void* handle){
+    auto* result=new Binding<Kind>(handle);
+    known[unsigned(Kind)].store(Binding_Table(result),std::memory_order_relaxed);
+    return result;
+}
 void* Delete_Base(void* self,std::uint32_t flags){static_cast<Effect_Binding*>(self)->Effect_Binding::~Effect_Binding();if(flags&1)foundation::Deallocate_Sized(self,8);return self;}
 void* Delete_Binding(void* self,std::uint32_t flags){static_cast<Effect_Binding*>(self)->Effect_Binding::~Effect_Binding();if(flags&1)foundation::Deallocate_Sized(self,16);return self;}
 template<Engine_Parameter_Kind Kind> HRESULT Apply_Legacy(void* self,void* owner){return Apply_Engine_Parameter(Kind,Field<void*>(self,8),owner);}
@@ -124,9 +138,22 @@ std::uint8_t* Alternate_Effect_Bindings_Storage() noexcept{return &alternate_bin
 Effect_Binding* Create_Engine_Parameter(const char* semantic,void* handle){
     if(!semantic)return nullptr;for(const auto& e:Semantics)if(_stricmp(e.Name,semantic)==0)return e.Factory(handle);return nullptr;
 }
-HRESULT Apply_Engine_Parameter(Engine_Parameter_Kind kind,void* handle,void* owner){
+static bool Bound(materials::Numeric_Run* run,void* effect,void* handle,const void* value,unsigned available) {
+    return run && run->Keep(value,available,[&](void* out,unsigned size){
+        return Slot<HRESULT(*)(void*,void*,void*,unsigned)>(effect,21)(effect,handle,out,size);
+    });
+}
+static HRESULT Set_Vector(void* effect,void* handle,const void* value,materials::Numeric_Run* run) {
+    return Bound(run,effect,handle,value,16) ? S_OK : Vector(effect,handle,value);
+}
+template<bool Compiled>
+static HRESULT Apply_Parameter(Engine_Parameter_Kind kind,void* handle,void* owner,materials::Numeric_Run* run){
     if(!owner)return E_POINTER;auto* effect=Field<void*>(owner,0x68);if(!effect||!handle)return E_POINTER;
     using K=Engine_Parameter_Kind;const void* matrix=nullptr;
+    auto vector=[&](const void* data) { return Set_Vector(effect,handle,data,Compiled ? run : nullptr); };
+    auto scalar=[&](float data) {
+        return Compiled && Bound(run,effect,handle,&data,4) ? S_OK : Float(effect,handle,data);
+    };
     auto* capture=mesh_world::active;
     if (capture && Field<void*>(owner,0x1e0)!=capture->task) capture=nullptr;
     // These material inputs depend on the original world. They can still
@@ -150,7 +177,8 @@ HRESULT Apply_Engine_Parameter(Engine_Parameter_Kind kind,void* handle,void* own
     if(matrix) {
         const bool rigid=capture && Field<int>(owner,0x90) && !Field<int>(owner,0x88) &&
             !Field<int>(owner,0x8c) && !Field<void*>(owner,0xa8);
-        const auto hr=Slot<HRESULT(*)(void*,void*,const void*,unsigned)>(effect,20)(effect,handle,matrix,64);
+        const auto hr=Compiled && Bound(run,effect,handle,matrix,64) ? S_OK :
+            Slot<HRESULT(*)(void*,void*,const void*,unsigned)>(effect,20)(effect,handle,matrix,64);
         if (capture && (!rigid || FAILED(hr))) capture->semantics|=mesh_world::Fixed_Pose;
         if (rigid && SUCCEEDED(hr)) {
             if (kind==K::World_View_Projection) capture->semantics|=mesh_world::Clip;
@@ -160,36 +188,39 @@ HRESULT Apply_Engine_Parameter(Engine_Parameter_Kind kind,void* handle,void* own
         return hr;
     }
     switch(kind){
-    case K::Eye_Position:return Vector(effect,handle,Transform_Field<void,0x97c>());
+    case K::Eye_Position:return vector(Transform_Field<void,0x97c>());
     case K::Eye_Object_Position:{
-        const auto hr=Vector(effect,handle,leaf::Cached_Product_4DC_35C());
+        const auto hr=vector(leaf::Cached_Product_4DC_35C());
         if (capture) Observe_Object_Vector(effect,handle,*capture,mesh_world::Eye,Transform_Field<void,0x97c>(),hr);
         return hr;
     }
     case K::Cloud_Texture:return Texture(effect,handle,Cloud_Texture());
     case K::Fow_Texture:return Texture(effect,handle,Fog_Of_War_Texture());
     case K::Sky_Texture:return Texture(effect,handle,Sky_Cube_Texture());
-    case K::Cloud_U:return Vector(effect,handle,Lighting_Field<void,0x140a70370>());
-    case K::Cloud_V:return Vector(effect,handle,Lighting_Field<void,0x140a70118>());
-    case K::Fow_U:return Vector(effect,handle,Lighting_Field<void,0x140a701e0>());
-    case K::Fow_V:return Vector(effect,handle,Lighting_Field<void,0x140a700a8>());
+    case K::Cloud_U:return vector(Lighting_Field<void,0x140a70370>());
+    case K::Cloud_V:return vector(Lighting_Field<void,0x140a70118>());
+    case K::Fow_U:return vector(Lighting_Field<void,0x140a701e0>());
+    case K::Fow_V:return vector(Lighting_Field<void,0x140a700a8>());
     case K::Spherical_All:return Slot<HRESULT(*)(void*,void*,const void*,unsigned)>(effect,40)(effect,handle,Combined_Irradiance(),3);
     case K::Spherical_Fill:return Slot<HRESULT(*)(void*,void*,const void*,unsigned)>(effect,40)(effect,handle,Fill_Irradiance(),3);
-    case K::Time:return Float(effect,handle,*Lighting_Field<float,0x140a704d8>());
-    case K::Fog:return Vector(effect,handle,Lighting_Field<void,0x140a70128>());
-    case K::Distance_Fade:return Vector(effect,handle,Lighting_Field<void,0x140a70138>());
-    case K::Shadow_Distance:return Float(effect,handle,Shadow_Distance());
+    case K::Time:return scalar(*Lighting_Field<float,0x140a704d8>());
+    case K::Fog:return vector(Lighting_Field<void,0x140a70128>());
+    case K::Distance_Fade:return vector(Lighting_Field<void,0x140a70138>());
+    case K::Shadow_Distance:return scalar(Shadow_Distance());
     case K::Resolution:{std::uint32_t width,height;leaf::Query_Render_Dimensions_CT(&width,&height);const auto w=static_cast<float>(static_cast<std::int32_t>(width)),h=static_cast<float>(static_cast<std::int32_t>(height));// Scale only the stencil blur kernel. Preserve the texel centers of other passes.
         const float radius=Enhanced_Lighting() && owner==Get_Primitive_Effect(Primitive_Effect::Stencil_Darken_Blur)
             ? .5f*std::clamp(h/1080.f,1.f,2.f) : .5f;
-        const float value[]={w,h,radius/w,radius/h};return Vector(effect,handle,value);}
-    case K::Light_Scale:{constexpr float defaults[]={1,1,1,1};auto* context=Field<std::byte*>(owner,0x1e0);return Vector(effect,handle,context?reinterpret_cast<const float*>(context+0x2c):defaults);}
+        const float value[]={w,h,radius/w,radius/h};return vector(value);}
+    case K::Light_Scale:{constexpr float defaults[]={1,1,1,1};auto* context=Field<std::byte*>(owner,0x1e0);return vector(context?reinterpret_cast<const float*>(context+0x2c):defaults);}
     case K::Wind_Bend:case K::Wind_Grass:{
         auto* context=Field<void*>(owner,0x1d8);if(!context)return E_POINTER;auto* wind=Field<std::byte*>(context,8);if(!wind)return E_POINTER;
-        if(kind==K::Wind_Grass){const auto* d=reinterpret_cast<float*>(wind+0x1ac);const float length=std::sqrt((d[0]*d[0]+d[1]*d[1])+d[2]*d[2]);const float scale=length>0?1.f/length:0.f;const float value[]={scale*d[0],scale*d[1],scale*d[2],length};return Vector(effect,handle,value);}
-        auto* bend=Field<std::byte*>(owner,0x1e0);if(!bend)return E_POINTER;float input[4];std::memcpy(input,bend+0x3c,16);float value[4];Evaluate_Wind_Vector(wind,input,value);value[3]=1.f/(input[3]*input[3]);return Vector(effect,handle,value);}
+        if(kind==K::Wind_Grass){const auto* d=reinterpret_cast<float*>(wind+0x1ac);const float length=std::sqrt((d[0]*d[0]+d[1]*d[1])+d[2]*d[2]);const float scale=length>0?1.f/length:0.f;const float value[]={scale*d[0],scale*d[1],scale*d[2],length};return vector(value);}
+        auto* bend=Field<std::byte*>(owner,0x1e0);if(!bend)return E_POINTER;float input[4];std::memcpy(input,bend+0x3c,16);float value[4];Evaluate_Wind_Vector(wind,input,value);value[3]=1.f/(input[3]*input[3]);return vector(value);}
     default:return E_INVALIDARG;
     }
+}
+HRESULT Apply_Engine_Parameter(Engine_Parameter_Kind kind,void* handle,void* owner){
+    return Apply_Parameter<false>(kind,handle,owner,nullptr);
 }
 HRESULT Discover_Effect_Bindings(void* owner) noexcept{
     if(!owner)return E_POINTER;Clear_Effect_Engine_Parameters(owner);Reset_Handles(owner);
@@ -219,7 +250,71 @@ std::uint8_t* Copy_Indexed_Transforms(void* self,std::int32_t* count){
     return skin_inputs::Copy(*static_cast<Transform_State*>(self),count,indexed_transforms,
                              skin_inputs::Binding::active && self==&Transforms());
 }
-HRESULT Apply_Effect_Bindings(void* owner,void* context_a,void* context_b){
+namespace {
+constexpr unsigned Light_Offsets[]={0xb8,0xc0,0xd8,0xf0,0x108,0x120};
+unsigned Numeric_Width(void* effect,void* handle,Kind_Id kind) {
+    Effect_Parameter_Description d{};
+    if (!handle || Slot<HRESULT(*)(void*,void*,Effect_Parameter_Description*)>(effect,4)(effect,handle,&d)!=S_OK ||
+        d.Flags || d.Type!=3 || d.StructMembers || d.Elements || d.Rows*d.Columns*4!=d.Bytes) return 0;
+    if (kind>=Kind_Id::World)
+        return (d.Class==2 || d.Class==3) && d.Rows==4 && d.Columns==4 ? 64 : 0;
+    if (kind==Kind_Id::Time || kind==Kind_Id::Shadow_Distance)
+        return d.Class==0 && d.Bytes==4 ? 4 : 0;
+    return d.Class==1 && d.Rows==1 && (d.Columns==3 || d.Columns==4) ? d.Bytes : 0;
+}
+}
+// Only compiler-created numeric bindings may avoid virtual dispatch. Check
+// the actual list, handles and installed technique before every interior.
+// A rejected layout stays on native dispatch for the rest of this run.
+bool materials::Numeric_Run::Prepare(void* owner) {
+    using K=Kind_Id;
+    auto* raw=Field<void*>(owner,0x68);
+    auto* selected=Field<void*>(owner,0x70);
+    const auto revision=Field<unsigned>(owner,0x1b0);
+    const auto flags=_mm_getcsr()&~63u;
+    const auto& list=Field<game_stl::Vector<Effect_Binding*>>(owner,0x138);
+    const auto size=list.First ? list.Last-list.First : 0;
+    auto reject=[&](const char* why) { rejected=true;reason=why;return false; };
+    if (rejected) return false;
+    if (!raw || !selected || !Field<int>(owner,0x90) || Field<void*>(owner,0xa8) ||
+        Slot<void*(*)(void*)>(raw,59)(raw)!=selected) return reject("stale");
+    if (size<1 || size>32) return reject("layout");
+    if (effect && (effect!=raw || technique!=selected || generation!=revision || controls!=flags || size!=count))
+        return reject("stale");
+    for (unsigned i=0;i<size;++i) {
+        auto* binding=list.First[i];
+        if (!binding) return reject("layout");
+        const auto* table=Binding_Table(binding);
+        auto& item=bindings[i];
+        if (!effect) {
+            unsigned k=0;
+            while (k<Kind_Count && known[k].load(std::memory_order_relaxed)!=table) ++k;
+            if (!table || k==Kind_Count) return reject("layout");
+            const auto kind=K(k);
+            if (kind==K::Cloud_Texture || kind==K::Sky_Texture || kind==K::Fow_Texture ||
+                kind==K::Resolution || kind==K::Wind_Bend || kind==K::Wind_Grass) return reject("external");
+            auto* handle=Field<void*>(binding,8);
+            if (!handle) return reject("layout");
+            item={table,handle,kind,Numeric_Width(raw,handle,kind)};
+        } else if (item.table!=table || item.handle!=Field<void*>(binding,8)) return reject("stale");
+    }
+    for (unsigned i=0;i<6;++i) {
+        auto* handle=Field<void*>(owner,Light_Offsets[i]);
+        if (effect && handle!=lights[i]) return reject("stale");
+        if (!effect) {
+            lights[i]=handle;
+            widths[i]=Numeric_Width(raw,handle,K::Eye_Position);
+        }
+    }
+    count=unsigned(size);
+    effect=raw;
+    technique=selected;
+    generation=revision;
+    controls=flags;
+    return true;
+}
+template<bool Compiled>
+static HRESULT Apply_Bindings(void* owner,void* context_a,void* context_b,materials::Numeric_Run* run){
     if(!owner)return E_POINTER;auto* effect=Field<void*>(owner,0x68);if(!effect)return E_POINTER;
     Field<void*>(owner,0x1d8)=context_a;Field<void*>(owner,0x1e0)=context_b;
     // DIR_LIGHT_OBJ_VEC is applied outside the generic binding list.
@@ -228,26 +323,53 @@ HRESULT Apply_Effect_Bindings(void* owner,void* context_a,void* context_b){
         capture->semantics|=mesh_world::Fixed_Pose;
     struct Reset{void* Owner;~Reset(){Field<void*>(Owner,0x1d8)=nullptr;Field<void*>(Owner,0x1e0)=nullptr;}}reset{owner};
     if(Field<int>(owner,0x90)==0){if(!Device())return D3DERR_INVALIDCALL;leaf::Flush_Dirty_Transforms(0);}
-    auto& bindings=Field<game_stl::Vector<Effect_Binding*>>(owner,0x138);
-    for(std::size_t i=0;bindings.First!=bindings.Last&&i<static_cast<std::size_t>(bindings.Last-bindings.First);++i){const auto hr=bindings.First[i]->Apply(owner);if(FAILED(hr))return hr;}
-    if(auto* handle=Field<void*>(owner,0xa8)){
-        const auto count=Field<unsigned>(owner,0xa4);
-        if(alternate_bindings){std::int32_t copied=0;auto* data=Copy_Indexed_Transforms(&Transforms(),&copied);if(!data||copied<0||copied>85)return D3DERR_INVALIDCALL;leaf::Cache_Vertex_Shader_Constants(0,data,static_cast<unsigned>(copied*3));}
-        else {auto* pointers=Transform_Pointers(&Transforms());if(!pointers||count>256)return D3DERR_INVALIDCALL;const auto hr=Slot<HRESULT(*)(void*,void*,const void*,unsigned)>(effect,42)(effect,handle,pointers,count);if(FAILED(hr))return hr;}
+    if constexpr (Compiled) {
+        for (unsigned i=0;i<run->count;++i) {
+            const auto& item=run->bindings[i];
+            run->width=item.bytes;
+            if (item.kind==Kind_Id::Spherical_All || item.kind==Kind_Id::Spherical_Fill) {
+                // D3DX SetMatrixArray has its own layout conversion.
+                ++run->stats->issued;
+                run->changed=true;
+            }
+            const auto hr=Apply_Parameter<true>(item.kind,item.handle,owner,run);
+            if (FAILED(hr)) return hr;
+        }
+    } else {
+        auto& bindings=Field<game_stl::Vector<Effect_Binding*>>(owner,0x138);
+        for(std::size_t i=0;bindings.First!=bindings.Last&&i<static_cast<std::size_t>(bindings.Last-bindings.First);++i){const auto hr=bindings.First[i]->Apply(owner);if(FAILED(hr))return hr;}
+        if(auto* handle=Field<void*>(owner,0xa8)){
+            const auto count=Field<unsigned>(owner,0xa4);
+            if(alternate_bindings){std::int32_t copied=0;auto* data=Copy_Indexed_Transforms(&Transforms(),&copied);if(!data||copied<0||copied>85)return D3DERR_INVALIDCALL;leaf::Cache_Vertex_Shader_Constants(0,data,static_cast<unsigned>(copied*3));}
+            else {auto* pointers=Transform_Pointers(&Transforms());if(!pointers||count>256)return D3DERR_INVALIDCALL;const auto hr=Slot<HRESULT(*)(void*,void*,const void*,unsigned)>(effect,42)(effect,handle,pointers,count);if(FAILED(hr))return hr;}
+        }
     }
-    auto bind=[&](std::size_t offset,const void* value)->HRESULT{auto* handle=Field<void*>(owner,offset);return handle?Vector(effect,handle,value):S_OK;};
-    auto hr=bind(0xb8,Lighting_Field<void,0x140a70080>());if(FAILED(hr))return hr;
-    hr=bind(0xc0,Lighting_Field<void,0x140a700b8>());if(FAILED(hr))return hr;
-    hr=bind(0xd8,Lighting_Field<void,0x140a703b8>());if(FAILED(hr))return hr;
-    hr=bind(0xf0,Lighting_Field<void,0x140a700e8>());if(FAILED(hr))return hr;
-    if(Field<void*>(owner,0x108)){hr=bind(0x108,Transformed_Light_Basis(false,0));if(FAILED(hr))return hr;}
+    auto bind=[&](unsigned i,const void* value)->HRESULT{
+        auto* handle=Compiled ? run->lights[i] : Field<void*>(owner,Light_Offsets[i]);
+        if (!handle) return S_OK;
+        if constexpr (Compiled) run->width=run->widths[i];
+        return Set_Vector(effect,handle,value,Compiled ? run : nullptr);
+    };
+    auto hr=bind(0,Lighting_Field<void,0x140a70080>());if(FAILED(hr))return hr;
+    hr=bind(1,Lighting_Field<void,0x140a700b8>());if(FAILED(hr))return hr;
+    hr=bind(2,Lighting_Field<void,0x140a703b8>());if(FAILED(hr))return hr;
+    hr=bind(3,Lighting_Field<void,0x140a700e8>());if(FAILED(hr))return hr;
+    if(Field<void*>(owner,0x108)){hr=bind(4,Transformed_Light_Basis(false,0));if(FAILED(hr))return hr;}
     if(auto* handle=Field<void*>(owner,0x120)){
-        hr=bind(0x120,Transformed_Light_Basis(true,0));
+        hr=bind(5,Transformed_Light_Basis(true,0));
         if (auto* capture=mesh_world::active; capture && capture->task==context_b)
             Observe_Object_Vector(effect,handle,*capture,mesh_world::Light,Lighting_Field<void,0x140a700e8>(),hr);
         if(FAILED(hr))return hr;
     }
     return S_OK;
+}
+HRESULT materials::Numeric_Run::Apply(void* owner,void* context,void* task) {
+    ++stats->draws;
+    changed=false;
+    return Apply_Bindings<true>(owner,context,task,this);
+}
+HRESULT Apply_Effect_Bindings(void* owner,void* context_a,void* context_b){
+    return Apply_Bindings<false>(owner,context_a,context_b,nullptr);
 }
 }
 #include "core/hook.hpp"

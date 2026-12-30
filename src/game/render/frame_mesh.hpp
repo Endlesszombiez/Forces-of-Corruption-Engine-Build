@@ -36,8 +36,8 @@ struct Mesh : mesh_inputs::Pins {
         if (bind_indices && FAILED(hr=device->SetIndices(pins.indices.Get()))) return hr;
         if (bind_stream && FAILED(hr=device->SetStreamSource(0,pins.stream.Get(),0,stride))) return hr;
         if (FAILED(hr=device->SetVertexDeclaration(pins.declaration.Get()))) return hr;
-        if (low && FAILED(hr=device->SetVertexShaderConstantF(0,upload,low))) return hr;
-        if (high_count && FAILED(hr=device->SetVertexShaderConstantF(
+        if (low && FAILED(hr=Tape::Upload_Vertex(device,0,upload,low))) return hr;
+        if (high_count && FAILED(hr=Tape::Upload_Vertex(device,
             high_first,upload+4*low,high_count))) return hr;
         const auto range=Geometry();
         hr=device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST,0,0,range.vertices,0,range.triangles);

@@ -971,6 +971,8 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
             print('Paid assets', coverage(assets), flush=True)
             print('Indexed tasks', batches(gameplay, check_dense=independent_registers), flush=True)
             if independent_registers:
+                from tick_assets import register_coverage
+                print('Shader CPU replay', register_coverage(gameplay), flush=True)
                 print('Projected view CPU replay', projected_coverage(gameplay, check_states=True), flush=True)
         if independent_registers:
             print('Independent packed registers', independent_coverage(gameplay), flush=True)
