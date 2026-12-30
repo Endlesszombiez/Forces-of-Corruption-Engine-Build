@@ -1272,7 +1272,12 @@ void Probe_Menu_Input() {
             const UINT messages[]={WM_MOUSEMOVE,WM_RBUTTONDOWN,WM_RBUTTONUP,WM_KEYDOWN,WM_KEYUP};
             const WPARAM buttons[]={0,MK_RBUTTON,0,WPARAM(key),WPARAM(key)};
             const LPARAM arguments[]={point,point,point,1,0xc0000001};
-            Require_Menu(PostMessageW(window,messages[next],buttons[next],arguments[next])!=0,"Matched input failed");
+            // This hook runs just after Pump_Messages. A posted event could
+            // otherwise land after an already-due simulation step. Dispatch
+            // through the normal window procedure while still on its owner.
+            Require_Menu(GetWindowThreadProcessId(window,nullptr)==GetCurrentThreadId() &&
+                         sync==schedule[next],"Missed matched input boundary");
+            SendMessageW(window,messages[next],buttons[next],arguments[next]);
             std::fprintf(stderr,"Fork matched input step=%u sync=%u\n",next,sync);
             if (++next==5) step=Step::Done;
             return;

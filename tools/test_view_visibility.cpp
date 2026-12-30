@@ -535,7 +535,10 @@ int main() {
             assert(scope.Bind(f.get(),&target,&b,dynamic,second)==(ticks.mutation==Cull_Mutation));
             return true;
         };
-        assert(bind_shadow(a) && !bind_shadow(b));
+        assert(bind_shadow(a) && !bind_shadow(b) && !bind_shadow(Frustum(40)));
+        ticks.verify=false;
+        assert(!bind_shadow(Frustum(.01f)));
+        ticks.verify=true;
         ++job->tick.sequence;
         assert(!bind_shadow(a));
         --job->tick.sequence;

@@ -51,6 +51,17 @@ class TickShadowOrders(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 validate(log, verify=verify)
 
+    def test_refit_cannot_satisfy_exact_fit(self):
+        refit = VALID.replace('sun fit', 'sun refit').replace('fits=1 checked=1', 'fits=1 checked=0')
+        with self.assertRaises(RuntimeError):
+            validate(refit)
+        totals = validate(VALID + hidden_pair(refit))
+        self.assertEqual((totals['fits'], totals['pairs'], totals['refits'], totals['occluded']), (1, 1, 1, 1))
+        for bad in (refit.replace('fits=1', 'fits=0'), refit.replace('fits=1 checked=0', 'fits=1 checked=1'),
+                    refit.replace('reused=1 branches=2', 'reused=0 branches=0'), FIT + refit):
+            with self.assertRaises(RuntimeError):
+                validate(VALID + hidden_pair(bad))
+
     def test_fallback_and_nonfit(self):
         for reason in ('late', 'bounds', 'tick_generation', 'membership', 'dispatch'):
             token = PAIR if reason in ('membership', 'dispatch') else FIT + PAIR

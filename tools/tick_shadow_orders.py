@@ -11,6 +11,7 @@ from tick_assets import LEASE, schema
 
 
 FIT = schema('sun fit', 'sequence serial sync generation thread queued started classified end collect collected fits checked')
+REFIT = schema('sun refit', 'sequence serial sync generation thread queued started classified end collect collected fits checked')
 ORDER = schema('sun order', 'sequence serial tree visible thread bound checked reused branches updated')
 FALLBACK = re.compile(r'Fork sun fallback serial=[0-9]+ reason=[a-z]+(?:_[a-z]+)*')
 MISS = re.compile(r'Fork sun miss serial=[0-9]+ tree=[01] reason=[a-z]+(?:_[a-z]+)*')
@@ -21,7 +22,9 @@ def validate(gameplay, verify=True):
     """Only a successful, unpinned display can prove a visible two-tree overlap."""
     fits, orders, misses, fallbacks = ({} for _ in range(4))
     frames, displays, leases, lists = ({} for _ in range(4))
+    refits = {}
     patterns = (
+        ('Fork sun refit', REFIT, refits),
         ('Fork sun fit', FIT, fits), ('Fork sun order', ORDER, orders),
         ('Fork sun fallback', FALLBACK, fallbacks), ('Fork sun miss', MISS, misses),
         ('Fork replay ', FRAME, frames), ('Fork present ', PRESENT, displays),
@@ -56,10 +59,14 @@ def validate(gameplay, verify=True):
         else:
             require(not line.startswith('Fork sun '), 'Unexpected ' + line)
 
+    require(fits.keys().isdisjoint(refits), 'Primary fit and refit on the same display')
+    exact = len(fits)
+    fits.update(refits)
     expected = {(n, i) for n, job in fits.items() if job['fits'] and n not in fallbacks for i in (0, 1)}
     require(expected == orders.keys() | misses.keys() and orders.keys().isdisjoint(misses),
             'Missing or unexpected primary shadow tree outcome')
-    totals = Counter(jobs=len(fits), fits=0, orders=len(orders), pairs=0, occluded=0,
+    totals = Counter(jobs=exact, fits=0, orders=len(orders), pairs=0, occluded=0,
+                     refits=len(refits), repaired_pairs=0, repaired_overlap=0, repaired_visible=0,
                      visible=0, overlapping=0, overlap_ns=0, queue_ns=0, work_ns=0,
                      fit_ns=0, classify_ns=0, collect_ns=0, reused=0, branches=0, updated=0)
     for n in fits.keys() | fallbacks.keys():
@@ -84,12 +91,13 @@ def validate(gameplay, verify=True):
         require(job['sequence'] and job['sync'] == frame['sync'] and job['generation'] == frame['generation']
                 and (not lease or all(lease[k] == job[k] for k in ('sync', 'generation', 'sequence')))
                 and job['thread'] not in (0, frame['producer'], frame['consumer'])
-                and job['checked'] == int(verify) and job['fits'] in (0, 1)
+                and job['checked'] == int(verify and n not in refits) and job['fits'] in (0, 1)
+                and (n not in refits or job['fits'])
                 and job['line'] < present['line']
                 and 0 < job['queued'] <= job['started'] <= job['classified'] <= job['end']
                 <= job['collected'] <= frame['queued'] and job['queued'] <= job['collect'] <= job['collected'],
                 f'Invalid primary shadow fit {n}')
-        totals.update(fits=job['fits'], queue_ns=job['started'] - job['queued'],
+        totals.update(fits=job['fits'] if n not in refits else 0, queue_ns=job['started'] - job['queued'],
                       work_ns=job['end'] - job['started'], fit_ns=job['classified'] - job['started'],
                       classify_ns=job['end'] - job['classified'], collect_ns=job['collected'] - job['collect'])
         if fallback or not job['fits']:
@@ -109,6 +117,7 @@ def validate(gameplay, verify=True):
                     and outcome['sequence'] == job['sequence'] and outcome['thread'] == job['thread']
                     and outcome['checked'] == 1 and outcome['visible'] <= limit <= 16384
                     and outcome['reused'] <= limit and outcome['branches'] <= 16384
+                    and (n not in refits or not outcome['visible'] or outcome['branches'] or outcome['reused'])
                     and outcome['updated'] <= limit + 16384
                     and bound <= outcome['bound'] <= frame['queued'], f'Invalid primary shadow order {key}')
             bound = outcome['bound']
@@ -119,6 +128,12 @@ def validate(gameplay, verify=True):
             totals['occluded'] += 1
             continue
         visible = orders[n, 0]['visible'] + orders[n, 1]['visible']
+        if n in refits:
+            # A serial fit with partially reused worker classifications
+            # never satisfies the independent fit coverage requirement.
+            overlap = job['end'] - max(job['started'], job['collect'])
+            totals.update(repaired_pairs=1, repaired_visible=visible, repaired_overlap=int(visible > 0 and overlap > 0))
+            continue
         totals.update(pairs=1, visible=visible)
         if visible:
             overlap = job['end'] - max(job['started'], job['collect'])

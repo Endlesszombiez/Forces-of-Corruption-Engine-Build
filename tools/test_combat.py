@@ -1181,7 +1181,7 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_rep
                 re.findall(r'Fork live skirmish seed=(\d+)', report) == [str(seed)], 'Live skirmish seed or roster mismatch')
         posted = re.findall(r'Fork matched input step=(\d+) sync=(\d+)', gameplay)
         require(posted == [(str(i), str(v)) for i, v in enumerate((360, 366, 374, 380, 383))]
-                and len(ticks) == 2 and 99 <= ticks[0] <= 103 and 372 <= ticks[1] <= 376,
+                and len(ticks) == 2 and ticks == donor_ticks and 99 <= ticks[0] <= 103 and 372 <= ticks[1] <= 376,
                 f'Unexpected scheduled orders {posted}, actual event ticks {ticks}')
         print('Verified live seed, map, options and roster. Event ticks', ticks, 'same as donor', ticks == donor_ticks, flush=True)
     if station_upgrade:

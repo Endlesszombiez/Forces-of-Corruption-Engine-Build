@@ -221,22 +221,33 @@ struct Shadow_Sample {
       request.generation!=to->generation || request.frame!=to->frame ||
       !request.end || !request.thread || request.thread==GetCurrentThreadId() ? "generation" :
       ((request.controls^_mm_getcsr())&~63u) ? "controls" :
-      std::memcmp(&bounds,fit.bounds,sizeof fit.bounds) ? "bounds" :
       std::memcmp(&target,&fit.initial,sizeof target) || !view || std::memcmp(view,&fit.view,sizeof fit.view) ? "camera" :
       std::memcmp(&direction,fit.direction,sizeof fit.direction) || std::memcmp(&distance,&fit.distance,sizeof distance) ?
       "lighting" : nullptr;
   if (miss) { Miss(miss); return native(); }
-  if (verify) {
+  const bool refit=std::memcmp(&bounds,fit.bounds,sizeof fit.bounds)!=0;
+  if (refit) {
+   // Do not install a predicted camera or workspace if the scene changed.
+   // The light traversal can still use individually certified decisions.
    const auto actual=native();
-   if (!fit.Matches(actual,target)) { Miss("mismatch"); return actual; }
-  } else fit.Publish();
-  target=fit.output;
+   if (!primary || !visibility::ticks.verify || !fit.fits || !actual) {
+    Miss("bounds");
+    return actual;
+   }
+  } else {
+   if (verify) {
+    const auto actual=native();
+    if (!fit.Matches(actual,target)) { Miss("mismatch"); return actual; }
+   } else fit.Publish();
+   target=fit.output;
+  }
   if (primary) sun=done;
   else orders=&request;
   std::fprintf(stderr,"Fork %s=%llu serial=%llu sync=%u generation=%llu thread=%u queued=%lld started=%lld classified=%lld end=%lld collect=%lld collected=%lld fits=%u checked=%u\n",
-   primary ? "sun fit sequence" : "shadow fit source",primary ? sequence : request.source,
+   refit ? "sun refit sequence" : primary ? "sun fit sequence" : "shadow fit source",
+   primary ? sequence : request.source,
    serial,request.frame,request.generation,request.thread,request.queued,done->started,request.start,
-   request.end,collection,collected,unsigned(fit.fits),unsigned(verify));
+   request.end,collection,collected,unsigned(fit.fits),unsigned(verify && !refit));
   return fit.fits;
  }
 };

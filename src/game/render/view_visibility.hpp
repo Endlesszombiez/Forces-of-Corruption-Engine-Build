@@ -534,7 +534,7 @@ struct Tick_Shadow {
             // hidden from this light, even on a partial ACT rebind.
             for (unsigned j=0;j<t.size;++j) t.nodes[j].state=0;
             std::memcpy(&t.view,i ? camera.FullFrustum : camera.Frustum,sizeof t.view);
-            t.Classify();
+            t.Classify(true);
         }
     }
 };
@@ -744,7 +744,10 @@ struct Collection {
         if (!planes) return miss("planes");
         const bool exact=!std::memcmp(tree.view.Planes,static_cast<const std::byte*>(planes)+offsetof(Camera_Frustum,Planes),
                                       sizeof tree.view.Planes);
-        if (tick && !exact && (sun || !tree.range.Contains(planes))) return miss("planes");
+        // A changed final box always uses the exact live fit. Only the
+        // classifications proven stable across its actual planes can
+        // survive. Select recomputes all remaining decisions in live order.
+        if (tick && !exact && ((sun && !ticks.verify) || !tree.range.Contains(planes))) return miss("planes");
         Tree::Selection selected_stats{};
         const auto* directory=tick ? (!after_drain && ticks.mutation==Cull_Mutation ? ticks.local.get() : nullptr) :
             (previous.Matches(*from,scene,epoch,revision,birth) ? previous.local.get() : nullptr);
