@@ -147,15 +147,24 @@ RESAMPLE = re.compile(
     r'worlds=(\d+) quads=(\d+) status=(-?\d+) errors=(\d+)')
 
 
+PROGRAM_MODES = ('program-verify', 'program')
+TRANSPARENT_MODES = ('closures', 'exact', 'resolve', *PROGRAM_MODES)
+
+
 def transparent_coverage(log, policy, start=0, stop=2**32):
     from analyze_frame_overlap import FRAME
 
-    keys = 'sync serial runs ops bytes draws heat reused recorded submitted capacity'.split()
-    pattern = '^Fork transparent ' + ' '.join(k + r'=(\d+)' for k in keys) + r'$'
-    records = re.findall(pattern, log, re.M)
-    require(len(records) == log.count('Fork transparent '), 'Malformed transparent pass trace')
+    def measured(label, fields):
+        keys = ('sync', 'serial', *fields)
+        prefix = f'Fork {label} '
+        pattern = '^' + prefix + ' '.join(k + r'=(\d+)' for k in keys) + r'$'
+        records = re.findall(pattern, log, re.M)
+        require(len(records) == log.count(prefix), f'Malformed {label} pass trace')
+        return [dict(zip(keys, map(int, r), strict=True)) for r in records if start <= int(r[0]) < stop]
+
+    fields = 'runs ops bytes draws heat reused recorded submitted capacity'.split()
     frames = [m for m in FRAME.finditer(log) if start <= int(m[1]) < stop]
-    rows = [dict(zip(keys, map(int, r), strict=True)) for r in records if start <= int(r[0]) < stop]
+    rows = measured('transparent', fields)
     require(frames and len(frames) == len(rows), 'Incomplete transparent pass trace')
     for m, row in zip(frames, rows, strict=True):
         require((row['sync'], row['serial']) == (int(m[1]), int(m[2])) and m[3] == 'worker'
@@ -166,12 +175,30 @@ def transparent_coverage(log, policy, start=0, stop=2**32):
                 and row['runs'] <= row['ops'] and bool(row['runs']) == bool(row['ops'])
                 and 16 * row['ops'] <= row['bytes'] <= int(m[6]) and not row['capacity'],
                 f'Unaccounted transparent work {row}')
-    stats = {k: sum(r[k] for r in rows) for k in keys[2:]}
+    stats = {k: sum(r[k] for r in rows) for k in fields}
     if policy == 'closures':
         require(not any(stats.values()), 'Unexpected compact pass in closure control')
     else:
         require(stats['draws'] and stats['ops'] > stats['runs'], 'No compact transparent draw sequences')
-        require(bool(stats['reused']) == (policy == 'resolve'), 'Unexpected transparent state reuse')
+        require(bool(stats['reused']) == (policy in ('resolve', *PROGRAM_MODES)), 'Unexpected transparent state reuse')
+
+    # A frame can have several phase-8 buckets, and a bucket without calls emits no line.
+    # Match by both IDs because multiple frames can share the same simulation tick.
+    if policy in PROGRAM_MODES:
+        emitted = {(r['sync'], r['serial']) for r in rows}
+        categories = 'captured compared replayed skipped inputs unsupported unstable failed'.split()
+        fields = 'calls captured compared replayed ops skipped inputs unsupported unstable failed'.split()
+        buckets = measured('programs', fields)
+        for b in buckets:
+            require((b['sync'], b['serial']) in emitted, f'Unmatched program bucket {b}')
+            require(b['calls'] > 0 and b['calls'] == sum(b[k] for k in categories) and not b['failed'],
+                    f'Unaccounted or failed program work {b}')
+            require(b['ops'] >= b['replayed'] and bool(b['ops']) == bool(b['replayed']),
+                    f'Incorrect program setup count {b}')
+        totals = {k: sum(b[k] for b in buckets) for k in fields}
+        require(totals['captured'] and totals['compared'], 'Missing program capture or comparison')
+        require(bool(totals['replayed']) == (policy == 'program'), 'Unexpected program replay coverage')
+        stats['programs'] = dict(buckets=len(buckets), **totals)
     return dict(policy=policy, frames=len(rows), **stats)
 
 

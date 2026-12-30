@@ -26,12 +26,13 @@ public:
 };
 class Primitive_Draw_Scope {
     unsigned Kind;int Quality;
+    programs::Draw* Program;
     std::uint8_t Fog;
     bool Active=true;
 public:
     HRESULT Status;
-    Primitive_Draw_Scope(unsigned kind,int alternate,int cull,int quality,bool lighting=false):Kind(kind),Quality(quality) {
-        Status=static_cast<HRESULT>(Begin_Primitive_Mode(kind,alternate,cull,quality));
+    Primitive_Draw_Scope(unsigned kind,int alternate,int cull,int quality,bool lighting=false,programs::Draw* program=nullptr):Kind(kind),Quality(quality),Program(program) {
+        Status=static_cast<HRESULT>(Begin_Primitive_Mode(kind,alternate,cull,quality,Program));
         Fog=Fog_Enable();
         const auto fog=static_cast<HRESULT>(Set_Fog_Enable(0));
         const auto light=static_cast<HRESULT>(Set_Render_State(137,lighting?1:0));
@@ -40,10 +41,10 @@ public:
     }
     HRESULT Finish(HRESULT result) {
         Active=false;
-        const auto end=static_cast<HRESULT>(End_Primitive_Mode(Kind,Quality));
+        const auto end=static_cast<HRESULT>(End_Primitive_Mode(Kind,Quality,Program));
         const auto fog=static_cast<HRESULT>(Set_Fog_Enable(Fog));
         return FAILED(result)?result:FAILED(end)?end:fog;
     }
-    ~Primitive_Draw_Scope() noexcept {if(Active){try{End_Primitive_Mode(Kind,Quality);}catch(...){}try{Set_Fog_Enable(Fog);}catch(...){}}}
+    ~Primitive_Draw_Scope() noexcept {if(Active){try{End_Primitive_Mode(Kind,Quality,Program);}catch(...){}try{Set_Fog_Enable(Fog);}catch(...){}}}
 };
 }

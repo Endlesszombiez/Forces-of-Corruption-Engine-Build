@@ -18,6 +18,42 @@ def update(sync, ms):
 
 
 class BattleFrames(unittest.TestCase):
+    def test_transparent_program_buckets(self):
+        from test_combat import transparent_coverage
+        from test_frame_overlap import replay
+
+        frame = (replay(7) + 'Fork transparent sync=123 serial=7 runs=3 ops=14 bytes=400 draws=4 heat=1 '
+                 'reused=2 recorded=14 submitted=4 capacity=0\n')
+        # Two buckets on one frame, another frame on the same sync with no phase-8 calls.
+        frames = frame + frame.replace('serial=7', 'serial=8')
+        capture = ('Fork programs sync=123 serial=7 calls=5 captured=1 compared=0 replayed=0 ops=0 '
+                   'skipped=1 inputs=1 unsupported=1 unstable=1 failed=0\n')
+        compare = ('Fork programs sync=123 serial=7 calls=2 captured=0 compared=2 replayed=0 ops=0 '
+                   'skipped=0 inputs=0 unsupported=0 unstable=0 failed=0\n')
+        execute = compare.replace('compared=2 replayed=0 ops=0', 'compared=0 replayed=2 ops=7')
+        verify = frames + capture + compare
+        # No replay credit before the interval or at its exclusive upper bound.
+        outside = execute.replace('sync=123', 'sync=122') + execute.replace('sync=123', 'sync=125')
+        stats = transparent_coverage(verify + outside, 'program-verify', 123, 125)
+        self.assertEqual(stats['frames'], 2)
+        self.assertEqual(stats['programs'], dict(buckets=2, calls=7, captured=1, compared=2, replayed=0,
+                                                 ops=0, skipped=1, inputs=1, unsupported=1, unstable=1, failed=0))
+        good = verify + execute
+        stats = transparent_coverage(good, 'program', 123, 125)
+        self.assertEqual((stats['ops'], stats['programs']['ops'], stats['programs']['replayed']), (28, 7, 2))
+        for bad in (verify + outside, frames + execute, frames + capture + execute, frames + compare + execute,
+                    good.replace('reused=2', 'reused=0'), good.replace('calls=5', 'calls=6'),
+                    good.replace('unstable=1 failed=0', 'unstable=0 failed=1'),
+                    good.replace('ops=7', 'ops=1'), good.replace('ops=7', 'ops=0'),
+                    good.replace('ops=0', 'ops=1'), good.replace('inputs=1', 'inputs=?'),
+                    good + compare.replace('calls=2 captured=0 compared=2', 'calls=0 captured=0 compared=0'),
+                    good + execute.replace('serial=7', 'serial=9'), good + execute.replace('sync=123', 'sync=124')):
+            with self.assertRaises(RuntimeError):
+                transparent_coverage(bad, 'program', 123, 125)
+        for bad in (frames, good, verify.replace('ops=0', 'ops=1'), verify.replace('compared=2', 'compared=3')):
+            with self.assertRaises(RuntimeError):
+                transparent_coverage(bad, 'program-verify', 123, 125)
+
     def test_pose_batch_coverage(self):
         from test_battle_distribution import pose_batch
         paid = 'Fork tick poses sync=9 step=9\n'

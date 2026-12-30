@@ -1,5 +1,6 @@
 #include "game/render/frame_handoff.hpp"
 #include "game/render/transparent_pass.hpp"
+#include "game/render/primitive_program_session.hpp"
 #include "game/anim/pose_publication.hpp"
 #include "game/render/view_visibility.hpp"
 #include "game/render/hierarchy_model.hpp"
@@ -1346,6 +1347,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                         engine::development::Environment("EAW_FORK_TICK_CULL")=="verify";
                     const auto transparent=engine::graphics::frames::scene_reuse ?
                         engine::development::Environment("EAW_FORK_TRANSPARENT_PASS") : "closures";
+                    engine::graphics::programs::mode=transparent=="program-verify" ? 1u : transparent=="program" ? 2u : 0u;
                     engine::graphics::frames::Transparent_Pass::enabled=transparent!="closures";
                     engine::graphics::frames::Transparent_Pass::resolve_states=transparent!="exact";
                     const unsigned pose_batches=engine::graphics::frames::scene_reuse &&

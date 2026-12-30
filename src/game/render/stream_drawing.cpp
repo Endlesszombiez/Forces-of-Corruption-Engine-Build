@@ -1,5 +1,6 @@
 #include "game/leaf/leaf_mf/leaf_api_mf.hpp"
 #include "game/render/draw_scope.hpp"
+#include "primitive_program_session.hpp"
 #include "game/render/postprocess_resources.hpp"
 #include <stdexcept>
 #include "game/render/stream_drawing.hpp"
@@ -92,7 +93,8 @@ struct Pooled_Draw_Range {
 }
 std::uintptr_t Draw_Pooled_Primitive_Range(int buffer,std::uint32_t first,int indices,std::uint32_t start,std::uint32_t vertices,std::uint32_t primitives,int topology,unsigned mode,int alternate,int cull,int quality,bool* submitted) {
     if(submitted)*submitted=false;
-    detail::Primitive_Draw_Scope scope(mode,alternate,cull,quality);
+    programs::Draw program;
+    detail::Primitive_Draw_Scope scope(mode,alternate,cull,quality,false,programs::mode && (mode==1 || mode==2) ? &program : nullptr);
     if(FAILED(scope.Status))return static_cast<std::uint32_t>(scope.Finish(scope.Status));
     Pooled_Draw_Range range(buffer,first,indices,start,vertices,primitives,topology);
     const auto result=range.Draw();

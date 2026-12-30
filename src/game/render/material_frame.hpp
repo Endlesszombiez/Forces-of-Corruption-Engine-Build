@@ -20,7 +20,7 @@ struct Table {
         return table && Read(object)==table;
     }
 };
-inline Table instance,effect,texture2d,cube;
+inline Table instance,effect,texture2d,cube,d3dx;
 
 class Frame {
     struct Storage;

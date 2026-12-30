@@ -1,4 +1,5 @@
 #include "effect_compilation.hpp"
+#include "material_frame.hpp"
 #include "device.hpp"
 #include "game/io/file_class.hpp"
 #include "core/hook.hpp"
@@ -32,7 +33,9 @@ HRESULT Create_D3DX_Effect(void* device,const void* source,std::uint32_t size,co
     try {
         using Create=HRESULT(WINAPI*)(void*,const void*,UINT,const void*,void*,DWORD,void*,IUnknown**,IUnknown**);
         auto create=reinterpret_cast<Create>(Find("D3DXCreateEffect"));
-        return create?create(device,source,size,defines,includes,flags,pool,effect,diagnostics):HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND);
+        const auto hr=create?create(device,source,size,defines,includes,flags,pool,effect,diagnostics):HRESULT_FROM_WIN32(ERROR_PROC_NOT_FOUND);
+        if (SUCCEEDED(hr) && *effect) materials::d3dx.Register(*effect);
+        return hr;
     }catch(const std::bad_alloc&){return E_OUTOFMEMORY;}catch(...){return E_FAIL;}
 }
 HRESULT Initialize_Effect_Pool() noexcept {

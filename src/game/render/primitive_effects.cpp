@@ -1,4 +1,5 @@
 #include <d3d9.h>
+#include "primitive_program_session.hpp"
 #include "game/render/device_cache.hpp"
 #include "game/render/render_features.hpp"
 #include "game/render/render_state.hpp"
@@ -107,7 +108,7 @@ bool Primitive_Mode_Available(std::uint32_t kind,int quality) {
     auto* effect=Get_Primitive_Effect(Mode_Effect(kind,quality));
     return effect&&effect->Technique;
 }
-std::uintptr_t Begin_Primitive_Mode(std::uint32_t kind,std::int32_t alternate,std::int32_t cull,int quality) {
+std::uintptr_t Begin_Primitive_Mode(std::uint32_t kind,std::int32_t alternate,std::int32_t cull,int quality,programs::Draw* program) {
     std::uintptr_t result=0;
     if(static_cast<std::uint32_t>(cull)<3) result=Set_Render_State(0x16,static_cast<std::uint32_t>(cull)+1);
     result=Set_Render_State(0x17,alternate?8u:4u);
@@ -145,21 +146,27 @@ std::uintptr_t Begin_Primitive_Mode(std::uint32_t kind,std::int32_t alternate,st
     auto effect=Mode_Effect(kind,quality);
     auto* selected=Get_Primitive_Effect(effect);
     if(!selected)return static_cast<std::uint32_t>(D3DERR_INVALIDCALL);
-    selected->Begin(nullptr,nullptr);
+    auto* original=selected;
+    const auto count=selected->Begin(nullptr,nullptr);
     selected=Get_Primitive_Effect(effect);
-    result=selected->Begin_Pass(0);
+    result=program && count==1 && original==selected ?
+        program->Begin(kind,selected) : selected->Begin_Pass(0);
     if(kind>=4 && kind<=7) result=Set_Render_State(0xe,0);
     return result;
 }
-std::uintptr_t End_Primitive_Mode(std::uint32_t index,int quality) {
+std::uintptr_t End_Primitive_Mode(std::uint32_t index,int quality,programs::Draw* program) {
     // Globals are alD3dEffect from 14017e1a0 -> 14018a220 -> 1401ae0f0.
     // alD3dEffect slots 10/11: 1401ae540/1401ae560; instance forwarders
     // 14018b650/14018b670 have the same this-only parameters.
 
     if(index<14 && (index>=4 || Primitive_Shaders_Enabled())) {
         auto global=Mode_Effect(index,quality);
-        auto* effect=engine::graphics::Get_Primitive_Effect(global); if(!effect)return static_cast<std::uint32_t>(D3DERR_INVALIDCALL); effect->End_Pass();
-        effect=engine::graphics::Get_Primitive_Effect(global); effect->End();
+        auto* effect=engine::graphics::Get_Primitive_Effect(global); if(!effect)return static_cast<std::uint32_t>(D3DERR_INVALIDCALL);
+        if (program) program->End(effect);
+        else effect->End_Pass();
+        effect=engine::graphics::Get_Primitive_Effect(global);
+        const auto status=effect->End();
+        if (program) program->Finish(effect,static_cast<HRESULT>(status));
         if(index==7 || index==11 || index==12) { Set_Render_State(0x8d,0); Set_Render_State(0x91,0); }
         if(index==9) Set_Render_State(0xa8,7);
         if(index==13) { leaf::Count_And_Forward_Three_To_Global_Slot67(1,11,1); leaf::Count_And_Forward_Three_To_Global_Slot67(1,24,0); }

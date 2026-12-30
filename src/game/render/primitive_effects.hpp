@@ -24,8 +24,9 @@ template<class T> game_stl::Vector<T>* Primitive_Queue() noexcept {
 // Quality remains explicit while the shared legacy settings owner is reviewed.
 bool& Primitive_Shaders_Enabled() noexcept;
 bool Primitive_Mode_Available(std::uint32_t kind,int quality);
-std::uintptr_t Begin_Primitive_Mode(std::uint32_t kind,std::int32_t alternate,std::int32_t cull,int quality);
-std::uintptr_t End_Primitive_Mode(std::uint32_t kind,int quality);
+namespace programs { class Draw; }
+std::uintptr_t Begin_Primitive_Mode(std::uint32_t kind,std::int32_t alternate,std::int32_t cull,int quality,programs::Draw* program=nullptr);
+std::uintptr_t End_Primitive_Mode(std::uint32_t kind,int quality,programs::Draw* program=nullptr);
 // Borrowed factory results are retained once per slot, including duplicate phases.
 using Primitive_Effect_Factory=HRESULT(*)(const char*,void*,alD3dEffect**);
 class Texture_Cache;

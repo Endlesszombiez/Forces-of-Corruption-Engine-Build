@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import time
 
-from test_combat import battle, index_coverage, starting_units, MODS, threat_coverage
+from test_combat import battle, index_coverage, starting_units, MODS, TRANSPARENT_MODES, threat_coverage
 from contextlib import nullcontext
 from test_hyper_jump import close_fixture
 from test_vulkan import checked_package, require, stage_install
@@ -190,7 +190,7 @@ def main():
     parser.add_argument('--draw-clock', action='store_true')
     parser.add_argument('--frame-replay', choices=('inline', 'worker'),
                         help='Check full-frame replay in normal-speed D3D9 space combat')
-    parser.add_argument('--transparent-pass', choices=('closures', 'exact', 'resolve'))
+    parser.add_argument('--transparent-pass', choices=TRANSPARENT_MODES)
     parser.add_argument('--scene-reuse', action='store_true',
                         help='Verify visible retiming of a reused stock space snapshot')
     parser.add_argument('--draw-carry', action='store_true')

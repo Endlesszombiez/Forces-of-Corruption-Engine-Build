@@ -11,7 +11,7 @@ import tempfile
 import time
 
 from analyze_battle_frames import analyze, impact_summary
-from test_combat import index_coverage, threat_coverage, laser_coverage
+from test_combat import TRANSPARENT_MODES, index_coverage, threat_coverage, laser_coverage
 from test_story_rewards import click, close_fixture, fixture_window
 from test_vulkan import checked_package, require, stage_install
 
@@ -594,7 +594,7 @@ def main():
                         help='Verify the paid transform publisher independently of graphics replay')
     parser.add_argument('--pose-batch', choices=('worker', 'inline'),
                         help='Check owned static skeleton batches or their synchronous control')
-    parser.add_argument('--transparent-pass', choices=('closures', 'exact', 'resolve'))
+    parser.add_argument('--transparent-pass', choices=TRANSPARENT_MODES)
     parser.add_argument('--scene-reuse', action='store_true',
                         help='Verify fixed-camera worker scene reuse with regions or measure endpoint timing only')
     parser.add_argument('--mesh-submit', choices=('inline', '1'),

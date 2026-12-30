@@ -4,6 +4,7 @@
 #include "depth_packet.hpp"
 #include "frame_tape.hpp"
 #include "transparent_pass.hpp"
+#include "primitive_program_session.hpp"
 #include "render_thread.hpp"
 #include "task_context.hpp"
 #include "game/application/development_session.hpp"
@@ -266,6 +267,7 @@ static std::uint64_t Draw_Depth_Bucket(void* self, void* list, Scene_Depth_Work*
     // Keep slot 2, deletion and all live state reads on the producer.
     // A device barrier can submit any complete prefix immediately.
     frames::Transparent_Pass stream(pass);
+    programs::Bucket programs(pass);
     for(std::uint32_t i=0;i<static_cast<std::uint64_t>(entries->Last-entries->First);++i) {
         entry=entries->First[i];
         // Signature from call site 0x1401819ca: RCX=entry,RDX=self.
