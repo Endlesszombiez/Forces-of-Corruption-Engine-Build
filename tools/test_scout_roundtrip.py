@@ -184,14 +184,21 @@ def main():
     parser.add_argument('--action', choices=('idle', 'withdraw'), default='withdraw')
     parser.add_argument('--continue-campaign', action='store_true',
                         help='Order the surviving scout to a friendly planet and reload the second save')
+    parser.add_argument('--dxvk-replay', action='store_true',
+                        help='Verify Vulkan queue results for the stock withdrawal, then load saves on D3D9')
+    parser.add_argument('--rollback', help='Also restore the arrival in this retained compatible build')
     args = parser.parse_args()
+    if (args.dxvk_replay or args.rollback) and not args.continue_campaign:
+        parser.error('Vulkan withdrawal and rollback require --continue-campaign')
     if args.continue_campaign and args.action != 'withdraw':
         parser.error('Continuing requires a surviving scout after withdrawal')
     t.idle()
     package = t.archive()
+    old = t.retained(args.rollback) if args.rollback else None
+    require(old is None or old[1] != package[1], 'Identical executable cannot prove rollback')
     with tempfile.TemporaryDirectory(dir=t.BUILD, prefix='rebuild-install-') as private:
         exe = t.stage_install(args.game, Path(private), *package)
-        writer = t.campaign(exe, package[1], fixed_step=True, scout=args.action)
+        writer = t.campaign(exe, package[1], fixed_step=True, scout=args.action, dxvk_replay=args.dxvk_replay)
         if args.continue_campaign:
             counts = scout_generations.dispatch((writer / 'campaign.log').read_text(errors='replace'))
             require(counts['modal', True] and counts['scheduled', True], 'Missing cinematic or ordinary worker frames')
@@ -202,6 +209,17 @@ def main():
         if args.continue_campaign:
             final = t.campaign(exe, package[1], reader, fixed_step=True, scout='arrival')
             verify_arrival(writer, reader, final)
+        require(t.digest(exe) == package[1], 'Changed staged package')
+    if old:
+        t.idle()
+        with tempfile.TemporaryDirectory(dir=t.BUILD, prefix='rollback-install-') as private:
+            exe = t.stage_install(args.game, Path(private), *old)
+            print('Arrival rollback', old[1], flush=True)
+            rollback = t.campaign(exe, old[1], reader, fixed_step=True, scout='arrival')
+            verify_arrival(writer, reader, rollback)
+            require(t.digest(exe) == old[1], 'Changed rollback package')
+    t.idle()
+    require(t.archive() == package and (not old or t.retained(args.rollback) == old), 'Changed packages')
 
 
 if __name__ == '__main__':

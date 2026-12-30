@@ -308,6 +308,18 @@ class SceneReuse(unittest.TestCase):
                   + result)
         self.assertEqual(verify_dxvk_replay(report, driver), dict(replays=1, acquired=1, queued=1))
 
+        load = 'Fork generation reason=battle_load phase=after generation=2\n'
+        pop = 'Fork generation reason=mode_pop phase=after generation=3\n'
+        campaign = report.replace(ready, load).replace(result, pop + result)
+        self.assertEqual(verify_dxvk_replay(campaign, driver, campaign=True)['queued'], 1)
+        for bad in (report, campaign.replace(load, ''), campaign.replace(pop, ''), campaign + pop,
+                    campaign.replace(load, load + pop).replace(pop + result, result),
+                    campaign.replace(result, ''), campaign.replace(acquire, ''), campaign + replay(2)):
+            with self.subTest(campaign=bad), self.assertRaises(RuntimeError):
+                verify_dxvk_replay(bad, driver, campaign=True)
+        with self.assertRaises(RuntimeError):
+            verify_dxvk_replay(campaign, driver)
+
         # Results can lag later replays or belong to other frames entirely.
         # Two presenters can report the same DXVK frame number.
         other = acquire.replace('id=11', 'id=12').replace('presenter=765', 'presenter=957')

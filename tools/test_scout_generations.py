@@ -35,6 +35,13 @@ TRACE = LOAD + replay(1, 4) + TICK + POP + retirement(4, 1) + RETURN + SHUTDOWN
 
 
 class ScoutGenerations(unittest.TestCase):
+    def test_vulkan_only_on_stock_withdrawal_writer(self):
+        from test_rebuild_checkpoint import campaign
+        for args in (dict(scout='idle'), dict(saved='existing'), dict(mod='rr'), dict(merge=True),
+                     dict(leg='travel'), dict(cohort='other'), dict(fixed_step=False)):
+            with self.subTest(args=args), self.assertRaisesRegex(RuntimeError, 'stock withdrawal writer'):
+                campaign(None, None, dxvk_replay=True, **(dict(scout='withdraw', fixed_step=True) | args))
+
     def test_dispatch(self):
         row = 'Fork frame dispatch id=11 scheduled=1 requested=1 submitted=1 reason=modal\n'
         proof = LOAD + row + replay(1, 4) + POP + RETURN

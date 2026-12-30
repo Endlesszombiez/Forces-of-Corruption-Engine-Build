@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import time
 
+from test_combat import dxvk_failed, verify_dxvk_replay
 from test_combat import battle, index_coverage, starting_units, MODS, TRANSPARENT_MODES, threat_coverage
 from contextlib import nullcontext
 from test_hyper_jump import close_fixture
@@ -56,7 +57,10 @@ def archive():
 
 
 def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_terms=None, bindings=False,
-             projection=None, leg=None, scout=None, cohort=None, mod=None, merge=False):
+             projection=None, leg=None, scout=None, cohort=None, mod=None, merge=False, dxvk_replay=False):
+    if dxvk_replay:
+        require(scout == 'withdraw' and fixed_step and not any((saved, leg, cohort, mod, merge)),
+                'Vulkan campaign replay requires a stock withdrawal writer')
     if merge:
         require(cohort == 'SANDBOX_ORIGIN_EMPIRE' and not mod and not saved, 'Expected a stock Origin writer')
     if cohort or mod:
@@ -75,7 +79,11 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
     root = profile / 'EngineFork/FoC'
     root.mkdir(parents=True)
     (profile / 'package.txt').write_text(sha + '\n')
-    (root / 'enhancements.ini').write_text('Enabled=1\nVerboseLogging=1\n')
+    settings = 'Enabled=1\nVerboseLogging=1\n'
+    driver_log = root / 'StarWarsG_vulkan.log'
+    if dxvk_replay:
+        settings += 'Vulkan=1\nExplicitMSAA=1\nSamples=0\n'
+    (root / 'enhancements.ini').write_text(settings)
     if saved:
         from campaign_transit import Transit
         if isinstance(leg, Transit) and leg.save:
@@ -97,6 +105,8 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
                EAW_FORK_CLICK_PLANETS='1', EAW_FORK_STORY_UPDATES='1', EAW_FORK_CAMPAIGN_FRAMES='0',
                EAW_FORK_SELECT_PLANETS='1', EAW_FORK_MOUSE_INPUT='1', EAW_FORK_SAVE_DIALOG='1',
                EAW_FORK_LOAD_GAME='1')
+    if dxvk_replay:
+        env['EAW_FORK_DXVK_REPLAY'] = '1'
     if projection:
         env['EAW_FORK_PROJECTION'] = projection
     if bindings:
@@ -160,6 +170,8 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
                 report = log.read_text(errors='replace')
                 if 'probe failed' in report or 'UNRESOLVED' in report:
                     break
+                if dxvk_replay and dxvk_failed(report, driver_log):
+                    break
                 if (cohort or scout) and saved:
                     if (scout == 'travel' and 'Fork save dialog complete:' not in report or
                             scout == 'arrival' and 'Fork arrival reload complete: fresh=1 ' not in report or
@@ -189,6 +201,13 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
             and 'background=1' in report and 'UNRESOLVED' not in report and 'probe failed' not in report
             and '[exit] result=0 steam=1' in verbose and 'missing=0' in verbose
             and not any(s in verbose for s in ('[guard]', '[crash]', 'sync_error=1', '[lua error]')), log)
+    if dxvk_replay:
+        import scout_generations
+        require(not dxvk_failed(report, driver_log), log)
+        queue = verify_dxvk_replay(report, driver_log.read_text(errors='replace'), campaign=True)
+        generations = scout_generations.verify(report)
+        require(queue['queued'] == generations['battle_presented'], 'Unmatched Vulkan battle receipts')
+        print('Vulkan campaign presentations', queue, flush=True)
     if cohort:
         require(f'Fork campaign begin: name={cohort};' in report and 'Fork campaign initialized: players=' in report
                 and 'Galactic_Spawn_Unit -- Create returned NULL' not in verbose

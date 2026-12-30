@@ -789,7 +789,13 @@ def camera_contact(play):
         int(tracked) >= 4 and 0 < int(nearby) <= int(moved) for _, tracked, moved, nearby in rows) >= 12
 
 
-def verify_dxvk_replay(report, driver):
+def dxvk_failed(report, driver_log):
+    return ('Vulkan unavailable' in report or 'Fork replay failure' in report or 'Fork vk failure ' in report
+            or 'reason=gpu_drain' in report or 'reason=gpu_fence' in report
+            or (driver_log.exists() and 'VK_ERROR_DEVICE_LOST' in driver_log.read_text(errors='replace')))
+
+
+def verify_dxvk_replay(report, driver, *, campaign=False):
     """Verify the actual private device and require a single owner across the run."""
     require('Graphics backend: Vulkan (DXVK)' in report and 'Vulkan unavailable' not in report
             and 'Graphics backend: Direct3D 9' not in report and 'Scene target: 1280x720 viewport=1280x720' in report
@@ -814,11 +820,15 @@ def verify_dxvk_replay(report, driver):
     result = re.compile(r'Fork vk result presenter=([1-9][0-9]*) frame=([1-9][0-9]*) status=0')
     acquired, presented, gameplay = {}, {}, {}
     offers, results, seen = set(), set(), set()
-    ready = False
+    ready = popped = False
+    boundary = 'Fork generation reason=battle_load phase=after ' if campaign else 'Skirmish battle ready:'
     for line in report.splitlines():
-        if line.startswith('Skirmish battle ready:'):
+        if line.startswith(boundary):
             require(not ready, 'Ambiguous DXVK gameplay boundary')
             ready = True
+        elif campaign and line.startswith('Fork generation reason=mode_pop phase=after '):
+            require(ready and not popped, 'Unmatched Vulkan campaign mode pop')
+            popped = True
         elif 'Fork vk' in line:
             if match := enqueue.fullmatch(line):
                 pid, presenter, frame = match.groups()
@@ -839,6 +849,8 @@ def verify_dxvk_replay(report, driver):
                     and int(row[16]) and row[22] and int(row[22]) and row[22] not in seen,
                     f'Invalid DXVK worker or repeated replay ID {line}')
             seen.add(row[22])
+            if campaign:
+                require(ready and not popped, 'Vulkan replay outside tactical generation')
             if ready:
                 require(row[13] == row[14] == '0', f'Unsuccessful DXVK replay {line}')
                 gameplay[row[22]] = row[1]
@@ -847,7 +859,7 @@ def verify_dxvk_replay(report, driver):
             require(row and row[1] not in presented, f'Invalid or duplicate DXVK presentation {line}')
             presented[row[1]] = row[2], row[3]
 
-    require(gameplay, 'No post-ready DXVK replays')
+    require(gameplay and (not campaign or popped), 'Missing DXVK battle or mode exit')
     # The queue can lag the final replay. Count only exact gameplay matches,
     # even if other swapchains or non-replayed frames also reported results.
     for pid, sync in gameplay.items():
@@ -987,11 +999,7 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_rep
                 report = log.read_text(errors="replace")
                 if "UNRESOLVED" in report or "probe failed" in report:
                     break
-                if dxvk_replay and ('Vulkan unavailable' in report or 'Fork replay failure' in report
-                                    or 'Fork vk failure ' in report
-                                    or 'reason=gpu_drain' in report or 'reason=gpu_fence' in report
-                                    or (driver_log.exists() and 'VK_ERROR_DEVICE_LOST' in
-                                        driver_log.read_text(errors='replace'))):
+                if dxvk_replay and dxvk_failed(report, driver_log):
                     break
                 # The menu itself simulates combat. Discard all pre-skirmish events.
                 _, ready, play = report.partition("Skirmish battle ready:")
