@@ -1,5 +1,6 @@
 #pragma once
 #include "frame_tape.hpp"
+#include "mesh_batch.hpp"
 
 namespace engine::graphics {
 class Hierarchy_Model;
@@ -21,6 +22,7 @@ struct Paid_Assets {
     IDirect3DDevice9* device=nullptr;
     unsigned long long generation=0,revision=0;
     std::shared_ptr<void> geometry,material;
+    std::shared_ptr<mesh_batch::Index> batches;
     Asset_Scene scene;
     unsigned sync=0,age=0;
     unsigned parts=0,skipped=0,lists=0,values=0;
@@ -34,6 +36,7 @@ struct Paid_Assets {
             geometry || material || !display_updates.Closed()) return false;
         geometry=prior.geometry;
         material=prior.material;
+        batches=prior.batches;
         parts=prior.parts;
         skipped=prior.skipped;
         lists=prior.lists;

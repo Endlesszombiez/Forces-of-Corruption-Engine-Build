@@ -319,6 +319,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  // in the game mode, picking controller or the scene's camera slot.
  Camera_Geometry visual;
  // Declare before Context_Lifetime. Task deletion can run during unwind.
+ mesh_batch::Arena batch;
  materials::Frame materials;
  mesh_inputs::Frame inputs;
  Render_Task_Context context;Construct_Render_Task_Context(&context,scene.Camera,p);Context_Lifetime lifetime{context};context.Enabled=flags;
@@ -365,6 +366,12 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
   Drain_Scene_Pending(p);
   return;
  }
+ // Only borrow lookup hints before callbacks. Both the catalogue and
+ // the underlying inputs must pass the full seal after shadow collection.
+ auto& paid=visibility::ticks;
+ if (sample.collection && sample.collection==frames::capturing && frames::tick_assets &&
+     paid.membership==sample.key.membership && paid.Owns(&scene,rigid::epoch,sample.collection->frame,sample.key.birth))
+  batch.Begin(&context,sample.collection->serial,paid.assets.batches);
  Retirement_Watch watch(sample.retiring);
  if(scene.Terrain)terrain(scene.Terrain,&context);
  Renderable_Bounds bounds; // Original leaves this unwritten when Submit==false.
@@ -389,13 +396,14 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  if (sample.collection && sample.collection==frames::capturing && rigid::active==&poses) {
   auto& tape=*sample.collection;
   const auto& tick=visibility::ticks;
-  if (frames::tick_assets && tick.membership==sample.key.membership &&
+  const bool attached=frames::tick_assets && tick.membership==sample.key.membership &&
       tick.membership==Membership_Revision(&scene) && tick.Owns(&scene,rigid::epoch,tape.frame,
           motion::generations[motion::Index(scene.Transform)].load(std::memory_order_relaxed)) &&
-      tick.birth==sample.key.birth && tick.assets.Attach(tape))
+      tick.birth==sample.key.birth && tick.assets.Attach(tape);
+  if (attached)
    std::fprintf(stderr,"Fork tick lease serial=%llu sequence=%llu sync=%u generation=%llu\n",
                 tape.serial,tick.sequence,tape.frame,tape.generation);
-  mesh_inputs::Seal(inputs,materials,context,tape.serial);
+  mesh_inputs::Seal(inputs,materials,context,tape.serial,attached ? tick.assets.batches.get() : nullptr);
  }
  sample.Check_Tasks(context);
  Render_Queued_Passes(&context,0xbff,quality);Clear_Render_Tasks(&context);

@@ -325,9 +325,19 @@ def asset_coverage(log):
     from analyze_frame_overlap import FRAME
     from analyze_scene_reuse import fields
     from analyze_view_snapshot import VIEW
+    from tick_assets import ASSETS, GEOMETRY, INPUTS, LEASE, MATERIAL, schema
 
     frames, views, geometry, material, bindings = {}, {}, {}, {}, {}
+    paid, leases, tasks, lists_used, inputs = {}, {}, {}, {}, {}
+    extra_geometry, extra_material = {}, {}
     records = (
+        ('Fork tick assets', ASSETS, paid),
+        ('Fork tick lease', LEASE, leases),
+        ('Fork tick geometry', GEOMETRY, tasks),
+        ('Fork tick material', MATERIAL, lists_used),
+        ('Fork material inputs', INPUTS, inputs),
+        ('Fork geometry supplement', schema('geometry supplement', 'serial bytes'), extra_geometry),
+        ('Fork material supplement', schema('material supplement', 'serial bytes'), extra_material),
         ('Fork replay ', FRAME, frames), ('Fork view snapshot ', VIEW, views),
         ('Fork geometry page ', re.compile(
             r'Fork geometry page serial=\d+ bytes=\d+ published=\d+ levels=\d+ shared=\d+ borrowed=\d+ '
@@ -338,13 +348,20 @@ def asset_coverage(log):
         ('Fork geometry bindings ', re.compile(
             r'Fork geometry bindings serial=\d+ shared=\d+ submitted=\d+ meshes=\d+ errors=\d+'), bindings),
     )
+    latest = 0
     for line in log.splitlines():
         for prefix, pattern, table in records:
             if line.startswith(prefix):
                 require(pattern.fullmatch(line), f'Invalid asset trace {line}')
                 row = fields(line)
-                require(row['serial'] not in table, f'Duplicate asset trace {line}')
-                table[row['serial']] = row
+                key = row['sequence'] if table is paid else row['serial']
+                require(key not in table, f'Duplicate asset trace {line}')
+                if table is paid:
+                    require(key > latest, f'Stale asset publication {line}')
+                    latest = key
+                elif table is leases:
+                    require(key and latest and row['sequence'] == latest, f'Stale or missing paid assets {line}')
+                table[key] = row
                 break
     require(views and bindings and geometry and material, 'Missing translated asset coverage')
     for serial, row in bindings.items():
@@ -352,9 +369,41 @@ def asset_coverage(log):
         require(frame and frame['mode'] == 'worker' and not row['errors'] and not frame['errors']
                 and frame['meshes'] == row['meshes'] >= max(row['shared'], row['submitted'])
                 and frame['producer'] != frame['consumer'], f'Invalid geometry receipt {serial}')
-    for table in (geometry, material):
+    # Eager builds always allocated a source page. With lazy allocation a
+    # zero byte source must independently prove where its descriptors live.
+    supplements = bool(extra_geometry or extra_material)
+    if supplements:
+        sources = leases.keys() - views.keys()
+        require(sources == extra_geometry.keys() == extra_material.keys()
+                and sources <= tasks.keys() <= leases.keys() and sources <= lists_used.keys() <= leases.keys(),
+                'Missing or orphaned source supplement')
+        for serial in sources:
+            lease = leases[serial]
+            page, frame = paid[lease['sequence']], frames.get(serial)
+            g, m = geometry.get(serial), material.get(serial)
+            task, used = tasks[serial], lists_used[serial]
+            require(frame and frame['mode'] == 'worker' and not frame['errors']
+                    and frame['producer'] != frame['consumer']
+                    and frame['sync'] == lease['sync'] == page['sync']
+                    and 0 < frame.get('generation', 0) == lease['generation'] == page['generation'],
+                    f'Unverified supplement lease {serial}')
+            require(g and m and g['bytes'] == extra_geometry[serial]['bytes']
+                    and m['bytes'] == extra_material[serial]['bytes']
+                    and not m['full'] and serial in inputs and not inputs[serial]['capacity']
+                    and task['distinct'] <= min(task['hits'], page['geometry'], g['published'])
+                    and task['hits'] <= g['shared'] and used['hits'] <= min(page['lists'], m['published'])
+                    and used['hits'] <= used['values'] <= min(page['values'], m['stored'], 256 * used['hits']),
+                    f'Invalid supplement accounting {serial}')
+            if not g['bytes']:
+                require(0 < g['published'] == task['distinct'] and not g['levels'] and not g['misses']
+                        and g['shared'] == task['hits'], f'Unbacked geometry page {serial}')
+            if not m['bytes']:
+                require(0 < m['published'] == used['hits'] and m['stored'] == used['values']
+                        and used['hits'] <= inputs[serial]['unique'] and used['values'] <= inputs[serial]['values']
+                        and not m['reused'], f'Unbacked material page {serial}')
+    for table, extra in ((geometry, extra_geometry), (material, extra_material)):
         for serial, row in table.items():
-            require(not row['allocation'] and bool(row['bytes']) == (serial not in views)
+            require(not row['allocation'] and (bool(row['bytes']) == (serial not in views) or serial in extra)
                     and (not row['borrowed'] or serial in views), f'Invalid page owner {serial}')
     meshes = lists = values = submitted = 0
     for serial, view in views.items():
@@ -377,7 +426,14 @@ def asset_coverage(log):
         values += n['borrowed']
         submitted += replay['submitted']
     require(meshes and lists and submitted, 'No verified translated resource use')
-    return dict(views=len(views), meshes=meshes, lists=lists, values=values, submitted=submitted)
+    stats = dict(views=len(views), meshes=meshes, lists=lists, values=values, submitted=submitted)
+    if supplements:
+        stats.update(paid_sources=len(extra_geometry),
+                     geometry_allocations=sum(bool(r['bytes']) for r in extra_geometry.values()),
+                     material_allocations=sum(bool(r['bytes']) for r in extra_material.values()),
+                     geometry_bytes=sum(r['bytes'] for r in extra_geometry.values()),
+                     material_bytes=sum(r['bytes'] for r in extra_material.values()))
+    return stats
 
 
 def offscreen_view_coverage(log):
@@ -785,10 +841,13 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, overlay=
                 and 'Fork graphics shutdown: registered=0 device_refs=0' in report, f'Unverified frame retirement in {log}')
         print('Retirement', retirement, flush=True)
         if share_assets:
-            print('Translated assets', asset_coverage(gameplay), flush=True)
+            from tick_assets import gameplay_assets
+            assets = gameplay_assets(report) if tick_assets else gameplay
+            print('Translated assets', asset_coverage(assets), flush=True)
         if tick_assets:
-            from tick_assets import coverage
-            print('Paid assets', coverage(gameplay), flush=True)
+            from tick_assets import batches, coverage
+            print('Paid assets', coverage(assets), flush=True)
+            print('Indexed tasks', batches(gameplay), flush=True)
         if independent_registers:
             print('Independent packed registers', independent_coverage(gameplay), flush=True)
         if offscreen_views:

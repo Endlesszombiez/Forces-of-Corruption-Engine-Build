@@ -44,6 +44,33 @@ class TickAssets(unittest.TestCase):
         stats = coverage(trace().replace('applied=5', 'applied=2') + unused)
         self.assertEqual((stats['publications'], stats['pairs'], stats['publication_ns']), (2, 1, 40000))
 
+    def test_ready_between_displays(self):
+        from tick_assets import gameplay_assets
+        ready = 'Skirmish battle ready: test\n'
+        before = PAID + PAGE + 'Fork replay sync=123 serial=0\n'
+        self.assertEqual(coverage(before + ready + pair()), coverage(trace()))
+        self.assertNotIn('serial=0', gameplay_assets(before + ready + pair()))
+        for stale in ('', PAGE, PAID, PAID + PAGE * 2, PAID + PAGE + tick(10, 11, 124),
+                      before.replace('generation=4', 'generation=5'), before.replace('sequence=7', 'sequence=8')):
+            with self.assertRaises(RuntimeError):
+                coverage(stale + ready + pair())
+
+    def test_indexed_arenas(self):
+        from tick_assets import batches
+        report = trace()
+        for serial in (1, 2):
+            report += (f'Fork mesh arena serial={serial} issued=5 retired=5 unmatched=1 overflow=0\n'
+                       f'Fork indexed geometry serial={serial} direct=5\n'
+                       f'Fork indexed material serial={serial} direct=3\n')
+        self.assertEqual(batches(report), dict(pairs=1, tasks=10, overflow=0, unmatched=2, geometry=10, material=6))
+        for before, after in [('retired=5', 'retired=4'), ('direct=3', 'direct=4'), ('direct=5', 'direct=6'),
+                              ('overflow=0', 'overflow=1'), ('direct=5', 'direct=0'), ('direct=3', 'direct=0'),
+                              ('serial=2 sequence=7', 'serial=2 sequence=8'), ('submitted=4', 'submitted=3')]:
+            with self.assertRaises(RuntimeError):
+                batches(report.replace(before, after, 1))
+        with self.assertRaises(RuntimeError):
+            batches(report + 'Fork indexed material serial=1 direct=3\n')
+
     def test_resource_continuity(self):
         newer = PAGE.replace('sequence=7 sync=123', 'sequence=9 sync=124')
         carry = 'Fork asset continuation sequence=9 sync=124 age=1\n'

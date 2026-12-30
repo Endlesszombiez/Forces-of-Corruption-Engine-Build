@@ -116,7 +116,9 @@ public:
     Page() noexcept {}
     unsigned Size() const noexcept { return values.Size(); }
     template<class Resolve>
-    Failure Add(unsigned tag,unsigned generation,Inputs list,Resolve resolve,Binding<Resource>& out) noexcept {
+    Failure Add(unsigned tag,unsigned generation,Inputs list,Resolve resolve,Binding<Resource>& out,
+                unsigned* slot=nullptr) noexcept {
+        if (slot) *slot=0;
         if (!list.count || list.count>256) return Failure::Range;
         for (unsigned i=0;i<8;++i) {
             auto& e=entries[(tag+i)&(Slots-1)];
@@ -125,6 +127,7 @@ public:
             const auto result=values.Copy(list,resolve,out.handles);
             if (result!=Failure::None) return result;
             e={tag,generation,start,list.count};
+            if (slot) *slot=unsigned(&e-entries)+1;
             out.first=values.At(start);
             out.count=list.count;
             return Failure::None;
@@ -132,18 +135,29 @@ public:
         return Failure::Capacity;
     }
     template<class Resolve>
-    Failure Find(unsigned tag,unsigned generation,Inputs list,Resolve resolve,Binding<Resource>& out) const noexcept {
+    Failure At(unsigned slot,unsigned tag,unsigned generation,Inputs list,Resolve resolve,Binding<Resource>& out) const noexcept {
+        if (!slot || slot>Slots || !list.count || list.count>256) return Failure::Range;
+        const auto& e=entries[slot-1];
+        if (e.tag!=tag || e.generation!=generation || e.count!=list.count) return Failure::Mismatch;
+        const auto result=values.Match(e.start,list,resolve,out.handles);
+        if (result!=Failure::None) return result;
+        out.first=values.At(e.start);
+        out.count=e.count;
+        return Failure::None;
+    }
+    template<class Resolve>
+    Failure Find(unsigned tag,unsigned generation,Inputs list,Resolve resolve,Binding<Resource>& out,
+                 unsigned* slot=nullptr) const noexcept {
+        if (slot) *slot=0;
         if (!list.count || list.count>256) return Failure::Range;
         for (unsigned i=0;i<8;++i) {
             const auto& e=entries[(tag+i)&(Slots-1)];
             if (!e.count) break;
             if (e.tag!=tag) continue;
-            if (e.generation!=generation || e.count!=list.count) return Failure::Mismatch;
-            const auto result=values.Match(e.start,list,resolve,out.handles);
-            if (result!=Failure::None) return result;
-            out.first=values.At(e.start);
-            out.count=e.count;
-            return Failure::None;
+            const auto index=unsigned(&e-entries)+1;
+            const auto result=At(index,tag,generation,list,resolve,out);
+            if (slot && result==Failure::None) *slot=index;
+            return result;
         }
         return Failure::Miss;
     }

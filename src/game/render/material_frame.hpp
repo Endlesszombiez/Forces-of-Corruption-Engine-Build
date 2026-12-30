@@ -27,7 +27,7 @@ inline Table instance,effect,texture2d,cube,d3dx,mesh_asset;
 // Called only by the paid owner walk. The page holds numeric tags, values
 // and texture pins. No effect instances, parameter handles or task pointers.
 std::shared_ptr<void> New_Tick_Page() noexcept;
-unsigned Publish_Tick_List(void* page,const void* renderer) noexcept;
+unsigned Publish_Tick_List(void* page,const void* renderer,unsigned& slot) noexcept;
 
 // ACT-only references into the sealed material arena. The graphics
 // thread sees only the resulting device state and independently pinned mesh.
@@ -48,6 +48,6 @@ public:
     Frame(const Frame&)=delete;
     Frame& operator=(const Frame&)=delete;
     ~Frame();
-    void Bind(void*& renderer,unsigned long long id) noexcept;
+    void Bind(void*& renderer,unsigned long long id,unsigned hint=0) noexcept;
 };
 }

@@ -83,7 +83,9 @@ int main() {
         using Page=materials::Page<9,8,Resource>;
         auto source=std::make_shared<Page>();
         materials::Binding<Resource> original{nullptr,other,0};
-        assert(source->Add(7,5,list,resolve,original)==Fail::None);
+        unsigned slot,duplicate;
+        assert(source->Add(7,5,list,resolve,original,&slot)==Fail::None && slot==8);
+        assert(source->Find(7,5,list,resolve,original,&duplicate)==Fail::None && slot==duplicate);
         assert(source->Add(0,5,list,resolve,original)==Fail::Capacity);
         assert(source->Size()==9 && materials::Same(binding,original));
         const unsigned pins=texture.pins+cube.pins;
@@ -91,6 +93,11 @@ int main() {
         source.reset(); // ACT may keep using descriptors after tape cleanup.
         void* current[9]{};
         materials::Binding<Resource> next{nullptr,current,0};
+        assert(view->At(0,7,5,list,resolve,next)==Fail::Range);
+        assert(view->At(9,7,5,list,resolve,next)==Fail::Range);
+        assert(view->At(slot,7,4,list,resolve,next)==Fail::Mismatch);
+        assert(view->At(slot,15,5,list,resolve,next)==Fail::Mismatch);
+        assert(view->At(slot,7,5,list,resolve,next)==Fail::None && materials::Same(next,original));
         assert(view->Find(7,5,invalid,resolve,next)==Fail::Range);
         assert(view->Find(15,5,list,resolve,next)==Fail::Miss);
         assert(view->Find(7,4,list,resolve,next)==Fail::Mismatch);
@@ -98,6 +105,7 @@ int main() {
         shorter.Last--;
         assert(view->Find(7,5,shorter,resolve,next)==Fail::Mismatch);
         numeric[0].words[0]^=1; // NaN payload
+        assert(view->At(slot,7,5,list,resolve,next)==Fail::Mismatch);
         assert(view->Find(7,5,list,resolve,next)==Fail::Mismatch);
         numeric[0].words[0]^=1;
         numeric[5].base.Methods=numeric[0].base.Methods; // same width, wrong kind
@@ -113,6 +121,7 @@ int main() {
         assert(view->Find(7,5,list,resolve,next)==Fail::Mismatch);
         empty.Texture=nullptr;
         sky.Texture=&texture;
+        assert(view->At(slot,7,5,list,resolve,next)==Fail::Mismatch);
         assert(view->Find(7,5,list,resolve,next)==Fail::Mismatch);
         sky.Texture=&b;
         assert(view->Find(7,5,list,resolve,next)==Fail::Texture);

@@ -1,4 +1,5 @@
 #include "render_task.hpp"
+#include "mesh_batch.hpp"
 #include "game/render/multi_linked_list_member.hpp"
 #include "game/foundation/memory.hpp"
 #include "core/hook.hpp"
@@ -50,7 +51,9 @@ std::uintptr_t Draw_Simple_Render_Task(void* self, std::uintptr_t pass_rdx, std:
 void* Delete_Render_Task_68(void* object,std::uint32_t flags){return Delete_Task(object,flags,0x68);}
 void* Delete_Render_Task_70(void* object,std::uint32_t flags){return Delete_Task(object,flags,0x70);}
 void* Delete_Render_Task_78(void* object,std::uint32_t flags){return Delete_Task(object,flags,0x78);}
-void* Delete_Render_Task_80(void* object,std::uint32_t flags){return Delete_Task(object,flags,0x80);}
+void* Delete_Render_Task_80(void* object,std::uint32_t flags){// Always perform native unlink and base-table installation.
+ if((flags&1)&&mesh_batch::Arena::Retire(object))flags&=~1u;
+ return Delete_Task(object,flags,0x80);}
 void* Delete_Render_Task_88(void* object,std::uint32_t flags){return Delete_Task(object,flags,0x88);}
 }
 REIMPL_REPLACE(0x14015e020,engine::graphics::Construct_Base_Render_Task);

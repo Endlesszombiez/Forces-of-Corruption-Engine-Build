@@ -2,6 +2,7 @@
 #include "collision_children.hpp"
 #include "renderable_mesh.hpp"
 #include "mesh_render.hpp"
+#include "mesh_batch.hpp"
 #include "callback_queue.hpp"
 #include "task_context.hpp"
 #include "render_features.hpp"
@@ -20,10 +21,11 @@ namespace {
 bool Disabled(Renderable_Mesh& mesh){mesh.Update_Parent();return (mesh.Flags[0]&2)!=0;}
 struct Extra_Pass {std::byte Prefix[0x20];std::uint32_t Mask,Padding24;alD3dEffectInstance* Effect;};
 static_assert(offsetof(Extra_Pass,Effect)==0x28);
-struct Free_Task {void operator()(void* p)const noexcept{foundation::Deallocate(p);}};
-void Submit(Renderable_Mesh& model,Render_Task_Context& context,alD3dMesh* mesh,alD3dEffectInstance* effect,int phase,bool counters){
+struct Free_Task {void operator()(void* p)const noexcept{if(!mesh_batch::Arena::Retire(p))foundation::Deallocate(p);}};
+void Submit(Renderable_Mesh& model,Render_Task_Context& context,alD3dMesh* mesh,alD3dEffectInstance* effect,int phase,bool counters,unsigned ordinal){
  if(phase<0||phase>=12)throw std::out_of_range("Mesh render phase");
- std::unique_ptr<void,Free_Task> task(foundation::Allocate(0x80));
+ auto* row=mesh_batch::Arena::Allocate(&context,model.Transform,ordinal,unsigned(model.Submeshes.Count),counters);
+ std::unique_ptr<void,Free_Task> task(row?row:foundation::Allocate(0x80));
  Construct_Mesh_Render_Task(task.get(),&context,&model,reinterpret_cast<std::uintptr_t>(mesh),effect,&model.World_Bounds);
  if(counters)std::memcpy(static_cast<std::byte*>(task.get())+0x3c,context.Counters+1,16);
  leaf::Prepend_Intrusive_Membership_BS(&context.Lists[phase],task.get(),1);task.release();
@@ -74,9 +76,9 @@ void Queue_Renderable_Mesh(void* pointer,void* input){
  if(context.QueueA_Count>16)throw std::out_of_range("Mesh additional pass count");
  for(int i=0;i<mesh.Submeshes.Count;++i){auto& part=mesh.Submeshes.Data[i];auto* geometry=static_cast<alD3dMesh*>(part.Mesh);auto* effect=static_cast<alD3dEffectInstance*>(part.Effect);if(!geometry||!effect)throw std::invalid_argument("Incomplete renderable submesh");
   auto phase=static_cast<std::int32_t>(effect->Phase);if(phase==11&&Render_Features().Bypass_Distortion)phase=8;const auto mask=std::uint32_t{1}<<(static_cast<unsigned>(phase)&31);if((context.Mask&mask)!=mask)continue;
-  leaf::Update_Renderable_Bounds_OW(&mesh,nullptr);Submit(mesh,context,geometry,effect,phase,true);
+  leaf::Update_Renderable_Bounds_OW(&mesh,nullptr);Submit(mesh,context,geometry,effect,phase,true,unsigned(i));
   if(static_cast<std::int8_t>(mesh.Flags[1])<0){auto& statistics=Statistics();if(statistics.Index<0||statistics.Index>=20)throw std::out_of_range("Mesh statistics frame");statistics.Samples[statistics.Index].Values[2]+=1.0f;}
-  for(std::uint32_t n=0;n<context.QueueA_Count;++n){auto* extra=static_cast<Extra_Pass*>(context.QueueA[n]);if(!extra||!extra->Effect)throw std::invalid_argument("Incomplete mesh additional pass");if((extra->Mask&mask)&&effect->Processing&&extra->Effect->Processing==effect->Processing)Submit(mesh,context,geometry,extra->Effect,static_cast<int>(extra->Effect->Phase),false);}
+  for(std::uint32_t n=0;n<context.QueueA_Count;++n){auto* extra=static_cast<Extra_Pass*>(context.QueueA[n]);if(!extra||!extra->Effect)throw std::invalid_argument("Incomplete mesh additional pass");if((extra->Mask&mask)&&effect->Processing&&extra->Effect->Processing==effect->Processing)Submit(mesh,context,geometry,extra->Effect,static_cast<int>(extra->Effect->Phase),false,unsigned(i));}
  }
 }
 void Set_Renderable_Mesh_Mode(void* pointer,std::uint8_t enabled){

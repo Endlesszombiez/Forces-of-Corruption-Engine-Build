@@ -344,7 +344,54 @@ void Published_Tick() {
 }
 }
 
+static void Check_Batches() {
+    using mesh_batch::Arena;
+    auto index=std::make_shared<mesh_batch::Index>();
+    int owner=0,other=1;
+    alignas(16) float matrix[12]{};
+    CHECK(!index->Add(matrix,0,0,{1,3}));
+    CHECK(!index->Add(matrix,0,1,{0,3}));
+    CHECK(index->Add(matrix,0,2,{17,3}));
+    CHECK(index->Add(matrix,1,2,{19,5}));
+    CHECK(!index->Find(matrix,0,1).geometry && !index->Find(matrix,2,2).geometry);
+    CHECK(!Arena::Allocate(&owner,matrix,0,2,true));
+    {
+        Arena arena;
+        arena.Begin(&owner,7,index);
+        auto* first=Arena::Allocate(&owner,matrix,0,2,true);
+        auto* extra=Arena::Allocate(&owner,matrix,1,2,false);
+        CHECK(first && extra && first!=extra);
+        CHECK(!Arena::Retire(&owner) && !Arena::Retire(static_cast<char*>(first)+1));
+        CHECK(!Arena::Lookup(&other,first,7,index.get()).geometry);
+        CHECK(!Arena::Lookup(&owner,first,8,index.get()).geometry);
+        CHECK(!Arena::Lookup(&owner,first,7,nullptr).geometry);
+        CHECK(Arena::Lookup(&owner,first,7,index.get()).material==3);
+        CHECK(Arena::Lookup(&owner,extra,7,index.get()).geometry==19);
+        CHECK(!Arena::Lookup(&owner,extra,7,index.get()).material);
+        {
+            Arena nested;
+            nested.Begin(&other,8,index);
+            CHECK(!Arena::Allocate(&other,matrix,1,2,true));
+        }
+        CHECK(Arena::Retire(first) && !Arena::Lookup(&owner,first,7,index.get()).geometry);
+        CHECK(Arena::Retire(extra));
+        for (unsigned i=2;i<2048;++i) {
+            auto* row=Arena::Allocate(&owner,matrix,1,2,true);
+            CHECK(row && Arena::Retire(row));
+        }
+        CHECK(!Arena::Allocate(&owner,matrix,1,2,true));
+    }
+    {
+        Arena arena;
+        arena.Begin(&owner,9,index);
+        CHECK(Arena::Retire(Arena::Allocate(&owner,matrix,0,2,true)));
+        ++motion::generations[motion::Index(matrix)];
+        CHECK(!Arena::Allocate(&owner,matrix,0,2,true));
+    }
+}
+
 int main() {
+    Check_Batches();
     Endpoints();
     Cuts();
     Lifetime();

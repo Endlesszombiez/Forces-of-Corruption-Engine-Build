@@ -1,5 +1,6 @@
 #pragma once
 #include "mesh_render.hpp"
+#include "mesh_batch.hpp"
 #include "mesh_lifetime.hpp"
 #include "skin_inputs.hpp"
 #include "geometry_inputs.hpp"
@@ -57,29 +58,37 @@ class Frame {
     unsigned pinned=0,uses=0,bypass=0,invalid=0,disabled=0;
     std::shared_ptr<Geometry_Page> page;
     std::shared_ptr<const Geometry_Page> tick;
-    unsigned tick_hits=0,tick_distinct=0,tick_misses=0;
+    unsigned tick_hits=0,tick_distinct=0,tick_misses=0,direct=0;
     std::uint64_t seen[8]{};
     bool publish=false;
     unsigned shared=0,misses=0,allocation=0;
     void Acquire_Page() noexcept {
         auto* tape=frames::capturing;
         if (!tape || !serial || tape->serial!=serial || outer) return;
-        if (tape->Publishing_Assets() && !tape->geometry_page) {
-            try {
-                page=std::make_shared_for_overwrite<Geometry_Page>();
-                tape->geometry_page=page;
-                publish=true;
-            } catch (const std::bad_alloc&) { ++allocation; }
-        } else if (const auto* source=tape->View_Assets()) {
+        if (tape->Publishing_Assets() && !tape->geometry_page) publish=true;
+        else if (const auto* source=tape->View_Assets())
             page=std::static_pointer_cast<Geometry_Page>(source->geometry_page);
-        }
-        if (page) tick=std::static_pointer_cast<const Geometry_Page>(tape->tick_geometry);
+        else return;
+        tick=std::static_pointer_cast<const Geometry_Page>(tape->tick_geometry);
+        if (publish && !tick) Supplement();
     }
-    bool Capture_Geometry(Local& local,const Mesh_Geometry& mesh,IDirect3DVertexDeclaration9* layout) noexcept {
+    void Supplement() noexcept {
+        auto* tape=frames::capturing;
+        if (page || allocation || !publish || !tape || tape->serial!=serial ||
+            !tape->Publishing_Assets() || tape->geometry_page || tape->tick_geometry.get()!=tick.get()) return;
+        try {
+            page=std::make_shared_for_overwrite<Geometry_Page>();
+            tape->geometry_page=page;
+        } catch (const std::bad_alloc&) { ++allocation; }
+    }
+    bool Capture_Geometry(Local& local,const Mesh_Geometry& mesh,IDirect3DVertexDeclaration9* layout,unsigned hint) noexcept {
         local.mesh_key=reinterpret_cast<std::uintptr_t>(&mesh);
         if (tick) {
             unsigned vacant;
-            if (const auto* entry=tick->Find(mesh,layout,vacant)) {
+            const auto* entry=hint && hint<=tick->used ? &tick->entries[hint-1] : nullptr;
+            if (entry && entry->Matches(mesh,layout)) ++direct;
+            else entry=tick->Find(mesh,layout,vacant);
+            if (entry) {
                 const auto index=unsigned(entry-tick->entries);
                 auto& word=seen[index/64];
                 const auto bit=std::uint64_t(1)<<(index%64);
@@ -92,6 +101,8 @@ class Frame {
                 return true;
             }
             ++tick_misses;
+            if (publish && !page) Supplement();
+            if (!publish && !page) ++misses;
         }
         if (page) {
             unsigned vacant;
@@ -128,10 +139,13 @@ public:
                                  serial,pinned+shared,storage->levels.used,uses,bypass,invalid,disabled);
         if (tick) std::fprintf(stderr,"Fork tick geometry serial=%llu hits=%u distinct=%u misses=%u\n",
             serial,tick_hits,tick_distinct,tick_misses);
-        if (page || allocation) std::fprintf(stderr,
+        const auto bytes=publish && page ? sizeof(Geometry_Page) : std::size_t(0);
+        if (tick) std::fprintf(stderr,"Fork indexed geometry serial=%llu direct=%u\n",serial,direct);
+        if (tick && publish) std::fprintf(stderr,"Fork geometry supplement serial=%llu bytes=%zu\n",serial,bytes);
+        if (tick || page || allocation) std::fprintf(stderr,
             "Fork geometry page serial=%llu bytes=%zu published=%u levels=%u shared=%u borrowed=%u misses=%u allocation=%u\n",
-            serial,publish ? sizeof(Geometry_Page) : std::size_t(0),publish ? page->used+tick_distinct : 0u,
-            publish ? page->levels.used : 0u,publish ? shared : 0u,publish ? 0u : shared,misses,allocation);
+            serial,bytes,publish ? (page ? page->used : 0u)+tick_distinct : 0u,
+            publish && page ? page->levels.used : 0u,publish ? shared : 0u,publish ? 0u : shared,misses,allocation);
         if (serial && (runs || cut)) std::fprintf(stderr,
             "Fork rigid runs serial=%llu groups=%u tasks=%u recorded=%u inherited=%u cut=%u\n",
             serial,runs,batched,recorded,retained,cut);
@@ -149,7 +163,7 @@ public:
     using Layout=IDirect3DVertexDeclaration9*(*)(std::size_t) noexcept;
     template<class Bind=std::nullptr_t>
     bool Seal(Render_Task_Context& context,const void* table,unsigned long long id,
-              Check trusted=nullptr,Layout layout=nullptr,Bind bind=nullptr) noexcept {
+              Check trusted=nullptr,Layout layout=nullptr,Bind bind=nullptr,const mesh_batch::Index* batches=nullptr) noexcept {
         if (storage || !table) return false;
         std::uint64_t total=0;
         for (auto& list:context.Lists) total+=list.Count;
@@ -212,12 +226,13 @@ public:
                     local.reads=&skin_reads;
                 }
                 const auto& mesh=*static_cast<const Mesh_Geometry*>(task.Mesh);
+                const auto hint=mesh_batch::Arena::Lookup(&context,base,serial,batches);
                 if (!layout) ++disabled;
-                else if (!Capture_Geometry(local,mesh,layout(std::size_t(mesh.Format)))) ++invalid;
+                else if (!Capture_Geometry(local,mesh,layout(std::size_t(mesh.Format)),hint.geometry)) ++invalid;
                 else {
                     local.uses=&uses;
                     local.bypass=&bypass;
-                    if constexpr (!std::is_same_v<Bind,std::nullptr_t>) bind(base->Context);
+                    if constexpr (!std::is_same_v<Bind,std::nullptr_t>) bind(base->Context,hint.material);
                 }
                 std::memcpy(value.matrix,task.Matrix,sizeof value.matrix);
                 std::memcpy(value.bounds,base->Argument,sizeof value.bounds);
@@ -272,5 +287,5 @@ public:
         return nullptr;
     }
 };
-void Seal(Frame&,materials::Frame&,Render_Task_Context&,unsigned long long) noexcept;
+void Seal(Frame&,materials::Frame&,Render_Task_Context&,unsigned long long,const mesh_batch::Index*) noexcept;
 }

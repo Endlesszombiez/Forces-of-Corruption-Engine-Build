@@ -58,6 +58,8 @@ void frames::Asset_Writer::Begin(const Paid_Assets& prior,Asset_Scene scene,unsi
     try { pending.geometry=std::make_shared_for_overwrite<mesh_inputs::Geometry_Page>(); }
     catch (const std::bad_alloc&) {}
     pending.material=materials::New_Tick_Page();
+    try { pending.batches=std::make_shared<mesh_batch::Index>(); }
+    catch (const std::bad_alloc&) { std::fputs("Fork mesh index unavailable reason=allocation\n",stderr); }
     if (!pending.geometry || !pending.material) {
         pending={};
         std::fputs("Fork tick assets unavailable reason=allocation\n",stderr);
@@ -98,11 +100,16 @@ void frames::Asset_Writer::Observe(const Hierarchy_Model& model) noexcept {
             descriptor.Scale_Level=mesh.Scale_Level;
             descriptor.Vertex_Levels=mesh.Vertex_Levels;
             descriptor.Primitive_Levels=mesh.Primitive_Levels;
-            if (!page.Intern(descriptor,::model::Vertex_Declaration(std::size_t(mesh.Format)))) {
+            const auto* entry=page.Intern(descriptor,::model::Vertex_Declaration(std::size_t(mesh.Format)));
+            if (!entry) {
                 ++skipped;
                 continue;
             }
-            const auto count=materials::Publish_Tick_List(pending.material.get(),part.Effect);
+            unsigned slot;
+            const auto count=materials::Publish_Tick_List(pending.material.get(),part.Effect,slot);
+            if (pending.batches)
+                pending.batches->Add(child->Transform,unsigned(n),unsigned(pieces.Count),
+                                     {std::uint16_t(entry-page.entries+1),std::uint16_t(slot)});
             pending.lists+=count!=0;
             pending.values+=count;
         }
@@ -162,7 +169,7 @@ static_assert(offsetof(Material_Context, Entries) == 0x28);
 static_assert(offsetof(Material_Context, Index) == 0xb0);
 
 }
-void mesh_inputs::Seal(mesh_inputs::Frame& inputs,materials::Frame& materials,Render_Task_Context& context,unsigned long long serial) noexcept {
+void mesh_inputs::Seal(mesh_inputs::Frame& inputs,materials::Frame& materials,Render_Task_Context& context,unsigned long long serial,const mesh_batch::Index* batches) noexcept {
     auto trusted=[](const Mesh_Render_Task& task) noexcept {
         auto* child=static_cast<const Renderable*>(task.Base.Task);
         void** table;
@@ -175,7 +182,7 @@ void mesh_inputs::Seal(mesh_inputs::Frame& inputs,materials::Frame& materials,Re
     };
     if (!inputs.Seal(context,Mesh_Task_Table,serial,trusted,
                      HD_Units_Active() ? nullptr : model::Vertex_Declaration,
-                     [&](void*& renderer) noexcept { materials.Bind(renderer,serial); }))
+                     [&](void*& renderer,unsigned hint) noexcept { materials.Bind(renderer,serial,hint); },batches))
         std::fprintf(stderr,"Fork mesh inputs unavailable serial=%llu reason=capacity\n",serial);
 }
 float* Mesh_Level_Scale() noexcept {static float value=1.0f;return &value;}

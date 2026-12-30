@@ -73,11 +73,9 @@ class SceneReuse(unittest.TestCase):
             with self.subTest(change=old), self.assertRaises(RuntimeError):
                 independent_coverage(log.replace(old, new, 1))
 
-    def test_asset_ownership(self):
-        from test_combat import asset_coverage
-        from test_view_snapshot import valid
-
-        lines = [
+    @staticmethod
+    def asset_pages():
+        return [
             'Fork geometry page serial=1 bytes=1200 published=2 levels=0 shared=6 borrowed=0 misses=0 allocation=0',
             'Fork geometry page serial=2 bytes=0 published=0 levels=0 shared=0 borrowed=5 misses=1 allocation=0',
             'Fork material page serial=1 bytes=3400 published=3 stored=8 reused=0 borrowed=0 misses=0 mismatch=0 full=0 allocation=0',
@@ -85,6 +83,75 @@ class SceneReuse(unittest.TestCase):
             'Fork geometry bindings serial=1 shared=6 submitted=6 meshes=6 errors=0',
             'Fork geometry bindings serial=2 shared=5 submitted=5 meshes=6 errors=0',
         ]
+
+    def paid_pages(self, g=0, m=0):
+        from test_view_snapshot import valid
+        pages = '\n'.join(self.asset_pages()).replace('bytes=1200', f'bytes={g}').replace('bytes=3400', f'bytes={m}')
+        source = ('Fork tick assets sequence=7 sync=123 generation=4 geometry=3 lists=4 values=16 '
+                  'parts=12 skipped=1 ns=20000\n'
+                  'Fork tick lease serial=1 sequence=7 sync=123 generation=4\n'
+                  f'Fork tick geometry serial=1 hits={5 if g else 6} distinct={1 if g else 2} misses={int(bool(g))}\n'
+                  f'Fork tick material serial=1 hits={2 if m else 3} values={6 if m else 8} misses={int(bool(m))}\n'
+                  'Fork material inputs serial=1 bound=6 unique=3 shared=3 values=8 applied=6 refreshed=0 '
+                  'unsupported=0 stale=0 capacity=0 unknown=0 textures=0\n'
+                  f'Fork geometry supplement serial=1 bytes={g}\n'
+                  f'Fork material supplement serial=1 bytes={m}\n')
+        return source + valid() + pages + '\n'
+
+    def test_paid_supplement_allocations(self):
+        from test_combat import asset_coverage
+
+        for g in (0, 1200):
+            for m in (0, 3400):
+                log = self.paid_pages(g, m)
+                stats = asset_coverage(log)
+                self.assertEqual(stats, dict(views=1, meshes=5, lists=2, values=6, submitted=5,
+                                             paid_sources=1, geometry_allocations=int(bool(g)),
+                                             material_allocations=int(bool(m)), geometry_bytes=g, material_bytes=m))
+                eager = '\n'.join(line for line in log.splitlines() if ' supplement ' not in line)
+                if g and m:
+                    self.assertNotIn('paid_sources', asset_coverage(eager))
+                else:
+                    with self.assertRaises(RuntimeError):
+                        asset_coverage(eager)
+
+    def test_supplement_identity(self):
+        from test_combat import asset_coverage
+
+        log = self.paid_pages()
+        for line in log.splitlines(keepends=True):
+            if not line.startswith(('Fork tick assets', 'Fork tick lease', 'Fork tick geometry',
+                                    'Fork tick material', 'Fork geometry supplement', 'Fork material supplement',
+                                    'Fork material inputs')):
+                continue
+            for replacement in ('', line * 2, line.rstrip() + ' extra=1\n'):
+                with self.subTest(line=line, change=replacement), self.assertRaises(RuntimeError):
+                    asset_coverage(log.replace(line, replacement))
+        for kind in ('geometry', 'material'):
+            for serial in (2, 999):
+                with self.subTest(kind=kind, serial=serial), self.assertRaises(RuntimeError):
+                    asset_coverage(log + f'Fork {kind} supplement serial={serial} bytes=0\n')
+            key = f'Fork {kind} supplement serial=1 bytes='
+            for size in ('-1', '1', '500'):
+                with self.subTest(kind=kind, size=size), self.assertRaises(RuntimeError):
+                    asset_coverage(log.replace(key + '0', key + size))
+            allocated = self.paid_pages(1200, 3400)
+            with self.assertRaises(RuntimeError):
+                asset_coverage(allocated.replace(key, key + '1'))
+        for old, new in [('lease serial=1', 'lease serial=2'), ('sequence=7', 'sequence=8'),
+                         ('sync=123', 'sync=125'), ('generation=4', 'generation=5'),
+                         ('hits=6', 'hits=0'), ('distinct=2', 'distinct=1'),
+                         ('hits=3 values=8', 'hits=2 values=8'), ('hits=3 values=8', 'hits=3 values=7'),
+                         ('levels=0', 'levels=1'), ('capacity=0', 'capacity=1'),
+                         ('allocation=0', 'allocation=1'), ('full=0', 'full=1')]:
+            with self.subTest(change=old), self.assertRaises(RuntimeError):
+                asset_coverage(log.replace(old, new, 1))
+
+    def test_asset_ownership(self):
+        from test_combat import asset_coverage
+        from test_view_snapshot import valid
+
+        lines = self.asset_pages()
         log = valid() + '\n'.join(lines) + '\n'
         self.assertEqual(asset_coverage(log), dict(views=1, meshes=5, lists=2, values=6, submitted=5))
         for line in lines:
@@ -92,6 +159,9 @@ class SceneReuse(unittest.TestCase):
                 asset_coverage(log.replace(line, ''))
             with self.subTest(duplicate=line), self.assertRaises(RuntimeError):
                 asset_coverage(log + line)
+        for kind in ('geometry', 'material'):
+            with self.assertRaises(RuntimeError):
+                asset_coverage(log + f'Fork {kind} supplement serial=1 bytes=0\n')
         for old, new in [('bytes=0 published=0', 'bytes=1 published=0'), ('submitted=6', 'submitted=5'),
                          ('submitted=5', 'submitted=0'), ('borrowed=5', 'borrowed=0'), ('reused=2', 'reused=0'),
                          ('allocation=0', 'allocation=1'), ('source=1', 'source=2'), ('generation=4', 'generation=6')]:

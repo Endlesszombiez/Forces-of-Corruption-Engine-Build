@@ -20,6 +20,92 @@ INPUTS = schema('material inputs', 'serial bound unique shared values applied re
                 'capacity unknown textures')
 
 
+def gameplay_assets(log):
+    """Readiness can fall between two renders of one paid tick.
+
+    Only import the immediately preceding tick's ownership proof. Never
+    import a pre-ready draw, task, lease, view or successful presentation.
+    """
+    from analyze_scene_reuse import fields
+    before, ready, after = log.partition('Skirmish battle ready:')
+    if not ready:
+        return log
+    for line in after.splitlines():
+        if line.startswith(('Fork tick interval', 'Fork tick assets')):
+            break
+        if not line.startswith('Fork tick lease'):
+            continue
+        require(LEASE.fullmatch(line), 'Malformed first asset lease')
+        rows = before.splitlines()
+        start = next((i for i in range(len(rows)-1, -1, -1)
+                      if rows[i].startswith('Fork tick interval')), None)
+        require(start is not None and TICK.fullmatch(rows[start]), 'Missing boundary interval')
+        evidence = [l for l in rows[start:] if l.startswith(('Fork tick interval', 'Fork tick assets',
+                                                             'Fork asset continuation'))]
+        require(len(evidence) in (2, 3) and ASSETS.fullmatch(evidence[1])
+                and (len(evidence) == 2 or CARRY.fullmatch(evidence[2])), 'Invalid boundary publication')
+        page, lease = fields(evidence[1]), fields(line)
+        require(all(page[k] == lease[k] for k in ('sync', 'sequence', 'generation'))
+                and fields(evidence[0])['sync'] == page['sync'], 'Unrelated boundary resource')
+        return '\n'.join(evidence) + '\n' + after
+    return after
+
+
+def batches(log):
+    """Require exact task retirement and indexed matches in both camera views."""
+    from analyze_scene_reuse import fields
+    from analyze_view_snapshot import VIEW
+
+    traces = {}
+    for name, keys in [('mesh arena', 'serial issued retired unmatched overflow'),
+                       ('indexed geometry', 'serial direct'), ('indexed material', 'serial direct'),
+                       ('tick geometry', 'serial hits distinct misses'), ('tick material', 'serial hits values misses'),
+                       ('tick bindings', 'serial shared submitted'), ('tick lease', 'serial sequence sync generation')]:
+        pattern = schema(name, keys)
+        table = traces[name] = {}
+        for line in log.splitlines():
+            if not line.startswith('Fork ' + name + ' '):
+                continue
+            require(pattern.fullmatch(line), f'Invalid batch proof {line}')
+            row = fields(line)
+            require(row['serial'] not in table, f'Duplicate batch proof {line}')
+            table[row['serial']] = row
+    arena = traces['mesh arena']
+    leases = traces['tick lease']
+    geometry, material = traces['indexed geometry'], traces['indexed material']
+    require(leases and leases.keys() == geometry.keys() == material.keys() and leases.keys() <= arena.keys(),
+            'Missing batch or lease evidence')
+    for serial, row in arena.items():
+        require(row['retired'] == row['issued'] <= 2048 and (not row['overflow'] or row['issued'] == 2048),
+                f'Unbalanced arena {serial}')
+    used = set()
+    for serial in leases:
+        g, m = geometry[serial]['direct'], material[serial]['direct']
+        require(serial in traces['tick geometry'] and serial in traces['tick material']
+                and g <= min(arena[serial]['issued'], traces['tick geometry'][serial]['hits'])
+                and m <= min(arena[serial]['issued'], traces['tick material'][serial]['hits']),
+                f'Indexed counts exceed validated tasks {serial}')
+        receipt = traces['tick bindings'].get(serial)
+        if g and m and receipt and receipt['shared'] == receipt['submitted'] > 0:
+            used.add(serial)
+    pairs = 0
+    for line in log.splitlines():
+        if not VIEW.fullmatch(line):
+            continue
+        row = fields(line)
+        src, dst = row['source'], row['serial']
+        if src in used and dst in used and dst == src + 1 and not row['errors'] and row['meshes']:
+            require(leases[src]['sequence'] == leases[dst]['sequence'] and
+                    leases[src]['sync'] == leases[dst]['sync'] == row['sync'], f'Wrong paid pair {dst}')
+            pairs += 1
+    require(pairs, 'No matching pair of indexed source and view draws')
+    return dict(pairs=pairs, tasks=sum(r['issued'] for r in arena.values()),
+                overflow=sum(r['overflow'] for r in arena.values()),
+                unmatched=sum(r['unmatched'] for r in arena.values()),
+                geometry=sum(r['direct'] for r in geometry.values()),
+                material=sum(r['direct'] for r in material.values()))
+
+
 def coverage(log):
     """Count source/view pairs with matching paid binding and draw totals.
 
@@ -30,9 +116,7 @@ def coverage(log):
     from analyze_scene_reuse import fields
     from analyze_view_snapshot import VIEW
 
-    _, ready, play = log.partition('Skirmish battle ready:')
-    if not ready:
-        play = log
+    play = gameplay_assets(log)
     assets, leases, materials, geometry, bindings = {}, {}, {}, {}, {}
     frames, views, meshes, inputs, ticks = {}, {}, {}, {}, {}
     continued = {}
