@@ -23,6 +23,23 @@ class Transparent_Pass {
         explicit Op(const Op* target) noexcept : kind(Kind::Reference),a(0),source(target) {}
         bool Resource() const noexcept { return kind>=Kind::Texture; }
         bool Draws() const noexcept { return kind==Kind::Primitive || kind==Kind::Indexed; }
+        bool Issue(Pass_Bindings& bindings) const noexcept {
+            ++bindings.stats->states;
+            switch (kind) {
+            case Kind::Texture:
+                return a>=16 || bindings.Resource(bindings.textures[a],pin);
+            case Kind::VertexShader: return bindings.Resource(bindings.vs,pin);
+            case Kind::PixelShader: return bindings.Resource(bindings.ps,pin);
+            case Kind::Stream:
+                if (!a) bindings.stream.known=false;
+                break;
+            case Kind::Indices: bindings.indices.known=false; break;
+            case Kind::Fvf:
+            case Kind::Declaration: bindings.declaration.known=false; break;
+            default: break;
+            }
+            return true;
+        }
         unsigned Extra() const noexcept {
             switch (kind) {
             case Kind::VertexF: case Kind::PixelF: case Kind::VertexI: case Kind::PixelI:
@@ -143,7 +160,9 @@ class Transparent_Pass {
                 if (!run.phase) {
                     const bool borrowed=op.kind==Kind::Reference;
                     const auto& state_op=borrowed ? *op.source : op;
-                    const auto hr=state_op.Apply(device,reinterpret_cast<const std::byte*>(&state_op+1));
+                    auto* pass=Pass_Bindings::active;
+                    const auto hr=!pass || state_op.Issue(*pass)
+                        ? state_op.Apply(device,reinterpret_cast<const std::byte*>(&state_op+1)) : S_OK;
                     if (FAILED(hr)) return hr;
                     ++r.state_applied;
                     if (borrowed) {
@@ -224,6 +243,7 @@ class Transparent_Pass {
         }
         if (!run) {
             run=::new(cursor) Run(cursor+sizeof(Run),p->phase,p->phase && resolve_states);
+            run->sorted_state=!p->phase;
             if (t->last) t->last->next=run;
             else t->head=run;
             t->transparent=t->last=run;

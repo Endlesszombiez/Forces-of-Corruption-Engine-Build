@@ -33,9 +33,13 @@ struct Mesh : mesh_inputs::Pins {
                                                 bool bind_indices,bool bind_stream) const noexcept {
         const auto& pins=Resources();
         HRESULT hr;
+        bool bind_layout=true;
+        if (auto* pass=Pass_Bindings::active)
+            pass->Geometry(pins.indices.Get(),pins.stream.Get(),stride,pins.declaration.Get(),
+                           bind_indices,bind_stream,bind_layout);
         if (bind_indices && FAILED(hr=device->SetIndices(pins.indices.Get()))) return hr;
         if (bind_stream && FAILED(hr=device->SetStreamSource(0,pins.stream.Get(),0,stride))) return hr;
-        if (FAILED(hr=device->SetVertexDeclaration(pins.declaration.Get()))) return hr;
+        if (bind_layout && FAILED(hr=device->SetVertexDeclaration(pins.declaration.Get()))) return hr;
         if (low && FAILED(hr=Tape::Upload_Vertex(device,0,upload,low))) return hr;
         if (high_count && FAILED(hr=Tape::Upload_Vertex(device,
             high_first,upload+4*low,high_count))) return hr;

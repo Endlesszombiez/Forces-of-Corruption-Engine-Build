@@ -591,7 +591,21 @@ void Draw_Queued_Bucket(void* context,void* list,bool depth_sorted,Scene_Depth_W
                         Discard_Sorted_Tasks();
                         throw;
                     }
+                    auto* recording=frames::capturing;
+                    const auto* section=groups.section;
+                    const bool eligible=recording && section && pass!=6 && !pending->size() &&
+                        groups.work==&job && job.serial==recording->serial && job.generation==recording->generation;
+                    const auto closed=eligible ? recording->result.opaque.closed : 0u;
+                    const auto expected=eligible ? section->count : 0u;
+                    frames::Tape::Phase phase(eligible ? recording : nullptr,expected);
                     Process_Groups(context,&groups);
+                    if (eligible && recording==frames::capturing && job.serial==frames::Serial()) {
+                        if (recording->result.opaque.closed-closed==expected && !pending->size()) phase.Close();
+                        else {
+                            ++recording->result.phase.offered;
+                            ++recording->result.phase.partial;
+                        }
+                    }
                     for(std::uint32_t n=0;n<pending->size();++n) {
                         Render_One_Task(pending->First[n],context);
                         if(auto* task=pending->First[n]) {

@@ -1,6 +1,7 @@
 #pragma once
 #include <d3d9.h>
 #include "motion_check.hpp"
+#include "pass_bindings.hpp"
 #include "vertex_registers.hpp"
 #include <chrono>
 #include <cstdint>
@@ -56,7 +57,7 @@ class Tape {
         HRESULT (*run)(Tape&,Command*,IDirect3DDevice9*) noexcept;
         void (*destroy)(Command*) noexcept;
         bool draw,begin,end,cleanup;
-        bool track_vertex=false;
+        bool track_vertex=false,sorted_state=false,phase_start=false,phase_end=false;
     };
     template<class F> struct Item : Command {
         F action;
@@ -86,6 +87,7 @@ public:
         long long start=0,first=0,final=0,end=0;
         unsigned thread=0,errors=0;
         Vertex_Registers::Stats vs{};
+        Pass_Bindings::Counts phase{};
         struct Opaque {
             unsigned thread=0,sealed=0,offered=0,attempts=0,accepted=0,groups=0,tasks=0,sorted=0;
             unsigned busy=0,unsupported=0,late=0,invalid=0,changed=0,capacity=0,local=0,closed=0;
@@ -271,6 +273,34 @@ public:
     unsigned long long serial=0,generation=0;
     long long queued=0,baseline=0;
     IDirect3DDevice9* device=nullptr; // lifetime pinned by the owner until drain
+    // Leave all links intact until a complete closed interval is proven.
+    // A device barrier can execute any prefix during a native callback.
+    class Phase {
+        Tape* tape;
+        unsigned expected;
+        unsigned long long serial=0,generation=0;
+        Command* before=nullptr;
+        bool nested=false;
+        inline static thread_local Phase* open=nullptr;
+        Phase* parent=nullptr;
+    public:
+        Phase(Tape* t,unsigned count) noexcept : tape(t),expected(count) {
+            if (!t || !independent_registers || !t->tick_geometry || !t->tick_material) {
+                tape=nullptr;
+                return;
+            }
+            serial=t->serial;
+            generation=t->generation;
+            before=t->last;
+            t->transparent=nullptr;
+            parent=std::exchange(open,this);
+            if (parent) nested=parent->nested=true;
+        }
+        Phase(const Phase&)=delete;
+        Phase& operator=(const Phase&)=delete;
+        ~Phase() { if (open==this) open=parent; }
+        bool Close() noexcept;
+    };
     Tape()=default;
     Tape(const Tape&)=delete;
     ~Tape() { Clear(); }
@@ -371,13 +401,26 @@ public:
         auto* outer=std::exchange(executing,&result);
         Invalidate_Vertex();
         Vertex_Registers file; // Per execution, never inherited across generations.
+        auto* previous=Pass_Bindings::active;
+        Pass_Bindings::Interrupt();
+        Pass_Bindings bindings;
         bool open=false;
         for (auto* c=head;c;c=c->next) {
             if (result.errors && !c->cleanup && !(c->end && open)) continue;
             if (c->draw && !result.first) result.first=Stamp();
             if (c->track_vertex && !outer && sample_alpha<0) active_vertex=&file;
             else if (active_vertex) Invalidate_Vertex();
+            if (c->phase_start) bindings.Begin(result.phase);
             const auto hr=c->run(*this,c,device);
+            if (Pass_Bindings::active && c->track_vertex && SUCCEEDED(hr)) {
+                auto& p=result.phase;
+                p.last=Stamp();
+                if (!p.first) p.first=p.last;
+            }
+            if (FAILED(hr) || c->phase_end) {
+                if (c->phase_end && SUCCEEDED(hr)) ++result.phase.ended;
+                Pass_Bindings::active=nullptr;
+            }
             if (FAILED(hr)) Invalidate_Vertex();
             if (c->draw) Note_Draw(hr);
             if (c->begin) open=SUCCEEDED(hr);
@@ -386,6 +429,7 @@ public:
             if (FAILED(hr) && !result.errors++) result.failure=hr;
         }
         active_vertex=nullptr;
+        Pass_Bindings::active=previous;
         executing=outer;
         result.end=Stamp();
         if (before && QueryThreadCycleTime(GetCurrentThread(),&after) && after>=before) result.cycles=after-before;
@@ -409,6 +453,9 @@ inline HRESULT Tape::Resample(const Tape& previous,float alpha) noexcept {
         previous.device!=device || previous.generation!=generation || previous.frame!=frame ||
         ((previous.controls^controls)&~63u) ||
         !(range.alpha>=0 && alpha>range.alpha && alpha<=1)) return D3DERR_INVALIDCALL;
+    // Retimed samples retain the original device calls.
+    auto* previous_pass=Pass_Bindings::active;
+    Pass_Bindings::Interrupt();
     sampling=this;
     sample_result=&result;
     sample_alpha=alpha;
@@ -421,12 +468,38 @@ inline HRESULT Tape::Resample(const Tape& previous,float alpha) noexcept {
         if (FAILED(hr) || c==range.through) break;
         hr=D3DERR_INVALIDCALL;
     }
+    Pass_Bindings::active=previous_pass;
     sampling=nullptr;
     sample_alpha=-1.f;
     sample_result=nullptr;
     return hr;
 }
 inline thread_local Tape* capturing=nullptr;
+inline bool Tape::Phase::Close() noexcept {
+    if (open!=this) return false;
+    open=parent;
+    if (!tape || tape!=capturing || tape->serial!=serial || tape->generation!=generation) return false;
+    tape->transparent=nullptr;
+    auto& stats=tape->result.phase;
+    ++stats.offered;
+    if (nested) { ++stats.nested; return false; }
+    auto* first=before ? before->next : tape->head;
+    unsigned meshes=0;
+    for (auto* c=first;c;c=c->next) {
+        if (c->phase_start || c->phase_end || (!c->track_vertex && !c->sorted_state)) {
+            ++stats.unknown;
+            return false;
+        }
+        meshes+=c->track_vertex;
+    }
+    if (!meshes || meshes!=expected) { ++stats.partial; return false; }
+    first->phase_start=true;
+    tape->last->phase_end=true;
+    ++stats.closed;
+    stats.expected+=meshes;
+    return true;
+}
+
 inline thread_local bool awaiting=false;
 inline bool Recording() noexcept { return capturing!=nullptr; }
 inline unsigned long long Serial() noexcept { return capturing ? capturing->serial : 0; }

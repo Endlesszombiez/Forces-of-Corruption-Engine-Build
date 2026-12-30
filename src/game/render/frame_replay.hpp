@@ -619,6 +619,12 @@ void Complete(const char* reason) noexcept {
             }
         }
     }
+    const auto& phase=r.phase;
+    if (phase.offered || phase.began) std::fprintf(stderr,
+        "Fork owned phase serial=%llu offered=%u closed=%u partial=%u unknown=%u nested=%u expected=%u began=%u ended=%u meshes=%u states=%u geometry=%u retained=%u resources=%u inherited=%u first_use=%u conflicts=%u first=%lld last=%lld errors=%u\n",
+        t.serial,phase.offered,phase.closed,phase.partial,phase.unknown,phase.nested,phase.expected,
+        phase.began,phase.ended,phase.meshes,phase.states,phase.geometry,phase.retained,phase.resources,
+        phase.inherited,phase.first_use,phase.conflicts,phase.first,phase.last,r.errors);
     if (r.vs.requested) std::fprintf(stderr,
         "Fork vertex file serial=%llu requested=%u submitted=%u skipped=%u trimmed=%u registers=%u written=%u errors=%u\n",
         t.serial,r.vs.requested,r.vs.submitted,r.vs.skipped,r.vs.trimmed,r.vs.registers,r.vs.written,r.errors);
