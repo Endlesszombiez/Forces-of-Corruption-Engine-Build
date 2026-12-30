@@ -2,6 +2,7 @@
 // Standalone x64 test. Build with REIMPL_ALLOCATION_FAULT_TESTING as
 // described in GALACTIC_PERFORMANCE_PLAN.md. No game installation needed.
 #include "game/render/cull_layout.hpp"
+#include "game/saves/space_trees.hpp"
 #include "game/render/box_query.hpp"
 #include "game/render/box_batch.hpp"
 #include <limits>
@@ -28,6 +29,31 @@ namespace engine::graphics {
 Cull_Query_Statistics& Cull_Statistics() noexcept {
     static Cull_Query_Statistics counters{};
     return counters;
+}
+}
+
+// Minimal registry and object dependencies for the native save decoder.
+RefCountClass::~RefCountClass() = default;
+std::uint32_t RefCountClass::AddRef() { return ++RefCount; }
+std::uint32_t RefCountClass::Release() { return --RefCount; }
+void RefCountClass::Destroy() {}
+MultiLinkedListMember::~MultiLinkedListMember() = default;
+CapturePointDataPackClass::CapturePointDataPackClass() : Field_08(1), Field_0C(0x3e800000) {}
+CapturePointDataPackClass::~CapturePointDataPackClass() = default;
+bool CapturePointDataPackClass::Save(ChunkWriterClass*) { return false; }
+bool CapturePointDataPackClass::Load(ChunkReaderClass*) { return false; }
+namespace collision {
+struct TestRegistry {
+    GameObjectClass* Actor;
+    unsigned char Pad08[0x10];
+    int Capacity;
+    unsigned char Pad1c[0xb4];
+    engine::graphics::Cull_Tree* Trees;
+};
+static_assert(offsetof(TestRegistry, Trees) == 0xd0);
+void* Find_Object_By_Id(void* registry, std::uint32_t id) {
+    auto* actor = static_cast<TestRegistry*>(registry)->Actor;
+    return id == static_cast<unsigned>(actor->Unknown50) ? actor : nullptr;
 }
 }
 
@@ -358,6 +384,72 @@ void refresh() {
     require(Cull_Statistics().Rebuilds == count + 1);
 }
 
+void check_recapture() {
+    // One saved point on player 0's tree. Player 1 has started capturing
+    // it, but has not taken ownership. The ordinary type excludes it.
+    struct Payload {
+        unsigned version, owners, owner, count, depth, dirty, relocations;
+        float threshold, time;
+        Cull_Layout::Node root, left;
+        unsigned id;
+        float box[6];
+        Cull_Layout::Node right;
+    } data{1,1,0,1,1,0,0,500,0, {1,0,{0,0,0,2,2,2}}, {0,1,{0,0,0,1,1,1}},
+           123,{0,0,0,1,1,1}, {0,0,{0,0,0,1,1,1}}};
+    static_assert(sizeof(Payload)==160);
+    struct Reader {
+        Payload& Data;
+        ChunkHeader Headers[1]{{engine::saves::Space_Trees::Tag,sizeof(Payload)}};
+        unsigned Depth = 1;
+        unsigned Cur_Chunk_Length() const { return sizeof(Payload); }
+        bool Read(void* out, int bytes, void*) {
+            if (bytes != sizeof(Payload)) return false;
+            std::memcpy(out,&Data,bytes);
+            return true;
+        }
+    } reader{data};
+    GameObjectClass actor{};
+    CapturePointDataPackClass capture;
+    unsigned char type[0x43]{};
+    Cull_Tree trees[::players::kPlayerCapacity];
+    collision::TestRegistry registry{&actor,{},::players::kPlayerCapacity,{},trees};
+    trees[0].Threshold=500;
+    actor.OwnerIndex=0;
+    actor.Unknown50=123;
+    actor.Type=type;
+    actor.Mode=&registry;
+    actor.CapturePointData=&capture;
+    auto* point=static_cast<CullObjectClass*>(&actor);
+    // Emulate the native slot 1 getter without invoking any game code.
+    auto bounds=[](void*) -> const float* { static float box[]{0,0,0,1,1,1}; return box; };
+    void* slots[]{nullptr,reinterpret_cast<void*>(+bounds)};
+    void** original=nullptr;
+    void** mock=slots;
+    std::memcpy(&original,point,sizeof original);
+    std::memcpy(point,&mock,sizeof mock);
+    auto restore=[&] {
+        engine::saves::Space_Trees saved;
+        require(saved.Read(reader));
+        return saved.Restore(&registry);
+    };
+    data.root.Bounds[0]=50;
+    require(!restore()); // Empty ancestor cannot exclude a live member.
+    data.root.Bounds[0]=0;
+    actor.OwnerIndex=1;
+    require(!restore());
+    actor.OwnerIndex=0;
+    capture.Field_08=::players::kPlayerCapacity;
+    require(!restore());
+    capture.Field_08=1;
+    require(!trees[0].Count && !trees[1].Count && !point->Unknown08);
+    require(restore() && trees[0].Count==1 && !trees[1].Count && point->Unknown08);
+    require(capture.Field_08==1 && capture.Field_0C==0x3e800000 && actor.OwnerIndex==0);
+    Remove_Cull_Object(&trees[0],point);
+    require(!point->Unknown08 && !trees[0].Count);
+    std::memcpy(point,&original,sizeof original);
+    std::puts("PASS recapture owner, malformed captor and ancestor pruning");
+}
+
 void check_transfers() {
     const auto initial = Cull_Statistics().Entries;
     Object a{table, nullptr, {0,0,0,1,1,1}, 1}, b{table, nullptr, {0,0,0,1,1,1}, 2};
@@ -487,6 +579,7 @@ int main() {
         }
     }
     check_mutation();
+    check_recapture();
     check_transfers();
     require(staged && overflowed);
     std::printf("PASS %u staged box queries, %u overflow fallbacks\n", staged, overflowed);

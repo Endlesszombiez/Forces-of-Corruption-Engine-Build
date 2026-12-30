@@ -146,34 +146,44 @@ class Space_Trees {
 
     // Move_Object_Owner_Lists_PN adds a player membership on transfer
     // even for capture points excluded by Restore_Object_Lists_QN. Only
-    // the player tree is affected. The live capture record must agree.
+    // the player tree is affected. During recapture Update_Capture_ZU
+    // sets the prospective captor before ownership changes. Only the
+    // registry actor's current owner determines the query tree.
     static void* Transferred_Point(void* registry, unsigned owner, unsigned id) {
         if (id >= 0x3fffff) return nullptr;
         auto* actor = static_cast<GameObjectClass*>(collision::Find_Object_By_Id(registry, id));
         if (!actor || actor->Mode != registry || actor->Unknown50 != static_cast<int>(id) ||
             actor->OwnerIndex != static_cast<int>(owner) || !actor->Type || (actor->Flags3A0 & 2) ||
-            !actor->CapturePointData || actor->CapturePointData->Field_08 != actor->OwnerIndex ||
+            !actor->CapturePointData || actor->CapturePointData->Field_08 < -1 ||
+            actor->CapturePointData->Field_08 >= ::players::kPlayerCapacity ||
             Field<unsigned char>(actor->Type, (actor->Flags3A0 & 0x40) ? 0x42 : 0x41)) return nullptr;
         return static_cast<CullObjectClass*>(actor);
     }
 
     bool Decode(std::size_t& offset, Layout& layout, Members& members, const Player& p, void* registry) const {
         const auto owner = p.Owner;
+        // Each pointer lives on an active recursive stack frame. A
+        // disjoint ancestor would prune this branch before reaching a
+        // valid leaf, even when that ancestor has no members of its own.
+        const float* path[18]{};
         unsigned height = 0;
         auto visit = [&](auto& walk, unsigned depth) -> bool {
             Layout::Node node;
             if (depth > 17 || layout.Nodes.size() >= 8191 || !Get(offset, node) ||
                 node.Children > 1 || node.Size > p.Count - layout.Entries.size() || !Box(node.Bounds))
                 return Reject("saved_node", owner, layout.Entries.size());
+            path[depth] = node.Bounds;
             if (depth > height) height = depth;
             layout.Nodes.push_back(node);
             for (unsigned i = 0; i < node.Size; ++i) {
                 Member row;
                 if (!Get(offset, row)) return Reject("short_member", owner, layout.Entries.size());
+                if (!Box(row.Bounds)) return Reject("member_bounds", owner, layout.Entries.size());
+                for (unsigned level = 0; level <= depth; ++level)
+                    if (!Fits(path[level], row.Bounds)) return Reject("node_fit", owner, layout.Entries.size());
                 auto found = members.find(row.Actor);
                 if (found == members.end()) {
-                    if (layout.Transfers.size() < p.Count - layout.Tree->Count &&
-                        Box(row.Bounds) && Fits(node.Bounds, row.Bounds)) {
+                    if (layout.Transfers.size() < p.Count - layout.Tree->Count) {
                         if (auto* point = Transferred_Point(registry, owner, row.Actor)) {
                             Layout::Transfer transfer{layout.Entries.size(), point, {}};
                             std::memcpy(transfer.Bounds, row.Bounds, sizeof row.Bounds);
@@ -199,7 +209,6 @@ class Space_Trees {
                     }
                     return false;
                 }
-                if (!Fits(node.Bounds, row.Bounds)) return Reject("node_fit", owner, layout.Entries.size());
                 layout.Entries.push_back(found->second);
                 members.erase(found);
             }
