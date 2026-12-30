@@ -1,0 +1,128 @@
+"""Check the stock scout ability checkpoint and its native cold restore."""
+import math
+from pathlib import Path
+import re
+import struct
+
+from campaign_continuation import campaign_snapshot, slot
+from test_vulkan import require
+
+
+TITLE = 'ForkTacticalProbe'
+STATE = 'save-probe-state.bin'
+SNAPSHOT = struct.Struct('<IIIIi3f')
+POSITION = r'x=(-?\d+\.\d+) y=(-?\d+\.\d+) z=(-?\d+\.\d+)'
+
+
+def report(profile):
+    log = profile / 'campaign.log'
+    require(log.resolve() == log, log)
+    text = log.read_text(errors='replace')
+    require('Fork campaign begin: name=SANDBOX_EQUAL_FOOTING_EMPIRE;' in text
+            and 'probe failed' not in text and 'UNRESOLVED' not in text, log)
+    return text
+
+
+def one(text, pattern):
+    hits = list(re.finditer('^Fork ' + pattern + '$', text, re.M))
+    require(len(hits) == 1, f'Expected one {pattern}, got {len(hits)}')
+    return hits[0]
+
+
+def ordered(*events):
+    require(all(x.end() <= y.start() for x, y in zip(events, events[1:])), 'Unexpected tactical event order')
+
+
+def battle(text, planet):
+    start = one(text, rf'space tactical observed: planet={planet} native_mode=SpaceMode registry_present=1 '
+                      r'frame=(\d+) update=\d+ render=\d+ windowed=1')
+    done = one(text, rf'space tactical complete: planet={planet} native_mode=SpaceMode updates=(\d+) '
+                     r'renders=(\d+) advanced_frames=(\d+) windowed=1 native_loop=1 update=\d+')
+    require(min(map(int, done.groups())) >= 120, 'Insufficient tactical advancement')
+    ordered(start, done)
+    return start, done
+
+
+def checkpoint(writer):
+    text = report(writer)
+    root = writer / 'EngineFork/FoC'
+    saved, _, units = campaign_snapshot(root, STATE, 2)
+    digest = slot(root, TITLE)
+    source, support = (row[0] for row in units)
+    snap = one(text, r'tactical snapshot: planet=(\d+) frame=(\d+) id=(\d+) type=(\d+) owner=(-?\d+) ' + POSITION)
+    planet, frame, team, kind, owner = map(int, snap.groups()[:5])
+    xyz = tuple(map(float, snap.groups()[5:]))
+    require(frame == saved and owner == 1 and 0 < kind <= 0xffffffff and all(map(math.isfinite, xyz))
+            and all(0 < i < 0x3fffff for i in (team, planet, source, support))
+            and all(row[1] and row[2:] == (planet, owner) for row in units), 'Invalid tactical identity or position')
+    merge = one(text, rf'scout merge: origin=\d+ fleet=(\d+) scout={source} from=\d+ support={support} owner=1 update=\d+')
+    fleet = int(merge[1])
+    start, done = battle(text, planet)
+    escort = one(text, rf'scout support: frame=\d+ source={support} actor=\d+ type=ACCLAMATOR_ASSAULT_SHIP owner=1')
+    squad = one(text, rf'scout tactical: frame=\d+ source={source} role=team id={team} parent=4194303 local=1 .*')
+    members = re.findall(rf'^Fork scout tactical: frame=\d+ source={source} role=member id=(\d+) '
+                         rf'parent={team} local=1 type=TIE_SCOUT ', text, re.M)
+    require(len(members) == len(set(members)) == 3, 'Missing scout fighters')
+    request = one(text, rf'scout save request: frame=(\d+) team={team} source={source} left=([1-9]\d*)')
+    retry = one(text, rf'ping retry: frame=\d+ stage=observed team={team} mask=15 ability=28 pixel=\d+,\d+ '
+                      r'remaining=[1-9]\d* delta=0 targeting=0')
+    typed = one(text, rf'save name typed: name={TITLE} update=\d+')
+    marker = one(text, rf'scout checkpoint: frame={frame} team={team} source={source} support={support} fleet={fleet}')
+    verified = one(text, r'save file verified: native_result=1 metadata_match=1 bytes=(\d+) path=(.+)')
+    path = root / 'userdata/Save' / (TITLE + '.PetroglyphFoC64Save')
+    require(Path(verified[2]) == path and int(verified[1]) == path.stat().st_size >= 256
+            and 'Fork save file write returned: result=1' in text[snap.end():verified.start()], 'Wrong native save')
+    resumed = one(text, rf'tactical save complete: saved={frame} resumed=(\d+) id={team}')
+    closed = one(text, r'save dialog complete: ui_open=1 populated_list=1 escape_close=1 resumed=1 update=\d+')
+    ordered(merge, start, escort, squad, done, retry, request, typed, marker, snap, verified, resumed, closed)
+    require(int(request[1]) == frame and int(resumed[1]) >= frame + 30, 'Tactical save did not resume')
+    sample = one(text, rf'ping sample: frame={request[1]} station=\d+ hidden=1 dark=1 outside=1 '
+                       r'tracked=(\d+),(\d+),(\d+) present=\d+ clocks=(\d+),(\d+),(\d+) '
+                       r'totals=(\d+),(\d+),(\d+) rate=\d+')
+    left, total = int(request[2]), int(sample[7])
+    require(len(set(sample.groups()[:3])) == 3 and tuple(map(int, sample.groups()[3:])) == (left,) * 3 + (total,) * 3
+            and 0 < left <= total and sample.end() <= request.start(), 'Inactive or inconsistent ability cooldown')
+    return SNAPSHOT.pack(planet, frame, team, kind, owner, *xyz), digest, units, fleet, set(members), left, total
+
+
+def observation(writer):
+    """Reader-only observation of the three coordinates and five fields from the native writer."""
+    return checkpoint(writer)[0]
+
+
+def verify(writer, reader):
+    require(writer != reader, 'A tactical restore needs a separate profile')
+    expected, digest, units, fleet, members, left, total = checkpoint(writer)
+    planet, frame, team, _, owner, *xyz = SNAPSHOT.unpack(expected)
+    source, support = (row[0] for row in units)
+    text = report(reader)
+    root = reader / 'EngineFork/FoC'
+    sidecar = root / 'tactical-expected.bin'
+    require(slot(root, TITLE) == digest and (root / STATE).read_bytes() == (writer / 'EngineFork/FoC' / STATE).read_bytes()
+            and sidecar.resolve() == sidecar and sidecar.read_bytes() == expected
+            and 'Fork save file begin:' not in text and 'Fork save file verified:' not in text,
+            'Reader changed the imported slot or observations')
+    imported = one(text, rf'imported save snapshot: tactical_frame={frame} id={team} planet={planet} ships=2')
+    dialog = one(text, rf'load dialog opened: rows=\d+ row=\d+ title={TITLE} title_match=1 update=\d+')
+    loaded = one(text, r'save load returned: result=1')
+    boundary = one(text, rf'movement load boundary: frame={frame} id={team} ' + POSITION)
+    require(all(abs(float(v) - ref) <= .01 for v, ref in zip(boundary.groups(), xyz)), 'Changed scout position')
+    stamp = one(text, rf'scout restored: frame=(\d+) team={team} source={source} support={support} fleet={fleet}')
+    restored = int(stamp[1])
+    state = one(text, rf'tactical state restored: planet={planet} frame={restored} actor={team} ships=2')
+    start, done = battle(text, planet)
+    tree = one(text, r'space trees: layout=(restored|fallback)')
+    fog = one(text, r'space visibility: result=restored sources=([1-9]\d*)')
+    random = one(text, r'space random restore: previous=\d+ saved=(\d+)')
+    ordered(imported, dialog, tree, fog, random, loaded, boundary, stamp, state, start, done)
+    require(frame <= restored <= frame + 5 and int(start[1]) >= restored, 'Unexpected tactical frame on restore')
+    children = re.findall(rf'^Fork scout boundary: frame={frame} team={team} member=(\d+) owner={owner} '
+                          rf'source={source} left=(\d+) total={total}$', text[boundary.end():stamp.start()], re.M)
+    require(text.count('Fork scout boundary:') == len(children) == 3 and {i for i, _ in children} == members
+            and len({v for _, v in children}) == 1 and int(children[0][1]) == left,
+            'Missing scout member or inactive ability at native load return')
+    ships = re.findall(r'^Fork tactical campaign ship: id=(\d+) type=(\d+) owner=(\d+) planet=(\d+)$',
+                       text[stamp.end():state.start()], re.M)
+    require([(int(i), int(t), int(p), int(o)) for i, t, o, p in ships] == units, 'Changed campaign roster')
+    print('Verified tactical save', digest, 'team', team, 'fleet', fleet, 'frames', frame, restored,
+          'advanced', done[3], 'cooldown', children[0][1], 'of', total, 'visibility sources', fog[1], 'trees', tree[1], flush=True)

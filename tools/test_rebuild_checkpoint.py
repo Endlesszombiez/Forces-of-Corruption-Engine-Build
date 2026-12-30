@@ -59,6 +59,11 @@ def archive():
 def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_terms=None, bindings=False,
              projection=None, leg=None, scout=None, cohort=None, mod=None, merge=False, dxvk_replay=False,
              galactic_replay=False, campaign_cycle=False):
+    tactical = scout == 'tactical'
+    if tactical:
+        import scout_tactical
+        require(fixed_step and not any((leg, cohort, mod, merge, dxvk_replay, galactic_replay, campaign_cycle,
+                                        type_index, threat_terms, bindings, projection)), 'Expected stock tactical slot')
     if campaign_cycle:
         require(scout == 'withdraw' and fixed_step and
                 not any((saved, leg, cohort, mod, merge, dxvk_replay, galactic_replay)),
@@ -79,7 +84,7 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
         legacy = (saved and scout in ('rollback', 'arrival') and not fixed_step
                   and sha == retained('20261229T142119Z')[1])
         onward = saved and scout in ('travel', 'arrival')
-        require((legacy or ((onward or scout in ('idle', 'withdraw')) and fixed_step)) and not leg and digest(exe) == sha,
+        require((legacy or ((onward or tactical or scout in ('idle', 'withdraw')) and fixed_step)) and not leg and digest(exe) == sha,
                 'Invalid scout configuration')
     require(not leg or saved, 'A continuation requires a private writer')
     idle()
@@ -95,7 +100,16 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
     (root / 'enhancements.ini').write_text(settings)
     if saved:
         from campaign_transit import Transit
-        if isinstance(leg, Transit) and leg.save:
+        if tactical:
+            expected = scout_tactical.observation(saved)
+            (root / 'tactical-expected.bin').write_bytes(expected)
+            folder = root / 'userdata/Save'
+            folder.mkdir(parents=True)
+            source = saved / 'EngineFork/FoC/userdata/Save/ForkTacticalProbe.PetroglyphFoC64Save'
+            require(source.resolve() == source and saved.parent == BUILD and
+                    saved.name.startswith('check-campaign-write-'), source)
+            shutil.copyfile(source, folder / source.name)
+        elif isinstance(leg, Transit) and leg.save:
             # The old profile contains both names. Import only the landed
             # slot so the outbound writer uses a genuinely empty new slot.
             folder = root / 'userdata/Save'
@@ -147,7 +161,15 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
         env.pop('EAW_FORK_DRAG_FLEET', None)
         env.update(EAW_FORK_CAMPAIGN='SANDBOX_EQUAL_FOOTING_EMPIRE', EAW_FORK_POSTBATTLE_SAVE='1',
                    EAW_FORK_SCOUT_ROUNDTRIP='1')
-        if scout == 'travel':
+        if tactical:
+            env.pop('EAW_FORK_POSTBATTLE_SAVE')
+            env['EAW_FORK_SPACE_TACTICAL'] = '1'
+            if saved:
+                env.update(EAW_FORK_SCOUT_SLOT='load', EAW_FORK_TACTICAL_RESTORE='1')
+            else:
+                env.update(EAW_FORK_SCOUT_SLOT='save', EAW_FORK_TACTICAL_SAVE='1', EAW_FORK_MOVE_FLEET='1',
+                           EAW_FORK_SCOUT_SURVEY='ping', EAW_FORK_SCOUT_ESCORT='1', EAW_FORK_SCOUT_RECAST='foc')
+        elif scout == 'travel':
             from campaign_continuation import scout_survivor
             unit = scout_survivor(root)
             env.update(EAW_FORK_POSTBATTLE_TRAVEL='1', EAW_FORK_POSTBATTLE_TRANSPORT=str(unit),
@@ -184,7 +206,15 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
                     break
                 if vulkan_worker and dxvk_failed(report, driver_log):
                     break
-                if (cohort or scout) and saved:
+                if tactical:
+                    if 'Fork ping end:' in report:
+                        break
+                    if saved:
+                        if 'Fork space tactical complete:' not in report.partition('Fork tactical state restored:')[2]:
+                            continue
+                    elif 'Fork save dialog complete:' not in report.partition('Fork tactical save complete:')[2]:
+                        continue
+                elif (cohort or scout) and saved:
                     if (scout == 'travel' and 'Fork save dialog complete:' not in report or
                             scout == 'arrival' and 'Fork arrival reload complete: fresh=1 ' not in report or
                             'Fork postbattle reload complete: fresh=1 ' not in report):
@@ -240,6 +270,15 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
         threat_coverage(report.partition('Fork load state restored:')[2] if saved else report, threat_terms)
     if type_index:
         index_coverage(report.partition('Fork load state restored:')[2] if saved else report, type_index)
+    if tactical:
+        play = report.partition('Fork tactical state restored:')[2] if saved else report
+        require(re.search(r'Fork fixed step sync=\d+ hz=30 credit=\d+ mode=2\b', play), log)
+        if saved:
+            scout_tactical.verify(saved, profile)
+        else:
+            require('Fork tactical save complete:' in report, f'No tactical checkpoint in {log}')
+            scout_tactical.observation(profile)
+        return profile
     if fixed_step:
         play = report.partition('Fork load state restored:')[2] if saved else report
         require(re.search(r'Fork fixed step sync=\d+ hz=\d+ credit=\d+ mode=0\b', play),
