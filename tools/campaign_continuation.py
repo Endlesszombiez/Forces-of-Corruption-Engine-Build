@@ -15,6 +15,26 @@ def slot(root, name):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def scout_snapshot(root, name, count):
+    path = root / name
+    require(path.resolve() == path and path.stat().st_size == 16 * (count + 1), path)
+    data = path.read_bytes()
+    magic, frame, credits, size = struct.unpack_from('<IIfI', data)
+    units = list(struct.iter_unpack('<IIIi', data[16:]))
+    require(magic == 0x46534e31 and frame and size == count and math.isfinite(credits)
+            and len({row[0] for row in units}) == count, 'Invalid campaign snapshot')
+    return frame, credits, units
+
+
+def scout_survivor(root):
+    _, _, units = scout_snapshot(root, 'save-probe-state.bin', 2)
+    source, kind, home, owner = units[0]
+    require(0 < source < 0x3fffff and kind and home < 0x3fffff and owner >= 0 and home != units[1][0],
+            'Expected a surviving scout away from the battlefield')
+    require(not (root / 'userdata/Save/ForkArrival.PetroglyphFoC64Save').exists(), 'Arrival slot already exists')
+    return source
+
+
 def state(root, name):
     # This metadata is an independent observation written by the private probe.
     # The game must read the actual save and independently check the live registry.

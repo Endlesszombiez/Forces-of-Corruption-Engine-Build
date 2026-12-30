@@ -4,7 +4,8 @@ import struct
 import tempfile
 import unittest
 
-from campaign_continuation import Leg, control, journey, state
+from campaign_continuation import Leg, control, journey, scout_survivor, state
+from test_scout_roundtrip import phase
 
 
 class Continuation(unittest.TestCase):
@@ -44,6 +45,39 @@ class Continuation(unittest.TestCase):
         for bad in ('', info + info, info.replace('5,1', '4,1'), info.replace('saved', 'restored')):
             with self.assertRaises(RuntimeError):
                 control(bad, 'saved', 5, 8)
+
+    def test_scout_arrival(self):
+        units = [(7, 13, 5, 1), (3, 14, 3, 2), (5, 15, 5, 1)]
+        report = ('Fork postbattle queues: phase=loaded space=0 land=0 active=-1\n'
+                  'Fork scout destination: phase=loaded id=5 owner=1 controller=1 frame=500\n'
+                  'Fork postbattle roster: phase=loaded id=7 alive=1 type=13 owner=1 planet=5 parent=8\n'
+                  'Fork postbattle fleet: phase=loaded unit=7 fleet=8 owner=1 orbit=5 registered=1 linked=1\n'
+                  'Fork postbattle roster: phase=loaded id=3 alive=1 type=14 owner=2 planet=3 parent=4194303\n'
+                  'Fork postbattle roster: phase=loaded id=5 alive=1 type=15 owner=1 planet=5 parent=4194303\n')
+        self.assertEqual(phase(report, 'loaded', units)[:2], (1, 500))
+        for old, new in [('linked=1', 'linked=0'), ('registered=1', 'registered=0'), ('owner=2', 'owner=1'),
+                         ('planet=5', 'planet=3'), ('parent=4194303', 'parent=8'), ('active=-1', 'active=0')]:
+            with self.assertRaises(RuntimeError):
+                phase(report.replace(old, new, 1), 'loaded', units)
+
+    def test_private_scout_order(self):
+        with tempfile.TemporaryDirectory(dir=Path(__file__).resolve().parents[1] / 'build') as tmp:
+            root = Path(tmp)
+            data = struct.pack('<IIfI', 0x46534E31, 500, 1000, 2)
+            data += struct.pack('<IIIiIIIi', 7, 13, 5, 1, 3, 14, 3, 2)
+            path = root / 'save-probe-state.bin'
+            for bad in (data[:-1], data + b'!', data[:16] + data[16:32] * 2,
+                        data[:16] + struct.pack('<IIIi', 7, 0, 0x3fffff, -1) + data[32:]):
+                path.write_bytes(bad)
+                with self.assertRaises(RuntimeError):
+                    scout_survivor(root)
+            path.write_bytes(data)
+            self.assertEqual(scout_survivor(root), 7)
+            slot = root / 'userdata/Save/ForkArrival.PetroglyphFoC64Save'
+            slot.parent.mkdir(parents=True)
+            slot.touch()
+            with self.assertRaises(RuntimeError):
+                scout_survivor(root)
 
     def test_independent_observations(self):
         build = Path(__file__).resolve().parents[1] / 'build'

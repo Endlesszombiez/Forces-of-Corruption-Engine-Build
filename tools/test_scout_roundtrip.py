@@ -1,14 +1,12 @@
 """Run a private Equal Footing scout battle and reload the returned galaxy."""
 import argparse
-import math
 from pathlib import Path
 import re
-import struct
 import tempfile
 
 import scout_generations
 import test_rebuild_checkpoint as t
-from campaign_continuation import slot
+from campaign_continuation import scout_snapshot, slot
 from test_vulkan import require
 
 
@@ -78,7 +76,9 @@ def phase(report, name, units):
     for row, (identity, kind, planet, owner) in zip(rows, units):
         obj, alive, crc, actual_owner, orbit, parent = map(int, row)
         require((obj, alive, crc, actual_owner, orbit) == (identity, int(bool(kind)), kind, owner, planet), row)
-        if identity != units[-1][0] and alive:
+        if identity != units[0][0]:
+            require(alive and identity == orbit and parent == 0x3fffff, 'Unexpected planet links')
+        elif alive:
             require(planet < 0x3fffff and parent < 0x3fffff, 'Missing survivor links')
             one(report, f'postbattle fleet: phase={name} unit={identity} fleet={parent} owner={owner} '
                         f'orbit={planet} registered=1 linked=1$')
@@ -91,43 +91,113 @@ def verify(writer, reader, action):
     root, copy = [path / 'EngineFork/FoC' for path in (writer, reader)]
     sha = slot(root, 'ForkPostbattle')
     require(sha == slot(copy, 'ForkPostbattle'), 'Original slot changed')
-    data = (root / 'save-probe-state.bin').read_bytes()
-    require(data == (copy / 'save-probe-state.bin').read_bytes() and len(data) == 48, 'Invalid probe record')
-    magic, frame, credits, count = struct.unpack_from('<IIfI', data)
-    units = list(struct.iter_unpack('<IIIi', data[16:]))
-    require(magic == 0x46534e31 and frame and count == 2 and math.isfinite(credits), 'Invalid snapshot')
+    frame, credits, units = scout_snapshot(root, 'save-probe-state.bin', 2)
+    require((root / 'save-probe-state.bin').read_bytes() == (copy / 'save-probe-state.bin').read_bytes(),
+            'Invalid probe record')
     require(units[0][0] == source and units[1][0] == units[1][2] == target and units[1][1] > 0, 'Wrong IDs')
     if absent:
         require(units[0][1:] == (0, 0x3fffff, -1), 'Absent source persisted')
     else:
         require(units[0][1] == kind and units[0][3] == owner, 'Survivor mismatch')
+    verify_restore(report, fresh, 'ForkPostbattle', frame, credits, units, sha)
+    print('Graphics', scout_generations.verify(report), flush=True)
+    print('Movie uploads', scout_generations.uploads(report), flush=True)
+
+
+def verify_restore(report, fresh, title, frame, credits, units, sha):
     saved = phase(report, 'saved', units)
     loaded = phase(fresh, 'loaded', units)
     resumed = phase(fresh, 'resumed', units)
-    restored = one(fresh, rf'load state restored: saved_frame={frame} restored_frame=(\d+) credits=([\d.]+) units=2$')
+    restored = one(fresh, rf'load state restored: saved_frame={frame} restored_frame=(\d+) credits=([\d.]+) units={len(units)}$')
     finished = one(fresh, r'postbattle reload complete: fresh=1 frame=(\d+) planet=(\d+) update=(\d+)$')
+    dialog = one(fresh, rf'load dialog opened: rows=\d+ row=\d+ title={title} title_match=1 ')
+    native = one(fresh, 'save load returned: result=1$')
+    click = one(fresh, rf'post-load controls complete: options_roundtrip=1 planet_click=1 planet={finished[2]} ')
+    require(dialog.end() <= native.start() < restored.start() < click.start() < finished.start(),
+            'Wrong load slot or missing post-load input')
     require(saved[0] == loaded[0] == resumed[0] and saved[2] == loaded[2] == resumed[2], 'Control or links changed')
     require(frame == saved[1] and int(restored[1]) == loaded[1] and 0 <= loaded[1] - frame <= 5
             and int(finished[1]) == resumed[1] >= loaded[1] + 180 and restored.end() < finished.start()
             and abs(float(restored[2]) - credits) <= .005, 'Frame or balance mismatch')
     print('Verified campaign', units, 'frames', frame, loaded[1], resumed[1], 'controller', saved[0],
           'credits', credits, 'sha256', sha, flush=True)
-    print('Graphics', scout_generations.verify(report), flush=True)
-    print('Movie uploads', scout_generations.uploads(report), flush=True)
+    return saved[0]
+
+
+def verify_order(report, before, after):
+    source, kind, origin, owner = before[0]
+    target, planet_type, orbit, friendly = after[-1]
+    require(after[0] == (source, kind, target, owner) and before[1] == after[1]
+            and origin != target and 0 < target < 0x3fffff and planet_type and friendly == owner and orbit == target,
+            'Order changed the survivor, battlefield or destination')
+    resumed = one(report, r'postbattle reload complete: fresh=1 frame=(\d+) ')
+    fleet = one(report, rf'postbattle fleet: phase=resumed unit={source} fleet=(\d+) owner={owner} '
+                        rf'orbit={origin} registered=1 linked=1$')[1]
+    path = f'origin={origin} destination={target} '
+    route = one(report, rf'onward route: fleet={fleet} {path}owner={owner} roots=([1-9]\d*) update=\d+$')
+    units = re.findall(r'^Fork onward orbital unit: id=(\d+) fleet=(\d+)$', report, re.M)
+    require(len(units) == len({u for u, _ in units}) == int(route[1]) and (str(source), fleet) in units,
+            'Restored scout missing from orbital group')
+    request = one(report, rf'fleet drag request: fleet=\d+ {path}update=(\d+) ')
+    queue = one(report, r'fleet drag queued: events_added=([1-9]\d*) update=(\d+)$')
+    commands = re.findall(r'^Fork fleet drag command: type=(\d+) player=(\d+)$',
+                          report[request.end():queue.start()], re.M)
+    require(len(commands) == int(queue[1]) and all(int(p) == owner for _, p in commands)
+            and ('5', str(owner)) in commands, 'Missing player movement event')
+    departure = one(report, rf'fleet drag departure verified: {path}update=(\d+)$')
+    # The native logger labels the UI drag start as queued_update. The actual
+    # outgoing event update is reported separately by fleet drag queued.
+    arrival = one(report, rf'fleet drag arrival verified: {path}units={route[1]} queued_update={request[1]} update=(\d+)$')
+    member = one(report, rf'onward member: id={source} alive=1 type={kind} owner={owner} planet={target} parent=(\d+)$')
+    docked = one(report, rf'onward arrived: fleet={fleet} {path}roots={route[1]} update={arrival[1]}$')
+    writing = one(report, rf'arrival save started: destination={target} units=3 update=(\d+)$')
+    checked = one(report, r'save file verified: native_result=1 metadata_match=1 bytes=\d+ path=.*\\ForkArrival\.PetroglyphFoC64Save$')
+    events = [resumed, route, request, queue, departure, arrival, member, docked, writing,
+              one(report, rf'postbattle fleet: phase=saved unit={source} fleet={member[1]} owner={owner} '
+                          rf'orbit={target} registered=1 linked=1$'), checked, one(report, 'save dialog complete: ')]
+    require(all(a.end() <= b.start() for a, b in zip(events, events[1:]))
+            and int(request[1]) <= int(queue[2]) <= int(departure[1]) < int(arrival[1]) < int(writing[1]),
+            'Out-of-order travel or save')
+    return int(resumed[1])
+
+
+def verify_arrival(writer, reader, final):
+    roots = [p / 'EngineFork/FoC' for p in (writer, reader, final)]
+    report, fresh = [(p / 'campaign.log').read_text(errors='replace') for p in (reader, final)]
+    require(len({slot(root, 'ForkPostbattle') for root in roots}) == 1, 'Original save changed')
+    sha = slot(roots[1], 'ForkArrival')
+    require(sha == slot(roots[2], 'ForkArrival') != slot(roots[2], 'ForkPostbattle'), 'Arrival save changed')
+    _, _, before = scout_snapshot(roots[0], 'save-probe-state.bin', 2)
+    frame, credits, units = scout_snapshot(roots[1], 'arrival-probe-state.bin', 3)
+    require((roots[1] / 'arrival-probe-state.bin').read_bytes() == (roots[2] / 'save-probe-state.bin').read_bytes(),
+            'Imported arrival observation changed')
+    require(frame > verify_order(report, before, units), 'Second save did not advance')
+    controller = verify_restore(report, fresh, 'ForkArrival', frame, credits, units, sha)
+    require(controller == units[0][3], 'Wrong destination controller')
+    require('Fork save file begin:' not in fresh, 'Unexpected write on last load')
+    one(fresh, 'arrival reload complete: fresh=1 ')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('game', type=Path)
     parser.add_argument('--action', choices=('idle', 'withdraw'), default='withdraw')
+    parser.add_argument('--continue-campaign', action='store_true',
+                        help='Order the surviving scout to a friendly planet and reload the second save')
     args = parser.parse_args()
+    if args.continue_campaign and args.action != 'withdraw':
+        parser.error('Continuing requires a surviving scout after withdrawal')
     t.idle()
     package = t.archive()
     with tempfile.TemporaryDirectory(dir=t.BUILD, prefix='rebuild-install-') as private:
         exe = t.stage_install(args.game, Path(private), *package)
         writer = t.campaign(exe, package[1], fixed_step=True, scout=args.action)
-        reader = t.campaign(exe, package[1], writer, fixed_step=True, scout=args.action)
+        role = 'travel' if args.continue_campaign else args.action
+        reader = t.campaign(exe, package[1], writer, fixed_step=True, scout=role)
         verify(writer, reader, args.action)
+        if args.continue_campaign:
+            final = t.campaign(exe, package[1], reader, fixed_step=True, scout='arrival')
+            verify_arrival(writer, reader, final)
 
 
 if __name__ == '__main__':

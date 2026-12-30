@@ -58,8 +58,10 @@ def archive():
 def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_terms=None, bindings=False,
              projection=None, leg=None, scout=None):
     if scout:
-        legacy = saved and scout == 'rollback' and not fixed_step and sha == retained('20261229T142119Z')[1]
-        require((legacy or (scout in ('idle', 'withdraw') and fixed_step)) and not leg and digest(exe) == sha,
+        legacy = (saved and scout in ('rollback', 'arrival') and not fixed_step
+                  and sha == retained('20261229T142119Z')[1])
+        onward = saved and scout in ('travel', 'arrival')
+        require((legacy or ((onward or scout in ('idle', 'withdraw')) and fixed_step)) and not leg and digest(exe) == sha,
                 'Invalid scout configuration')
     require(not leg or saved, 'A continuation requires a private writer')
     idle()
@@ -72,6 +74,8 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
     if saved:
         shutil.copytree(saved / 'EngineFork/FoC/userdata', root / 'userdata')
         snapshot = leg.snapshot if leg else 'save-probe-state.bin'
+        if scout == 'arrival':
+            snapshot = 'arrival-probe-state.bin'
         shutil.copyfile(saved / 'EngineFork/FoC' / snapshot, root / 'save-probe-state.bin')
     env = {k: v for k, v in os.environ.items() if not k.startswith(('EAW_FORK_', 'EAW_DEV_', 'DXVK_'))}
     env.update(LOCALAPPDATA=str(profile), EAW_DEV_BACKGROUND='1', EAW_FORK_CAMPAIGN='SANDBOX_ORIGIN_EMPIRE',
@@ -99,7 +103,14 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
         env.pop('EAW_FORK_DRAG_FLEET', None)
         env.update(EAW_FORK_CAMPAIGN='SANDBOX_EQUAL_FOOTING_EMPIRE', EAW_FORK_POSTBATTLE_SAVE='1',
                    EAW_FORK_SCOUT_ROUNDTRIP='1')
-        if not saved:
+        if scout == 'travel':
+            from campaign_continuation import scout_survivor
+            unit = scout_survivor(root)
+            env.update(EAW_FORK_POSTBATTLE_TRAVEL='1', EAW_FORK_POSTBATTLE_TRANSPORT=str(unit),
+                       EAW_FORK_SAVE_GAME='1', EAW_FORK_ARRIVAL_SAVE='1')
+        elif scout == 'arrival':
+            env['EAW_FORK_ARRIVAL_RESTORE'] = '1'
+        elif not saved:
             if scout == 'withdraw':
                 env['EAW_FORK_SCOUT_WITHDRAW'] = '1'
             env.update(EAW_FORK_SCOUT_SURVEY='tactical', EAW_FORK_MOVE_FLEET='1', EAW_FORK_SPACE_TACTICAL='1',
@@ -125,7 +136,9 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
                 if 'probe failed' in report or 'UNRESOLVED' in report:
                     break
                 if scout and saved:
-                    if 'Fork postbattle reload complete: fresh=1 ' not in report:
+                    if (scout == 'travel' and 'Fork save dialog complete:' not in report or
+                            scout == 'arrival' and 'Fork arrival reload complete: fresh=1 ' not in report or
+                            'Fork postbattle reload complete: fresh=1 ' not in report):
                         continue
                 elif leg:
                     if not leg.finished(report):
@@ -166,6 +179,11 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
         require(frames and int(frames[-1]) >= int(match[2]) + 20, log)
         if scout:
             require('Fork postbattle reload complete: fresh=1 ' in report, log)
+            if scout == 'travel':
+                require('Fork save file verified: native_result=1 metadata_match=1' in report
+                        and 'Fork save dialog complete:' in report, log)
+            if scout == 'arrival':
+                require('Fork arrival reload complete: fresh=1 ' in report, log)
         if leg:
             leg.verify(saved / 'EngineFork/FoC', root, report)
         print('PASS campaign reload', match[2], 'to', frames[-1], flush=True)
