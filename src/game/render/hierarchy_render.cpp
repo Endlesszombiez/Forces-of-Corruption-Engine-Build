@@ -509,8 +509,8 @@ void Queue_Hierarchy(void* self, void* context, std::uintptr_t pass_r8, std::uin
                     std::memcpy(recipe.view,view->Transform.Values,48);
                     const auto* light=recipe.kind==6 ? Lighting_Field<float,0x140a700e8>() :
                                                        Lighting_Field<float,0x140a70148>();
-                    std::memcpy(recipe.light,light,12);
-                    binding.facing_root=actual.key.root;
+                    if (scene_lights::active && scene_lights::active->Direction(light,recipe.light))
+                        binding.facing_root=actual.key.root;
                 }
             }
         }

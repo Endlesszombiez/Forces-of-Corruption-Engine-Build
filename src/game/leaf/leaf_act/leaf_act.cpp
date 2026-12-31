@@ -1205,6 +1205,8 @@ struct Sky_Observer_ACT {
         }
         if (node!=&list.Sentinel) return "membership";
         if (!tick.Begin_Sky(layer,motion::Scene_Birth(scene.Transform),needed)) return "capacity";
+        tick_transforms::journal->background.Capture(layer,motion::Scene_Birth(scene.Transform),
+                                                    Membership_Revision(layer),members.Light);
         assets.Begin(visibility::ticks.prior_sky,
                      {reinterpret_cast<std::uintptr_t>(layer),rigid::epoch,Membership_Revision(layer),
                       motion::Scene_Birth(scene.Transform)},frame);
@@ -1291,6 +1293,9 @@ void Publish_Space_Visibility_ACT(Game_Mode_ACT* mode,unsigned frame,engine::gra
         assets.Begin(visibility::ticks.prior_assets,
                      {reinterpret_cast<std::uintptr_t>(layer),rigid::epoch,Membership_Revision(layer),
                       motion::Scene_Birth(scene.Transform)},frame);
+    if (frames::tick_assets && tick_transforms::writer==&transforms)
+        tick_transforms::journal->ambient.Capture(layer,motion::Scene_Birth(scene.Transform),
+                                                 Membership_Revision(layer),members.Light);
     const bool collect_assets=assets.Collecting();
     const auto& sentinel=members.Renderables.Sentinel;
     for (auto* node=sentinel.RingNext;node!=&sentinel;node=node->RingNext) {

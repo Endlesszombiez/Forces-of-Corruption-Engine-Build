@@ -478,6 +478,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  // in the game mode, picking controller or the scene's camera slot.
  Camera_Geometry visual;
  // Declare before Context_Lifetime. Task deletion can run during unwind.
+ scene_lights::Scope lighting;
  mesh_batch::Arena batch;
  materials::Frame materials;
  mesh_inputs::Frame inputs;
@@ -512,8 +513,28 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
   }
  }
  *Lighting_Field<float,0x140a704d8>()=scene.Time;const float clock[]={scene.Time,scene.Time,scene.Time,scene.Time};std::memcpy(Lighting_Field<void,0x140a701f0>(),clock,sizeof clock);
- Stage_Light_Context(members.Light);auto& light=*reinterpret_cast<Light_Context*>(members.Light);context.QueueB[context.QueueB_Count++]=light.Coefficients;
- Camera_Geometry fitted{};leaf::Construct_Float_Defaults_KJ(&fitted);const auto direction=light.Directions[0];
+ const auto light_tick=rigid::tick;
+ const bool track_light=frames::tick_assets && rigid::active==&poses;
+ const char* layer_light="publication";
+ if (track_light && tick_transforms::Published(rigid::mode_key,rigid::epoch,light_tick)) {
+  const auto& journal=*tick_transforms::journal;
+  const bool background=poses.Sky_Layer();
+  const auto& layer=background ? journal.background : journal.ambient;
+  layer_light=!layer.Matches(p,motion::Scene_Birth(scene.Transform),Membership_Revision(p)) ? "identity" :
+              !lighting.Bind(layer,members.Light) ? "changed" : background ? "sky" : "world";
+ }
+ // QueueB stays native. A callback can modify local lighting and those
+ // tasks must then take the normal path at their actual coefficient read.
+ auto& light=*reinterpret_cast<Light_Context*>(members.Light);
+ const auto& staged=scene_lights::active==&lighting ? lighting.data.light : light;
+ const auto report_light=[&](const char* outcome) {
+  if (track_light)
+   std::fprintf(stderr,"Fork layer light sync=%u source=%s hits=%u changed=%u oriented=%u rejected=%u result=%s\n",
+                light_tick,layer_light,lighting.hits,lighting.changed,lighting.oriented,lighting.direction_misses,outcome);
+ };
+ Stage_Light_Context(&staged);
+ context.QueueB[context.QueueB_Count++]=light.Coefficients;
+ Camera_Geometry fitted{};leaf::Construct_Float_Defaults_KJ(&fitted);const auto direction=staged.Directions[0];
  if(flags&6){Initialize_Render_Context_Defaults(&context.Defaults);*reinterpret_cast<std::uint16_t*>(context.Defaults.Storage)=0;Set_Render_Context_Flags(&context,0x12b);}
  else{std::memcpy(&context.Defaults,&scene.Defaults,sizeof scene.Defaults);Set_Render_Context_Flags(&context,0xbbf);}
  // Shadow fitting temporarily replaces Context. Derive its volume from
@@ -528,7 +549,8 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  if (sky && sky->body.open && !sky->body.veto) sky->body.veto="body_sky";
  const auto sky_revision=sky ? Membership_Revision(p) : 0;
  World_Sample sample;
- if (scene.Camera && sample.Begin(scene,members,*static_cast<Camera_Geometry*>(view()),light,flags,translated)) {
+ if (scene.Camera && sample.Begin(scene,members,*static_cast<Camera_Geometry*>(view()),staged,flags,translated)) {
+  report_light("reuse");
   context.QueueB[--context.QueueB_Count]=nullptr;
   Drain_Scene_Pending(p);
   return;
@@ -550,6 +572,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  // shadow list into a scene that has lost its view.
  const auto lost_camera=[&] {
   if (scene.Camera) return false;
+  report_light("camera");
   published={};
   if (auto* t=frames::capturing; t && t==sample.packet && t->serial==sample.key.serial) {
    frames::Reject_World("camera_cleared");
@@ -678,6 +701,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  }
  sample.Check_Tasks(context);
  Render_Queued_Passes(&context,0xbff,quality,groups);Clear_Render_Tasks(&context);
+ report_light("draw");
  sample.Close(scene,members);
  if(members.Debug_Camera && scene.Camera){
   constexpr std::uint32_t identity[]={0x3f800000,0,0,0,0,0x3f800000,0,0,0,0,0x3f800000,0};leaf::Set_Matrix_And_Enable_SQ(identity);leaf::Apply_Camera_Range_TD(&debug);

@@ -27,6 +27,9 @@ struct Capture {
     const void* sampled;
     float alpha;
     unsigned semantics=0;
+    // ACT only. A residual high constant range need not belong to this draw.
+    unsigned applications=0,world_flushes=0;
+    int technique=-1;
     bool observe=false,grouped=false;
     // ACT verification receipt. Never copied into a snapshot.
     const sky_facing::Recipe* facing=nullptr;

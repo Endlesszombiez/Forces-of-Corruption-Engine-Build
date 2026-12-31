@@ -1,6 +1,7 @@
 #pragma once
 #include "motion_samples.hpp"
 #include "sky_facing.hpp"
+#include "scene_lights.hpp"
 #include <cstdio>
 #include <chrono>
 #include "game/threading/snapshot_work.hpp"
@@ -216,6 +217,7 @@ struct Sky_Bones {
 
 struct Journal {
     Sky_Bones facing;
+    scene_lights::Layer ambient,background;
     // Two outstanding packets can pin a source and a result each. The
     // newest published table and a private inline destination never wait.
     std::shared_ptr<Table> pool[6];
@@ -351,6 +353,7 @@ public:
         j.published.reset();
         j.sky=0;
         j.facing.count=j.facing.overflow=0;
+        j.ambient.scene=j.background.scene=0;
         if (parallel) {
             packet=lease.Acquire(queue);
             if (packet) {

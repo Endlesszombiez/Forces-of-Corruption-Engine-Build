@@ -881,9 +881,11 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
                         if (binding.ambiguous) ambiguous|=1u<<j;
                     }
                 }
-                std::fprintf(stderr,"Fork sky layout sync=%u serial=%llu low=%u high=%u channels=%u products=%u rows=%u found=%u ambiguous=%u\n",
+                std::fprintf(stderr,"Fork sky layout sync=%u serial=%llu low=%u high=%u channels=%u products=%u rows=%u found=%u ambiguous=%u applied=%u level=%d dirty=%u vs=%u upload=%u endpoint=%u\n",
                     tape.frame,tape.serial,low,high,pose->semantics,pose->products.available,
-                    unsigned(!std::memcmp(&sampled,state.World_Rows,sizeof sampled)),found,ambiguous);
+                    unsigned(!std::memcmp(&sampled,state.World_Rows,sizeof sampled)),found,ambiguous,
+                    pose->applications,pose->technique,pose->world_flushes,unsigned(*Device_Cache_Field<void*,0>()!=nullptr),
+                    unsigned(!std::memcmp(reference[0],state.World_Upload,64)),unsigned(pose->alpha==1.f));
             }
         }
         if (!pose->facing && mesh_world::Record(mesh,*pose,state.World_Rows,state.View,state.Projection,

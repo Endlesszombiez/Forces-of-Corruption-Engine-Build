@@ -1,5 +1,6 @@
 #include "shader_packet.hpp"
 #include "irradiance.hpp"
+#include "scene_lights.hpp"
 #include "vulkan_display.hpp"
 #include "graphics_detail.hpp"
 #include "render_state.hpp"
@@ -236,7 +237,10 @@ void Stage_Light_Context(const void* self) {
         }
     }
     for (int i = 0; i != 27; ++i) g->BaseCoefficients[i] = source->Coefficients[i];
-    Build_Matrices(g->BaseCoefficients, g->BaseMatrices);
+    auto* frame=scene_lights::active;
+    if (!frame || shader_jobs::active || source!=&frame->data.light ||
+        !frame->data.Apply(g->BaseCoefficients,g->BaseMatrices))
+        Build_Matrices(g->BaseCoefficients,g->BaseMatrices);
     *Basis_Dirty_Storage() = 1;
     *Combined_Irradiance_Dirty_Storage() = 1;
 }
@@ -249,7 +253,9 @@ void Stage_SH_Irradiance(const float* coefficients) {
     auto* output=Lighting_Field<float,0x140a70410>();
     auto serial=[&]() noexcept { Store_Matrices(staged,output); };
     auto* frame=shader_jobs::active;
-    if (!frame || !frame->Resolve({shader_jobs::Op::Irradiance,staged},output,serial)) serial();
+    if (frame) {
+        if (!frame->Resolve({shader_jobs::Op::Irradiance,staged},output,serial)) serial();
+    } else if (!scene_lights::active || !scene_lights::active->Resolve(staged,output)) serial();
     combined_dirty=1;
 }
 void Accumulate_Staged_SH_Irradiance() {

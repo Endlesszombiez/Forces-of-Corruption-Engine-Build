@@ -330,7 +330,13 @@ static HRESULT Apply_Bindings(void* owner,void* context_a,void* context_b,materi
         (Field<void*>(owner,0x128) || Field<void*>(owner,0x130)))
         capture->semantics|=mesh_world::Fixed_Pose;
     struct Reset{void* Owner;~Reset(){Field<void*>(Owner,0x1d8)=nullptr;Field<void*>(Owner,0x1e0)=nullptr;}}reset{owner};
-    if(Field<int>(owner,0x90)==0){if(!Device())return D3DERR_INVALIDCALL;leaf::Flush_Dirty_Transforms(0);}
+    const auto technique=Field<int>(owner,0x90);
+    if (auto* capture=mesh_world::active; capture && capture->task==context_b && (capture->endpoints.id>>60)==9) {
+        ++capture->applications;
+        capture->technique=technique;
+        capture->world_flushes+=!technique && Transforms().Dirty[1];
+    }
+    if(!technique){if(!Device())return D3DERR_INVALIDCALL;leaf::Flush_Dirty_Transforms(0);}
     if constexpr (Compiled) {
         for (unsigned i=0;i<run->count;++i) {
             const auto& item=run->bindings[i];
