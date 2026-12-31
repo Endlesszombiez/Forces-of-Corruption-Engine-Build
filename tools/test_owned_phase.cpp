@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <memory>
 #include <string_view>
+#include <thread>
 
 namespace {
 using namespace engine::graphics::frames;
@@ -335,7 +336,16 @@ void Replay_Block(bool failure,bool saturated=false) {
     CHECK(f.d.ib[0].refs==1 && f.d.vb[0].refs==1 && f.d.decl[0].refs==1);
 }
 
-enum class View_Change { None, Patch, Truncated, Added, Wrong_Pass, Material, Removed, Fail };
+enum class View_Change { None, Patch, Truncated, Added, Wrong_Pass, Material, Removed, Shifted, Empty, Fail };
+
+void Graphics(Tape& tape) {
+    std::thread consumer([play=tape.Commands()]() mutable {
+        CHECK(!capturing && !Tape::Playback::In_Range());
+        play.Execute();
+    });
+    consumer.join();
+    CHECK(tape.result.thread && tape.result.thread!=GetCurrentThreadId());
+}
 
 void Translated(View_Change change) {
     Fixture f;
@@ -344,13 +354,14 @@ void Translated(View_Change change) {
         const bool patch=second && (change==View_Change::Patch || change==View_Change::Fail);
         Tape::Phase phase(capturing,2,second && change==View_Change::Wrong_Pass ? 6 : 5);
         Pass sorted(Pass::Sorted{});
-        CHECK(Pass::Render(D3DRS_ZWRITEENABLE,1));
+        const bool changed=second && change==View_Change::Empty;
+        CHECK(Pass::Render(D3DRS_ZWRITEENABLE,!changed));
         CHECK(Pass::Texture(1,blue.As<IDirect3DBaseTexture9>()));
         f.Mesh_Draw(second ? 3 : 0,24,false);
-        if (!second || change!=View_Change::Removed) {
+        if (!second || (change!=View_Change::Removed && change!=View_Change::Shifted)) {
             // Same prefix, then a different pin and scalar. The new
             // commands must stay between the two destination draws.
-            CHECK(Pass::Render(D3DRS_ZWRITEENABLE,1));
+            CHECK(Pass::Render(D3DRS_ZWRITEENABLE,!changed));
             if (!second || change!=View_Change::Truncated) {
                 CHECK(Pass::Texture(1,(patch ? red : blue).As<IDirect3DBaseTexture9>()));
                 CHECK(Pass::Render(D3DRS_ZWRITEENABLE,patch ? 0 : 1));
@@ -358,14 +369,26 @@ void Translated(View_Change change) {
             if (second && change==View_Change::Added) CHECK(Pass::Render(D3DRS_ZWRITEENABLE,0));
         }
         f.Mesh_Draw(second ? 3 : 0);
-        CHECK(Pass::Render(D3DRS_ZWRITEENABLE,1)); // cleanup
-        CHECK(phase.Close(Pass::Exact));
+        CHECK(Pass::Render(D3DRS_ZWRITEENABLE,!changed)); // cleanup
+        if (second && change==View_Change::Shifted) {
+            // Equal number of slots, wrong type after a shared prefix.
+            Pass more(Pass::Sorted{});
+            CHECK(Pass::Render(D3DRS_ZWRITEENABLE,0));
+        }
+        CHECK(phase.Close());
     };
     record(false);
     f.tape.Close_World();
     f.Mark("EndScene",'E');
     capturing=nullptr;
-    f.tape.Execute();
+    auto* source=f.tape.library.passes[5];
+    CHECK(source && source->length==5 && source->steps);
+    for (unsigned i=0;i<source->length;++i) CHECK(!source->steps[i]);
+    Graphics(f.tape);
+    for (unsigned i=0;i<source->length;++i) {
+        CHECK(source->steps[i] && source->steps[i]->sorted_state==(i%2==0));
+        if (i) CHECK(source->steps[i-1]->next==source->steps[i]);
+    }
     CHECK(!f.tape.result.errors && f.tape.result.phase.meshes==2);
     CHECK(f.tape.result.phase.states==6 && f.tape.result.phase.inherited==1);
     CHECK(blue.refs==3 && red.refs==1);
@@ -388,24 +411,32 @@ void Translated(View_Change change) {
     f.d.n=f.d.draws=f.d.count=0;
     capturing=&dst;
     f.Mark("BeginScene",'B');
+    // Exactly one aligned descriptor fits. A second slot table would fail.
+    dst.optional_used=1024*1024-((sizeof(Tape::Phase_Block)+15)&~std::size_t(15));
     record(true);
+    CHECK(dst.result.blocks.compiled==1 && !dst.result.blocks.capacity);
+    CHECK(!dst.Program(change==View_Change::Wrong_Pass ? 6 : 5));
     dst.view_open=false;
     f.Mark("EndScene",'E');
     f.Mark("SetRenderTarget",'C');
     capturing=nullptr;
     const bool missing=change==View_Change::Material || change==View_Change::Wrong_Pass;
-    const bool shape=change==View_Change::Removed;
-    const bool matched=!missing && !shape;
+    const bool shape=change==View_Change::Removed || change==View_Change::Shifted;
+    const bool empty=change==View_Change::Empty;
+    const bool matched=!missing && !shape && !empty;
     const auto& p=dst.result.programs;
-    CHECK(p.offered==1 && p.matched==unsigned(matched) && !p.empty);
-    CHECK(p.shape==unsigned(shape) && p.missing==unsigned(missing) && !p.submitted);
+    CHECK(p.offered==1 && p.missing==unsigned(missing));
+    CHECK(!p.shape && !p.empty && !p.matched && !p.submitted);
     const bool fail=change==View_Change::Fail;
     if (fail) f.d.fail='X';
-    dst.Execute();
+    Graphics(dst);
+    CHECK(p.matched==unsigned(matched) && p.empty==unsigned(empty) && p.shape==unsigned(shape));
     const std::string_view actual(f.d.trace,f.d.n);
     const std::string_view expected=fail ? "BRTISVDRTXEC" :
         change==View_Change::Patch ? "BRTISVDRTXDREC" :
         change==View_Change::Added ? "BRTISVDRRXDREC" :
+        empty ? "BXTISVDXRDXEC" :
+        change==View_Change::Shifted ? "BRTISVDDRXEC" :
         shape ? "BRTISVDDREC" :
         change==View_Change::Truncated ? "BRTISVDRDREC" : "BRTISVDRRDREC";
     CHECK(actual==expected && dst.result.errors==unsigned(fail));
@@ -422,6 +453,47 @@ void Translated(View_Change change) {
     CHECK(blue.refs==3 && red.refs==1);
     f.tape.Clear();
     CHECK(blue.refs==1);
+}
+
+void Failed_Publication() {
+    Fixture f;
+    Tape::Phase phase(&f.tape,2,5);
+    f.Mesh_Draw();
+    f.State();
+    f.Mesh_Draw();
+    CHECK(phase.Close());
+    f.tape.Close_World();
+    f.Mark("EndScene",'E');
+    capturing=nullptr;
+    auto dst=std::make_unique<Tape>();
+    dst->serial=f.tape.serial+1;
+    dst->generation=f.tape.generation;
+    dst->frame=f.tape.frame;
+    dst->controls=f.tape.controls;
+    dst->device=f.tape.device;
+    dst->view_source=&f.tape;
+    dst->view_open=true;
+    dst->tick_geometry=f.tape.tick_geometry;
+    dst->tick_material=f.tape.tick_material;
+    CHECK(dst->View_Assets() && !dst->Program(5));
+    f.d.fail='D';
+    Graphics(f.tape);
+    const auto* source=f.tape.library.passes[5];
+    CHECK(source && source->steps[0] && !source->steps[1] && !source->steps[2]);
+    CHECK(f.tape.result.errors==1 && !f.tape.result.blocks.submitted && !dst->Program(5));
+}
+
+void Duplicate_Pass(bool saturated) {
+    Fixture f;
+    Tape::Phase first(&f.tape,1,5);
+    f.Mesh_Draw();
+    CHECK(first.Close() && f.tape.library.passes[5]);
+    Tape::Phase second(&f.tape,1,5);
+    f.Mesh_Draw();
+    if (saturated) f.tape.optional_used=1024*1024;
+    CHECK(second.Close() && !f.tape.library.passes[5]);
+    CHECK(f.tape.result.blocks.capacity==unsigned(saturated));
+    f.Execute("BISVDISVDEC");
 }
 
 void Saturated_Block() {
@@ -459,7 +531,7 @@ void Exact_Bindings() {
     f.Execute("BRISVDRDSDIDSDVDISVDDISVDEC");
 }
 
-enum class Cut { Empty, Partial, Excess, Generic, Untracked, Nested, Serial, Detached, Other_Pass };
+enum class Cut { Empty, Partial, Excess, Generic, Untracked, Nested, Serial, Detached, Other_Pass, World_End, World_Start };
 void Reject(Cut reason) {
     Fixture f;
     {
@@ -467,6 +539,8 @@ void Reject(Cut reason) {
         Tape::Phase phase(&f.tape,expected);
         if (reason!=Cut::Empty) {
             f.Mesh_Draw();
+            if (reason==Cut::World_End) f.tape.Close_World();
+            if (reason==Cut::World_Start) f.tape.Start_World(.5f);
             if (reason==Cut::Generic) f.Mark("NativeCallback",'G');
             if (reason==Cut::Other_Pass) {
                 Pass other(8);
@@ -528,13 +602,17 @@ int main() {
     Replay_Block(true);
     Replay_Block(false,true);
     Replay_Block(true,true);
+    Failed_Publication();
+    Duplicate_Pass(false);
+    Duplicate_Pass(true);
     Saturated_Block();
     for (auto change:{View_Change::None,View_Change::Patch,View_Change::Truncated,View_Change::Added,
-                      View_Change::Wrong_Pass,View_Change::Material,View_Change::Removed,View_Change::Fail})
+                      View_Change::Wrong_Pass,View_Change::Material,View_Change::Removed,
+                      View_Change::Shifted,View_Change::Empty,View_Change::Fail})
         Translated(change);
     Exact_Bindings();
     for (auto reason:{Cut::Empty,Cut::Partial,Cut::Excess,Cut::Generic,Cut::Untracked,
-                     Cut::Nested,Cut::Serial,Cut::Detached,Cut::Other_Pass}) Reject(reason);
+                     Cut::Nested,Cut::Serial,Cut::Detached,Cut::Other_Pass,Cut::World_End,Cut::World_Start}) Reject(reason);
     Failure('R',"BREC");
     Failure('I',"BRIEC");
     Failure('S',"BRISEC");

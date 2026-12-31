@@ -37,7 +37,11 @@ def main():
     parser.add_argument('--previous', required=True, help='Verified retained package for upgrade and rollback')
     parser.add_argument('--snapshot-reader', metavar='SUFFIX', help='Only restore a retained tactical writer on Vulkan')
     parser.add_argument('--save-sha256', help='Required native save digest for --snapshot-reader')
+    parser.add_argument('--snapshot-cycle', action='store_true',
+                        help='Write during stock worker combat, then cold-load on this and the previous build')
     args = parser.parse_args()
+    if args.snapshot_cycle and args.snapshot_reader is not None:
+        parser.error('Select one tactical run')
     if (args.snapshot_reader is None) != (args.save_sha256 is None):
         parser.error('Supply both --snapshot-reader and --save-sha256')
     t.idle()
@@ -50,6 +54,13 @@ def main():
                 'Unexpected tactical donor')
         run(args.game, current, donor, snapshots=True)
         require(current == t.archive() and old == t.retained(args.previous), 'Package changed during restore')
+        return
+    if args.snapshot_cycle:
+        writer = run(args.game, current, snapshots=True)
+        print('Tactical save', writer.name, signature(writer)[-1], flush=True)
+        run(args.game, current, writer, snapshots=True)
+        run(args.game, old, writer, snapshots=True)
+        require(current == t.archive() and old == t.retained(args.previous), 'Package changed during cycle')
         return
     writer = run(args.game, current)
     verify_spatial(run(args.game, current, writer))

@@ -3,6 +3,7 @@
 // makes GPU completion independent of worker completion.
 #include "game/render/frame_replay.hpp"
 #include "game/render/tick_assets.hpp"
+#include "game/render/transparent_pass.hpp"
 #include <cassert>
 #include <atomic>
 #include <cstdio>
@@ -95,7 +96,7 @@ static void Test_Optional_Arena(Tape& packet,Tape& other) {
 }
 
 // Give the consumer real commands with both producer headers inaccessible.
-// Its only writable packet memory is the destination receipt region. The
+// Only primary playback may populate the separate phase index. The
 // source arena stays pinned, as it does through a dependent GPU event.
 static void Check_Sealed_Playback() {
     SYSTEM_INFO info{};
@@ -128,6 +129,22 @@ static void Check_Sealed_Playback() {
     auto* dst=make();
     src->serial=40;
     dst->serial=41;
+    const auto share=std::exchange(share_assets,true);
+    const auto registers=std::exchange(independent_registers,true);
+    src->tick_geometry=std::make_shared<unsigned>(42);
+    src->tick_material=std::make_shared<unsigned>(7);
+    struct Device {
+        void** table=slots;
+        void* slots[58]{};
+        unsigned calls=0;
+        static HRESULT STDMETHODCALLTYPE Render(Device* d,D3DRENDERSTATETYPE key,DWORD value) {
+            assert(GetCurrentThreadId()!=owner && key==D3DRS_ZWRITEENABLE && value==1);
+            ++d->calls;
+            return S_OK;
+        }
+    } device;
+    device.slots[57]=reinterpret_cast<void*>(&Device::Render);
+    src->device=dst->device=reinterpret_cast<IDirect3DDevice9*>(&device);
     auto ok=[](IDirect3DDevice9*) noexcept { return S_OK; };
     auto draw=[](Tape::Playback& out,IDirect3DDevice9*) noexcept {
         auto& stats=out.result;
@@ -148,8 +165,18 @@ static void Check_Sealed_Playback() {
         assert(!sample_result);
         return S_OK;
     }));
+    auto bucket=[&](Tape* t) {
+        assert(!capturing);
+        capturing=t;
+        Tape::Phase phase(t,1,5);
+        Transparent_Pass sorted(Transparent_Pass::Sorted{});
+        assert(Transparent_Pass::Render(D3DRS_ZWRITEENABLE,1));
+        assert(t->Push("DrawMesh",draw));
+        assert(phase.Close());
+        capturing=nullptr;
+    };
     src->Start_World(.25f);
-    assert(src->Push("DrawMesh",draw));
+    bucket(src);
     src->Close_World();
     assert(src->Push("DrawHUD",draw));
     src->Close_Body();
@@ -165,7 +192,10 @@ static void Check_Sealed_Playback() {
         assert(VirtualProtect(base(t),pad+offset,prior,&ignored));
         assert(!t->result.errors && t->result.thread!=owner && t->result.samples==3 && t->result.quads==3);
     };
+    const auto* phase=src->library.passes[5];
+    assert(phase && phase->length==2 && !phase->steps[0] && !phase->steps[1]);
     run(src);
+    assert(phase->steps[0] && phase->steps[1] && device.calls==1);
     const auto closed=src->Freeze(true);
     assert(closed.first && closed.last && closed.whole && closed.draws==3);
     src->endpoint_only=true;
@@ -195,6 +225,29 @@ static void Check_Sealed_Playback() {
     assert(VirtualProtect(base(src),length,prior,&ignored));
     assert(src->result.thread==dst->result.thread && src->result.quads==3 && !src->points);
     assert(dst->points==3 && dst->receipts[1].xyz[0]==25 && dst->endpoint_ids[2]==19);
+    assert(device.calls==2 && dst->result.sampled_phase.ended==1 && !dst->result.blocks.submitted);
+    // Consume a translated group with no access to producer metadata,
+    // the source library or even the source receipts.
+    dst->Clear();
+    dst->device=src->device;
+    dst->tick_geometry=src->tick_geometry;
+    dst->tick_material=src->tick_material;
+    dst->view_source=src;
+    dst->view_open=true;
+    assert(dst->Push("BeginScene",ok));
+    assert(dst->Push("DrawSky",draw));
+    bucket(dst);
+    dst->view_open=false;
+    assert(dst->Push("DrawHUD",draw));
+    assert(dst->Push("EndScene",ok));
+    assert(dst->result.programs.offered==1 && !dst->result.programs.matched);
+    assert(VirtualProtect(base(src),length,PAGE_NOACCESS,&prior));
+    run(dst);
+    assert(VirtualProtect(base(src),length,prior,&ignored));
+    assert(device.calls==3 && dst->result.programs.matched==1 && dst->result.programs.submitted==1 &&
+           dst->result.programs.states==1 && dst->result.programs.meshes==1 && !src->result.programs.matched);
+    share_assets=share;
+    independent_registers=registers;
     consumer.Stop();
     drop(dst);
     drop(src);

@@ -152,17 +152,9 @@ class Transparent_Pass {
             return false;
         }
     };
-    struct alignas(16) Run : Tape::Command {
-        const std::byte* data;
-        unsigned size,phase;
-        bool resolve;
-        // An exact leading span of a pinned phase needs neither a second
-        // payload nor per-op reference records. After divergence, append
-        // the independently recorded suffix in ordinary native order.
-        unsigned inherited=0;
-        const Run* prior=nullptr;
+    struct alignas(16) Run : Tape::State_Run {
         Run(const std::byte* begin,unsigned pass,bool optimize) noexcept :
-            Command{nullptr,Execute,Release,false,false,false,false},data(begin),size(0),phase(pass),resolve(optimize) {}
+            State_Run{{nullptr,Execute,Release,false,false,false,false},begin,0,pass,optimize} {}
         static HRESULT Execute(Tape::Playback& out,Command* command,IDirect3DDevice9* device) noexcept {
             const auto& run=*static_cast<Run*>(command);
             auto& r=out.result;
@@ -286,10 +278,8 @@ class Transparent_Pass {
         if (!run) {
             run=::new(cursor) Run(cursor+sizeof(Run),p->phase,p->phase && resolve_states);
             run->sorted_state=!p->phase;
-            if (t->last) t->last->next=run;
-            else t->head=run;
-            t->transparent=t->last=run;
-            Tape::Phase::Advance(*t);
+            t->Append_Command(run);
+            t->transparent=run;
             if (prior) {
                 run->prior=prior;
                 run->inherited=total;
@@ -325,12 +315,6 @@ class Transparent_Pass {
     }
 public:
     static inline thread_local bool enabled=false,resolve_states=false;
-    static bool Exact(const Tape::Command* local,const Tape::Command* original) noexcept {
-        if (!local->sorted_state || !original->sorted_state ||
-            local->run!=Run::Execute || original->run!=Run::Execute) return false;
-        const auto& run=*static_cast<const Run*>(local);
-        return run.prior==original && run.inherited && run.inherited==run.prior->size && !run.size;
-    }
     struct Sorted {};
     explicit Transparent_Pass(Sorted) noexcept : phase(0) {
         const bool active=tape && independent_registers && tape->tick_geometry && tape->tick_material &&

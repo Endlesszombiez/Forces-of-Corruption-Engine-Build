@@ -673,7 +673,7 @@ void Draw_Queued_Bucket(void* context,void* list,bool depth_sorted,Scene_Depth_W
                     if (eligible && recording==frames::capturing && serial==frames::Serial() &&
                         generation==recording->generation) {
                         if (recording->result.opaque.closed-closed==expected && !pending->size()) {
-                            if (phase.Close(frames::Transparent_Pass::Exact) && recording->Publishing_Assets() &&
+                            if (phase.Close() && recording->Publishing_Assets() &&
                                 pass<opaque::Packet::phases && groups.packet==job.lease.Poll() &&
                                 groups.packet->output) {
                                 // Publish only a uniquely addressable, complete source block.

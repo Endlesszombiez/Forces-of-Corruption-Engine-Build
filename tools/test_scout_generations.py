@@ -61,6 +61,61 @@ CYCLE = PRE + BATTLE + POST + SHUTDOWN
 
 
 class ScoutGenerations(unittest.TestCase):
+    def test_tactical_writer(self):
+        from scout_generations import tactical_save
+        from test_endpoint_assets import VALID, PAGE
+        step = 'Fork fixed step sync=124 hz=30 credit=20 mode=2\n'
+        paid = 'Fork display admission sync=124 sampled=199 credit=20\n'
+        scene = VALID.replace(TICK, TACTICAL + step + TICK + paid)
+        returned = 'Fork save file write returned: result=1\n'
+        verify_file = 'Fork save file verified: native_result=1 metadata_match=1\n'
+        markers = ('Fork scout save request: frame=761\nFork tactical snapshot: frame=761\n'
+                   + returned + verify_file)
+        resume = 'Fork tactical save complete: saved=761 resumed=791\nFork save dialog complete: resumed=1\n'
+        post = TACTICAL.replace('id=12', 'id=13') + replay(3, 4, 0)
+        close = CLOSE.replace('serial=2', 'serial=3')
+        report = LOAD + returned + scene + markers + post + resume + retirement(4, 2) + close + SHUTDOWN
+        result = tactical_save(report)
+        self.assertEqual(result['retired'], {4: 2})
+        self.assertEqual((result['before_save'], result['after_save']), (1, 1))
+        self.assertEqual(result['admissions']['matched'], 1)
+        with self.assertRaises(ValueError):
+            verify(report)
+        for old, new in ((verify_file, ''), (returned + verify_file, verify_file + returned),
+                         (close, close.replace('mode_clear', 'mode_pop')), (resume, ''), (paid, ''),
+                         (post + resume, resume + post), (post, post.replace('scheduled=1', 'scheduled=0')),
+                         (PAGE, PAGE.replace('generation=4', 'generation=3')),
+                         (post, post.replace('generation=4', 'generation=5')),
+                         (retirement(4, 2), retirement(4, 3)), (post, galaxy(3, 4) + post)):
+            with self.subTest(old=old), self.assertRaises((RuntimeError, ValueError)):
+                tactical_save(report.replace(old, new, 1))
+
+    def test_scout_resume(self):
+        from unittest.mock import patch
+        from scout_tactical import verify_resume
+
+        def ping(frame):
+            left = 630 - (frame - 761)
+            return (f'Fork ping sample: frame={frame} station=9 tracked=1,2,3 present=0 '
+                    f'clocks={left},{left},{left} totals=900,900,900 rate=30\n')
+
+        report = (ping(761) + 'Fork scout save request: frame=761 team=8 source=5 left=630\n'
+                  + 'Fork save file verified: native_result=1 metadata_match=1 bytes=1000\n')
+        for frame in range(762, 792):
+            report += (f'Fork fixed step sync={frame} hz=30 credit=0 mode=2\n'
+                       f'Fork campaign loop: stage=UpdateReturned updates=1 sync_frame={frame} mode_frame={frame} '
+                       'application_active=0\n' + ping(frame))
+        report += 'Fork tactical save complete: saved=761 resumed=791 id=8\n'
+        with patch('scout_tactical.report', return_value=report):
+            verify_resume(None)
+        for old, new in (('clocks=600', 'clocks=599'), ('sync_frame=777', 'sync_frame=778'),
+                         ('sync=770', 'sync=769'), ('mode_frame=769', 'mode_frame=767'),
+                         (ping(770), ''), (ping(763), ping(763).replace('1,2,3', '1,2,4')),
+                         ('Fork save file', 'stage=UpdateReturned\nFork save file')):
+            with self.subTest(old=old), self.assertRaises(RuntimeError), \
+                    patch('scout_tactical.report', return_value=report.replace(old, new, 1)):
+                verify_resume(None)
+
     def test_cold_tactical_reader(self):
         from scout_generations import tactical_restore
         from test_endpoint_assets import VALID, PAGE

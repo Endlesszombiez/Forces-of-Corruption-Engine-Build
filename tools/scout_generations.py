@@ -27,15 +27,16 @@ _EARLY_FALLBACK = {'nested', 'fp_environment', 'worker_creation', 'gpu_event', '
 _SHUTDOWN = 'Fork graphics shutdown: registered=0 device_refs=0'
 
 
-def dispatch(report):
+def dispatch(report, *, tactical_slot=False):
     """Join each decision with its own Present, including direct draws."""
     active = False
+    exit_reason = 'mode_clear' if tactical_slot else 'mode_pop'
     decisions, presents, replay = {}, {}, {}
     fallback = Counter()
     for line in report.splitlines():
         if line.startswith('Fork generation reason=battle_load phase=after '):
             active = True
-        if line.startswith('Fork generation reason=mode_pop phase=after '):
+        if line.startswith(f'Fork generation reason={exit_reason} phase=after '):
             active = False
         if not active:
             continue
@@ -590,7 +591,60 @@ def tactical_restore(report: str) -> dict:
     return summary
 
 
-def _lifecycle(report, restored=None):
+def tactical_save(report: str) -> dict:
+    """Require worker draws on both sides of the stock native tactical writer."""
+    from endpoint_assets import coverage
+    from test_vulkan import require
+    lines = report.splitlines()
+    events = [(i, m) for i, line in enumerate(lines) if (m := _TRANSITION.fullmatch(line))]
+    require([(m[1], m[2]) for _, m in events] ==
+            [(reason, phase) for reason in ('battle_load', 'mode_clear') for phase in ('before', 'after')],
+            'Expected one tactical entry and shutdown without a pop')
+    begin, opened = events[1]
+    end = events[2][0]
+    gen = int(opened[3])
+    require(gen and int(opened[4]) == 0, 'Unexpected pre-battle graphics work')
+    markers = ('Fork scout save request:', 'Fork tactical snapshot:', 'Fork save file write returned:',
+               'Fork save file verified:', 'Fork tactical save complete:', 'Fork save dialog complete:')
+    # A campaign autosave can precede tactical play. The requested
+    # checkpoint owns the native return between capture and verification.
+    request = next((i for i, line in enumerate(lines) if line.startswith(markers[0])), len(lines))
+    indices = [i for i, line in enumerate(lines) if line.startswith(markers)
+               and (not line.startswith(markers[2]) or i > request)]
+    require(len(indices) == len(markers) and all(lines[i].startswith(s) for i, s in zip(indices, markers))
+            and begin < indices[0] and indices[-1] < end and lines[indices[2]] == markers[2] + ' result=1',
+            'Incorrect tactical writer order')
+    requested, _, _, verified, resumed, _ = indices
+    before = after = 0
+    decisions = {}
+    for i, line in enumerate(lines):
+        if line.startswith(('Fork galaxy ', 'Fork fallback', 'Fork visibility mismatch')):
+            raise ValueError('Unexpected tactical writer path ' + line)
+        if line.startswith(('Fork endpoint ', 'Fork tick lease ', 'Fork tick assets ', 'Fork removal collection ')):
+            require(begin < i < end, 'Tactical writer assets outside battle')
+            if line.startswith(('Fork endpoint assets ', 'Fork tick lease ', 'Fork tick assets ')):
+                require(f' generation={gen} ' in line + ' ', 'Wrong tactical writer asset generation')
+        elif row := _DISPATCH.fullmatch(line):
+            decisions[row[1]] = i
+        elif row := FRAME.fullmatch(line):
+            start = decisions.get(row[22], -1)
+            require(begin < start < i < end and int(row[20] or 0) == gen, 'Stale tactical writer replay')
+            if lines[start].endswith(' reason=scheduled'):
+                before += i < requested
+                after += verified < start and i < resumed
+    require(before and after, 'Missing worker playback before save or after verified file write')
+    counts = dispatch(report, tactical_slot=True)
+    result = _lifecycle(report, tactical_slot=True)
+    require(result['retired'] == {gen: result['presented']} and
+            result['presented'] == sum(n for (_, issued), n in counts.items() if issued),
+            'Unmatched tactical writer submissions')
+    battle = '\n'.join(lines[begin+1:end])
+    result.update(before_save=before, after_save=after, dispatch=dict(counts),
+                  snapshots=coverage(battle), admissions=display_admissions(battle))
+    return result
+
+
+def _lifecycle(report, restored=None, *, tactical_slot=False):
     lines = report.splitlines()
     pending = battle = None
     shutdown = False
@@ -691,10 +745,10 @@ def _lifecycle(report, restored=None):
             if reason == 'battle_load':
                 require(battle is None, 'nested battle load')
                 battle = number
-            elif reason == 'mode_clear':
+            elif reason == 'mode_clear' and not tactical_slot:
                 require(battle is None, 'battle cleared without a mode pop')
             elif battle is not None:
-                # Include a final pending frame completed during the mode pop.
+                # Include a final pending frame completed during the drain.
                 stats = analyze('\n'.join(lines[battle:number]), 'worker')
                 require(accepted(stats) and stats['exact_matches'] == stats['presented'],
                         f'no verified in-battle worker overlap {stats["first_issues"]}')

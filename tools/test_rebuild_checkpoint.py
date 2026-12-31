@@ -60,8 +60,8 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
              projection=None, leg=None, scout=None, cohort=None, mod=None, merge=False, dxvk_replay=False,
              galactic_replay=False, campaign_cycle=False, snapshot_scene=False):
     tactical = scout == 'tactical'
-    tactical_reader = tactical and snapshot_scene and saved is not None
-    require(not snapshot_scene or campaign_cycle or tactical_reader, 'Expected a stock cycle or tactical reader')
+    tactical_scene = tactical and snapshot_scene
+    require(not snapshot_scene or campaign_cycle or tactical_scene, 'Expected a stock cycle or tactical slot')
     if tactical:
         import scout_tactical
         require(fixed_step and not any((leg, cohort, mod, merge, dxvk_replay, galactic_replay, campaign_cycle,
@@ -73,7 +73,7 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
     if galactic_replay:
         require(saved and scout in ('travel', 'arrival') and fixed_step
                 and not any((leg, cohort, mod, merge, dxvk_replay)), 'Expected a stock galactic reader')
-    vulkan_worker = dxvk_replay or galactic_replay or campaign_cycle or tactical_reader
+    vulkan_worker = dxvk_replay or galactic_replay or campaign_cycle or tactical_scene
     if dxvk_replay:
         require(scout == 'withdraw' and fixed_step and not any((saved, leg, cohort, mod, merge)),
                 'Vulkan campaign replay requires a stock withdrawal writer')
@@ -184,7 +184,7 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
                 env['EAW_FORK_SCOUT_WITHDRAW'] = '1'
             env.update(EAW_FORK_SCOUT_SURVEY='tactical', EAW_FORK_MOVE_FLEET='1', EAW_FORK_SPACE_TACTICAL='1',
                        EAW_FORK_BATTLE_FINISH='1')
-        if tactical_reader or (not tactical and not saved):
+        if tactical_scene or (not tactical and not saved):
             env.update(EAW_FORK_DRAW_CLOCK='1', EAW_FORK_DRAW_CARRY='1', EAW_FORK_FRAME_REPLAY='worker',
                        EAW_FORK_FRAME_METRICS='regions', EAW_FORK_RIGID_FRAMES='1', EAW_FORK_WORKERS='4',
                        EAW_FORK_EFFECT_FRAMES='1', EAW_FORK_PARTICLE_STREAM='1', EAW_FORK_SCENE_REUSE='1',
@@ -257,8 +257,8 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
         require(not dxvk_failed(report, driver_log), log)
         queue = verify_dxvk_replay(report, driver_log.read_text(errors='replace'),
                                    campaign=dxvk_replay, galactic=galactic_replay, campaign_cycle=campaign_cycle,
-                                   tactical_reader=tactical_reader)
-        if tactical_reader:
+                                   tactical_slot=tactical_scene)
+        if tactical_scene:
             print('Vulkan tactical presentations', queue, flush=True)
         elif campaign_cycle:
             generations = scout_generations.cycle(report)
@@ -271,7 +271,7 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
         else:
             generations = scout_generations.verify(report)
             require(queue['queued'] == generations['battle_presented'], 'Unmatched Vulkan battle receipts')
-        if not tactical_reader:
+        if not tactical_scene:
             print('Vulkan campaign presentations', queue, flush=True)
     if cohort:
         require(f'Fork campaign begin: name={cohort};' in report and 'Fork campaign initialized: players=' in report
@@ -288,7 +288,7 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
         require(re.search(r'Fork fixed step sync=\d+ hz=30 credit=\d+ mode=2\b', play), log)
         if saved:
             scout_tactical.verify(saved, profile)
-            if tactical_reader:
+            if tactical_scene:
                 scout_tactical.verify_spatial(profile)
                 generations = scout_generations.tactical_restore(report)
                 require(queue['queued'] == generations['presented'], 'Unmatched Vulkan tactical receipts')
@@ -296,6 +296,11 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
         else:
             require('Fork tactical save complete:' in report, f'No tactical checkpoint in {log}')
             scout_tactical.observation(profile)
+            if tactical_scene:
+                scout_tactical.verify_resume(profile)
+                generations = scout_generations.tactical_save(report)
+                require(queue['queued'] == generations['presented'], 'Unmatched Vulkan tactical writer receipts')
+                print('Written tactical generations', generations, flush=True)
         return profile
     if fixed_step:
         play = report.partition('Fork load state restored:')[2] if saved else report

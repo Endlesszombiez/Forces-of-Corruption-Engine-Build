@@ -90,6 +90,35 @@ def observation(writer):
     return checkpoint(writer)[0]
 
 
+def verify_resume(writer):
+    """Check every authoritative step between the native save and resumed combat."""
+    text = report(writer)
+    request = one(text, r'scout save request: frame=(\d+) team=\d+ source=\d+ left=(\d+)')
+    saved, left = map(int, request.groups())
+    verified = one(text, r'save file verified: native_result=1 metadata_match=1 .*')
+    resumed = one(text, rf'tactical save complete: saved={saved} resumed=(\d+) id=\d+')
+    ordered(request, verified, resumed)
+    require('stage=UpdateReturned' not in text[request.end():verified.start()], 'Tactical save advanced a frame')
+    play = text[verified.end():resumed.start()]
+    steps = re.findall(r'^Fork fixed step sync=(\d+) hz=30 credit=\d+ mode=2$', play, re.M)
+    updates = re.findall(r'^Fork campaign loop: stage=UpdateReturned .*? sync_frame=(\d+) mode_frame=(\d+) ', play, re.M)
+    expected = range(saved + 1, int(resumed[1]) + 1)
+    require(len(expected) >= 30 and steps == [sync for sync, _ in updates]
+            and len(updates) == len(expected) and [int(frame) for _, frame in updates] == list(expected)
+            and list(map(int, steps)) == list(range(int(steps[0]), int(steps[0]) + len(expected))),
+            'Lost or repeated fixed step after tactical save')
+    samples = re.findall(r'^Fork ping sample: frame=(\d+) .*? tracked=(\d+,\d+,\d+) present=\d+ '
+                         r'clocks=(\d+,\d+,\d+) totals=(\d+,\d+,\d+) rate=30$',
+                         text[:resumed.start()], re.M)
+    tail = [(int(f), ids, clocks, totals) for f, ids, clocks, totals in samples if int(f) >= saved]
+    require([frame for frame, *_ in tail] == [saved, *expected], 'Missing tactical cooldown samples')
+    for frame, ids, clocks, totals in tail:
+        require(ids == tail[0][1] and totals == tail[0][3] and
+                list(map(int, clocks.split(','))) == [left - (frame - saved)] * 3,
+                f'Changed scout cooldown or tracking at {frame}')
+    print('Tactical save resumed', len(expected), 'fixed steps, cooldown', left, 'to', left-len(expected), flush=True)
+
+
 def verify_spatial(reader):
     """Re-encode the observed preorder and compare it to the actual saved FSTR payload."""
     text = report(reader)

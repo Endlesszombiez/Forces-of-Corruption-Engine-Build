@@ -67,6 +67,18 @@ private:
         bool track_vertex=false,sorted_state=false;
         bool phase_start:1=false,phase_end:1=false,world_draw:1=false,primary_only:1=false;
     };
+    // A sorted state run can inherit only a contiguous prefix of a
+    // pinned run. Its producer has already compared the op payloads.
+    struct State_Run : Command {
+        const std::byte* data;
+        unsigned size,phase;
+        bool resolve;
+        unsigned inherited=0;
+        const State_Run* prior=nullptr;
+        bool Exact(const Command* other) const noexcept {
+            return prior && prior==other && inherited && inherited==prior->size && !size;
+        }
+    };
     template<class F> struct Item : Command {
         F action;
         Item(bool draw,bool begin,bool end,bool cleanup,F fn) noexcept : Command{nullptr,
@@ -429,7 +441,9 @@ public:
     // A device barrier can execute any prefix during a native callback.
     class Phase {
         Tape* tape;
-        unsigned expected,index,position=0;
+        unsigned expected,index,position=0,meshes=0;
+        bool unsupported=false;
+        Command *start=nullptr,*finish=nullptr;
         char reason[48]{};
         unsigned long long serial=0,generation=0;
         Command* before=nullptr;
@@ -444,7 +458,10 @@ public:
         // vertex bindings alone does not distinguish skin or mapped draws.
         static const mesh_world::Draw* World_Draw(const Tape& t) noexcept;
         static void Advance(const Tape& t) noexcept {
-            if (open && open->tape==&t && open->serial==t.serial) ++open->position;
+            if (!open || open->tape!=&t || open->serial!=t.serial) return;
+            ++open->position;
+            open->meshes+=t.last->track_vertex;
+            open->unsupported|=!t.last->track_vertex && !t.last->sorted_state;
         }
         static void Unsupported(const Tape& t,const char* method) noexcept {
             if (!open || open->tape!=&t || open->serial!=t.serial || open->reason[0]) return;
@@ -460,6 +477,8 @@ public:
             serial=t->serial;
             generation=t->generation;
             before=t->last;
+            start=t->world.before;
+            finish=t->world.through;
             t->transparent=nullptr;
             parent=std::exchange(open,this);
             if (parent) nested=parent->nested=true;
@@ -467,8 +486,7 @@ public:
         Phase(const Phase&)=delete;
         Phase& operator=(const Phase&)=delete;
         ~Phase() { if (open==this) open=parent; }
-        using Exact=bool(*)(const Command*,const Command*) noexcept;
-        bool Close(Exact exact=nullptr) noexcept;
+        bool Close() noexcept;
     };
     Tape()=default;
     Tape(const Tape&)=delete;
@@ -528,6 +546,17 @@ public:
         used=at+bytes;
         return storage.get()+at;
     }
+private:
+    // Account for each physical slot once, after the final type is known.
+    // Extending a typed state run never appends another slot.
+    void Append_Command(Command* item) noexcept {
+        if (last) last->next=item;
+        else head=item;
+        last=item;
+        transparent=nullptr;
+        Phase::Advance(*this);
+    }
+public:
     template<class Fn> auto* Store(const char* method,Fn&& fn) noexcept {
         using F=std::decay_t<Fn>;
         static_assert(alignof(Item<F>)<=16);
@@ -540,10 +569,6 @@ public:
         begins+=begin;
         ends+=end;
         auto* item=::new(mem) Item<F>(draw,begin,end,cleanup,std::forward<Fn>(fn));
-        if (last) last->next=item;
-        else head=item;
-        last=item;
-        transparent=nullptr;
         ++count;
         draws+=draw;
         const bool mesh=draw && !std::strcmp(method,"DrawMesh");
@@ -552,7 +577,7 @@ public:
         // partway through recording, after an unrelated scene or overlay.
         item->track_vertex=mesh && independent_registers && tick_geometry;
         item->world_draw=item->track_vertex && std::is_same_v<F,mesh_world::Draw>;
-        Phase::Advance(*this);
+        Append_Command(item);
         if (!item->track_vertex) Phase::Unsupported(*this,method);
         return &item->action;
     }
@@ -593,6 +618,7 @@ public:
         decltype(Tape::paid_endpoints)& paid_endpoints;
         decltype(Tape::receipts)& receipts;
         unsigned& points;
+        static bool In_Range() noexcept;
         void Execute() noexcept;
         HRESULT Resample(const Slice& range,float alpha) noexcept;
         void Observe(unsigned long long id,const float* rows,long long at) const noexcept {
@@ -638,12 +664,32 @@ public:
     // stay at stable addresses for the pinned mesh and state dictionaries.
     // This block alone owns their destruction, even on a failed submission.
     struct Phase_Block : Command {
-        // The original child list always owns destruction. A null
-        // parameter selects the exact state run at that program slot.
+        // Only a primary publisher reserves an index. Graphics fills
+        // it as each child is submitted. Readers require the completed
+        // submission and worker join. A view needs no writable table.
         Command* owned;
         Command** steps;
         const Phase_Block* program;
         unsigned length;
+        bool Match(Result::Programs& receipt) const noexcept {
+            if (!program) return false;
+            // Validate every slot before substituting even one state.
+            // A shortened run or changed suffix remains a local command.
+            auto* c=owned;
+            bool shared=false;
+            if (program->length!=length) { ++receipt.shape; return false; }
+            for (unsigned i=0;i<length;++i,c=c->next) {
+                const auto* old=program->steps[i];
+                if (!old || c->track_vertex!=old->track_vertex || c->sorted_state!=old->sorted_state) {
+                    ++receipt.shape;
+                    return false;
+                }
+                if (c->sorted_state && static_cast<const State_Run*>(c)->Exact(old)) shared=true;
+            }
+            if (!shared) { ++receipt.empty; return false; }
+            ++receipt.matched;
+            return true;
+        }
         static void Release(Command* command) noexcept {
             auto& block=*static_cast<Phase_Block*>(command);
             for (auto* child=block.owned;child;) {
@@ -655,7 +701,7 @@ public:
         }
         static HRESULT Run(Playback& out,Command* command,IDirect3DDevice9* real) noexcept {
             const auto& block=*static_cast<const Phase_Block*>(command);
-            const bool sampled=sample_alpha>=0;
+            const bool sampled=Playback::In_Range();
             auto& stats=out.result;
             // Retimed uploads restore physical registers outside the file.
             // Only a primary submission can use the enclosing vertex cache.
@@ -667,10 +713,13 @@ public:
             const auto initial=bindings.stats->states;
             unsigned inherited=0,calls=0,draws=0;
             long long first=0,last=0;
-            for (unsigned i=0;i<block.length;++i) {
-                auto* child=block.steps[i];
-                const bool from_program=!child;
-                if (from_program) child=block.program->steps[i]; // validated state only
+            const bool matched=block.Match(receipt);
+            auto* local=block.owned;
+            for (unsigned i=0;i<block.length;++i,local=local->next) {
+                if (block.steps && !sampled) block.steps[i]=local;
+                const bool from_program=matched && local->sorted_state &&
+                    static_cast<const State_Run*>(local)->Exact(block.program->steps[i]);
+                auto* child=from_program ? block.program->steps[i] : local;
                 bindings.from_program=from_program;
                 if (child->track_vertex) {
                     active_vertex=file;
@@ -690,7 +739,7 @@ public:
                         auto& phase=*bindings.stats;
                         phase.last=stats.final;
                         if (!phase.first) phase.first=phase.last;
-                        if (block.program) {
+                        if (matched) {
                             ++draws;
                             last=phase.last;
                             if (!first) first=last;
@@ -703,7 +752,7 @@ public:
             if (SUCCEEDED(hr)) {
                 ++bindings.stats->ended;
                 if (!sampled) ++stats.blocks.submitted;
-                if (block.program) {
+                if (matched) {
                     ++receipt.submitted;
                     receipt.states+=inherited;
                     receipt.calls+=calls;
@@ -766,6 +815,7 @@ inline void Tape::Playback::Execute() noexcept {
     _mm_setcsr(saved);
 }
 inline thread_local Tape::Playback* sampling=nullptr;
+inline bool Tape::Playback::In_Range() noexcept { return sampling!=nullptr; }
 inline void Observe_Retimed(unsigned long long id,const float* rows,long long at) noexcept {
     if (sampling) sampling->Observe(id,rows,at);
 }
@@ -846,7 +896,7 @@ inline HRESULT Tape::Playback::Resample(const Slice& range,float alpha) noexcept
 inline thread_local Tape* capturing=nullptr;
 inline const Tape::Phase_Block* Tape::Program(unsigned pass) const noexcept {
     const auto* old=View_Assets();
-    if (!old || pass>=12 || !old->world.through || !tick_geometry || !tick_material ||
+    if (!old || pass>=12 || (library.seen&(1u<<pass)) || !old->world.through || !tick_geometry || !tick_material ||
         tick_geometry!=old->tick_geometry || tick_material!=old->tick_material ||
         old->result.errors || old->result.blocks.submitted!=old->result.blocks.compiled ||
         ((controls^old->controls)&~63u)) return nullptr;
@@ -858,7 +908,7 @@ inline const Tape::Command* Tape::Phase::Prior(const Tape& t) noexcept {
     const auto* program=t.Program(open->index);
     return program && open->position<program->length ? program->steps[open->position] : nullptr;
 }
-inline bool Tape::Phase::Close(Exact exact) noexcept {
+inline bool Tape::Phase::Close() noexcept {
     if (open!=this) return false;
     open=parent;
     if (!tape || tape!=capturing || tape->serial!=serial || tape->generation!=generation) return false;
@@ -867,68 +917,39 @@ inline bool Tape::Phase::Close(Exact exact) noexcept {
     ++stats.offered;
     if (nested) { ++stats.nested; return false; }
     auto* first=before ? before->next : tape->head;
-    unsigned mesh_count=0,length=0;
-    for (auto* c=first;c;c=c->next) {
-        ++length;
-        if (c==tape->world.before || c==tape->world.through || c->phase_start || c->phase_end ||
-            (!c->track_vertex && !c->sorted_state)) {
-            std::fprintf(stderr,"Fork phase rejection serial=%llu pass=%u meshes=%u expected=%u command=%s\n",
-                         serial,index,mesh_count,expected,reason[0] ? reason : "untyped_run");
-            ++stats.unknown;
-            return false;
-        }
-        mesh_count+=c->track_vertex;
+    // Append_Command accounts for membership so ACT never rescans a
+    // bucket at close. Nested closures and world cuts cannot be folded.
+    if (unsupported || reason[0] || start!=tape->world.before || finish!=tape->world.through) {
+        std::fprintf(stderr,"Fork phase rejection serial=%llu pass=%u meshes=%u expected=%u command=%s\n",
+                     serial,index,meshes,expected,reason[0] ? reason : "untyped_run");
+        ++stats.unknown;
+        return false;
     }
-    if (!mesh_count || mesh_count!=expected) { ++stats.partial; return false; }
+    if (!meshes || meshes!=expected) { ++stats.partial; return false; }
     if (index==6) {
         ++stats.biased;
-        stats.near_meshes+=mesh_count;
+        stats.near_meshes+=meshes;
     }
     // Install only after the full interval fits. A saturated optional
     // arena keeps the original ordered commands and binding boundaries.
     auto& blocks=tape->result.blocks;
     const auto saved=tape->optional_used;
     auto* block=tape->Optional<Phase_Block>();
-    auto** steps=block ? tape->Optional<Command*>(length) : nullptr;
-    if (steps) {
-        unsigned at=0;
-        for (auto* c=first;c;c=c->next) steps[at++]=c;
+    const bool publish=index<12 && tape->Publishing_Assets();
+    auto** steps=block && publish ? tape->Optional<Command*>(position) : nullptr;
+    const bool fresh=index<12 && !(tape->library.seen&(1u<<index));
+    // An inline fallback is still an occurrence of the pass. Do not
+    // expose an older table under the same pass number after saturation.
+    if (publish) tape->library.passes[index]=fresh && steps ? block : nullptr;
+    if (block && (!publish || steps)) {
         block->owned=first;
         block->steps=steps;
-        block->length=length;
-        if (index<12 && tape->Publishing_Assets()) {
-            // A repeated pass number cannot be addressed unambiguously.
-            auto& published=tape->library;
-            published.passes[index]=(published.seen&(1u<<index)) ? nullptr : block;
-            published.seen|=1u<<index;
-        } else if (tape->view_source) {
+        block->length=position;
+        if (tape->view_source) {
             auto& programs=tape->result.programs;
             ++programs.offered;
-            const bool fresh=index<12 && !(tape->library.seen&(1u<<index));
-            if (fresh) tape->library.seen|=1u<<index;
-            const auto* prior=fresh ? tape->Program(index) : nullptr;
-            if (!prior || !exact) ++programs.missing;
-            else {
-                bool shape=prior->length==length;
-                unsigned shared=0;
-                for (unsigned i=0;shape && i<length;++i) {
-                    const auto* old=prior->steps[i];
-                    shape=old && old->track_vertex==steps[i]->track_vertex &&
-                        old->sorted_state==steps[i]->sorted_state;
-                    if (shape && old->sorted_state && exact(steps[i],old)) ++shared;
-                }
-                // Validate the entire sequence before replacing any slot.
-                // All meshes and different state runs remain destination
-                // parameters. The original ACT entry and exit writes stand.
-                if (!shape) ++programs.shape;
-                else if (!shared) ++programs.empty;
-                else {
-                    block->program=prior;
-                    for (unsigned i=0;i<length;++i)
-                        if (steps[i]->sorted_state && exact(steps[i],prior->steps[i])) steps[i]=nullptr;
-                    ++programs.matched;
-                }
-            }
+            block->program=tape->Program(index);
+            if (!block->program) ++programs.missing;
         }
         block->run=Phase_Block::Run;
         block->destroy=Phase_Block::Release;
@@ -942,8 +963,9 @@ inline bool Tape::Phase::Close(Exact exact) noexcept {
         tape->last->phase_end=true;
         ++blocks.capacity;
     }
+    if (index<12 && (publish || tape->view_source)) tape->library.seen|=1u<<index;
     ++stats.closed;
-    stats.expected+=mesh_count;
+    stats.expected+=meshes;
     return true;
 }
 
