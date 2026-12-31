@@ -15,17 +15,40 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('profile')
     parser.add_argument('build')
-    parser.add_argument('--campaign', action='store_true',
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument('--restored-from', metavar='WRITER',
+                          help='Cross-check a tactical reload against this private native save writer')
+    scenario.add_argument('--campaign', action='store_true',
                         help='Validate a stock withdrawal and show a display that admitted the next tick')
     args = parser.parse_args()
     require(re.fullmatch('[a-z0-9_]{8}', args.profile), 'Invalid profile')
-    prefix = 'check-campaign-write-' if args.campaign else 'check-base-space-'
+    if args.restored_from is not None:
+        require(re.fullmatch('[a-z0-9_]{8}', args.restored_from), 'Invalid tactical writer')
+    campaign = args.campaign or args.restored_from is not None
+    prefix = ('check-campaign-read-' if args.restored_from else
+              'check-campaign-write-' if args.campaign else 'check-base-space-')
     root = BUILD / (prefix + args.profile)
     exe, sha = retained(args.build)
     require(root.resolve() == root and (root / 'package.txt').read_text().splitlines()[0] == sha,
             'Unexpected battle profile')
     location = 'Geonosis'
-    if args.campaign:
+    if args.restored_from:
+        import scout_generations as scout
+        import scout_tactical
+        from test_tactical_slot import signature
+        writer = BUILD / ('check-campaign-write-' + args.restored_from)
+        digest = signature(writer)[-1]
+        require(signature(root)[-1] == digest, 'Different native save')
+        scout_tactical.verify(writer, root)
+        scout_tactical.verify_spatial(root)
+        location = 'Restored tactical battle'
+        log = game = (root / 'campaign.log').read_text(errors='replace')
+        queue = verify_dxvk_replay(log, (root / 'EngineFork/FoC/StarWarsG_vulkan.log').read_text(errors='replace'),
+                                   tactical_slot=True)
+        restore = scout.tactical_restore(log)
+        require(queue['queued'] == restore['presented'], 'Incomplete restored presentation')
+        proof = dict(restore['snapshots'], admissions=restore['admissions'])
+    elif args.campaign:
         import scout_generations as scout
         location = 'Equal Footing campaign'
         log = (root / 'campaign.log').read_text(errors='replace')
@@ -46,9 +69,9 @@ def main():
         asset_coverage(paid)
         proof = coverage(paid)
     print(proof)
-    draw = proof['admissions']['example'] if args.campaign else proof['example']
+    draw = proof['admissions']['example'] if campaign else proof['example']
     phase = proof['phase_example']
-    if phase and (not args.campaign or phase['serial'] == draw['serial']):
+    if phase and (not campaign or phase['serial'] == draw['serial']):
         draw = phase
     detail = ''
     if draw is phase:
@@ -66,7 +89,12 @@ def main():
         require(len(rows) == 1, 'Missing or duplicate ' + prefix)
         return rows[0]
 
-    if args.campaign:
+    if args.restored_from:
+        detail += (f"<p>The native save and restored spatial tree matched the private writer. "
+                   f"Graphics retired {restore['presented']} displays in the restored generation. "
+                   f"The first display established the restored state and is excluded from overlap evidence. "
+                   f"Save SHA-256 {digest}.</p>")
+    if campaign:
         tick = draw['sync'] + 1
         admission = receipt('display admission', 'sync', tick)
         step = receipt('fixed step', 'sync', tick)
@@ -129,6 +157,15 @@ def main():
                        f"Of those timestamps, {inside} fell inside the next tick. "
                        f"Another {tasks['pinned']} sky tasks used private geometry. "
                        "Pose and lighting coverage differ.</p>")
+            if re.search(r'^Fork sky fixed sync=\d+ serial=' + str(serial) + r' ', game, re.M):
+                fixed = receipt('sky fixed')
+                direct = receipt('sky draws')
+                require(fixed['sync'] == direct['sync'] == frame['sync']
+                        and fixed['generation'] == direct['generation'] == frame['generation']
+                        and 0 < fixed['count'] <= direct['count'] <= min(sky['submitted'], frame['tick_worlds']),
+                        'Invalid fixed-function sky receipt')
+                detail += (f"<p>Of {direct['count']} direct sky draws, {fixed['count']} used a world "
+                           "transform rebuilt on the graphics thread for the fixed-function pipeline.</p>")
             if re.search(r'^Fork sky facing sync=\d+ serial=' + str(serial) + r' ', game, re.M):
                 facing = receipt('sky facing')
                 oriented = facing['projected'] + facing['relative']
@@ -145,7 +182,7 @@ def main():
 <title>{location} | Simulation and graphics</title>
 <style>body{{font:17px/1.5 Segoe UI,sans-serif;color:#152e44;max-width:1020px;margin:4% auto;padding:0 3%}}
 header,footer{{font-size:15px;color:#456079}}svg{{width:100%;font-size:16px;fill:#173144;background:#f5f8fd}}
-footer{{border-top:1px solid #c2d4df;padding-top:12px;overflow-wrap:anywhere}}</style>
+p{{overflow-wrap:anywhere}}footer{{border-top:1px solid #c2d4df;padding-top:12px;overflow-wrap:anywhere}}</style>
 <header>STOCK SPACE BATTLE &nbsp; / &nbsp; {location.upper()} &nbsp; / &nbsp; CPU TIMELINE</header>
 <h1>Snapshot {serial} overlapped tick {draw['sync'] + 1} by {overlap/1000:.1f} μs</h1>
 <p>Simulation published assets for tick {draw['sync']} in sequence {draw['sequence']}.
@@ -165,7 +202,7 @@ scanout or individual pixel visibility. Scene callbacks, HUD layout and presenta
 <footer>{args.build} · {root.name} · {origin} ns · device generation {frame['generation']}
 <br>StarWarsG.exe SHA-256 {sha}</footer></html>
 """
-    name = 'campaign' if args.campaign else 'endpoint'
+    name = 'restored' if args.restored_from else 'campaign' if args.campaign else 'endpoint'
     target = exe.parent / f'{name}-{args.profile}.html'
     require(target.resolve() == target, 'Unexpected output destination')
     target.write_text(html, encoding='utf-8', newline='\r\n')

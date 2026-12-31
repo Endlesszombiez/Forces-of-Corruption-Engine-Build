@@ -52,6 +52,17 @@ class SkyFrames(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 validate(bad)
 
+    def test_fixed_subset(self):
+        line = 'Fork sky fixed sync=123 serial=1 generation=4 count=1\n'
+        log = CATALOGUE + display().replace('Fork replay', line + 'Fork replay') + tick()
+        totals = validate(log)
+        self.assertEqual((totals['poses'], totals['fixed']), (2, 1))
+        for bad in [line + line, line.replace('serial=1', 'serial=2'), line.replace('sync=123', 'sync=124'),
+                    line.replace('generation=4', 'generation=5'), line.replace('count=1', 'count=3'),
+                    line.replace('count=1', 'count=0')]:
+            with self.assertRaises(RuntimeError):
+                validate(log.replace(line, bad))
+
     def test_corruption(self):
         for old, new in [('entries=4', 'entries=0'), ('age=0', 'age=30'), ('shared=6', 'shared=7'),
                          ('bound=6', 'bound=4'), ('submitted=6', 'submitted=0'), ('last=380', 'last=445'),

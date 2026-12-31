@@ -12,6 +12,7 @@ PAGE = schema('sky page', 'sync entries parts skipped age')
 INPUTS = schema('sky inputs', 'serial frozen lights reads skipped pinned shared uses bypass invalid disabled')
 GEOMETRY = schema('sky geometry', 'sync serial generation bound submitted first last')
 POSE = schema('sky draws', 'sync serial generation count')
+FIXED = schema('sky fixed', 'sync serial generation count')
 FACING = schema('sky facing', 'sync serial generation projected relative fallback')
 LEASE = re.compile(r'Fork sky lease serial=\d+ reason=(movie|page|identity|resources|state)')
 
@@ -53,13 +54,13 @@ def validate(log):
             require(row['sync'] not in pages and 0 < row['entries'] <= 32 and row['age'] < 30
                     and row['entries'] <= row['parts'] <= 512, 'Invalid ' + line)
             pages[row['sync']] = row
-        elif line.startswith(('Fork sky inputs', 'Fork sky geometry', 'Fork sky draws', 'Fork sky facing', 'Fork sky lease')):
+        elif line.startswith(('Fork sky inputs', 'Fork sky geometry', 'Fork sky draws', 'Fork sky fixed', 'Fork sky facing', 'Fork sky lease')):
             kind = line.split()[2]
-            pattern = dict(inputs=INPUTS, geometry=GEOMETRY, draws=POSE, facing=FACING, lease=LEASE).get(kind)
+            pattern = dict(inputs=INPUTS, geometry=GEOMETRY, draws=POSE, fixed=FIXED, facing=FACING, lease=LEASE).get(kind)
             require(pattern and pattern.fullmatch(line) and kind not in pending, 'Malformed or duplicate ' + line)
             if not pending and kind in ('inputs', 'lease'):
                 presented = False
-            require(presented == (kind in ('geometry', 'draws', 'facing')), 'Misplaced ' + line)
+            require(presented == (kind in ('geometry', 'draws', 'fixed', 'facing')), 'Misplaced ' + line)
             pending[kind] = fields(line)
         elif match := overlap.TICK.fullmatch(line):
             sync, start, end = map(int, match.groups())
@@ -78,6 +79,11 @@ def validate(log):
                 reason = pending['lease']['reason']
                 totals[reason] += 1
                 require(reason == 'movie' or not g, 'Rejected sky lease was used')
+            fixed = pending.get('fixed')
+            if fixed:
+                require(g and p and fixed['sync'] == f['sync'] and fixed['generation'] == f['generation']
+                        and 0 < fixed['count'] <= min(p['count'], g['submitted']), 'Invalid fixed-function receipt')
+                totals['fixed'] += fixed['count']
             facing = pending.get('facing')
             pending.clear()
             if facing:
