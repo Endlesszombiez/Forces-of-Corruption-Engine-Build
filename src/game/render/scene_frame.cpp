@@ -1,3 +1,4 @@
+#include "shadow_bounds.hpp"
 #include "frame_handoff.hpp"
 #include "view_visibility.hpp"
 #include "frame_upload.hpp"
@@ -63,14 +64,17 @@ void Draw_Boxes(const game_stl::Vector<Renderable_Bounds*>& source,std::uint8_t 
 }
 float& Scene_Debug_Camera_Height() noexcept {static float height=1500;return height;}
 void Set_Render_Context_Flags(void* p,std::uint32_t flags){auto& context=*static_cast<Render_Task_Context*>(p);context.Mask=flags;if(!(Render_Features().Distortion&0xff)||!context.Defaults.Storage[0])context.Mask&=~0x800u;}
-void Accumulate_Queued_Task_Bounds(void* p,float* out){
- auto& context=*static_cast<Render_Task_Context*>(p);float low[3]={1.e18f,1.e18f,1.e18f},high[3]={-1.e18f,-1.e18f,-1.e18f};
+static shadow_bounds::Limits Queued_Limits(void* p) {
+ auto& context=*static_cast<Render_Task_Context*>(p);
+ shadow_bounds::Limits limits;
  for(auto& list:context.Lists)for(auto* n=list.Sentinel.Prev;n!=&list.Sentinel;n=n->Prev){
   auto* task=static_cast<std::byte*>(n->Links[1]);auto* box=*reinterpret_cast<Renderable_Bounds**>(task+0x20);
-  for(unsigned a=0;a<3;++a){const float x=box->Center[a]-box->Extent[a],y=box->Center[a]+box->Extent[a];low[a]=x<low[a]?x:low[a];high[a]=y>high[a]?y:high[a];}
+  limits.Add(box->Center,box->Extent);
  }
- out[0]=(low[0]+high[0])*.5f;out[3]=std::fabs(high[0]-low[0]);out[2]=(high[2]+low[2])*.5f;out[1]=(low[1]+high[1])*.5f;
- out[4]=std::fabs(high[1]-low[1]);out[3]*=.5f;out[5]=std::fabs(high[2]-low[2]);out[5]*=.5f;out[4]*=.5f;
+ return limits;
+}
+void Accumulate_Queued_Task_Bounds(void* p,float* out){
+ Queued_Limits(p).Write(out,out+3);
 }
 static std::uintptr_t Drain_Pending(void* p,Scene_Retirement* proof){
  auto& scene=*static_cast<Scene*>(p);std::uintptr_t result=0;
@@ -130,6 +134,7 @@ struct Shadow_Hint {
  unsigned long long generation=0;
  unsigned birth=0,sync=0;
  Renderable_Bounds bounds{};
+ shadow_bounds::Limits missing{};
  bool Matches(const World_Key& key) const noexcept {
   return scene && scene==key.scene && generation==key.generation && birth==key.birth && key.sync-sync<=1;
  }
@@ -656,12 +661,14 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  Renderable_Bounds bounds{}; // A disabled layer can still have a debug camera.
  if(members.Submit){
   Shadow_Sample prediction;
+  shadow_bounds::Limits observed,missing;
   prediction.Start(sample.collection,sample.key,fitted,direction);
   {
    Draw_Profile::Span collect(Draw_Profile::Collect);
    visibility::Collection visibility_scope(p,&context,members.Static_Tree,members.Dynamic_Tree,sample.collection,
        rigid::epoch,sample.key.membership,sample.key.birth);
    if (sample.key.translated_track) visibility_scope.source_order=sample.observed;
+   shadow_bounds::Collection queued(prediction.deferred ? &context : nullptr);
    auto publish=[&](unsigned left) {
     const auto* tape=frames::capturing;
     if (!prediction.deferred || !tape || tape!=sample.collection || tape->serial!=prediction.serial ||
@@ -670,7 +677,8 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
         sample.key.generation!=rigid::epoch || sample.key.membership!=Membership_Revision(p) ||
         sample.key.birth!=motion::Scene_Birth(scene.Transform)) return;
     Renderable_Bounds prefix{};
-    Accumulate_Queued_Task_Bounds(&context,prefix.Center);
+    if (!shadow_hint.Matches(sample.key) || !queued.Cut(observed)) return;
+    observed.Predict(shadow_hint.missing).Write(prefix.Center,prefix.Extent);
     prediction.deferred=false;
     prediction.suffix=left;
     prediction.Start(tape,sample.key,fitted,direction,&prefix);
@@ -679,7 +687,11 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
    Slot<void(*)(void*,void*)>(p,8)(p,&context);
    if (sample.draining_endpoint && sample.collection==frames::capturing)
     sample.rebound=visibility_scope.Rebound(*sample.collection,sample.paid_sequence);
-   if (scene.Camera) Accumulate_Queued_Task_Bounds(&context,bounds.Center);
+   if (scene.Camera) {
+    const auto final_limits=Queued_Limits(&context);
+    final_limits.Write(bounds.Center,bounds.Extent);
+    if (prediction.suffix) missing=final_limits.Missing(observed);
+   }
   }
   if (lost_camera()) return;
   if(scene.Terrain){
@@ -694,7 +706,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
    sample.key.shadow_bounds=bounds;
    sample.key.shadow_valid=true;
    if (prediction.primary && prediction.serial)
-    shadow_hint={sample.key.scene,sample.key.generation,sample.key.birth,sample.key.sync,bounds};
+    shadow_hint={sample.key.scene,sample.key.generation,sample.key.birth,sample.key.sync,bounds,missing};
    const bool fit=prediction.Fit(fitted,direction,bounds,view(),sample.collection);
    if(members.Fit_Camera&&fit&&!(context.Enabled&6)){
     context.Context=&fitted;
@@ -715,7 +727,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
      Slot<void(*)(void*,void*)>(p,8)(p,&context);
     }
    }
-  } else if (prediction.collection) prediction.Miss("settings");
+  } else if (prediction.collection || prediction.deferred) prediction.Miss("settings");
  }
  if (lost_camera()) return;
  Camera_Geometry debug;leaf::Construct_Float_Defaults_KJ(&debug);

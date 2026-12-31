@@ -1,6 +1,7 @@
 #include "game/leaf/leaf_on/leaf_api_on.hpp"
 #include <array>
 #include "game/saves/damage_tick.hpp"
+#include "game/render/shadow_bounds.hpp"
 #include <stdexcept>
 #include "game/leaf/leaf_t/leaf_api_t.hpp"
 #include "game/pathfinding/space_pathfinder.hpp"
@@ -846,7 +847,8 @@ void Submit_Particle_Group_ZF(void* self,void* state) {
         task->Count=particles;
         // On allocation failure the original deliberately writes through null.
         if(is_special) task->Special=1;
-        Add_Indexed_Membership_BV(state,task,index);
+        if(Add_Indexed_Membership_BV(state,task,index))
+            engine::graphics::shadow_bounds::Collection::Submit(state,group->Transform,group->Transform+3);
     };
     if(engine::graphics::Render_Features().Bypass_Distortion) { if(!ordinary && !special) return; make_task(total,0,8); }
     else { if(ordinary) make_task(ordinary_count,0,8-(group->Alternate!=0)); if(special && (render->Flags&0x800)) make_task(special_count,1,0xb); }

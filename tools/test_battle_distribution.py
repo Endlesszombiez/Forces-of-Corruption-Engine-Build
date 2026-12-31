@@ -256,6 +256,52 @@ def transform_reduction(raw, policy, start, stop):
                 worker_elapsed_ns=sum(r[5] for r in rows), reasons=reasons)
 
 
+def visual_clock(log, start, stop):
+    """Link the predicted handoff to adjacent actual paid captures and receipts."""
+    from analyze_frame_overlap import FRAME
+    paid, queued, first = {}, {}, {}
+    for row in re.finditer(r'^Fork fixed step sync=(\d+) hz=30 credit=(\d+) mode=2$', log, re.M):
+        sync, credit = map(int, row.groups())
+        if start <= sync < stop:
+            require(sync not in paid, 'Duplicate paid sync')
+            paid[sync] = credit
+    for row in re.finditer(r'^Fork replay .*$', log, re.M):
+        require(FRAME.fullmatch(row[0]), 'Bad replay for visual clock')
+        values = dict(re.findall(r'(\w+)=(\S+)', row[0]))
+        sync = int(values['sync'])
+        if start <= sync < stop:
+            key = sync, int(values['queued'])
+            require(key not in queued, 'Duplicate visual handoff')
+            queued[key] = (values['mode'] == 'worker' and not int(values['errors']) and
+                           not int(values['status']) and int(values['start']) >= key[1])
+    samples = interpolated = 0
+    seen = set()
+    for row in re.finditer(r'^Fork visual capture .*$', log, re.M):
+        match = re.fullmatch(r'Fork visual capture sync=(\d+) age=(\d+) lead=(\d+) alpha=([0-9.e+-]+) '
+                             r'credit=(\d+) elapsed=(\d+) queued=(\d+)', row[0])
+        require(match, 'Invalid visual capture')
+        sync, age, lead, alpha, credit, elapsed, at = (
+            convert(v) for convert, v in zip((int, int, int, float, int, int, int), match.groups()))
+        if not start-1 <= sync < stop:
+            continue
+        key = sync, at
+        require(0 <= alpha <= 1 and 0 < elapsed < at and key not in seen, 'Invalid capture timing')
+        seen.add(key)
+        repeat = sync in first
+        first.setdefault(sync, elapsed)
+        if sync < start or credit < 1000:
+            continue
+        require(queued.get(key) and paid.get(sync) == credit, f'Unverified paid capture {sync}')
+        if lead:
+            require(first.get(sync-1) == lead, f'Unmatched capture estimate {sync}')
+        expected = min(1., (age+lead)*30/1e9) if lead and not repeat else 1.
+        require(abs(alpha-expected) < 1e-7, f'Wrong sample time {sync}')
+        samples += 1
+        interpolated += 0 < alpha < 1
+    require(interpolated, 'No intermediate visual fraction during backlog')
+    return dict(debt_captures=samples, intermediate=interpolated)
+
+
 def play(exe, folder, args, workers, warm):
     root = folder / 'EngineFork/FoC'
     root.mkdir(parents=True)
@@ -298,6 +344,8 @@ def play(exe, folder, args, workers, warm):
         env['EAW_FORK_FRAME_REPLAY'] = args.frame_replay
     if args.scene_reuse:
         env.update(EAW_FORK_SCENE_REUSE='1', EAW_FORK_TICK_CULL='verify')
+        if args.publication_clock:
+            env['EAW_FORK_PUBLICATION_CLOCK'] = '1'
         if args.snapshot_scene:
             env.update(EAW_FORK_SHARE_ASSETS='1', EAW_FORK_TICK_ASSETS='1',
                        EAW_FORK_INDEPENDENT_REGISTERS='1', EAW_FORK_RIGID_RUNS='1',
@@ -434,6 +482,9 @@ def play(exe, folder, args, workers, warm):
         from test_combat import transparent_coverage
         stats['transparent_pass'] = transparent_coverage(raw, args.transparent_pass, 500, args.stop)
         print('Transparent passes', stats['transparent_pass'], flush=True)
+    if args.publication_clock:
+        stats['publication_clock'] = visual_clock(raw, 500, args.stop)
+        print('Visual clock', stats['publication_clock'], flush=True)
     if args.snapshot_scene:
         from endpoint_assets import fixed_camera
         stats['snapshot_scene'] = fixed_camera(raw, 500, args.stop, args.snapshot_scene == 'verify',
@@ -604,6 +655,8 @@ def main():
     parser.add_argument('--pose-batch', choices=('worker', 'inline'),
                         help='Check owned static skeleton batches or their synchronous control')
     parser.add_argument('--transparent-pass', choices=TRANSPARENT_MODES)
+    parser.add_argument('--publication-clock', action='store_true',
+                        help='Sample the paid visual interval at predicted graphics handoff during backlog')
     parser.add_argument('--require-prefix', action='store_true',
                         help='Require a presented worker shadow fit from the current task collection')
     parser.add_argument('--snapshot-scene', choices=('verify', 'worker'),
@@ -647,6 +700,8 @@ def main():
                         help='Diagnostic rigid motion only, requires normal speed and pixel checks')
     parser.add_argument('--timeout', type=int, default=240)
     args = parser.parse_args()
+    if args.publication_clock and not args.snapshot_scene:
+        parser.error('--publication-clock requires --snapshot-scene')
     if args.require_prefix and not args.snapshot_scene:
         parser.error('--require-prefix requires --snapshot-scene')
     if args.snapshot_scene and not (args.scene_reuse and args.pose_bank and args.transparent_pass == 'program'
@@ -690,7 +745,7 @@ def main():
                 async_depth=args.async_depth, shader_packets=args.shader_packets, mesh_submit=args.mesh_submit,
                 frame_replay=args.frame_replay, scene_reuse=args.scene_reuse, transform_reduction=args.transform_reduction,
                 pose_batch=args.pose_batch, transparent_pass=args.transparent_pass, snapshot_scene=args.snapshot_scene,
-                require_prefix=args.require_prefix,
+                require_prefix=args.require_prefix, publication_clock=args.publication_clock,
                 catch_up=args.catch_up, draw_carry=args.draw_carry, pose_bank=args.pose_bank, authored_mips=args.authored_mips, rays=args.rays, projection=args.projection, population=args.population, bindings=args.bindings, work_profile=args.work_profile, behaviors=args.behaviors, threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
                 aim=args.aim, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
                 placement_region=args.placement_region, particle_slots=args.particle_slots, particle_stream=args.particle_stream,

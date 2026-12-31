@@ -1,3 +1,4 @@
+#include "shadow_bounds.hpp"
 #include "laser_beam.hpp"
 #include "rigid_scene.hpp"
 #include "asset_manager_state.hpp"
@@ -95,7 +96,9 @@ void Queue_Laser_Beam_Unfiltered(void* object,void* context){
  auto& s=State();if(s.Items.First==s.Items.Last){
   std::unique_ptr<Beam_Task,void(*)(Beam_Task*)> task(static_cast<Beam_Task*>(foundation::Allocate(sizeof(Beam_Task))),[](Beam_Task* p){Delete_Render_Task_88(p,1);});
   Construct_Base_Render_Task(task.get(),context,nullptr,nullptr,task->Sort);task->Base.VTable=const_cast<void**>(task_table);task->Vertex=task->Index=-1;task->Sort[0]=task->Sort[1]=task->Sort[2]=0;task->Sort[3]=task->Sort[4]=task->Sort[5]=.5f;
-  leaf::Add_Indexed_Membership_BV(context,task.get(),8);s.Task=task.release();
+  if(leaf::Add_Indexed_Membership_BV(context,task.get(),8))
+   shadow_bounds::Collection::Submit(context,task->Sort,task->Sort+3);
+  s.Task=task.release();
  }
  foundation::Append_Qword(&s.Items,reinterpret_cast<std::uintptr_t>(object));s.Task->Base.Pending+=std::uint64_t{6}<<32;s.Task->Base.Status+=12;
 }

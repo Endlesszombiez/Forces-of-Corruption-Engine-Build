@@ -1,3 +1,4 @@
+#include "shadow_bounds.hpp"
 #include <utility>
 #include "lens_flare.hpp"
 #include "asset_manager_state.hpp"
@@ -113,6 +114,7 @@ void Queue_Lens_Flare_Unfiltered(void* object,void* context){
   try {
    if(!leaf::Add_Indexed_Membership_BV(context,task.get(),8))throw std::logic_error("Lens flare task membership was not installed");
   }catch(...){s.Items.Last=s.Items.First;throw;}
+  shadow_bounds::Collection::Submit(context,task->Sort,task->Sort+3);
   s.Task=task.release();
  }else {
   // Failed growth leaves the existing batch and Pending unchanged.

@@ -3,7 +3,47 @@
 #include <cassert>
 #include <cstdio>
 #include <initializer_list>
+void Publication_Timing() {
+    engine::timing::Campaign_Clock timeline;
+    auto& visual=timeline.visual;
+    auto& sim=timeline.step;
+    sim.Sample(7,9,10,30,10);
+    sim.Sample(7,9,110,30,10);
+    assert(sim.Commit() && sim.Credit()==2000);
+    visual.Publish(7,3,10,1000000000);
+    assert(visual.Matches(7,3,10) && !visual.Matches(8,3,10) &&
+           !visual.Matches(7,4,10) && !visual.Matches(7,3,11));
+    assert(visual.Fraction(1000000001,30)==1.f);
+    visual.Captured(12000000);
+    visual.Captured(2000000); // the repeat must not train the next capture
+    visual.Publish(7,3,11,1100000000);
+    assert(visual.Lead()==12000000 && sim.Credit()==2000);
+    assert(visual.Fraction(1103000000,30)==.45f);
+    assert(visual.Fraction(1099999999,30)==1.f && visual.Fraction(1103000000,0)==1.f);
+    assert(visual.Fraction(1140000000,30)==1.f && visual.Fraction(2400000000,30)==1.f);
+    visual.Captured(50000000);
+    assert(visual.Fraction(1104000000,30)==1.f);
+    visual.Publish(7,3,12,1200000000);
+    assert(visual.Fraction(1200000000,30)==1.f);
+    visual.Publish(7,3,13,1300000000);
+    assert(!visual.Lead());
+    visual.Captured(2000000);
+    visual.Publish(7,3,15,1400000000);
+    assert(!visual.Lead());
+    visual.Captured(2000000);
+    visual.Publish(8,3,16,1500000000);
+    assert(!visual.Lead());
+    visual.Captured(2000000);
+    visual.Publish(8,4,17,1600000000);
+    assert(!visual.Lead());
+    visual.Captured(2000000);
+    visual.Publish(8,4,18,1700000000);
+    assert(visual.Lead() && sim.Credit()==2000);
+    ++engine::timing::load_sequence;
+    assert(timeline.Refresh() && !visual.Matches(8,4,18) && !visual.Lead());
+}
 int main() {
+    Publication_Timing();
     {
         // The observation never grants a step. Only the second SL sample
         // and successful Commit pay, including across timer wrap.

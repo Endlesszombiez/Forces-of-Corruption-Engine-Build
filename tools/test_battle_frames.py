@@ -18,6 +18,21 @@ def update(sync, ms):
 
 
 class BattleFrames(unittest.TestCase):
+    def test_visual_time_uses_previous_handoff_and_keeps_debt(self):
+        from test_battle_distribution import visual_clock
+        from test_frame_overlap import replay
+        prior = 'Fork visual capture sync=122 age=1 lead=0 alpha=1 credit=3000 elapsed=12000000 queued=18000000\n'
+        paid = 'Fork fixed step sync=123 hz=30 credit=5000 mode=2\n'
+        capture = 'Fork visual capture sync=123 age=3000000 lead=12000000 alpha=0.45 credit=5000 elapsed=68 queued=111\n'
+        log = prior + paid + capture + replay()
+        self.assertEqual(visual_clock(log, 123, 124), dict(debt_captures=1, intermediate=1))
+        for bad in (log.replace(prior, ''), log.replace(paid, ''), log.replace('lead=12', 'lead=13'),
+                    log.replace('alpha=0.45', 'alpha=1'), log.replace('errors=0', 'errors=1'),
+                    log.replace('credit=5000 mode', 'credit=4000 mode'), log + capture,
+                    log.replace('queued=111 start', 'queued=112 start'), log + replay()):
+            with self.assertRaises(RuntimeError):
+                visual_clock(bad, 123, 124)
+
     def test_deferred_present_includes_next_mode(self):
         from test_frame_overlap import replay, tick
         first = replay(1).replace('draw=460', 'draw=310').replace('queued=111', 'queued=379')

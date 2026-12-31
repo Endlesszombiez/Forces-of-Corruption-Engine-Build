@@ -1,5 +1,6 @@
 #pragma once
 #include "draw_clock.hpp"
+#include "publication_clock.hpp"
 #include "fast_forward.hpp"
 #include "fixed_step.hpp"
 #include "presentation_wait.hpp"
@@ -14,6 +15,7 @@ struct Campaign_Clock {
     Fast_Forward_Pacing pacing;
     Presentation_Wait presentation;
     Draw_Clock draws;
+    Publication_Clock visual;
     std::uint64_t observed=load_sequence;
 
     bool Refresh() noexcept {

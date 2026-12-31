@@ -1620,6 +1620,9 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                         engine::development::Environment("EAW_FORK_GALACTIC_REPLAY")=="1";
                     const bool carry_draws=scheduled_draws &&
                         engine::development::Environment("EAW_FORK_DRAW_CARRY")=="1";
+                    const bool publication_clock=scheduled_draws && effect_frames &&
+                        engine::graphics::frames::tick_assets && engine::graphics::frames::independent_registers &&
+                        engine::development::Environment("EAW_FORK_PUBLICATION_CLOCK")=="1";
                     const bool recover_steps=scheduled_draws &&
                         engine::development::Environment("EAW_FORK_CATCH_UP")=="1";
                     const bool split_pacing = !engine::development::Background() ||
@@ -1709,6 +1712,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 if(now-last_advance>500&&Skirmish_Mode_ACT()&&!*engine::modes::Manager_Field<U8,0x1e4>()){Post_Frame_Event_SX(engine::simulation::Synchronizer_Field<void,0x0>(),1);last_advance=now;}
                             }else {
                                 engine::graphics::frames::Poll_Presentation("before_step");
+                                if (publication_clock && clock.Rate()!=30) timeline.visual={};
                                 pose_bank.Tick(frame+1u);
                                 ULONG64 cycles_before=0;
                                 if(measure_scale)QueryThreadCycleTime(GetCurrentThread(),&cycles_before);
@@ -1834,7 +1838,13 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                     if (!transforms.Publish(final_owner,epoch,sync,after)) {
                                         engine::graphics::visibility::ticks.Invalidate();
                                         engine::animation::poses::publication.Invalidate();
-                                    } else if (pose_batches) engine::animation::poses::publication.Publish();
+                                    } else {
+                                        if (pose_batches) engine::animation::poses::publication.Publish();
+                                        if (publication_clock && clock.Rate()==30 &&
+                                            timeline.observed==engine::timing::load_sequence)
+                                            timeline.visual.Publish(reinterpret_cast<std::uintptr_t>(final_owner),epoch,
+                                                                    sync,engine::graphics::frames::Stamp());
+                                    }
                                 }
                             }
                         }
@@ -1935,6 +1945,16 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                     alpha=(clock.Credit()+std::uint64_t(age)*clock.Rate())*.001f;
                                     if (alpha>1) alpha=1;
                                 }
+                                // The simulation may be several paid steps late. Only the
+                                // visual sample uses the completed interval's own clock.
+                                auto& visual=timeline.visual;
+                                const bool timed=publication_clock && extraction_start && regular && share_wait &&
+                                    clock.Rate()==30 && local==Local_Space_Battle_ACT() && !local->Tactical_Paused &&
+                                    timeline.observed==engine::timing::load_sequence &&
+                                    visual.Matches(reinterpret_cast<std::uintptr_t>(local),
+                                                   engine::graphics::rigid::epoch,current_frame);
+                                if (timed && clock.Credit()>=1000)
+                                    alpha=visual.Fraction(extraction_start,clock.Rate());
                                 engine::graphics::rigid::Frame poses(rigid_frames,
                                     share_wait && clock.Rate() && local==Current_Mode_ACT() ? local : nullptr,
                                     current_frame,alpha,laser_mode,camera_frames);
@@ -1975,6 +1995,15 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 repeated=repeated && published;
                                 if (published && extraction_start && engine::graphics::frames::awaiting) {
                                     const auto elapsed_ns=engine::graphics::frames::Publication_Time()-extraction_start;
+                                    if (timed && timeline.observed==engine::timing::load_sequence &&
+                                        visual.Matches(reinterpret_cast<std::uintptr_t>(local),
+                                                       engine::graphics::rigid::epoch,current_frame)) {
+                                        if (measure_scale) std::fprintf(stderr,
+                                            "Fork visual capture sync=%u age=%lld lead=%lld alpha=%.9g credit=%llu elapsed=%lld queued=%lld\n",
+                                            current_frame,visual.Since(extraction_start),visual.Lead(),alpha,
+                                            clock.Credit(),elapsed_ns,engine::graphics::frames::Publication_Time());
+                                        visual.Captured(elapsed_ns);
+                                    }
                                     // Galactic draws also alternate a post-update and
                                     // a repeat capture. Train their costs separately and
                                     // wake the input pump ahead of a shared deadline.

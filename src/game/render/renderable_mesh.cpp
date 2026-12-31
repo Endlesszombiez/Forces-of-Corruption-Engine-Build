@@ -1,3 +1,4 @@
+#include "shadow_bounds.hpp"
 #include "segment_box.hpp"
 #include "collision_children.hpp"
 #include "renderable_mesh.hpp"
@@ -35,14 +36,17 @@ void Submit(Renderable_Mesh& model,Render_Task_Context& context,alD3dMesh* mesh,
                                &model.World_Bounds,route ? model.Transform : nullptr);
  if(counters)std::memcpy(static_cast<std::byte*>(task.get())+0x3c,context.Counters+1,16);
  auto& list=context.Lists[phase];
+ bool attached;
  if(row && phase!=8 && phase!=11) {
   const bool reused=mesh_batch::free_links.Attach(list,*static_cast<Mesh_Render_Task*>(row),[](void* owner) noexcept {
    modes::Threat_Cells::Invalidate(owner);
    simulation::Membership_Changed(owner);
   });
-  if(reused || leaf::Prepend_Intrusive_Membership_BS(&list,row,1))
+  attached=reused || leaf::Prepend_Intrusive_Membership_BS(&list,row,1);
+  if(attached)
    mesh_batch::Arena::Track(context,unsigned(phase),row,reused);
- } else leaf::Prepend_Intrusive_Membership_BS(&list,task.get(),1);
+ } else attached=leaf::Prepend_Intrusive_Membership_BS(&list,task.get(),1);
+ if(attached) shadow_bounds::Collection::Submit(&context,model.World_Bounds.Center,model.World_Bounds.Extent);
  task.release();
 }
 }

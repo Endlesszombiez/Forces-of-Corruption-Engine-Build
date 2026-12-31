@@ -1,5 +1,6 @@
 // Standalone differential test against the production tree traversal.
 #include "game/render/scene_lights.hpp"
+#include "game/render/shadow_bounds.hpp"
 #include "game/render/view_visibility.hpp"
 #include "game/render/frustum_walk.hpp"
 #include "game/render/frame_consumer.hpp"
@@ -203,6 +204,60 @@ void Compare() {
         t.used=0;
     }
 }
+void Submitted_Bounds() {
+    using Sample=shadow_bounds::Collection;
+    using shadow_bounds::Limits;
+    int owner=0,other=0;
+    Limits prefix;
+    Sample collect(&owner);
+    float center[]={8,0,-4},extent[]={2,1,1};
+    float distant[]={100,100,100};
+    Sample::Submit(&other,distant,extent);
+    assert(!collect.Cut(prefix));
+    {
+        Sample nested(&other);
+        Sample::Submit(&owner,distant,extent);
+        Sample::Submit(&other,distant,extent);
+        Limits inside;
+        assert(nested.Cut(inside) && inside.high[0]==102);
+    }
+    Sample::Submit(&owner,center,extent);
+    center[0]=100; // submission's borrowed input is no longer the same
+    assert(collect.Cut(prefix) && prefix.low[0]==6 && prefix.high[0]==10);
+    Sample::Submit(&owner,distant,extent);
+    assert(!collect.Cut(prefix));
+    Limits final_box=prefix;
+    float late[]={6,12,-4};
+    final_box.Add(late,extent);
+    const auto missing=final_box.Missing(prefix);
+    const auto same=prefix.Predict(missing);
+    assert(!std::memcmp(&same,&final_box,sizeof same));
+    Limits next;
+    center[0]=7;
+    next.Add(center,extent);
+    const auto predicted=next.Predict(missing);
+    float result[6];
+    predicted.Write(result,result+3);
+    assert(result[0]==6.5f && result[1]==6 && result[2]==-4);
+    assert(result[3]==2.5f && result[4]==7 && result[5]==1);
+    // A disappeared task must fail the final comparison. It cannot keep
+    // contributing values after the next unmodified observation.
+    assert(predicted.high[1]!=next.high[1]);
+    const auto cleared=next.Predict(next.Missing(next));
+    assert(!std::memcmp(&cleared,&next,sizeof next));
+    std::mt19937 random(417);
+    for (unsigned run=0;run<4096;++run) {
+        Limits first,all;
+        for (unsigned n=0;n<16;++n) {
+            float values[6];
+            for (float& f:values) f=float(int(random()%20001)-10000)*.01f;
+            all.Add(values,values+3);
+            if (n==13) first=all;
+        }
+        const auto repaired=first.Predict(all.Missing(first));
+        assert(!std::memcmp(&all,&repaired,sizeof all));
+    }
+}
 void Prefix_Ordering() {
     for (unsigned n:{7u,8u,16u,511u,512u,4096u}) for (unsigned cancel:{0u,1u,2u}) {
         Cull_Dispatch dispatch;
@@ -350,6 +405,7 @@ int main() {
     Requested_Views();
     Full_Trees();
     Reentrancy();
+    Submitted_Bounds();
     Prefix_Ordering();
     Compare();
     auto f=std::make_unique<Fixture>();
