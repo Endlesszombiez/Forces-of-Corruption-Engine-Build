@@ -195,6 +195,66 @@ class Publication {
             return false;
         }
     };
+    // This layer is consumed before the bulk scene. Its small numeric
+    // snapshot stays on ACT, disjoint from the two asynchronous leases.
+    // A late bulk job cannot prevent attachment publication here.
+    struct Sky_Page {
+        using Data=Pose_Batch<Bone_Matrix,32,512,32,512>;
+        Data data;
+        Directory::Model models[Data::model_limit];
+        unsigned first[Data::model_limit];
+        clip_inputs::Track keys[Data::bone_limit];
+        Bone_Matrix locals[Data::bone_limit];
+        std::uint8_t visibility[Data::bone_limit];
+        unsigned tracks=0,adopted=0,products=0;
+        long long elapsed=0;
+        void Clear() noexcept {
+            data.Clear();
+            tracks=adopted=products=0;
+            elapsed=0;
+        }
+        unsigned Find(Id id) const noexcept {
+            for (unsigned j=data.count;j;--j) if (models[j-1].id==id) return j-1;
+            return Data::model_limit;
+        }
+        template<class Model>
+        Directory::Model* Capture(Id id,const Model& model,Playback playback,bool quantized) noexcept {
+            const auto& s=*model.Skeleton;
+            const unsigned n=unsigned(s.Count);
+            const auto& c=*s.Constants;
+            if (data.count==Data::model_limit || n>Data::bone_limit-data.bones) return nullptr;
+            if (playback.clip && !clip_inputs::Capture(model.ClipA,quantized,model.FrameA,n-1,keys+tracks))
+                return nullptr;
+            const auto rig=data.Add_Rig(n,c.Parents.First,c.Local.First,c.Inverse_Bind.First);
+            if (rig==Data::rig_limit) return nullptr;
+            const auto i=data.Add(rig,model.Transform);
+            if (i==Data::model_limit) return nullptr;
+            auto& m=models[i];
+            m={id,reinterpret_cast<std::uintptr_t>(&s),reinterpret_cast<std::uintptr_t>(&c),rig,0};
+            m.sky=true;
+            m.playback=playback;
+            m.quantized=quantized;
+            m.backing=reinterpret_cast<std::uintptr_t>(s.Matrices[1].First);
+            std::memcpy(&m.zero,s.Matrices[1].First,sizeof m.zero);
+            if (playback.clip) {
+                m.mixed=true;
+                data.Capture_Kinds(i,s.Flags.First);
+                first[i]=tracks;
+                tracks+=n-1;
+            }
+            return &m;
+        }
+        void Prepare() noexcept {
+            const auto start=std::chrono::steady_clock::now();
+            for (unsigned i=0;i<tracks;++i) clip_inputs::Sample(keys[i],locals[i].Row[0],visibility[i]);
+            data.Prepare([this](unsigned i) noexcept { return models[i].mixed ? locals+first[i] : nullptr; });
+            elapsed=std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now()-start).count();
+        }
+    };
+    std::unique_ptr<Sky_Page> early;
+    bool early_ready=false,collecting=false;
+    unsigned spill=0;
     std::unique_ptr<Sealed> sealed;
     bool sealed_ready=false;
     Batch* input=nullptr;
@@ -255,7 +315,15 @@ class Publication {
         return slot.first;
     }
 public:
+    unsigned Sky_Count() const noexcept { return early_ready ? early->data.count : 0; }
     void Invalidate() noexcept {
+        if (early_ready || spill)
+            std::fprintf(stderr,"Fork paid sky poses sync=%u models=%u bones=%u tracks=%u used=%u products=%u checked=%u spill=%u owner_ns=%lld\n",
+                sync,Sky_Count(),early_ready ? early->data.bones : 0,early_ready ? early->tracks : 0,
+                early_ready ? early->adopted : 0,early_ready ? early->products : 0,
+                early_ready && verify ? early->products : 0,spill,early_ready ? early->elapsed : 0LL);
+        early_ready=collecting=false;
+        spill=0;
         if (sealed_ready)
             std::fprintf(stderr,"Fork sealed palettes sync=%u models=%u rows=%u accepted=%u dropped=%u\n",
                          sync,sealed->count,sealed->used,sealed->accepted,sealed->dropped);
@@ -287,6 +355,7 @@ public:
         queue.Reset();
         directory.reset();
         sealed.reset();
+        early.reset();
     }
     void Begin(unsigned frame,bool check) noexcept {
         Invalidate();
@@ -296,6 +365,12 @@ public:
         auto* packet=lease.emplace().Acquire(queue);
         if (!directory) directory.reset(new(std::nothrow) Directory);
         if (packet && !packet->data) packet->data.reset(new(std::nothrow) Batch);
+        if (directory) {
+            directory->Clear();
+            if (early) early->Clear();
+            if (sealed) sealed->Clear();
+            collecting=true;
+        }
         if (!packet || !directory || !packet->data) {
             std::fprintf(stderr,"Fork skeleton fallback sync=%u reason=%s\n",sync,packet ? "allocation" : "busy");
             lease.reset();
@@ -305,8 +380,6 @@ public:
         if (packet->samples) packet->samples->used=0;
         input=packet->data.get();
         input->Clear();
-        directory->Clear();
-        if (sealed) sealed->Clear();
     }
     void Capture(Id id,const Skeleton* s,const float* root) noexcept {
         if (!input || !id) return;
@@ -344,14 +417,13 @@ public:
     // pointer, ABI callback or task address is sent to the pose worker.
     template<class Model>
     void Capture_Model(Id id,const Model& model,bool sky=false) noexcept {
-        if (!input || !id) return;
+        if (!id || !collecting || (!input && !sky)) return;
         if (model.Mode>1) { ++stats.blended; return; }
-        const unsigned index=input->count;
         Playback playback{};
         unsigned span=Samples::limit;
         bool quantized=false;
         if (model.Mode==1) {
-            ++stats.requested;
+            if (!sky) ++stats.requested;
             const auto* s=model.Skeleton;
             if (model.ClipB || !Pose_Session::Native_Format(model.ClipA,quantized)) {
                 ++stats.format;
@@ -361,7 +433,26 @@ public:
             playback={graphics::tick_transforms::Token(reinterpret_cast<std::uintptr_t>(model.ClipA)),
                 Pose_Session::Generation(),std::bit_cast<unsigned>(model.FrameA)};
             if (!playback.clip || !std::isfinite(model.FrameA)) { ++stats.layout; return; }
-            span=Sample(model.ClipA,quantized,playback,unsigned(s->Count)-1,model.FrameA);
+        }
+        if (sky && model.Skeleton && Supported(*model.Skeleton) && !model.ClipB &&
+            (playback.clip || !model.ClipA)) {
+            if (!early) {
+                early.reset(new(std::nothrow) Sky_Page);
+                if (early) early->Clear();
+            }
+            if (early) {
+                if (auto* m=early->Capture(id,model,playback,quantized)) {
+                    Children(*m,id,model);
+                    return;
+                }
+            }
+            ++spill;
+        }
+        if (!input) return;
+        const unsigned index=input->count;
+        if (playback.clip) {
+            if (sky) ++stats.requested;
+            span=Sample(model.ClipA,quantized,playback,unsigned(model.Skeleton->Count)-1,model.FrameA);
             if (span==Samples::limit) return;
         }
         Capture(id,model.Skeleton,model.Transform);
@@ -377,6 +468,11 @@ public:
             building->first[index]=span;
             quantized ? ++stats.quantized : ++stats.raw;
         } else if (model.ClipA || model.ClipB) { ++stats.clipped; return; }
+        Children(directory->models[index],id,model);
+    }
+private:
+    template<class Model>
+    void Children(Directory::Model& entry,Id id,const Model& model) noexcept {
         if (model.Flags[1]&2u) { ++stats.relative; return; }
         // Before_Render still runs synchronously on ACT. It may change
         // the model, so only propose endpoints here. At each mesh task
@@ -385,7 +481,6 @@ public:
         const auto n=graphics::tick_attachments::Count(model.Children);
         const auto mesh=graphics::collision_children::mesh_table.load(std::memory_order_relaxed);
         if (!mesh || !n || n>graphics::tick_attachments::child_limit) return;
-        auto& entry=directory->models[index];
         entry.first=directory->used;
         for (unsigned ordinal=0;ordinal<n;++ordinal) {
             const auto& link=model.Children.First[ordinal];
@@ -406,6 +501,7 @@ public:
             ++stats.candidates;
         }
     }
+public:
     template<class Model>
     void Capture_Clean(Id id,const Model& model) noexcept {
         if (!input) return;
@@ -417,21 +513,32 @@ public:
         sealed->Capture(id,model);
     }
     void Publish() noexcept {
-        if (!input) return;
-        stats.count=input->count;
-        stats.bones=input->bones;
-        stats.rigs=input->rigs;
-        input=nullptr;
-        building=nullptr;
-        serial=graphics::tick_transforms::publication_serial;
+        if (!collecting) return;
+        collecting=false;
         sealed_ready=sealed && sealed->count!=0;
-        if (!stats.count) return;
-        submitted=lease->Submit();
-        if (!submitted) std::fprintf(stderr,"Fork skeleton fallback sync=%u reason=submit\n",sync);
+        serial=graphics::tick_transforms::publication_serial;
+        if (input) {
+            stats.count=input->count;
+            stats.bones=input->bones;
+            stats.rigs=input->rigs;
+            input=nullptr;
+            building=nullptr;
+            if (stats.count) {
+                submitted=lease->Submit();
+                if (!submitted) std::fprintf(stderr,"Fork skeleton fallback sync=%u reason=submit\n",sync);
+            }
+        }
+        // The bulk job may start immediately. No early output or sample
+        // span aliases its packet, even when clips or rigs are shared.
+        if (early && early->data.count && controls==(_mm_getcsr() & ~63u) &&
+            (controls & _MM_MASK_MASK)==_MM_MASK_MASK) {
+            early->Prepare();
+            early_ready=true;
+        }
     }
     void Revoke(const void* skeleton) noexcept {
         if (sealed && (sealed_ready || input)) sealed->Revoke(skeleton);
-        if (submitted) {
+        if (submitted || early_ready) {
             directory->Receipt(skeleton)=0;
             directory->Pending(skeleton)=0;
         }
@@ -459,20 +566,22 @@ public:
     Skin Copy_Palette(const Model& model,void* destination) noexcept {
         using namespace graphics::tick_transforms;
         const auto* s=model.Skeleton;
-        if ((!submitted && !sealed_ready) || serial!=publication_serial || !rendering || !s || !destination)
+        if ((!submitted && !early_ready && !sealed_ready) || serial!=publication_serial || !rendering || !s || !destination)
             return Skin::Inactive;
         const auto* table=rendering->Current();
         if (!table) return Skin::Unpaid;
         const auto* root=table->Find(Key::Read(model.Transform,model.Parent));
         if (sealed_ready && root && !std::memcmp(model.Transform,root->current,48) &&
             sealed->Copy(root->id,model,destination)) return Skin::Sealed;
-        const auto committed=submitted ? directory->Receipt(s) : 0;
+        const auto committed=(submitted || early_ready) ? directory->Receipt(s) : 0;
         const auto id=committed || !submitted ? committed : directory->Pending(s);
         if (!id) return Skin::Unpaid;
         if (!root || id!=root->id || std::memcmp(model.Transform,root->current,48)) return Skin::Changed;
-        const auto i=directory->Find(id);
-        if (i==Batch::model_limit) return Skin::Unpaid;
-        const auto& m=directory->models[i];
+        const auto index=early_ready ? early->Find(id) : Sky_Page::Data::model_limit;
+        const bool priority=index!=Sky_Page::Data::model_limit;
+        const auto i=priority ? index : directory->Find(id);
+        if (!priority && (!submitted || i==Batch::model_limit)) return Skin::Unpaid;
+        const auto& m=priority ? early->models[i] : directory->models[i];
         if ((model.Flags[0]&0x20) || m.skeleton!=reinterpret_cast<std::uintptr_t>(s) ||
             m.constants!=reinterpret_cast<std::uintptr_t>(s->Constants) ||
             m.backing!=reinterpret_cast<std::uintptr_t>(s->Matrices[1].First) ||
@@ -482,34 +591,38 @@ public:
             m.playback.clip!=Token(reinterpret_cast<std::uintptr_t>(model.ClipA)) ||
             (m.playback.clip && (m.playback.generation!=Pose_Session::Generation() ||
                 m.playback.frame!=std::bit_cast<unsigned>(model.FrameA)))) return Skin::Playback;
+        const auto copy=[&](const auto& batch) noexcept -> Skin {
+            const auto* rows=batch.Palette(i);
+            const auto* c=s->Constants;
+            if (!rows || (m.mixed && !batch.Matches_Kinds(i,unsigned(s->Count),s->Flags.First)) ||
+                !batch.Matches(m.rig,unsigned(s->Count),c->Parents.First,c->Local.First,c->Inverse_Bind.First) ||
+                std::memcmp(batch.World(i),root->current,48)) return Skin::Changed;
+            if (!committed && (m.playback.clip || controls!=(_mm_getcsr() & ~63u) ||
+                std::memcmp(batch.World(i),s->Matrices[0].First,s->Count*sizeof(Bone_Matrix)))) return Skin::Changed;
+            const auto bytes=(s->Count-1)*sizeof(Bone_Matrix);
+            const auto* live=s->Matrices[1].First;
+            if (std::memcmp(&m.zero,live,sizeof m.zero) || std::memcmp(rows+1,live+1,bytes)) return Skin::Rows;
+            std::memcpy(destination,&m.zero,sizeof m.zero);
+            std::memcpy(static_cast<std::byte*>(destination)+sizeof m.zero,rows+1,bytes);
+            return committed ? Skin::Ready : Skin::Late;
+        };
+        if (priority) return copy(early->data);
         const auto* packet=lease->Poll();
-        if (!packet) return Skin::Unpaid;
-        const auto& batch=*packet->data;
-        const auto* rows=batch.Palette(i);
-        const auto* c=s->Constants;
-        if (!rows || (m.mixed && !batch.Matches_Kinds(i,unsigned(s->Count),s->Flags.First)) ||
-            !batch.Matches(m.rig,unsigned(s->Count),c->Parents.First,c->Local.First,c->Inverse_Bind.First) ||
-            std::memcmp(batch.World(i),root->current,48)) return Skin::Changed;
-        if (!committed && (m.playback.clip || controls!=(_mm_getcsr() & ~63u) ||
-            std::memcmp(batch.World(i),s->Matrices[0].First,s->Count*sizeof(Bone_Matrix)))) return Skin::Changed;
-        const auto bytes=(s->Count-1)*sizeof(Bone_Matrix);
-        const auto* live=s->Matrices[1].First;
-        if (std::memcmp(&m.zero,live,sizeof m.zero) || std::memcmp(rows+1,live+1,bytes)) return Skin::Rows;
-        std::memcpy(destination,&m.zero,sizeof m.zero);
-        std::memcpy(static_cast<std::byte*>(destination)+sizeof m.zero,rows+1,bytes);
-        return committed ? Skin::Ready : Skin::Late;
+        return packet ? copy(*packet->data) : Skin::Unpaid;
     }
-    bool Checking() const noexcept { return verify && submitted; }
+    bool Checking() const noexcept { return verify && (submitted || early_ready); }
     // Consume the result synchronously before any further ABI callback.
     Result Lookup(const Skeleton& s,const float* root,const void* clip=nullptr,float time=0,
                   bool* deferred=nullptr) noexcept {
         if (deferred) *deferred=false;
-        if (!submitted || serial!=graphics::tick_transforms::publication_serial) return {};
+        if ((!submitted && !early_ready) || serial!=graphics::tick_transforms::publication_serial) return {};
         const auto id=graphics::tick_transforms::Evaluation::Selected(root);
         if (!id) return {};
-        const auto i=directory->Find(id);
-        if (i==Batch::model_limit) { ++stats.missing; return {}; }
-        const auto& model=directory->models[i];
+        const auto index=early_ready ? early->Find(id) : Sky_Page::Data::model_limit;
+        const bool priority=index!=Sky_Page::Data::model_limit;
+        const auto i=priority ? index : directory->Find(id);
+        if (!priority && (!submitted || i==Batch::model_limit)) { ++stats.missing; return {}; }
+        const auto& model=priority ? early->models[i] : directory->models[i];
         if (clip || model.playback.clip) {
             bool quantized=false;
             if (!Pose_Session::Native_Format(clip,quantized) || model.quantized!=quantized ||
@@ -520,6 +633,49 @@ public:
             }
             if (model.playback.frame!=std::bit_cast<unsigned>(time)) { ++stats.time; return {}; }
         }
+        const auto adopt=[&](const auto& batch,const std::uint8_t* visibility) noexcept -> Result {
+            const auto* world=batch.World(i);
+            if (!world) { ++stats.invalid; return {}; }
+            if (model.skeleton!=reinterpret_cast<std::uintptr_t>(&s) ||
+                model.constants!=reinterpret_cast<std::uintptr_t>(s.Constants) ||
+                controls!=(_mm_getcsr() & ~63u) || !Supported(s) ||
+                (clip && (model.mixed ? !batch.Matches_Kinds(i,unsigned(s.Count),s.Flags.First) : !Simple_Clip(s))) ||
+                std::memcmp(world,root,sizeof(Bone_Matrix)) ||
+                !batch.Matches(model.rig,unsigned(s.Count),s.Constants->Parents.First,
+                               s.Constants->Local.First,s.Constants->Inverse_Bind.First)) {
+                ++stats.changed;
+                return {};
+            }
+            if (model.sky)
+                graphics::tick_transforms::journal->facing.Complete(id,model.playback,world,unsigned(s.Count));
+            // The world rows belong to the simulation's sealed rig batch.
+            // Stage them before Commit writes to ABI storage and callbacks
+            // can mutate the hierarchy. Only exact matching binds admit them.
+            for (unsigned k=0;k<model.count;++k) {
+                const auto& child=directory->children[model.first+k];
+                const auto bone=unsigned(child.key.bone);
+                if (Passive(s,bone) && graphics::tick_transforms::Evaluation::Stage(
+                        child.key,child.ordinal,world[bone].Row[0],model.playback)) {
+                    if (clip) ++stats.sampled;
+                    else ++stats.staged;
+                }
+                else ++stats.rejected;
+            }
+            if (priority) {
+                ++early->adopted;
+                early->products+=2u*(unsigned(s.Count)-1);
+                return {world,batch.Palette(i),verify,visibility,&directory->Receipt(&s),id};
+            }
+            ++stats.used;
+            stats.products+=2u*(unsigned(s.Count)-1);
+            if (clip) {
+                ++stats.adopted;
+                stats.rows+=2u*(unsigned(s.Count)-1);
+                return {world,batch.Palette(i),verify,visibility,&directory->Receipt(&s),id};
+            }
+            return {world,batch.Palette(i),verify,nullptr,&directory->Receipt(&s),id};
+        };
+        if (priority) return adopt(early->data,clip ? early->visibility+early->first[i] : nullptr);
         const auto* packet=lease->Poll();
         if (!packet) {
             ++stats.late;
@@ -527,42 +683,7 @@ public:
             if (deferred && !clip) *deferred=true;
             return {};
         }
-        const auto& batch=*packet->data;
-        const auto* world=batch.World(i);
-        if (!world) { ++stats.invalid; return {}; }
-        if (model.skeleton!=reinterpret_cast<std::uintptr_t>(&s) ||
-            model.constants!=reinterpret_cast<std::uintptr_t>(s.Constants) ||
-            controls!=(_mm_getcsr() & ~63u) || !Supported(s) ||
-            (clip && (model.mixed ? !batch.Matches_Kinds(i,unsigned(s.Count),s.Flags.First) : !Simple_Clip(s))) ||
-            std::memcmp(world,root,sizeof(Bone_Matrix)) ||
-            !batch.Matches(model.rig,unsigned(s.Count),s.Constants->Parents.First,
-                           s.Constants->Local.First,s.Constants->Inverse_Bind.First)) {
-            ++stats.changed;
-            return {};
-        }
-        if (model.sky)
-            graphics::tick_transforms::journal->facing.Complete(id,model.playback,world,unsigned(s.Count));
-        // The world rows belong to the simulation's sealed rig batch.
-        // Stage them before Commit writes to ABI storage and callbacks
-        // can mutate the hierarchy. Only exact matching binds admit them.
-        for (unsigned k=0;k<model.count;++k) {
-            const auto& child=directory->children[model.first+k];
-            const auto bone=unsigned(child.key.bone);
-            if (Passive(s,bone) && graphics::tick_transforms::Evaluation::Stage(
-                    child.key,child.ordinal,world[bone].Row[0],model.playback)) {
-                if (clip) ++stats.sampled;
-                else ++stats.staged;
-            }
-            else ++stats.rejected;
-        }
-        ++stats.used;
-        stats.products+=2u*(unsigned(s.Count)-1);
-        if (clip) {
-            ++stats.adopted;
-            stats.rows+=2u*(unsigned(s.Count)-1);
-            return {world,batch.Palette(i),verify,packet->samples->visibility+packet->first[i],&directory->Receipt(&s),id};
-        }
-        return {world,batch.Palette(i),verify,nullptr,&directory->Receipt(&s),id};
+        return adopt(*packet->data,clip ? packet->samples->visibility+packet->first[i] : nullptr);
     }
 };
 inline thread_local Publication publication;

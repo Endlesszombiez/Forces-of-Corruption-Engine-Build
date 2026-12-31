@@ -833,16 +833,18 @@ struct Sky_Device {
     void* slots[105]{};
     IDirect3DVertexBuffer9* vb;
     IDirect3DIndexBuffer9* ib;
-    unsigned bindings=0,frequency=1;
+    unsigned bindings=0,frequency=1,queries=0;
+    HRESULT frequency_status=S_OK;
+    bool second_fixed=false;
     Device draw[2]{};
     unsigned next=0,fail=0,sorted=0,transforms=0;
     static HRESULT STDMETHODCALLTYPE Transform(Sky_Device* d,D3DTRANSFORMSTATETYPE state,const D3DMATRIX* m) {
         CHECK(state==D3DTS_WORLD && m->_41==21.f+d->transforms && d->next==d->transforms+1);
         ++d->transforms;
-        return S_OK;
+        return d->fail==5 ? D3DERR_DEVICELOST : S_OK;
     }
     static HRESULT STDMETHODCALLTYPE Declaration(Sky_Device* d,IDirect3DVertexDeclaration9* value) {
-        CHECK(d->next<2);
+        CHECK(d->next<2 && value==d->draw[d->next].mesh->Resources().declaration.Get());
         return d->draw[d->next].SetVertexDeclaration(value);
     }
     static HRESULT STDMETHODCALLTYPE Constants(Sky_Device* d,UINT first,const float* data,UINT count) {
@@ -861,24 +863,29 @@ struct Sky_Device {
             return d->fail==d->sorted+2 ? D3DERR_DEVICELOST : S_OK;
         }
         CHECK(d->next<2);
+        if (d->next==1 && d->second_fixed) {
+            CHECK(d->draw[1].calls==1 && d->transforms==1);
+            ++d->next;
+            return S_OK;
+        }
         return d->draw[d->next++].DrawIndexedPrimitive(type,base,minimum,vertices,start,triangles);
     }
     static HRESULT STDMETHODCALLTYPE Frequency(Sky_Device* d,UINT slot,UINT* out) {
-        CHECK(!slot && out && !d->next);
+        CHECK(!slot && out && !d->next && !d->queries++);
         *out=d->frequency;
-        return S_OK;
+        return d->frequency_status;
     }
     static HRESULT STDMETHODCALLTYPE Format(Sky_Device* d,DWORD format) {
         CHECK(format==0x142 && !d->bindings++);
         return S_OK;
     }
     static HRESULT STDMETHODCALLTYPE Stream(Sky_Device* d,UINT slot,IDirect3DVertexBuffer9* data,UINT offset,UINT stride) {
-        if (d->next<2 && !data) return d->draw[d->next].SetStreamSource(slot,data,offset,stride);
+        if (d->next<2 && data!=d->vb) return d->draw[d->next].SetStreamSource(slot,data,offset,stride);
         CHECK(!slot && data==d->vb && !offset && stride==24 && d->bindings++==1);
         return S_OK;
     }
     static HRESULT STDMETHODCALLTYPE Indices(Sky_Device* d,IDirect3DIndexBuffer9* data) {
-        if (d->next<2 && !data) return d->draw[d->next].SetIndices(data);
+        if (d->next<2 && data!=d->ib) return d->draw[d->next].SetIndices(data);
         CHECK(data==d->ib && d->bindings++==2);
         return S_OK;
     }
@@ -905,6 +912,147 @@ struct Sky_Upload {
         return S_OK;
     }
 };
+
+// No transparent primitives here. The programmable and fixed meshes still
+// require ordinary stream frequency, a complete group and ordered cleanup.
+void Sky_Block_Guards() {
+    using Pass=mw::Sky_Pass;
+    using Cursor=gfx::frames::sky_fetch::Cursor;
+    enum Fault { Normal, Instanced, Lost, InvalidUpload, NoSpace, FailedTransform };
+    for (auto fault:{Normal,Instanced,Lost,InvalidUpload,NoSpace,FailedTransform}) {
+        Sky_Pin vb,ib,layout;
+        auto pins=std::make_shared<gfx::mesh_inputs::Pins>();
+        pins->stream=reinterpret_cast<IDirect3DVertexBuffer9*>(&vb);
+        pins->indices=reinterpret_cast<IDirect3DIndexBuffer9*>(&ib);
+        pins->declaration=reinterpret_cast<IDirect3DVertexDeclaration9*>(&layout);
+        auto packet=std::make_unique<Tape>();
+        auto& tape=*packet;
+        CHECK(tape.Init(8192));
+        tape.controls=_mm_getcsr();
+        tape.serial=74;
+        tape.generation=3;
+        tape.sky_geometry=pins;
+        gfx::frames::capturing=&tape;
+        unsigned begin=0,suffix=0,end=0;
+        CHECK(tape.Push("BeginScene",[&](IDirect3DDevice9*) noexcept {
+            CHECK(!begin++ && !suffix && !end);
+            return S_OK;
+        }));
+        mw::Sky_Collection scope;
+        scope.Begin(tape);
+        auto* plan=tape.sky_pass;
+        CHECK(plan);
+        gfx::rigid::Pose pose{};
+        pose.id=(9ull<<60)+5;
+        pose.current={{1,0,0,6,0,1,0,8,0,0,1,10}};
+        {
+            mw::Capture capture(&pose,pose,&pose.current,1.f);
+            capture.semantics=mw::World;
+            float ref[3][16],identity[16];
+            engine::math::Matrix_Translation(identity,0,0,0);
+            mw::Snapshot::Project(pose.current,identity,identity,mw::World,ref);
+            auto* data=static_cast<float*>(tape.Space(192));
+            CHECK(data);
+            std::memset(data,0,192);
+            std::memcpy(data,ref[0],64);
+            Mesh mesh{};
+            mesh.sky=true;
+            mesh.shared=pins.get();
+            mesh.stride=24;
+            mesh.low=8;
+            mesh.high_first=247;
+            mesh.high_count=4;
+            mesh.constants=data;
+            CHECK(plan->Record(tape,mesh,capture,&pose.current,identity,identity,
+                               reinterpret_cast<std::byte*>(data),192));
+            ++tape.result.sky_bindings;
+        }
+        Mesh fixed{};
+        fixed.sky=true;
+        fixed.shared=pins.get();
+        fixed.stride=24;
+        {
+            ++pose.id;
+            pose.current.row[3]=21.f;
+            mw::Capture capture(&pose,pose,&pose.current,1.f);
+            capture.applications=capture.world_flushes=1;
+            capture.technique=0;
+            D3DMATRIX world{};
+            CHECK((gfx::sky_world::Upload{pose,1.f}.Expand(world)));
+            gfx::sky_world::Flush flush(&pose,&pose.current,1.f,&capture.fixed,tape.serial);
+            CHECK(gfx::sky_world::Flush::Record(tape,world));
+            tape.fixed_vertex=true;
+            Mesh mesh=fixed;
+            CHECK(mw::Record_Fixed(tape,mesh,capture,&pose.current,false));
+            ++plan->fixed;
+            ++tape.result.sky_bindings;
+        }
+        if (fault==InvalidUpload) {
+            // A rejected append still has a real fallback upload command.
+            // The catalogue only admitted the first write.
+            for (unsigned i=0;i<2;++i) {
+                auto* bytes=static_cast<unsigned char*>(tape.Space(24));
+                CHECK(bytes);
+                const auto ordinal=tape.sky_uploads->Add(&vb,bytes,tape.count+1,0,24,
+                    i ? D3DLOCK_NOOVERWRITE : D3DLOCK_DISCARD,false);
+                CHECK(ordinal==1-i);
+                std::memset(bytes,int(ordinal),24);
+                CHECK(tape.Push("Upload",Sky_Upload{bytes,24,ordinal}));
+            }
+            CHECK(tape.sky_uploads->invalid && tape.sky_uploads->count==1);
+        }
+        // Fit the block header exactly but leave no space for its step array.
+        if (fault==NoSpace) tape.optional_used=1024*1024-((sizeof(Tape::Sky_Block)+15u)&~std::size_t(15));
+        const auto saved=tape.optional_used;
+        scope.Close(true);
+        auto* prepare=tape.Commands().head->next;
+        CHECK(prepare && prepare->primary_only && prepare->next);
+        if (fault==NoSpace) CHECK(tape.optional_used==saved && prepare->next->next);
+        else if (fault!=InvalidUpload) CHECK(!prepare->next->next);
+        CHECK(tape.Push("Suffix",[&,pin=pins->stream](IDirect3DDevice9*) noexcept {
+            CHECK(pin.Get() && begin==1 && !end && !suffix++);
+            return S_OK;
+        }));
+        CHECK(tape.Push("EndScene",[&](IDirect3DDevice9*) noexcept {
+            CHECK(begin==1 && !end++);
+            return S_OK;
+        }));
+        gfx::frames::capturing=nullptr;
+        pins.reset();
+        pose={};
+        CHECK(!tape.malformed && vb.refs==3 && ib.refs==2 && layout.refs==2);
+        const bool ready=fault==Normal || fault==FailedTransform;
+        const bool failed=fault==Lost || fault==FailedTransform;
+        Sky_Device device(nullptr,nullptr);
+        device.second_fixed=true;
+        device.frequency=fault==Instanced ? D3DSTREAMSOURCE_INDEXEDDATA|2u : 1u;
+        device.frequency_status=fault==Lost ? D3DERR_DEVICELOST : S_OK;
+        device.fail=fault==FailedTransform ? 5u : 0u;
+        device.draw[0]={&plan->entries[0]->mesh,ready};
+        device.draw[1]={&fixed,ready};
+        tape.device=reinterpret_cast<IDirect3DDevice9*>(&device);
+        auto playback=tape.Commands();
+        std::thread worker([playback]() mutable { playback.Execute(); });
+        worker.join();
+        const auto& r=tape.result;
+        const auto& stream=r.sky_sorted;
+        CHECK(begin==1 && end==1 && suffix==unsigned(!failed));
+        CHECK(r.errors==unsigned(failed) && (!failed || r.lost==D3DERR_DEVICELOST));
+        CHECK(device.queries==unsigned(fault!=InvalidUpload && fault!=NoSpace));
+        CHECK(device.transforms==unsigned(fault!=Lost));
+        CHECK(device.next==(fault==Lost ? 0u : failed ? 1u : 2u));
+        CHECK(r.sky_submitted==device.next && r.samples==device.next);
+        CHECK(r.sky_fixed==unsigned(!failed) && r.sky_compiled==unsigned(ready));
+        CHECK(r.sky_status==(ready ? Pass::Ready : fault==NoSpace ? Pass::Capacity : Pass::Fetch));
+        CHECK(stream.fetch_error==(fault==InvalidUpload ? Cursor::Uploads :
+              fault==Instanced || fault==Lost ? Cursor::Binding : Cursor::None));
+        CHECK(stream.ready==ready && !stream.draws && !stream.runs && !stream.uploads && !stream.completed);
+        CHECK(stream.transforms==unsigned(ready) && stream.steps==(ready ? 3u : 0u));
+        CHECK(stream.executed==(fault==Normal ? 3u : fault==FailedTransform ? 1u : 0u));
+        tape.Clear();
+        CHECK(vb.refs==1 && ib.refs==1 && layout.refs==1);
+    }
+}
 
 void Sky_Programs() {
     using Pass=mw::Sky_Pass;
@@ -1071,6 +1219,7 @@ void Sky_Programs() {
         CHECK(!tape.sky_pass && !tape.sky_collecting && !tape.sky_claimed && !tape.result.sky_status);
         CHECK(!tape.sky_uploads && vertices.refs==1 && indices.refs==1);
     }
+    Sky_Block_Guards();
     Sorted::enabled=was_enabled;
     {
         Tape tape;

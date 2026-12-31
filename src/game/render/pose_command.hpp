@@ -138,6 +138,7 @@ struct Sky_Pass {
     Status status=Open;
 
     Status Check(const Tape::Playback& out) const noexcept {
+        if (status==Fetch) out.result.sky_sorted.fetch_error=frames::sky_fetch::Cursor::Uploads;
         if (status!=Ready) return status;
         if (out.serial!=serial || out.generation!=generation || out.frame!=frame || ((_mm_getcsr()^out.controls)&~63u))
             return Identity;
@@ -160,7 +161,8 @@ struct Sky_Pass {
             // actual state here on graphics, before any program draw runs.
             auto& stream=out.result.sky_sorted;
             HRESULT hr=S_OK;
-            if (stream.ready && stream.draws) {
+            // Mesh-only groups also issue indexed draws.
+            if (stream.ready) {
                 UINT frequency=0;
                 hr=device ? device->GetStreamSourceFreq(0,&frequency) : D3DERR_INVALIDCALL;
                 if (FAILED(hr) || frequency!=1) {
@@ -226,6 +228,9 @@ struct Sky_Pass {
             plan->legacy!=tape.legacy_meshes || tape.malformed || tape.rejected) plan->status=Incomplete;
         else if (total+draws!=tape.draws-plan->draw_start || tape.packed.capacity!=plan->before.capacity)
             plan->status=Untyped;
+        // Failed catalogue insertion deliberately leaves the original
+        // upload on the tape. Diagnose it before the slot count mismatch.
+        else if (plan->sorted.uploads.invalid) plan->status=Fetch;
         else if (!plan->sorted.Seal(tape,ops,draws)) plan->status=Capacity;
         else {
             bool exhausted=false;

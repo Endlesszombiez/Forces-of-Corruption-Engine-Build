@@ -552,6 +552,7 @@ void Attachments(Scene& scene) {
             publication.Capture_Model(tick.Root(sibling.Transform,scene.layer),sibling,true);
             CHECK(tick.Publish(&scene.mode,scene.epoch,sync,sync));
             publication.Publish();
+            CHECK(publication.Sky_Count()==2);
         }
         Render render(&scene.mode,scene.epoch,sync);
         Playback playback{Token(reinterpret_cast<std::uintptr_t>(&clip)),Pose_Session::Generation(),
@@ -559,13 +560,10 @@ void Attachments(Scene& scene) {
         Evaluation eval(model.Transform,scene.layer,playback);
         const auto* root=Evaluation::Select(model.Transform);
         const auto lookup=[&] { return publication.Lookup(pose.s,root,&clip,model.FrameA); };
-        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
-        poses::Result result;
-        while (!(result=lookup())) {
-            CHECK(std::chrono::steady_clock::now()<until);
-            std::this_thread::yield();
-        }
-        CHECK(result.visibility && !result.visibility[0] && result.visibility[1]);
+        // Both sky instances must be available before the first render.
+        // No polling or worker completion is required for these rows.
+        const auto result=lookup();
+        CHECK(result && !result.verify && result.visibility && !result.visibility[0] && result.visibility[1]);
         result.Commit(pose.s);
         CHECK(Same(pose.world[1],162) && Same(pose.world[2],162) && Same(pose.palette[2],152));
         CHECK(pose.flags[2]==(kind|5));
@@ -593,6 +591,8 @@ void Attachments(Scene& scene) {
         Evaluation other_eval(sibling.Transform,scene.layer,playback);
         auto other_result=publication.Lookup(second.s,Evaluation::Select(sibling.Transform),&clip,model.FrameA);
         CHECK(other_result && Same(other_result.world[2],24) && Same(other_result.palette[2],14));
+        Pose_Session::Invalidate();
+        CHECK(!publication.Lookup(second.s,Evaluation::Select(sibling.Transform),&clip,model.FrameA));
     }
     pose.flags[2]=5;
     // A clean model has no outstanding evaluator or queued compute task.
@@ -631,6 +631,79 @@ void Attachments(Scene& scene) {
     }
     mesh_table.store(old_table);
 }
+
+// A bulk root and a sky root share the same static rig. The immediate
+// sky result must neither wait for nor alias the first bulk instance.
+void Static_Sky() {
+    Scene scene;
+    std::byte layer[128]{};
+    Hierarchy_Stub bulk{nullptr,scene.layer},sky{nullptr,layer};
+    bulk.Skeleton=&scene.a.s;
+    sky.Skeleton=&scene.b.s;
+    std::memcpy(bulk.Transform,scene.a.Rows(),sizeof bulk.Transform);
+    std::memcpy(sky.Transform,scene.b.Rows(),sizeof sky.Transform);
+    using Skin=poses::Publication::Skin;
+    for (unsigned sync:{29u,30u}) {
+        const bool verify=sync==30;
+        sky.Flags[0]=0x20;
+        {
+            Tick tick(&scene.mode,scene.epoch,sync,sync-1,true);
+            publication.Begin(sync,verify);
+            publication.Capture_Model(tick.Root(bulk.Transform,scene.layer),bulk);
+            CHECK(tick.Begin_Sky(layer,1,1));
+            publication.Capture_Model(tick.Root(sky.Transform,layer),sky,true);
+            CHECK(tick.Publish(&scene.mode,scene.epoch,sync,sync));
+            publication.Publish();
+            CHECK(publication.Sky_Count()==1 && publication.Checking()==verify);
+        }
+        Render render(&scene.mode,scene.epoch,sync);
+        Evaluation eval(sky.Transform,layer);
+        const auto* root=Evaluation::Select(sky.Transform);
+        auto& b=scene.b;
+        bool deferred=true;
+        const auto lookup=[&] { return publication.Lookup(b.s,root,nullptr,0,&deferred); };
+        const auto result=lookup();
+        CHECK(result && !deferred && result.verify==verify && !result.visibility);
+        CHECK(Same(result.world[2],31) && Same(result.palette[2],21));
+        CHECK(!publication.Lookup(scene.a.s,root));
+        const unsigned controls=_mm_getcsr();
+        _mm_setcsr(controls^_MM_ROUND_DOWN);
+        CHECK(!lookup() && !deferred);
+        _mm_setcsr(controls);
+        scene.rig.parents[2]=0;
+        CHECK(!lookup());
+        scene.rig.parents[2]=1;
+        CHECK(lookup());
+        if (verify) {
+            b.world[1]=At(77);
+            bool caught=false;
+            try { result.Commit(b.s); }
+            catch (const std::runtime_error&) { caught=true; }
+            CHECK(caught);
+            b.world[1]=At(24);
+        }
+        result.Commit(b.s);
+        b.CheckPose(20);
+        sky.Flags[0]=0;
+        Bone_Matrix copy[3]{};
+        CHECK(publication.Copy_Palette(sky,copy)==Skin::Ready && !std::memcmp(copy,b.palette,sizeof copy));
+        scene.rig.inverse[2]=At(-11);
+        CHECK(!lookup() && publication.Copy_Palette(sky,copy)==Skin::Changed);
+        scene.rig.inverse[2]=At(-10);
+        {
+            Evaluation nested(bulk.Transform,scene.layer);
+            const auto paid=Await(scene.a.s,Evaluation::Select(bulk.Transform));
+            CHECK(paid.verify==verify && Same(paid.world[2],21));
+            paid.Commit(scene.a.s);
+            scene.a.CheckPose(10);
+        }
+        CHECK(lookup());
+        publication.Revoke(&b.s);
+        CHECK(publication.Copy_Palette(sky,copy)==Skin::Unpaid);
+        publication.Invalidate();
+        CHECK(!publication.Sky_Count() && !lookup() && publication.Copy_Palette(sky,copy)==Skin::Inactive);
+    }
+}
 }
 
 int main() {
@@ -640,6 +713,7 @@ int main() {
     Verification(scene);
     Lifetime(scene);
     Attachments(scene);
+    Static_Sky();
     publication.Reset();
     Drain();
     CHECK(!writer && !rendering && !evaluation);

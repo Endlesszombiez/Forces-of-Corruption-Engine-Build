@@ -7,10 +7,10 @@ namespace engine::animation {
 // One owner fills a batch and publishes it to a worker. The enclosing
 // snapshot lease publishes completion before the owner reads the results.
 // Only numeric ranges index the captured rigs, roots and computed poses.
-template<class Matrix>
+template<class Matrix,unsigned Models=4096,unsigned Bones=65536,unsigned Rigs=1024,unsigned RigBones=32768>
 struct Pose_Batch {
     static_assert(sizeof(Matrix)==12*sizeof(float) && std::is_trivially_copyable_v<Matrix>);
-    static constexpr unsigned model_limit=4096, bone_limit=65536, rig_limit=1024, rig_bones=32768;
+    static constexpr unsigned model_limit=Models, bone_limit=Bones, rig_limit=Rigs, rig_bones=RigBones;
     unsigned count=0,bones=0,rigs=0;
 
     void Clear() noexcept {
