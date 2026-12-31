@@ -98,6 +98,7 @@ private:
     // Only extend an uninterrupted typed pass at the exact tail. World
     // boundaries are cuts even when they do not emit a command.
     Command* transparent=nullptr;
+    Command* sky_sorted=nullptr; // Recorder-only head of this layer's typed runs.
     std::size_t limit=0;
     // The pointer is set only while executing admitted commands. Nested
     // tapes cut the outer run even if they return without drawing.
@@ -181,6 +182,11 @@ public:
         unsigned asset_bindings=0,asset_draws=0,tick_bindings=0,tick_draws=0;
         unsigned sky_bindings=0,sky_submitted=0,sky_fixed=0;
         unsigned sky_planned=0,sky_compiled=0,sky_status=0;
+        struct Sky_Sorted {
+            unsigned runs=0,ops=0,draws=0,issued=0,submitted=0;
+            long long first=0,last=0;
+            bool ready=false;
+        } sky_sorted;
         unsigned sky_projected=0,sky_relative=0,sky_fallback=0;
         long long sky_first=0,sky_last=0,sky_begin=0,sky_end=0;
         unsigned view_meshes=0,view_poses=0,view_moved=0;
@@ -336,7 +342,7 @@ public:
     // Recorder-only state. Unknown vertex state never proves fixed function.
     const void* sky_transform=nullptr;
     mesh_world::Sky_Pass* sky_pass=nullptr;
-    bool sky_collecting=false;
+    bool sky_collecting=false,sky_claimed=false;
     bool fixed_vertex=false;
     std::shared_ptr<const void> section_plan;
     unsigned section_mask=0;
@@ -526,7 +532,7 @@ public:
             p->destroy(p);
             p=next;
         }
-        head=last=transparent=nullptr;
+        head=last=transparent=sky_sorted=nullptr;
         count=draws=begins=ends=meshes=legacy_meshes=0;
         world={};
         body={};
@@ -542,7 +548,7 @@ public:
         sky_material.reset();
         sky_transform=nullptr;
         sky_pass=nullptr;
-        sky_collecting=false;
+        sky_collecting=sky_claimed=false;
         fixed_vertex=false;
         tick_geometry.reset();
         tick_material.reset();

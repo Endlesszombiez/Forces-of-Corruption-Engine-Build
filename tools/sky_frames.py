@@ -14,7 +14,9 @@ GEOMETRY = schema('sky geometry', 'sync serial generation bound submitted first 
 POSE = schema('sky draws', 'sync serial generation count')
 FIXED = schema('sky fixed', 'sync serial generation count')
 PROGRAM = schema('sky program', 'sync serial generation planned compiled status begin finish')
-STATUS = ('', 'open', 'ready', 'incomplete', 'capacity', 'identity', 'pose', 'layout')
+PROGRAM = re.compile(PROGRAM.pattern + r'(?: streams=1)?')
+SORTED = schema('sky sorted', 'sync serial generation runs ops draws issued submitted first last')
+STATUS = ('', 'open', 'ready', 'incomplete', 'capacity', 'identity', 'pose', 'layout', 'untyped')
 FACING = schema('sky facing', 'sync serial generation projected relative fallback')
 ROUTES = schema('sky routes', 'serial issued retired accepted tasks dirty missing changed unmatched overflow')
 MATERIALS = schema('sky materials', 'serial bound unique shared values direct misses applied clean refreshed '
@@ -79,14 +81,14 @@ def validate(log):
                     and row['entries'] <= row['parts'] <= 512, 'Invalid ' + line)
             pages[row['sync']] = row
         elif line.startswith(('Fork sky inputs', 'Fork sky geometry', 'Fork sky draws', 'Fork sky fixed', 'Fork sky facing',
-                               'Fork sky lease', 'Fork sky routes', 'Fork sky materials', 'Fork sky program')):
+                               'Fork sky lease', 'Fork sky routes', 'Fork sky materials', 'Fork sky program', 'Fork sky sorted')):
             kind = line.split()[2]
             pattern = dict(inputs=INPUTS, geometry=GEOMETRY, draws=POSE, fixed=FIXED, facing=FACING, lease=LEASE,
-                           routes=ROUTES, materials=MATERIALS, program=PROGRAM).get(kind)
+                           routes=ROUTES, materials=MATERIALS, program=PROGRAM, sorted=SORTED).get(kind)
             require(pattern and pattern.fullmatch(line) and kind not in pending, 'Malformed or duplicate ' + line)
             if not pending and kind in ('inputs', 'lease'):
                 presented = False
-            require(presented == (kind in ('geometry', 'draws', 'fixed', 'facing', 'program')), 'Misplaced ' + line)
+            require(presented == (kind in ('geometry', 'draws', 'fixed', 'facing', 'program', 'sorted')), 'Misplaced ' + line)
             pending[kind] = fields(line)
         elif line.startswith('Fork scene miss ') and line.endswith(' reason=resource_write'):
             write = fields(line)
@@ -143,8 +145,29 @@ def validate(log):
                 totals['fixed'] += fixed['count']
             facing = pending.get('facing')
             program = pending.get('program')
+            stream = pending.get('sorted')
+            require(not stream or program and program.get('streams'), 'Orphan sky stream')
             if program:
                 status = check_program(f, g, program)
+                if program.get('streams'):
+                    require(bool(stream) == (status == 'ready'), 'Missing or rejected sky stream')
+                if stream:
+                    require(stream['sync'] == f['sync'] and stream['generation'] == f['generation']
+                            and stream['runs'] == stream['issued'] <= 128
+                            and stream['runs'] <= stream['ops'] <= 2048
+                            and bool(stream['runs']) == bool(stream['ops'])
+                            and stream['submitted'] == stream['draws'] <= stream['ops']
+                            and g and g['submitted'] + stream['submitted'] <= f['draws'],
+                            'Incomplete sky stream')
+                    if stream['draws']:
+                        require(program['finish'] <= stream['first'] <= stream['last'] <= f['last_draw']
+                                and f['first_draw'] <= stream['first']
+                                and (stream['draws'] > 1 or stream['first'] == stream['last']),
+                                'Invalid sky stream timestamps')
+                    else:
+                        require(stream['first'] == stream['last'] == 0, 'Invented sky stream timestamps')
+                    totals.update(stream_frames=1, stream_runs=stream['runs'], stream_ops=stream['ops'],
+                                  stream_draws=stream['submitted'])
                 if status == 'ready':
                     plans.append(((f['sync'] + 1) & 0xffffffff, program['begin'], program['finish']))
                 fixed_count = fixed['count'] if fixed else 0

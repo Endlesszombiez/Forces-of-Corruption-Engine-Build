@@ -18,6 +18,9 @@ bool Enabled() noexcept;
 // Only scheduled local space frames may publish or sample a world range.
 // The owner checks scene identity and effective camera before calling Reuse.
 inline thread_local bool scene_reuse=false;
+// Hidden restore verification can require fresh extraction at a natural
+// endpoint. It never changes the interpolation clock or tick admission.
+inline thread_local bool verify_endpoints=false;
 void Open_Body() noexcept;
 bool Reuse_Body(unsigned long long serial,float alpha) noexcept;
 bool Sample_Tactical_Body(void* layer) noexcept;

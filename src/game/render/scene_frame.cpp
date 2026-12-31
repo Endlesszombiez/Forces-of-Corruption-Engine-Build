@@ -406,7 +406,14 @@ struct World_Sample {
    const bool same_world=published.Same_World(key);
    const bool same_view=!std::memcmp(&key.view,&published.view,sizeof key.view);
    if (same_world && same_view) {
-    if (frames::Reuse_World(published.serial,rigid::fraction)) {
+    // A movie upload can consistently land on the second display.
+    // In verification mode, use the ordinary fresh path at a due endpoint
+    // even if the first display would also be safe to resample.
+    const bool fresh=frames::verify_endpoints && rigid::fraction==1.f &&
+        visibility::ticks.Owns(&scene,rigid::epoch,tape->frame,key.birth);
+    if (fresh) std::fprintf(stderr,"Fork fresh view serial=%llu sync=%u prior=%llu\n",
+                            key.serial,key.sync,published.serial);
+    if (!fresh && frames::Reuse_World(published.serial,rigid::fraction)) {
      // Preserve the camera history and diagnostics of this real layer.
      rigid::active->Reused(camera);
      published={};
@@ -719,7 +726,11 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
   if (miss) std::fprintf(stderr,"Fork sky unavailable serial=%llu reason=%s\n",sky_serial,miss);
  }
  sample.Check_Tasks(context);
- Render_Queued_Passes(&context,0xbff,quality,groups);
+ {
+  frames::Transparent_Pass layer(frames::Transparent_Pass::Sky_Layer{
+      sky && sky==frames::capturing && sky->serial==sky_serial && sky->sky_pass});
+  Render_Queued_Passes(&context,0xbff,quality,groups);
+ }
  sky_program.Close(true);
  Clear_Render_Tasks(&context);
  report_light("draw");

@@ -81,6 +81,23 @@ class SkyFrames(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 validate(bad)
 
+    def test_sorted_program(self):
+        line = ('Fork sky program sync=123 serial=1 generation=4 planned=6 compiled=6 status=2 '
+                'begin=270 finish=310 streams=1\n')
+        row = ('Fork sky sorted sync=123 serial=1 generation=4 runs=3 ops=20 draws=2 issued=3 submitted=2 '
+               'first=345 last=349\n')
+        log = CATALOGUE + display().replace('count=2', 'count=6').replace('derived_worlds=2', 'derived_worlds=0').replace(
+            'tick_worlds=4', 'tick_worlds=6').replace(
+            'Fork replay', line + row + 'Fork replay') + tick()
+        self.assertEqual(validate(log)['stream_draws'], 2)
+        for bad in ['', row + row, row.replace('issued=3', 'issued=2'), row.replace('generation=4', 'generation=5'),
+                    row.replace('first=345', 'first=309'), row.replace('submitted=2', 'submitted=1'),
+                    row.replace('ops=20', 'ops=2049'), row.replace('sync=123', 'sync=124')]:
+            with self.assertRaises(RuntimeError):
+                validate(log.replace(row, bad))
+        with self.assertRaises(RuntimeError):
+            validate(log.replace(' streams=1', ''))
+
     def test_whole_program(self):
         line = 'Fork sky program sync=123 serial=1 generation=4 planned=5 compiled=5 status=2 begin=270 finish=310\n'
         fixed = 'Fork sky fixed sync=123 serial=1 generation=4 count=1\n'

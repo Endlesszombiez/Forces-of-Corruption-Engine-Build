@@ -905,8 +905,13 @@ void Complete(const char* reason) noexcept {
     if (r.sky_draws) std::fprintf(stderr,"Fork sky draws sync=%u serial=%llu generation=%llu count=%u\n",
         sync,serial,generation,r.sky_draws);
     if (r.sky_status) std::fprintf(stderr,
-        "Fork sky program sync=%u serial=%llu generation=%llu planned=%u compiled=%u status=%u begin=%lld finish=%lld\n",
+        "Fork sky program sync=%u serial=%llu generation=%llu planned=%u compiled=%u status=%u begin=%lld finish=%lld streams=1\n",
         sync,serial,generation,r.sky_planned,r.sky_compiled,r.sky_status,r.sky_begin,r.sky_end);
+    if (r.sky_sorted.ready) {
+        const auto& sorted=r.sky_sorted;
+        std::fprintf(stderr,"Fork sky sorted sync=%u serial=%llu generation=%llu runs=%u ops=%u draws=%u issued=%u submitted=%u first=%lld last=%lld\n",
+            sync,serial,generation,sorted.runs,sorted.ops,sorted.draws,sorted.issued,sorted.submitted,sorted.first,sorted.last);
+    }
     if (r.sky_fixed) std::fprintf(stderr,"Fork sky fixed sync=%u serial=%llu generation=%llu count=%u\n",
         sync,serial,generation,r.sky_fixed);
     if (r.sky_projected || r.sky_relative || r.sky_fallback) std::fprintf(stderr,

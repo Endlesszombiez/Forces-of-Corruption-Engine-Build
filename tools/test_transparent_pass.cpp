@@ -4,6 +4,7 @@
 #define NOMINMAX
 #endif
 #include "game/render/transparent_pass.hpp"
+#include "game/render/pose_command.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -169,6 +170,48 @@ void RecordWorld(Tape& tape,Device& d) {
     CHECK(tape.world.draws==4 && tape.world.count==15);
     CHECK(tape.world.packed.draws==4 && tape.world.packed.ops==14);
     CHECK(d.texture.refs>=2 && !d.n);
+}
+
+void SkyStream() {
+    Pass::enabled=Pass::resolve_states=true;
+    for (unsigned fault=0;fault<5;++fault) {
+        Device d;
+        auto packet=std::make_unique<Tape>();
+        Begin(*packet,d);
+        engine::graphics::mesh_world::Sky_Pass plan{};
+        packet->sky_pass=&plan;
+        {
+            Pass layer(Pass::Sky_Layer{true});
+            CHECK(Pass::Fvf(fvf) && Pass::Fvf(fvf));
+            Pass pass(8);
+            CHECK(Pass::Render(D3DRS_ZWRITEENABLE,1));
+            CHECK(Pass::Texture(2,d.texture.Ptr()));
+            CHECK(Pass::Fvf(fvf) && Pass::Fvf(fvf));
+            CHECK(Pass::Draw(D3DPT_TRIANGLESTRIP,1,2));
+            CHECK(packet->Push("Cut",[&d](IDirect3DDevice9*) noexcept { d.Mark('C');return S_OK; }));
+            CHECK(Pass::Fvf(fvf));
+            CHECK(Pass::Texture(2,d.texture.Ptr()));
+            CHECK(Pass::Draw(D3DPT_TRIANGLESTRIP,1,2));
+        }
+        packet->sky_pass=nullptr;
+        Pass::Sky sorted;
+        CHECK(sorted.Seal(*packet,10,fault==1 ? 1 : 2));
+        End(*packet,d);
+        CHECK(d.texture.refs==3);
+        if (fault!=2) CHECK(sorted.Compile(packet->result.sky_sorted)==(fault!=1));
+        CHECK(!d.n && d.texture.refs==3);
+        d.fail_state=fault==3;
+        d.fail=fault==4 ? 2 : 0;
+        packet->Execute();
+        const auto& r=packet->result;
+        CHECK(!std::strcmp(d.order,fault==3 ? "BFE" : "BFFTFDCFTDE"));
+        CHECK(bool(r.errors)==(fault>=3) && r.pass_reused==(fault==3 ? 0u : 1u));
+        CHECK(r.sky_sorted.submitted==(fault==0 ? 2u : fault==4 ? 1u : 0u));
+        CHECK(r.sky_sorted.runs==(fault==1 || fault==2 ? 0u : 3u));
+        CHECK(d.texture.refs==3);
+        packet->Clear();
+        CHECK(d.texture.refs==1);
+    }
 }
 
 void OverlayReplay() {
@@ -450,6 +493,7 @@ void Admission() {
 
 int main() {
     Admission();
+    SkyStream();
     OverlayReplay();
     OrderedReplay();
     StateAndCuts();

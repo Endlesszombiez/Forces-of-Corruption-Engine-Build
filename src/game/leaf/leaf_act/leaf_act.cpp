@@ -1581,6 +1581,9 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                         engine::development::Environment("EAW_FORK_OFFSCREEN_VIEWS")=="1";
                     engine::graphics::visibility::ticks.verify=engine::graphics::frames::scene_reuse &&
                         engine::development::Environment("EAW_FORK_TICK_CULL")=="verify";
+                    engine::graphics::frames::verify_endpoints=engine::graphics::visibility::ticks.verify &&
+                        engine::graphics::frames::tick_assets && engine::graphics::frames::independent_registers &&
+                        engine::development::Environment("EAW_FORK_VERIFY_ENDPOINTS")=="1";
                     const auto transparent=engine::graphics::frames::scene_reuse ?
                         engine::development::Environment("EAW_FORK_TRANSPARENT_PASS") : "closures";
                     engine::graphics::programs::mode=transparent=="program-verify" ? 1u : transparent=="program" ? 2u : 0u;

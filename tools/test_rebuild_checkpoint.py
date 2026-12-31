@@ -190,6 +190,8 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
                        EAW_FORK_EFFECT_FRAMES='1', EAW_FORK_PARTICLE_STREAM='1', EAW_FORK_SCENE_REUSE='1',
                        EAW_FORK_POSE_BANK='packed', EAW_FORK_TICK_CULL='verify', EAW_FORK_MESH_LIFETIME='1',
                        EAW_FORK_TRANSPARENT_PASS='program')
+            if tactical_scene and saved:
+                env['EAW_FORK_VERIFY_ENDPOINTS'] = '1'
             if snapshot_scene:
                 env.update(EAW_FORK_SHARE_ASSETS='1', EAW_FORK_TICK_ASSETS='1', EAW_FORK_DUE_STEP='1',
                            EAW_FORK_INDEPENDENT_REGISTERS='1', EAW_FORK_RIGID_RUNS='1',

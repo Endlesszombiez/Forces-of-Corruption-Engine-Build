@@ -9,7 +9,10 @@ namespace engine::graphics::frames {
 // State is deliberately continuous across draws, including cleanup writes.
 class Transparent_Pass {
     // Distinct from numbered world passes and sorted state dictionaries.
-    static constexpr unsigned hud=~0u;
+    static constexpr unsigned hud=~0u,sky_layer=hud-1;
+    static bool Sky_Phase(unsigned phase) noexcept {
+        return phase==sky_layer || phase==8 || phase==11;
+    }
     enum class Kind : DWORD {
         Reference,Render,Sampler,Stage,Fvf,Frequency,Primitive,Indexed,
         VertexF,PixelF,VertexI,PixelI,VertexB,PixelB,Material,Transform,Light,LightEnable,
@@ -147,6 +150,8 @@ class Transparent_Pass {
                 format=op.a;
                 break;
             case Kind::Declaration: format=0; break;
+            // A native transform command used to cut the stream here.
+            case Kind::Transform: *this={}; break;
             case Kind::VertexF: return vertex.Same(op,extra);
             case Kind::PixelF: return pixel.Same(op,extra);
             default: break;
@@ -227,6 +232,61 @@ class Transparent_Pass {
             run.~Run();
         }
     };
+    // Only the sky extends a run. The linked list is an index into the
+    // owning tape, never another owner. Generic commands between runs
+    // (including uploads) still execute in their original positions.
+    struct Sky_Run : Run {
+        Sky_Run* prior_run;
+        const Op** code=nullptr;
+        unsigned count=0;
+        Sky_Run(const std::byte* begin,unsigned phase,bool optimize,Sky_Run* previous) noexcept :
+            Run(begin,phase,optimize),prior_run(previous) { run=Execute_Sky; }
+
+        bool Compile(unsigned& draws) const noexcept {
+            if (!code || !count || inherited || prior || !Sky_Phase(phase)) return false;
+            State state;
+            unsigned n=0;
+            for (unsigned at=0;at<size;) {
+                if (size-at<sizeof(Op) || n==count) return false;
+                const auto* op=reinterpret_cast<const Op*>(data+at);
+                at+=sizeof(Op);
+                if (op->kind==Kind::Reference || op->Extra()>size-at) return false;
+                code[n++]=resolve && state.Reuse(*op,data+at) ? nullptr : op;
+                draws+=op->Draws();
+                at+=op->Extra();
+            }
+            return n==count;
+        }
+        static HRESULT Execute_Sky(Tape::Playback& out,Command* command,IDirect3DDevice9* device) noexcept {
+            auto& r=out.result;
+            auto& receipt=r.sky_sorted;
+            if (!receipt.ready || Tape::Playback::In_Range()) return Run::Execute(out,command,device);
+            const auto& stream=*static_cast<const Sky_Run*>(command);
+            ++r.pass_runs;
+            r.pass_bytes+=unsigned(sizeof(Sky_Run))+stream.size;
+            for (unsigned i=0;i<stream.count;++i) {
+                ++r.pass_ops;
+                const auto* op=stream.code[i];
+                if (!op) { ++r.pass_reused; continue; }
+                if (op->Draws() && !r.first) r.first=Stamp();
+                const auto hr=op->Apply(device,reinterpret_cast<const std::byte*>(op+1));
+                if (op->Draws()) {
+                    out.Note_Draw(hr);
+                    ++r.pass_draws;
+                    r.heat_draws+=stream.phase==11;
+                    if (SUCCEEDED(hr)) {
+                        ++receipt.submitted;
+                        receipt.last=r.final;
+                        if (!receipt.first) receipt.first=r.final;
+                    }
+                }
+                if (FAILED(hr)) return hr;
+            }
+            ++receipt.issued;
+            return S_OK;
+        }
+    };
+    static_assert(std::is_trivially_destructible_v<Sky_Run>);
     static inline thread_local Transparent_Pass* current=nullptr;
     Transparent_Pass* outer=current;
     Tape* tape=capturing;
@@ -239,6 +299,8 @@ class Transparent_Pass {
         if (!p || !t || t!=p->tape || t->serial!=p->serial) return false;
         auto* run=static_cast<Run*>(t->transparent);
         if (run && !t->Last_Reservation(run->data,run->size)) run=nullptr;
+        const bool sky=t->sky_pass && Sky_Phase(p->phase);
+        if (run && sky!=(run->run==Sky_Run::Execute_Sky)) run=nullptr;
         State_Index* publish=nullptr;
         const Run* prior=nullptr;
         unsigned slot=0;
@@ -282,7 +344,8 @@ class Transparent_Pass {
         }
         // Reserve the whole record before linking or taking a COM pin.
         // A full arena falls through to the normal closure and barrier.
-        auto* cursor=static_cast<std::byte*>(t->Space((prior ? 0 : total)+(run ? 0 : sizeof(Run))));
+        const auto header=sky ? sizeof(Sky_Run) : sizeof(Run);
+        auto* cursor=static_cast<std::byte*>(t->Space((prior ? 0 : total)+(run ? 0 : header)));
         if (!cursor) {
             if (p->phase==hud) ++t->result.overlay.fallback;
             else if (p->phase) ++t->packed.capacity;
@@ -290,7 +353,10 @@ class Transparent_Pass {
             return false;
         }
         if (!run) {
-            run=::new(cursor) Run(cursor+sizeof(Run),p->phase,p->phase && p->phase!=hud && resolve_states);
+            if (sky) {
+                run=::new(cursor) Sky_Run(cursor+header,p->phase,p->phase!=sky_layer && resolve_states,static_cast<Sky_Run*>(t->sky_sorted));
+                t->sky_sorted=run;
+            } else run=::new(cursor) Run(cursor+header,p->phase,p->phase && p->phase!=hud && resolve_states);
             run->sorted_state=!p->phase;
             t->Append_Command(run);
             t->transparent=run;
@@ -301,11 +367,12 @@ class Transparent_Pass {
                 ++t->packed.states;
                 return true;
             }
-            cursor+=sizeof(Run);
+            cursor+=header;
         }
         auto* record=::new(cursor) Op(op);
         if (bytes) std::memcpy(cursor+sizeof(Op),payload,bytes);
         run->size+=total;
+        if (sky) ++static_cast<Sky_Run*>(run)->count;
         ++t->count;
         if (publish) publish->entries[slot]=record;
         if (p->phase==hud) ++t->result.overlay.recorded;
@@ -322,7 +389,9 @@ class Transparent_Pass {
     }
     template<class T> static bool Fixed(Op op,const T* value) noexcept {
         static_assert(std::is_trivially_copyable_v<T>);
-        if (!current || current->phase || !value) return false;
+        if (!current || !value) return false;
+        if (current->phase && !(capturing && capturing->sky_pass &&
+            Sky_Phase(current->phase) && op.kind==Kind::Transform)) return false;
         // Keep the actual post-cache order, float bits and alignment. No
         // prediction from current camera, mutable lights or dirty flags.
         std::byte payload[payload_size<T>]{};
@@ -331,6 +400,53 @@ class Transparent_Pass {
     }
 public:
     static inline thread_local bool enabled=false,resolve_states=false;
+    // Prepare the complete transparent stream before applying any sky
+    // register patches. Keep the encoded commands for a whole-group
+    // fallback. No previous display or particle task is consulted here.
+    class Sky {
+        Sky_Run* tail=nullptr;
+        unsigned draws=0,ops=0,runs=0;
+    public:
+        bool Seal(Tape& tape,unsigned expected_ops,unsigned expected_draws) noexcept {
+            tail=static_cast<Sky_Run*>(std::exchange(tape.sky_sorted,nullptr));
+            draws=expected_draws;
+            if (expected_ops>2048 || draws>expected_ops) return false;
+            for (auto* run=tail;run;run=run->prior_run) {
+                if (++runs>128 || !run->count || run->count>expected_ops-ops) return false;
+                ops+=run->count;
+            }
+            if (ops!=expected_ops) return false;
+            if (!ops) return true;
+            auto** cursor=tape.Optional<const Op*>(ops);
+            if (!cursor) return false;
+            for (auto* run=tail;run;run=run->prior_run) {
+                run->code=cursor;
+                cursor+=run->count;
+            }
+            return true;
+        }
+        bool Compile(Tape::Result::Sky_Sorted& receipt) const noexcept {
+            unsigned seen=0;
+            for (auto* run=tail;run;run=run->prior_run)
+                if (!run->Compile(seen)) return false;
+            if (seen!=draws) return false;
+            receipt.runs=runs;
+            receipt.ops=ops;
+            receipt.draws=draws;
+            receipt.ready=true;
+            return true;
+        }
+    };
+    // Capture the background and composition draws outside sorted
+    // buckets too. Do not elide any states in the outer scope. Nested
+    // sorted buckets still have their own cuts and local state rules.
+    struct Sky_Layer { bool active; };
+    explicit Transparent_Pass(Sky_Layer layer) noexcept : phase(sky_layer) {
+        if (layer.active && enabled && tape && tape->sky_pass && !outer) {
+            tape->transparent=nullptr;
+            current=this;
+        }
+    }
     struct Overlay { bool published; };
     static bool Can_Publish_Overlay() noexcept {
         return !current && enabled && independent_registers && capturing;

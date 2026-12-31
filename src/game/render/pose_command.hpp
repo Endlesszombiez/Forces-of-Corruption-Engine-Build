@@ -1,5 +1,6 @@
 #pragma once
 #include "mesh_world.hpp"
+#include "transparent_pass.hpp"
 
 namespace engine::graphics::mesh_world {
 // Successful playback of this command implies the matching earlier world
@@ -60,7 +61,7 @@ struct Pose_Camera {
 struct Sky_Pass {
     using Tape=frames::Tape;
     static constexpr unsigned limit=32;
-    enum Status : unsigned { Open=1, Ready, Incomplete, Capacity, Identity, Pose, Layout };
+    enum Status : unsigned { Open=1, Ready, Incomplete, Capacity, Identity, Pose, Layout, Untyped };
     struct Patch {
         float matrix[16];
         unsigned offset;
@@ -126,6 +127,9 @@ struct Sky_Pass {
     const Entry* entries[limit]{};
     unsigned long long serial,generation,revision;
     unsigned frame,start,legacy,used=0,fixed=0;
+    unsigned draw_start=0;
+    Tape::Pass_Totals before{};
+    frames::Transparent_Pass::Sky sorted;
     Status status=Open;
 
     Status Check(const Tape::Playback& out) const noexcept {
@@ -136,11 +140,12 @@ struct Sky_Pass {
             const auto result=entries[i]->Compile();
             if (result!=Ready) return result;
         }
-        return Ready;
+        return sorted.Compile(out.result.sky_sorted) ? Ready : Layout;
     }
     struct Prepare {
         const Sky_Pass* plan;
         HRESULT operator()(Tape::Playback& out,IDirect3DDevice9*) const noexcept {
+            out.result.sky_sorted={};
             out.result.sky_planned=plan->used;
             out.result.sky_begin=frames::Stamp();
             out.result.sky_status=plan->Check(out);
@@ -150,10 +155,11 @@ struct Sky_Pass {
     };
     static void Begin(Tape& tape) noexcept {
         if (!frames::independent_registers || !tape.sky_geometry || tape.sky_pass || tape.sky_collecting ||
-            tape.result.sky_bindings || tape.offer || tape.source || tape.view_source || tape.world.before) return;
+            tape.sky_claimed || tape.result.sky_bindings || tape.offer || tape.source || tape.view_source || tape.world.before) return;
         const auto saved=tape.optional_used;
         // Cover even allocation failure and private mesh pins. Do not
         // let individual draws silently re-enter ACT register planning.
+        tape.sky_claimed=true; // One preparation and one result per destination.
         tape.sky_collecting=true;
         auto* plan=tape.Optional<Sky_Pass>();
         if (!plan || !tape.Store_Primary("PrepareSky",Prepare{plan})) {
@@ -166,6 +172,8 @@ struct Sky_Pass {
         plan->frame=tape.frame;
         plan->revision=frames::resource_revision;
         plan->start=tape.meshes;
+        plan->draw_start=tape.draws;
+        plan->before=tape.packed;
         plan->legacy=tape.legacy_meshes;
         tape.sky_pass=plan;
     }
@@ -180,8 +188,13 @@ struct Sky_Pass {
             return;
         }
         const unsigned total=plan->used+plan->fixed;
-        plan->status=plan->used && total==tape.result.sky_bindings && total==tape.meshes-plan->start &&
-                     plan->legacy==tape.legacy_meshes && !tape.malformed && !tape.rejected ? Ready : Incomplete;
+        const unsigned draws=tape.packed.draws-plan->before.draws;
+        const unsigned ops=tape.packed.ops-plan->before.ops;
+        if (!plan->used || total!=tape.result.sky_bindings || total!=tape.meshes-plan->start ||
+            plan->legacy!=tape.legacy_meshes || tape.malformed || tape.rejected) plan->status=Incomplete;
+        else if (total+draws!=tape.draws-plan->draw_start || tape.packed.capacity!=plan->before.capacity)
+            plan->status=Untyped;
+        else plan->status=plan->sorted.Seal(tape,ops,draws) ? Ready : Capacity;
     }
     bool Record(Tape& tape,frames::Mesh& mesh,const Capture& capture,const void* rows,
                 const void* view,const void* projection,std::byte* storage,std::size_t reserved) noexcept {

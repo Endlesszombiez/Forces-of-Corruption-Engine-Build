@@ -813,7 +813,12 @@ struct Sky_Device {
     void** table=slots;
     void* slots[95]{};
     Device draw[2]{};
-    unsigned next=0,fail=0;
+    unsigned next=0,fail=0,sorted=0,transforms=0;
+    static HRESULT STDMETHODCALLTYPE Transform(Sky_Device* d,D3DTRANSFORMSTATETYPE state,const D3DMATRIX* m) {
+        CHECK(state==D3DTS_WORLD && m->_41==21.f+d->transforms && d->next==d->transforms+1);
+        ++d->transforms;
+        return S_OK;
+    }
     static HRESULT STDMETHODCALLTYPE Declaration(Sky_Device* d,IDirect3DVertexDeclaration9* value) {
         CHECK(d->next<2);
         return d->draw[d->next].SetVertexDeclaration(value);
@@ -825,10 +830,17 @@ struct Sky_Device {
     }
     static HRESULT STDMETHODCALLTYPE Draw(Sky_Device* d,D3DPRIMITIVETYPE type,INT base,UINT minimum,
                                           UINT vertices,UINT start,UINT triangles) {
+        if (base==-42) {
+            CHECK(type==D3DPT_TRIANGLELIST && minimum==1 && vertices==6 && start==d->sorted && triangles==2);
+            CHECK(d->next==d->sorted+1 && d->transforms==d->next);
+            ++d->sorted;
+            return d->fail==d->sorted+2 ? D3DERR_DEVICELOST : S_OK;
+        }
         CHECK(d->next<2);
         return d->draw[d->next++].DrawIndexedPrimitive(type,base,minimum,vertices,start,triangles);
     }
     Sky_Device() {
+        slots[44]=reinterpret_cast<void*>(&Transform);
         slots[87]=reinterpret_cast<void*>(&Declaration);
         slots[94]=reinterpret_cast<void*>(&Constants);
         slots[82]=reinterpret_cast<void*>(&Draw);
@@ -838,7 +850,9 @@ struct Sky_Device {
 void Sky_Programs() {
     using Pass=mw::Sky_Pass;
     const auto old=std::exchange(gfx::frames::independent_registers,true);
-    for (unsigned bad=0;bad<12;++bad) {
+    using Sorted=gfx::frames::Transparent_Pass;
+    const bool was_enabled=std::exchange(Sorted::enabled,true);
+    for (unsigned bad=0;bad<14;++bad) {
         Tape tape;
         CHECK(tape.Init(8192));
         tape.begins=1;
@@ -891,11 +905,21 @@ void Sky_Programs() {
             if (j && bad==7) tape.optional_used=1024*1024;
             CHECK(plan->Record(tape,mesh,capture,&rows,view,projection,
                                reinterpret_cast<std::byte*>(data),192)==!(j && bad==7));
+            if (bad<=2 || bad>=12) {
+                Sorted sorted(8);
+                D3DMATRIX matrix{};
+                matrix._41=21.f+j;
+                CHECK(Sorted::Transform(D3DTS_WORLD,&matrix));
+                CHECK(Sorted::Indexed(D3DPT_TRIANGLELIST,-42,1,6,j,2));
+                matrix._41=-100;
+            }
             pair={};
             rows={};
             std::memset(view,0,sizeof view);
             std::memset(projection,0,sizeof projection);
         }
+        if (bad==12) ++tape.draws; // Unclassified callback draw outside the typed stream.
+        if (bad==13) tape.optional_used=1024*1024;
         if (bad==3) ++tape.result.sky_bindings;
         if (bad==8) ++tape.legacy_meshes;
         { mw::Sky_Collection nested; nested.Begin(tape); }
@@ -903,6 +927,11 @@ void Sky_Programs() {
         if (bad==10) ++gfx::frames::resource_revision;
         if (bad!=4) scope.Close(bad!=11);
         if (bad==10) --gfx::frames::resource_revision;
+        if (bad!=4) {
+            mw::Sky_Collection duplicate;
+            duplicate.Begin(tape);
+            CHECK(!tape.sky_pass && !tape.sky_collecting && tape.sky_claimed);
+        }
         gfx::frames::capturing=nullptr;
         auto out=tape.Commands();
         if (bad==5) ++out.generation;
@@ -910,7 +939,7 @@ void Sky_Programs() {
         CHECK(out.head->run(out,out.head,nullptr)==S_OK);
         constexpr unsigned expected[]={Pass::Ready,Pass::Layout,Pass::Pose,Pass::Incomplete,
             Pass::Open,Pass::Identity,Pass::Identity,Pass::Capacity,Pass::Incomplete,
-            Pass::Capacity,Pass::Identity,Pass::Identity};
+            Pass::Capacity,Pass::Identity,Pass::Identity,Pass::Untyped,Pass::Capacity};
         CHECK(tape.result.sky_status==expected[bad]);
         // A failure on the second entry must also leave the first upload native.
         for (unsigned j=0;j<plan->used;++j) {
@@ -922,8 +951,8 @@ void Sky_Programs() {
         }
         CHECK(tape.result.sky_planned==plan->used && tape.result.sky_compiled==(bad ? 0u : 2u));
         CHECK(tape.result.sky_draws==tape.result.sky_compiled);
-        if (bad<=2) {
-            for (unsigned fail:{0u,1u,2u}) {
+        if (bad<=2 || bad>=12) {
+            for (unsigned fail:{0u,1u,2u,3u,4u}) {
                 Sky_Device device;
                 device.fail=fail;
                 for (unsigned j=0;j<2;++j) device.draw[j]={&plan->entries[j]->mesh,!bad};
@@ -932,7 +961,13 @@ void Sky_Programs() {
                 auto playback=tape.Commands();
                 std::thread worker([playback]() mutable { playback.Execute(); });
                 worker.join();
-                const unsigned success=fail ? fail-1 : 2;
+                const unsigned success=fail==1 ? 0u : fail==2 || fail==3 ? 1u : 2u;
+                const auto& stream=tape.result.sky_sorted;
+                CHECK(device.sorted==success && device.transforms==success);
+                CHECK(stream.ready==!bad && stream.runs==(bad ? 0u : 2u) && stream.ops==(bad ? 0u : 4u));
+                CHECK(stream.draws==(bad ? 0u : 2u));
+                CHECK(stream.issued==(bad ? 0u : success-unsigned(fail>=3)) && stream.issued==stream.submitted);
+                CHECK(bool(stream.first)==bool(stream.issued) && stream.last>=stream.first);
                 CHECK(tape.result.thread!=GetCurrentThreadId() && tape.result.sky_status==expected[bad]);
                 CHECK(device.next==success && tape.result.sky_submitted==success);
                 CHECK(tape.result.sky_compiled==(bad ? 0u : success));
@@ -940,8 +975,9 @@ void Sky_Programs() {
             }
         }
         tape.Clear();
-        CHECK(!tape.sky_pass && !tape.sky_collecting && !tape.result.sky_status);
+        CHECK(!tape.sky_pass && !tape.sky_collecting && !tape.sky_claimed && !tape.result.sky_status);
     }
+    Sorted::enabled=was_enabled;
     {
         Tape tape;
         CHECK(tape.Init(4096));

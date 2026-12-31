@@ -272,14 +272,14 @@ def _sky_generation(lines, begin, end, generation):
     found = False
     for i, line in enumerate(lines):
         if not line.startswith(('Fork sky page ', 'Fork sky inputs ', 'Fork sky lease ', 'Fork sky materials ',
-                                'Fork sky routes ', 'Fork sky program ', 'Fork sky geometry ', 'Fork sky fixed ',
+                                'Fork sky routes ', 'Fork sky program ', 'Fork sky sorted ', 'Fork sky geometry ', 'Fork sky fixed ',
                                 'Fork sky draws ', 'Fork sky facing ')):
             continue
         require(begin < i < end, 'Sky publication outside tactical mode')
-        if line.startswith(('Fork sky program ', 'Fork sky geometry ', 'Fork sky fixed ',
+        if line.startswith(('Fork sky program ', 'Fork sky sorted ', 'Fork sky geometry ', 'Fork sky fixed ',
                             'Fork sky draws ', 'Fork sky facing ')):
             require(f' generation={generation} ' in line + ' ', 'Wrong sky generation')
-        found |= line.startswith(('Fork sky geometry ', 'Fork sky materials ', 'Fork sky program '))
+        found |= line.startswith(('Fork sky geometry ', 'Fork sky materials ', 'Fork sky program ', 'Fork sky sorted '))
     if found:
         from sky_frames import validate
         return validate('\n'.join(lines[begin + 1:end]))
