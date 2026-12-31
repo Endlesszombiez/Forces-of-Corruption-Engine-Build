@@ -820,6 +820,121 @@ void Entire_Upload() {
     float output[16];
     CHECK(cmd->Expand(output) && !std::memcmp(output,expected,64));
 }
+void Fixed_Sky() {
+    namespace sw=gfx::sky_world;
+    struct Transform_Device {
+        D3DMATRIX expected;
+        HRESULT status;
+        HRESULT SetTransform(D3DTRANSFORMSTATETYPE kind,const D3DMATRIX* actual) {
+            CHECK(kind==D3DTS_WORLD && !std::memcmp(&expected,actual,sizeof expected));
+            return status;
+        }
+    };
+    for (float alpha:{0.f,.25f,1.f}) {
+        Tape tape;
+        CHECK(tape.Init(4096));
+        tape.serial=141;
+        tape.controls=_mm_getcsr();
+        auto ok=[](IDirect3DDevice9*) noexcept { return S_OK; };
+        CHECK(tape.Push("BeginScene",ok));
+        tape.sky_geometry=std::make_shared<unsigned>(1);
+        gfx::frames::capturing=&tape;
+        gfx::rigid::Pose pose{};
+        pose.id=(9ull<<60)|27;
+        pose.previous={{1,0,0,2,0,1,0,4,0,0,1,6}};
+        pose.current={{1,0,0,6,0,1,0,8,0,0,1,10}};
+        Matrix sample=pose.current;
+        if (alpha!=1.f) CHECK(pose.Interpolate(alpha,sample));
+        mw::Capture capture(&pose,pose,&sample,alpha);
+        capture.applications=capture.world_flushes=1;
+        capture.technique=0;
+        float ref[3][16];
+        mw::Snapshot::Project(sample,nullptr,nullptr,mw::World,ref);
+        D3DMATRIX matrix;
+        std::memcpy(&matrix,ref[0],64);
+        auto record=[&](unsigned serial) {
+            sw::Flush flush(&pose,&sample,alpha,&capture.fixed,serial);
+            return sw::Flush::Record(tape,matrix);
+        };
+        CHECK(!record(142));
+        matrix.m[0][3]=1;
+        CHECK(!record(141));
+        matrix.m[0][3]=0;
+        const auto used=tape.used;
+        tape.used=4096;
+        CHECK(!record(141) && !capture.fixed);
+        tape.used=used;
+        CHECK(record(141) && capture.fixed);
+        Mesh mesh{};
+        gfx::mesh_inputs::Pins pins;
+        mesh.sky=true;
+        mesh.shared=&pins;
+        CHECK(!mw::Record_Fixed(tape,mesh,capture,&sample,false));
+        tape.fixed_vertex=true;
+        CHECK(!mw::Record_Fixed(tape,mesh,capture,&sample,true));
+        CHECK(!sw::Flush::Record(tape,matrix));
+        CHECK(!mw::Record_Fixed(tape,mesh,capture,&sample,false));
+        CHECK(record(141));
+        CHECK(mw::Record_Fixed(tape,mesh,capture,&sample,false));
+        Transform_Device device{matrix,S_OK};
+        pose={};
+        sample={};
+        CHECK(capture.fixed->Submit(&device)==S_OK);
+        device.status=D3DERR_DEVICELOST;
+        CHECK(capture.fixed->Submit(&device)==D3DERR_DEVICELOST);
+        CHECK(tape.Push("EndScene",ok) && !tape.malformed);
+        gfx::frames::capturing=nullptr;
+        // Two ordered uploads precede this draw. Failing either must
+        // suppress it and preserve the device-loss result through EndScene.
+        struct Playback_Device {
+            void** table=slots;
+            void* slots[88]{};
+            D3DMATRIX expected;
+            unsigned writes=0,fail=0,draws=0;
+            static HRESULT STDMETHODCALLTYPE World(Playback_Device* d,D3DTRANSFORMSTATETYPE state,
+                                                    const D3DMATRIX* rows) {
+                CHECK(state==D3DTS_WORLD && !std::memcmp(rows,&d->expected,sizeof *rows));
+                return ++d->writes==d->fail ? D3DERR_DEVICELOST : S_OK;
+            }
+            static HRESULT STDMETHODCALLTYPE Declaration(Playback_Device* d,IDirect3DVertexDeclaration9*) {
+                CHECK(d->writes==2 && !d->fail);
+                return S_OK;
+            }
+            static HRESULT STDMETHODCALLTYPE Draw(Playback_Device* d,D3DPRIMITIVETYPE,INT,UINT,UINT,UINT,UINT) {
+                ++d->draws;
+                return S_OK;
+            }
+        } real;
+        real.expected=matrix;
+        real.fail=alpha==1.f ? 0 : alpha==0.f ? 1 : 2;
+        real.slots[44]=reinterpret_cast<void*>(&Playback_Device::World);
+        real.slots[87]=reinterpret_cast<void*>(&Playback_Device::Declaration);
+        real.slots[82]=reinterpret_cast<void*>(&Playback_Device::Draw);
+        tape.device=reinterpret_cast<IDirect3DDevice9*>(&real);
+        tape.Execute();
+        CHECK(real.writes==(real.fail ? real.fail : 2));
+        CHECK(real.draws==unsigned(!real.fail) && tape.result.sky_fixed==real.draws &&
+              tape.result.sky_submitted==real.draws && tape.result.sky_draws==real.draws);
+        CHECK(real.fail ? tape.result.errors==1 && tape.result.failure==D3DERR_DEVICELOST &&
+              tape.result.lost==D3DERR_DEVICELOST : !tape.result.errors);
+        tape.Clear();
+        CHECK(!tape.fixed_vertex && !tape.sky_transform);
+    }
+    mw::Sky_Fixed_Draw draw{};
+    draw.id=9ull<<60;
+    draw.mesh.low=4;
+    draw.mesh.high_first=72;
+    draw.mesh.high_count=24;
+    float upload[112]{};
+    draw.mesh.constants=upload;
+    Tape::Result stats{};
+    Device device{&draw.mesh,false,0,D3DERR_DEVICELOST};
+    CHECK(FAILED(draw.Submit(&device,stats)) && !stats.sky_fixed && !stats.sky_draws);
+    device.calls=0;
+    device.status=S_OK;
+    CHECK(SUCCEEDED(draw.Submit(&device,stats)) && stats.sky_fixed==1 && stats.sky_draws==1);
+}
+
 void Storage() {
     Tape tape;
     CHECK(tape.Init(4096));
@@ -863,6 +978,7 @@ int main() {
     Source_Cases();
     Compact_Cases();
     Sky_Commands();
+    Fixed_Sky();
     Entire_Upload();
     Storage();
     std::puts("Mesh pose reconstruction, resampling, register restoration and arena fallback passed");

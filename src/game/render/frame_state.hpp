@@ -109,10 +109,19 @@ struct Starting_State : Output_State {
 };
 }
 
+// A cached null shader can suppress the first SetVertexShader of a frame.
+// Query while the device owner is already capturing the non-pure baseline.
+// An unsupported query or a bound shader leaves the draw unproven.
+template<class Device> bool Fixed_Vertex_Baseline(Device* real) noexcept {
+    Microsoft::WRL::ComPtr<IDirect3DVertexShader9> vertex;
+    return real->GetVertexShader(vertex.GetAddressOf())==S_OK && !vertex;
+}
+
 inline bool Capture_State(Tape& tape,IDirect3DDevice9* real) noexcept {
     if (!real || tape.count || (tape.device && tape.device!=real)) return false;
     frame_state_detail::Starting_State state;
     if (FAILED(state.Acquire(real))) return false;
+    tape.fixed_vertex=tick_assets && Fixed_Vertex_Baseline(real);
     // A failed Push destroys this temporary without touching device state.
     return tape.Push("RestoreFrameState",[state=std::move(state)](IDirect3DDevice9* d) noexcept {
         return state.Apply(d);

@@ -2,6 +2,7 @@
 #include "frame_mesh.hpp"
 #include "rigid_snapshot.hpp"
 #include "sky_facing.hpp"
+#include "sky_world.hpp"
 #include "game/anim/matrix_math.hpp"
 #include <cmath>
 #include <cstring>
@@ -30,6 +31,7 @@ struct Capture {
     // ACT only. A residual high constant range need not belong to this draw.
     unsigned applications=0,world_flushes=0;
     int technique=-1;
+    const sky_world::Upload* fixed=nullptr;
     bool observe=false,grouped=false;
     // ACT verification receipt. Never copied into a snapshot.
     const sky_facing::Recipe* facing=nullptr;

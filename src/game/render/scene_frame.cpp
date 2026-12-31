@@ -520,8 +520,12 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
   const auto& journal=*tick_transforms::journal;
   const bool background=poses.Sky_Layer();
   const auto& layer=background ? journal.background : journal.ambient;
-  layer_light=!layer.Matches(p,motion::Scene_Birth(scene.Transform),Membership_Revision(p)) ? "identity" :
-              !lighting.Bind(layer,members.Light) ? "changed" : background ? "sky" : "world";
+  const auto birth=motion::Scene_Birth(scene.Transform);
+  const auto revision=Membership_Revision(p);
+  const bool drained=!background && frames::capturing &&
+      layer.After_Drain(p,birth,revision,rigid::epoch,light_tick,visibility::ticks,*frames::capturing);
+  layer_light=!drained && !layer.Matches(p,birth,revision) ? "identity" :
+              !lighting.Bind(layer,members.Light) ? "changed" : background ? "sky" : drained ? "drained" : "world";
  }
  // QueueB stays native. A callback can modify local lighting and those
  // tasks must then take the normal path at their actual coefficient read.

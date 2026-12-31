@@ -904,6 +904,8 @@ void Complete(const char* reason) noexcept {
         sync,serial,generation,r.sky_bindings,r.sky_submitted,r.sky_first,r.sky_last);
     if (r.sky_draws) std::fprintf(stderr,"Fork sky draws sync=%u serial=%llu generation=%llu count=%u\n",
         sync,serial,generation,r.sky_draws);
+    if (r.sky_fixed) std::fprintf(stderr,"Fork sky fixed sync=%u serial=%llu generation=%llu count=%u\n",
+        sync,serial,generation,r.sky_fixed);
     if (r.sky_projected || r.sky_relative || r.sky_fallback) std::fprintf(stderr,
         "Fork sky facing sync=%u serial=%llu generation=%llu projected=%u relative=%u fallback=%u\n",
         sync,serial,generation,r.sky_projected,r.sky_relative,r.sky_fallback);

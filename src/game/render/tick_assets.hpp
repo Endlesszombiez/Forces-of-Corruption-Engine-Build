@@ -6,7 +6,6 @@
 namespace engine::graphics {
 class Hierarchy_Model;
 namespace frames {
-inline thread_local bool tick_assets=false;
 unsigned long long Device_Generation() noexcept;
 
 // The visibility owner supplies the exact scene, birth, epoch, membership

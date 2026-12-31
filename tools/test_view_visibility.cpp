@@ -1,4 +1,5 @@
 // Standalone differential test against the production tree traversal.
+#include "game/render/scene_lights.hpp"
 #include "game/render/view_visibility.hpp"
 #include "game/render/frustum_walk.hpp"
 #include "game/render/frame_consumer.hpp"
@@ -581,8 +582,24 @@ int main() {
         assert(!ticks.After_Drain(f.get(),5,2,ticks.sequence,9,10,1,source));
         assert(retired(ticks.sequence,10,1));
         assert(ticks.Matches_Drain(target,10) && !ticks.Matches_Drain(target,11));
+        engine::graphics::scene_lights::Layer light;
+        light.scene=reinterpret_cast<std::uintptr_t>(f.get());
+        light.birth=2;
+        light.revision=9;
+        auto verified=[&] {
+            return light.After_Drain(f.get(),2,10,4,target.frame,ticks,target);
+        };
+        assert(verified());
+        assert(!light.After_Drain(f.get(),2,11,4,target.frame,ticks,target));
+        assert(!light.After_Drain(f.get(),2,10,5,target.frame,ticks,target));
+        ++light.birth;
+        assert(!verified());
+        --light.birth;
+        ++light.revision;
+        assert(!verified());
+        --light.revision;
         ++target.frame;
-        assert(!ticks.Matches_Drain(target,10));
+        assert(!ticks.Matches_Drain(target,10) && !verified());
         --target.frame;
         auto misses=[&](unsigned revision) {
             Collection scope(f.get(),&target,&f->owner,&dynamic,&target,4,revision,2);
@@ -610,6 +627,7 @@ int main() {
             Cull_Dispatch live;
             assert(current && scope.after_drain && scope.Bind(f.get(),&target,&a,f->owner,live));
             assert(!ticks.Matches_Drain(target,10) && !scope.Rebound(target,ticks.sequence));
+            assert(!verified());
             Cull_Dispatch second;
             assert(!scope.Bind(f.get(),&target,&a,dynamic,second));
             assert(!scope.Rebound(target,ticks.sequence));

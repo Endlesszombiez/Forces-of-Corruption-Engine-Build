@@ -51,6 +51,15 @@ struct Layer {
         birth=generation;
         revision=membership;
     }
+    // A completed, ordered removal of native particle groups may bridge
+    // one adjacent view. It grants no authority over cull or task lists.
+    // Bind must still verify the entire current light and FP environment.
+    template<class Publication,class Tape>
+    bool After_Drain(const void* layer,unsigned created,std::uint64_t membership,
+                     std::uint64_t epoch,unsigned tick,const Publication& paid,const Tape& tape) const noexcept {
+        return membership>revision && Matches(layer,created,paid.membership) &&
+               paid.Owns(layer,epoch,tick,created) && paid.Matches_Drain(tape,membership);
+    }
     bool Matches(const void* layer,unsigned generation,std::uint64_t membership) const noexcept {
         return scene && scene==reinterpret_cast<std::uintptr_t>(layer) &&
                birth==generation && revision==membership;

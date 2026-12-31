@@ -866,6 +866,11 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
             return true;
         }
         if (mesh.sky && (pose->endpoints.id>>60)==9) {
+            const bool shader=*Device_Cache_Field<void*,0>()!=nullptr;
+            if (mesh_world::Record_Fixed(tape,mesh,*pose,state.World_Rows,shader)) {
+                result=S_OK;
+                return true;
+            }
             static thread_local unsigned reported=0;
             if (reported<8 || !(tape.frame%512)) {
                 if (reported<8) ++reported;
@@ -881,11 +886,13 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
                         if (binding.ambiguous) ambiguous|=1u<<j;
                     }
                 }
-                std::fprintf(stderr,"Fork sky layout sync=%u serial=%llu low=%u high=%u channels=%u products=%u rows=%u found=%u ambiguous=%u applied=%u level=%d dirty=%u vs=%u upload=%u endpoint=%u\n",
+                std::fprintf(stderr,"Fork sky layout sync=%u serial=%llu low=%u high=%u channels=%u products=%u rows=%u found=%u ambiguous=%u applied=%u level=%d dirty=%u vs=%u upload=%u endpoint=%u recorded=%u current=%u null_vs=%u\n",
                     tape.frame,tape.serial,low,high,pose->semantics,pose->products.available,
                     unsigned(!std::memcmp(&sampled,state.World_Rows,sizeof sampled)),found,ambiguous,
                     pose->applications,pose->technique,pose->world_flushes,unsigned(*Device_Cache_Field<void*,0>()!=nullptr),
-                    unsigned(!std::memcmp(reference[0],state.World_Upload,64)),unsigned(pose->alpha==1.f));
+                    unsigned(!std::memcmp(reference[0],state.World_Upload,64)),unsigned(pose->alpha==1.f),
+                    unsigned(pose->fixed!=nullptr),unsigned(pose->fixed && tape.sky_transform==pose->fixed),
+                    unsigned(tape.fixed_vertex));
             }
         }
         if (!pose->facing && mesh_world::Record(mesh,*pose,state.World_Rows,state.View,state.Projection,

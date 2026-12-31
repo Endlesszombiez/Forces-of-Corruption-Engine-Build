@@ -2,6 +2,38 @@
 #include "mesh_world.hpp"
 
 namespace engine::graphics::mesh_world {
+// Successful playback of this command implies the matching earlier world
+// upload succeeded. A failed device command stops subsequent ordinary draws.
+struct Sky_Fixed_Draw {
+    frames::Mesh mesh;
+    rigid::Id id;
+    template<class Device> HRESULT Submit(Device* device,frames::Tape::Result& stats) const noexcept {
+        const auto hr=mesh.Submit(device);
+        if (SUCCEEDED(hr)) {
+            Record_World_Draw(stats,id);
+            ++stats.sky_fixed;
+        }
+        return hr;
+    }
+    HRESULT operator()(frames::Tape::Playback& out,IDirect3DDevice9* device) const noexcept {
+        return Submit(device,out.result);
+    }
+};
+inline bool Record_Fixed(frames::Tape& tape,frames::Mesh& mesh,const Capture& capture,
+                         const void* rows,bool cached_shader) noexcept {
+    if (!mesh.sky || !mesh.shared || !capture.fixed || capture.fixed!=tape.sky_transform ||
+        frames::capturing!=&tape || capture.serial!=tape.serial || tape.offer || tape.source ||
+        tape.view_source || tape.world.before || !tape.sky_geometry || capture.semantics ||
+        capture.applications!=1 || capture.world_flushes!=1 || capture.technique || cached_shader ||
+        !tape.fixed_vertex ||
+        (capture.endpoints.id>>60)!=9 || capture.fixed->pose.id!=capture.endpoints.id ||
+        std::memcmp(capture.sampled,rows,sizeof(rigid::Matrix))) return false;
+    Sky_Fixed_Draw draw{std::move(mesh),capture.endpoints.id};
+    if (tape.Push("DrawMesh",std::move(draw))) return true;
+    mesh=std::move(draw.mesh);
+    return false;
+}
+
 // A pose outside the retimed world keeps its captured alpha on body replay.
 // Each successful submission belongs to its own destination tape.
 // Capture a camera once per run and omit the sampled object and the final

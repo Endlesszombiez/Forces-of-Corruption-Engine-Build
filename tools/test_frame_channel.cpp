@@ -851,6 +851,23 @@ static HRESULT Check_Inputs(IDirect3DDevice9* device,unsigned count,const float*
 }
 static void Check_Device_Inputs(Marker& marker) {
     namespace call=frame_device_detail::device_call;
+    struct Baseline {
+        Marker* vertex=nullptr;
+        HRESULT status=S_OK;
+        HRESULT GetVertexShader(IDirect3DVertexShader9** out) noexcept {
+            if (vertex) vertex->AddRef();
+            *out=reinterpret_cast<IDirect3DVertexShader9*>(vertex);
+            return status;
+        }
+    } baseline;
+    assert(Fixed_Vertex_Baseline(&baseline));
+    baseline.status=E_FAIL;
+    assert(!Fixed_Vertex_Baseline(&baseline));
+    const auto pins=marker.refs;
+    baseline.vertex=&marker;
+    assert(!Fixed_Vertex_Baseline(&baseline) && marker.refs==pins);
+    baseline.status=S_OK;
+    assert(!Fixed_Vertex_Baseline(&baseline) && marker.refs==pins);
     auto* source=static_cast<float*>(VirtualAlloc(nullptr,4096,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE));
     assert(source);
     source[0]=4.f;

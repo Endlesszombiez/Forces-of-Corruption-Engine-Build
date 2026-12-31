@@ -8,6 +8,7 @@
 #include <climits>
 #include <cstdio>
 #include "frame_tape.hpp"
+#include "sky_world.hpp"
 #include "pixel_texture.hpp"
 #include "transparent_pass.hpp"
 
@@ -425,6 +426,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE SetTransform(D3DTRANSFORMSTATETYPE State,const D3DMATRIX* pMatrix) noexcept override {
         if (!Recording() || !pMatrix) { Barrier("SetTransform"); return real->SetTransform(State,pMatrix); }
+        if (State==D3DTS_WORLD && sky_world::Flush::Record(*capturing,*pMatrix)) return D3D_OK;
         if (Transparent_Pass::Transform(State,pMatrix)) return D3D_OK;
         return device_call::Emit<&IDirect3DDevice9::SetTransform>(real,"SetTransform",State,device_call::Fixed(pMatrix));
     }
@@ -434,6 +436,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE MultiplyTransform(D3DTRANSFORMSTATETYPE State,const D3DMATRIX* pMatrix) noexcept override {
         if (!Recording() || !pMatrix) { Barrier("MultiplyTransform"); return real->MultiplyTransform(State,pMatrix); }
+        if (State==D3DTS_WORLD) capturing->sky_transform=nullptr;
         return device_call::Emit<&IDirect3DDevice9::MultiplyTransform>(real,"MultiplyTransform",
             State,device_call::Fixed(pMatrix));
     }
@@ -674,6 +677,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE SetVertexShader(IDirect3DVertexShader9* pShader) noexcept override {
         if (!Recording()) { Barrier("SetVertexShader"); return real->SetVertexShader(pShader); }
+        capturing->fixed_vertex=pShader==nullptr;
         if (Transparent_Pass::Vertex(pShader)) return S_OK;
         return device_call::Emit<&IDirect3DDevice9::SetVertexShader>(real,"SetVertexShader",device_call::Pin(pShader));
     }

@@ -336,7 +336,14 @@ static HRESULT Apply_Bindings(void* owner,void* context_a,void* context_b,materi
         capture->technique=technique;
         capture->world_flushes+=!technique && Transforms().Dirty[1];
     }
-    if(!technique){if(!Device())return D3DERR_INVALIDCALL;leaf::Flush_Dirty_Transforms(0);}
+    if (!technique) {
+        if (!Device()) return D3DERR_INVALIDCALL;
+        auto* c=mesh_world::active;
+        if (c && (c->task!=context_b || (c->endpoints.id>>60)!=9)) c=nullptr;
+        sky_world::Flush flush(c ? &c->endpoints : nullptr,c ? c->sampled : nullptr,c ? c->alpha : 0.f,
+                               c ? &c->fixed : nullptr,c ? c->serial : 0);
+        leaf::Flush_Dirty_Transforms(0);
+    }
     if constexpr (Compiled) {
         for (unsigned i=0;i<run->count;++i) {
             const auto& item=run->bindings[i];

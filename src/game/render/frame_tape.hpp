@@ -51,7 +51,7 @@ inline thread_local bool body_frames=false;
 // command values, retained D3D references and declared output spans. A
 // first-view register output becomes read-only at the worker join.
 inline thread_local unsigned long long resource_revision=0,body_revision=0;
-inline thread_local bool share_assets=false,independent_registers=false;
+inline thread_local bool share_assets=false,independent_registers=false,tick_assets=false;
 inline thread_local float sample_alpha=-1.f;
 
 class Tape {
@@ -179,7 +179,7 @@ public:
             long long first=0,last=0;
         } skin;
         unsigned asset_bindings=0,asset_draws=0,tick_bindings=0,tick_draws=0;
-        unsigned sky_bindings=0,sky_submitted=0;
+        unsigned sky_bindings=0,sky_submitted=0,sky_fixed=0;
         unsigned sky_projected=0,sky_relative=0,sky_fallback=0;
         long long sky_first=0,sky_last=0;
         unsigned view_meshes=0,view_poses=0,view_moved=0;
@@ -329,6 +329,9 @@ public:
     // Independent from the retained RTS range. Commands can share the
     // simple scene's immutable pins until this exact tape is retired.
     std::shared_ptr<const void> sky_geometry;
+    // Recorder-only state. Unknown vertex state never proves fixed function.
+    const void* sky_transform=nullptr;
+    bool fixed_vertex=false;
     std::shared_ptr<const void> section_plan;
     unsigned section_mask=0;
     void* state_index=nullptr;
@@ -530,6 +533,8 @@ public:
         state_index=nullptr;
         library={};
         sky_geometry.reset();
+        sky_transform=nullptr;
+        fixed_vertex=false;
         tick_geometry.reset();
         tick_material.reset();
         geometry_page.reset();
