@@ -142,7 +142,8 @@ struct Shadow_Sample {
  const visibility::View_Request* orders=nullptr;
  const visibility::Shadow_Request* sun=nullptr;
  unsigned long long sequence=0;
- bool verify=false,primary=false;
+ bool verify=false,primary=false,deferred=false;
+ unsigned suffix=0;
  ~Shadow_Sample() {
   // A late job retains the pin until recycling or shutdown.
   if (primary) if (const auto* done=lease.Poll()) done->tick.storage.reset();
@@ -151,7 +152,7 @@ struct Shadow_Sample {
   std::fprintf(stderr,"Fork %s fallback serial=%llu reason=%s\n",primary ? "sun" : "shadow",serial,reason);
  }
  void Start(const frames::Tape* to,const World_Key& key,const Camera_Geometry& initial,
-            const Light_Vector3& direction) {
+            const Light_Vector3& direction,const Renderable_Bounds* prefix=nullptr) {
   if (!frames::independent_registers || !to || to!=frames::capturing) return;
   primary=!to->view_source;
   if (primary ? (!key.serial || !frames::tick_assets || to->source) : !to->view_open) return;
@@ -169,6 +170,13 @@ struct Shadow_Sample {
    paid=ticks.lease->Poll();
    if (!paid) return Miss("pending");
    sequence=ticks.sequence;
+   // An old box seldom survives a large moving fleet. Predict from
+   // this queue while callbacks are still due. Do not acquire a job
+   // or carry a borrowed packet across the cut.
+   if (!prefix && paid->trees[0].accepted>=512) {
+    deferred=true;
+    return;
+   }
   } else {
    if (!key.shadow_valid) return Miss("disabled");
    if (!from->visibility || from->serial+1!=serial || from->generation!=to->generation ||
@@ -197,7 +205,8 @@ struct Shadow_Sample {
   fit.initial=initial;
   fit.view=key.view;
   fit.distance=Shadow_Distance();
-  std::memcpy(fit.bounds,primary ? &shadow_hint.bounds : &key.shadow_bounds,sizeof fit.bounds);
+  const auto& box=prefix ? *prefix : primary ? shadow_hint.bounds : key.shadow_bounds;
+  std::memcpy(fit.bounds,&box,sizeof fit.bounds);
   std::memcpy(fit.direction,&direction,sizeof fit.direction);
   view.queued=frames::Stamp();
   if (!lease.Submit()) { view.snapshot.reset(); job->tick.storage.reset(); return Miss("submit"); }
@@ -206,6 +215,7 @@ struct Shadow_Sample {
  bool Fit(Camera_Geometry& target,const Light_Vector3& direction,const Renderable_Bounds& bounds,
           const void* view,const frames::Tape* to) {
   auto native=[&]{return view && Fit_Camera_To_Box(&target,&direction.X,&bounds,view,0);};
+  if (deferred) Miss("prefix_unavailable");
   if (!collection) return native();
   const auto* done=lease.Poll();
   const auto collected=frames::Stamp();
@@ -227,6 +237,8 @@ struct Shadow_Sample {
       "lighting" : nullptr;
   if (miss) { Miss(miss); return native(); }
   const bool refit=std::memcmp(&bounds,fit.bounds,sizeof fit.bounds)!=0;
+  if (suffix) std::fprintf(stderr,"Fork bounds prefix serial=%llu remaining=%u exact=%u\n",
+                          serial,suffix,unsigned(!refit));
   if (refit) {
    // Do not install a predicted camera or workspace if the scene changed.
    // The light traversal can still use individually certified decisions.
@@ -650,6 +662,20 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
    visibility::Collection visibility_scope(p,&context,members.Static_Tree,members.Dynamic_Tree,sample.collection,
        rigid::epoch,sample.key.membership,sample.key.birth);
    if (sample.key.translated_track) visibility_scope.source_order=sample.observed;
+   auto publish=[&](unsigned left) {
+    const auto* tape=frames::capturing;
+    if (!prediction.deferred || !tape || tape!=sample.collection || tape->serial!=prediction.serial ||
+        tape->source || tape->view_source || !scene.Camera || !members.Fit_Camera || scene.Terrain ||
+        (context.Enabled&6) || prediction.sequence!=visibility::ticks.sequence ||
+        sample.key.generation!=rigid::epoch || sample.key.membership!=Membership_Revision(p) ||
+        sample.key.birth!=motion::Scene_Birth(scene.Transform)) return;
+    Renderable_Bounds prefix{};
+    Accumulate_Queued_Task_Bounds(&context,prefix.Center);
+    prediction.deferred=false;
+    prediction.suffix=left;
+    prediction.Start(tape,sample.key,fitted,direction,&prefix);
+   };
+   if (prediction.deferred) visibility_scope.prefix.Attach(publish);
    Slot<void(*)(void*,void*)>(p,8)(p,&context);
    if (sample.draining_endpoint && sample.collection==frames::capturing)
     sample.rebound=visibility_scope.Rebound(*sample.collection,sample.paid_sequence);

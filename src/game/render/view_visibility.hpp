@@ -696,6 +696,16 @@ struct Collection {
         return after_drain && tick && destination==&to && publication==sequence &&
             sequence==ticks.sequence && rebound==3 && !sun && !shadow;
     }
+    // Synchronous ACT stack only. Neither the callback nor its context
+    // is part of a visibility packet or a graphics command.
+    struct Prefix {
+        void* owner=nullptr;
+        void (*submit)(void*,unsigned)=nullptr;
+        template<class F> void Attach(F& f) noexcept {
+            owner=&f;
+            submit=[](void* p,unsigned left) { (*static_cast<F*>(p))(left); };
+        }
+    } prefix;
     Observed_Order* source_order=nullptr;
     const View_Request* shadow=nullptr;
     const Shadow_Request* sun=nullptr;

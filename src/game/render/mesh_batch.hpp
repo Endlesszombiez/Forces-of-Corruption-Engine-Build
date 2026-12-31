@@ -89,7 +89,7 @@ private:
         return unsigned(((reinterpret_cast<std::uintptr_t>(matrix)>>3)*11400714819323198485ull)>>32);
     }
     static unsigned Birth(const void* matrix) noexcept {
-        return motion::generations[motion::Index(matrix)].load(std::memory_order_relaxed);
+        return motion::Transform_Birth(matrix);
     }
     const Row* Lookup(const void* matrix,unsigned count) const noexcept {
         if (!matrix || !count || count>512) return nullptr;

@@ -51,11 +51,8 @@ struct Key {
     }
     static Key Read(const float* rows,const void* owner) noexcept {
         const auto parent=reinterpret_cast<std::uintptr_t>(owner);
-        auto version=[](const void* p) {
-            return motion::generations[motion::Index(p)].load(std::memory_order_relaxed);
-        };
-        return Make(reinterpret_cast<std::uintptr_t>(rows),parent,version(rows),
-            parent ? version(reinterpret_cast<const void*>(parent+0x38)) : 0u);
+        return Make(reinterpret_cast<std::uintptr_t>(rows),parent,motion::Transform_Birth(rows),
+            parent ? motion::Transform_Birth(reinterpret_cast<const void*>(parent+0x38)) : 0u);
     }
 };
 struct Table {

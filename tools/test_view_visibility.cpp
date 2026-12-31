@@ -203,6 +203,39 @@ void Compare() {
         t.used=0;
     }
 }
+void Prefix_Ordering() {
+    for (unsigned n:{7u,8u,16u,511u,512u,4096u}) for (unsigned cancel:{0u,1u,2u}) {
+        Cull_Dispatch dispatch;
+        auto entries=std::make_unique<Cull_Query_Entry[]>(n);
+        auto** list=dispatch.Reserve(n);
+        assert(list);
+        for (unsigned i=0;i<n;++i) {
+            list[i]=&entries[i];
+            list[i]->Object=list[i];
+        }
+        dispatch.Seal(n);
+        unsigned next=n,cuts=0;
+        auto unlink=[&] {
+            Cull_Dispatch::Unlink(entries.get());
+            entries[0]={};
+            entries[0].Object=entries.get();
+        };
+        const auto result=dispatch.Run_Split([&](void* object){
+            assert(next);
+            --next;
+            assert(object==&entries[next]);
+            if (cancel==1 && next==n-1) unlink();
+            return next+10;
+        },[&](unsigned left){
+            assert(!cuts && !dispatch.Removed() && left==n/8 && left==next);
+            ++cuts;
+            if (cancel==2) unlink();
+        });
+        const bool removed=cancel==1 || (n>=8 && cancel==2);
+        assert(cuts==unsigned(n>=8 && cancel!=1));
+        assert(dispatch.Removed()==removed && next==unsigned(removed) && result==10+next);
+    }
+}
 void Reentrancy() {
     Cull_Query_Entry entries[4]{};
     for (auto& entry:entries) entry.Object=&entry;
@@ -317,6 +350,7 @@ int main() {
     Requested_Views();
     Full_Trees();
     Reentrancy();
+    Prefix_Ordering();
     Compare();
     auto f=std::make_unique<Fixture>();
     Cull_Query_Node empty{};

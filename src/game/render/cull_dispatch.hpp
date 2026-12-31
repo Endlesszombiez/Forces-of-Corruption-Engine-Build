@@ -59,15 +59,28 @@ public:
         return true;
     }
     bool Removed() const noexcept { return removed; }
+private:
     template<class Emit>
-    std::uintptr_t Run(const Emit& emit) {
-        std::uintptr_t result=0;
-        while (pending) {
+    std::uintptr_t Run_To(unsigned left,const Emit& emit,std::uintptr_t result=0) {
+        while (pending>left) {
             // Pop before entering user code. Never follow a returned link.
             auto* entry=entries[--pending];
             if (entry) result=emit(entry->Object);
         }
         return result;
+    }
+public:
+    template<class Emit>
+    std::uintptr_t Run(const Emit& emit) { return Run_To(0,emit); }
+    // Preserve the active cancellation directory and pop order through
+    // the cut, even if the remaining entries all disappear.
+    template<class Emit,class Publish>
+    std::uintptr_t Run_Split(const Emit& emit,const Publish& publish) {
+        if (pending<8) return Run(emit);
+        const auto left=pending/8;
+        const auto result=Run_To(left,emit);
+        if (!removed) publish(left);
+        return Run_To(0,emit,result);
     }
 };
 }

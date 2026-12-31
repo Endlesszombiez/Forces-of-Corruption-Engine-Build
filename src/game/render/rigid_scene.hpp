@@ -112,7 +112,7 @@ class Scene {
     unsigned sourced=0, derived=0, revised=0, absent=0, endpoints_used=0, tick_samples=0;
     unsigned queued_lasers=0, laser_draws=0, laser_used=0, laser_checked=0;
     static unsigned Birth(const void* address) noexcept {
-        return address ? motion::generations[motion::Index(address)].load(std::memory_order_relaxed) : 0;
+        return address ? motion::Transform_Birth(address) : 0;
     }
 public:
     Scene(const void* owner,const void* source) noexcept

@@ -20,7 +20,10 @@ struct Fixture {
     void Restart() {
         Reset();
         next_id=0;
+        // Replay the same lifetime stream in both serial and worker passes.
         for (auto& birth:motion::generations) birth.store(0,std::memory_order_relaxed);
+        for (auto& cell:motion::transform_births.entries)
+            cell.version.store(0,std::memory_order_relaxed);
     }
     void Set(Tick& tick,unsigned i,float x) {
         auto* rows=objects[i].rows;

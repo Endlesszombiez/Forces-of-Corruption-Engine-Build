@@ -16,18 +16,19 @@ inline unsigned Index(const void* key) noexcept {
 }
 inline std::atomic<bool> tracking = false;
 inline std::atomic<unsigned> generations[slots]{};
-// Scene lifetimes drive both camera interpolation and borrowed asset leases.
-// Other transforms often collide with the coarse history bucket. Register
-// the exact scene matrix once, never evict a key, and keep the conservative
-// generation bucket on exhaustion. Both lookup paths are bounded.
-struct Scene_Births {
-    static constexpr unsigned capacity=4096, probes=16;
+// The first read reserves a counter for this address. Entries never move
+// or expire, so a saturated probe range also stays saturated. A key that
+// fell back to the coarse bucket cannot switch counters on a later read.
+template<unsigned Bits,unsigned Probes>
+struct Birth_Table {
+    static_assert(Bits>0 && Bits<32 && Probes>0 && Probes<=(1u<<Bits));
+    static constexpr unsigned capacity=1u<<Bits, probes=Probes;
     struct Entry {
         std::atomic<std::uintptr_t> key{};
         std::atomic<unsigned> version{};
     } entries[capacity]{};
     static unsigned Slot(std::uintptr_t key) noexcept {
-        return unsigned(((key>>4)*0x9e3779b97f4a7c15ull)>>52);
+        return unsigned(((key>>4)*0x9e3779b97f4a7c15ull)>>(64-Bits));
     }
     Entry* Find(const void* matrix,bool reserve) noexcept {
         const auto key=reinterpret_cast<std::uintptr_t>(matrix);
@@ -44,19 +45,33 @@ struct Scene_Births {
         }
         return nullptr;
     }
+    unsigned Read(const void* matrix) noexcept {
+        const auto* cell=Find(matrix,true);
+        return cell ? cell->version.load(std::memory_order_relaxed) :
+                      generations[Index(matrix)].load(std::memory_order_relaxed);
+    }
+    void Changed(const void* matrix) noexcept {
+        if (auto* cell=Find(matrix,false))
+            cell->version.fetch_add(1,std::memory_order_relaxed);
+    }
 };
+// Keep scene/camera leases independent of transform churn. ACT resolves
+// both kinds of keys locally and publishes only numeric lifetime stamps.
+using Scene_Births=Birth_Table<12,16>;
 inline Scene_Births scene_births;
+inline Birth_Table<17,4> transform_births;
 inline unsigned Scene_Birth(const void* matrix) noexcept {
-    const auto* cell=scene_births.Find(matrix,true);
-    return cell ? cell->version.load(std::memory_order_relaxed) :
-                  generations[Index(matrix)].load(std::memory_order_relaxed);
+    return scene_births.Read(matrix);
+}
+inline unsigned Transform_Birth(const void* matrix) noexcept {
+    return transform_births.Read(matrix);
 }
 // A stale sample must fail even if the address and parent match again.
 inline void Invalidate(const void* matrix) noexcept {
     if (!tracking.load(std::memory_order_relaxed)) return;
     generations[Index(matrix)].fetch_add(1, std::memory_order_relaxed);
-    if (auto* cell=scene_births.Find(matrix,false))
-        cell->version.fetch_add(1,std::memory_order_relaxed);
+    scene_births.Changed(matrix);
+    transform_births.Changed(matrix);
 }
 
 inline void Created(const void* matrix) noexcept { Invalidate(matrix); }

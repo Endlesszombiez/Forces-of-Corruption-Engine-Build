@@ -303,6 +303,69 @@ void Sky_Children() {
     }
 }
 
+void Sky_Lifetime_Collisions() {
+    using namespace tick_transforms;
+    for (bool parent:{false,true}) {
+        Fixture f;
+        f.parent->Set_Attachment_Parent(&f.layer);
+        f.child->Flags[1]=0;
+        const auto* rows=f.child->Transform;
+        const auto* owner=f.parent->Transform;
+        auto routes=std::make_unique<mesh_batch::Index>();
+        const mesh_batch::Attachment link{1,3,2};
+        auto* parts=routes->Reserve(rows,1,link);
+        CHECK(parts);
+        routes->Set(*parts,{17,3},8);
+        for (unsigned n=1;n<=2;++n) {
+            f.Set(float(n),6);
+            Tick tick(&f.mode,rigid::epoch,n,n-1);
+            CHECK(tick.Begin_Sky(&f.layer,motion::Scene_Birth(f.layer.Transform),2));
+            const auto root=tick.Root(owner,&f.layer);
+            CHECK(root);
+            tick.Child(rows,&*f.parent,root,2);
+            CHECK(tick.Publish(&f.mode,rigid::epoch,n,n));
+            Render scope(&f.mode,rigid::epoch,n);
+            if (n==1) {
+                Binding bind(f.context.get(),&*f.parent,&f.layer,&*f.child,2,1);
+                Fixture::Display(f,n,.5f,false).Reject();
+                continue;
+            }
+            const auto* key=parent ? owner : rows;
+            const auto address=reinterpret_cast<std::uintptr_t>(key);
+            const auto* other=reinterpret_cast<const void*>(address^((1ull<<18)|(1ull<<4)));
+            CHECK(other!=rows && other!=owner && motion::Index(other)==motion::Index(key));
+            const auto version=motion::Transform_Birth(key);
+            Id first=0;
+            {
+                Binding bind(f.context.get(),&*f.parent,&f.layer,&*f.child,2,1);
+                Fixture::Display d(f,n,.5f,false);
+                const auto pose=d.Expect(6);
+                CHECK(pose.Fixed_Sky());
+                first=pose.id;
+                motion::Invalidate(other);
+                CHECK(motion::Transform_Birth(key)==version && d.Expect(6).id==first);
+            }
+            // Recollect on the same tick, including fresh key qualification.
+            Binding bind(f.context.get(),&*f.parent,&f.layer,&*f.child,2,1);
+            Fixture::Display next(f,n,1.f,false);
+            CHECK(next.Expect(6).id==first && routes->Route(rows,1,link)==parts);
+            motion::Invalidate(key);
+            CHECK(motion::Transform_Birth(key)!=version);
+            next.Reject();
+            if (!parent) CHECK(!routes->Route(rows,1,link));
+        }
+    }
+    // Exhaust the probe range. The third address stays on the coarse
+    // counter and an invalidation cannot evict either resident.
+    motion::Birth_Table<1,2> tiny;
+    float a[12]{},b[12]{},c[12]{};
+    CHECK(tiny.Find(a,true) && tiny.Find(b,true) && !tiny.Find(c,true));
+    const auto before=tiny.Read(c);
+    motion::Invalidate(c);
+    CHECK(tiny.Read(c)!=before && !tiny.Find(c,true));
+    CHECK(!tiny.Read(a) && !tiny.Read(b));
+}
+
 void Sky_Rejections() {
     using namespace tick_transforms;
     Fixture f;
@@ -548,13 +611,14 @@ static void Check_Batches() {
         Arena arena;
         arena.Begin(&owner,9,index);
         CHECK(Arena::Retire(Arena::Allocate(&owner,matrix,0,2,true)));
-        ++motion::generations[motion::Index(matrix)];
+        motion::Invalidate(matrix);
         CHECK(!index->Route(matrix,2,link));
         CHECK(!Arena::Allocate(&owner,matrix,0,2,true));
     }
 }
 
 int main() {
+    motion::tracking.store(true,std::memory_order_relaxed);
     Check_Batches();
     Endpoints();
     Scene_Collisions();
@@ -563,6 +627,7 @@ int main() {
     Published_Tick();
     Qualified_Children();
     Sky_Children();
+    Sky_Lifetime_Collisions();
     Sky_Rejections();
     Frozen_Tasks();
     CHECK(!rigid::active && !rigid::history && !rigid::in_world);

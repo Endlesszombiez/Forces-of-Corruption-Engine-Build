@@ -120,7 +120,13 @@ std::uintptr_t Queue_Cull_Frustum_Objects(void* scene,void* context,const void* 
   ++Cull_Statistics().Frustum_Queries;
   visibility::Suspend nested;
   auto* tape=frames::capturing;
-  const auto result=callbacks.Run([&](void* cull){return queue(cull,mask);});
+  const auto emit=[&](void* cull){return queue(cull,mask);};
+  auto* scope=nested.outer;
+  const bool split=bound && scope && scope->tick && scope->visited==1 && scope->prefix.submit;
+  const auto result=split ? callbacks.Run_Split(emit,[&](unsigned left) {
+   if (tape && tape==frames::capturing && scope->publication==visibility::ticks.sequence)
+    scope->prefix.submit(scope->prefix.owner,left);
+  }) : callbacks.Run(emit);
   if (callbacks.Removed() && tape && frames::capturing==tape) tape->Reject_Reuse("cull_unlink");
   return result;
  }
