@@ -701,7 +701,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
    const bool attached=layers.sky.Attach(*sky,expected,&layers.assets,layers.sequence);
    if (!attached || layers.sky.revision!=frames::resource_revision)
     std::fprintf(stderr,"Fork sky lease serial=%llu reason=%s\n",sky_serial,
-        attached ? "movie" : !layers.sky.geometry ? "page" :
+        attached ? (sky->sky_material ? "disjoint" : "movie") : !layers.sky.geometry ? "page" :
         layers.sky.revision!=frames::resource_revision ? "resources" :
         layers.sky.scene!=expected ? "identity" : "state");
    const bool sealed=mesh_inputs::Seal_Sky(inputs,materials,context,sky_serial,

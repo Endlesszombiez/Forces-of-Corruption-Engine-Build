@@ -290,7 +290,7 @@ public:
         IDirect3DDevice9* device=nullptr;
         unsigned long long generation=0,serial=0,revision=0,sequence=0;
         unsigned frame=0;
-        std::weak_ptr<const void> sky;
+        std::weak_ptr<const void> sky,sky_values;
         bool Matches(const Tape& dest,unsigned long long paid,unsigned long long before,
                      const std::shared_ptr<void>& mesh,const std::shared_ptr<void>& values) const noexcept {
             if (!serial || serial+1!=dest.serial || !dest.serial || frame!=dest.frame ||
@@ -303,14 +303,17 @@ public:
         }
     } previous_movie;
     Command* movie_command=nullptr;
+    std::weak_ptr<const void> movie_sky_values;
     unsigned long long paid_sequence=0;
     // The caller just appended the owned upload and checked the target
     // against every pinned texture in the paid material catalogue.
-    void Movie_Write(bool disjoint) noexcept {
+    void Movie_Write(bool disjoint,bool sky_disjoint=false) noexcept {
         movie_command=disjoint && !movie_command && paid_sequence && revision==resource_revision &&
             display_updates.Closed() && begins==1 && !ends && !source && !view_source && !offer &&
             !endpoint_only && !rejected && world.before && world.through && last!=world.through &&
             tick_geometry && tick_material ? last : nullptr;
+        movie_sky_values.reset();
+        if (movie_command && sky_disjoint && sky_geometry) movie_sky_values=sky_material;
         ++resource_revision;
     }
     bool endpoint_only=false,endpoint_open=false;
@@ -547,6 +550,7 @@ public:
         material_page.reset();
         previous_movie={};
         movie_command=nullptr;
+        movie_sky_values.reset();
         paid_sequence=0;
         view_open=endpoint_open=endpoint_only=false;
         borrowed={};

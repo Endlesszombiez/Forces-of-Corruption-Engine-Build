@@ -127,9 +127,11 @@ inline bool Sky_Assets::Attach(Tape& tape,const Asset_Scene& expected,const Paid
             return false;
     }
     tape.sky_geometry=geometry;
-    // A completed movie update is disjoint from geometry. The main
-    // material exclusion proof says nothing about sky texture aliases.
-    if (revision==resource_revision) tape.sky_material=material;
+    // Geometry cannot alias a movie texture. Sky materials require
+    // their own COM exclusion scan on this exact page in the source.
+    const auto& checked=tape.previous_movie.sky_values;
+    if (revision==resource_revision || (material && !checked.owner_before(material) &&
+        !material.owner_before(checked) && checked.lock()==material)) tape.sky_material=material;
     return true;
 }
 

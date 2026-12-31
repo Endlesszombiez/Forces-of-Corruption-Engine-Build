@@ -202,8 +202,11 @@ bool Record_Bar_Frame_PT(void* texture,void* bink,unsigned width,unsigned height
     }))return false;
     using Copy=std::int32_t(*)(void*,void*,std::int32_t,std::uint32_t,std::uint32_t,std::uint32_t,std::uint32_t);
     (*reimpl::at<Copy>(reimpl::Import::bink2w64_BinkCopyToBuffer))(bink,pixels,source.Pitch,rows,0,0,5);
-    tape->Movie_Write(tape->paid_sequence && tape->tick_material && tape->world.through &&
-        engine::graphics::materials::Excludes_Texture(tape->tick_material.get(),target.Get()));
+    const bool world_clear=tape->paid_sequence && tape->tick_material && tape->world.through &&
+        engine::graphics::materials::Excludes_Texture(tape->tick_material.get(),target.Get());
+    const bool sky_clear=world_clear && tape->sky_material && tape->sky_geometry &&
+        engine::graphics::materials::Excludes_Texture(tape->sky_material.get(),target.Get());
+    tape->Movie_Write(world_clear,sky_clear);
     if(audit)std::fprintf(stderr,"Fork movie upload serial=%llu generation=%llu width=%u height=%u bytes=%zu\n",
                  tape->serial,tape->generation,width,height,bytes);
     return true;

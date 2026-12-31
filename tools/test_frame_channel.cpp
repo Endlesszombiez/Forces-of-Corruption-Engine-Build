@@ -492,7 +492,7 @@ static void Check_Movie_Transition(Marker& marker) {
     assert(a.Push("DrawMesh",ok));
     a.Close_World();
     assert(a.Push("MovieUpload",ok));
-    a.Movie_Write(true);
+    a.Movie_Write(true,true);
     assert(a.Push("EndScene",ok));
     assert(!Completed_Movie(*src,S_OK).serial);
     std::thread worker([&] { a.Execute(); });
@@ -530,15 +530,31 @@ static void Check_Movie_Transition(Marker& marker) {
     assert(!receipt().serial && !a.movie_command);
     resource_revision=prior+1;
     a.Clear();
-    assert(!a.paid_sequence && !a.movie_command && !a.result.movie_written);
+    assert(!a.paid_sequence && !a.movie_command && !a.result.movie_written && a.movie_sky_values.expired());
     assert(!sky.Attach(b,sky.scene) && !sky.Attach(b,sky.scene,&paid,944));
     auto pins=sky.geometry;
     sky.geometry=std::shared_ptr<const mesh_inputs::Sky_Page>(pins.get(),[](auto*){});
     assert(!sky.Attach(b,sky.scene,&paid,945));
     sky.geometry=pins;
     ++resource_revision; assert(!sky.Attach(b,sky.scene,&paid,945)); --resource_revision;
+    // A main-world proof never suffices for sky values. A recycled
+    // address or same control block with a different pointer also fails.
+    auto checked=b.previous_movie.sky_values;
+    assert(checked.lock()==sky.material);
+    b.previous_movie.sky_values.reset();
     assert(sky.Attach(b,sky.scene,&paid,945) && b.sky_geometry==pins);
     assert(!a.sky_material && !b.sky_material && sky.material.use_count()==1);
+    b.sky_geometry.reset();
+    b.previous_movie.sky_values=checked;
+    auto original=sky.material;
+    sky.material=std::shared_ptr<const void>(original.get(),[](const void*){});
+    assert(sky.Attach(b,sky.scene,&paid,945) && !b.sky_material);
+    b.sky_geometry.reset();
+    sky.material=std::shared_ptr<const void>(original,&marker);
+    assert(sky.Attach(b,sky.scene,&paid,945) && !b.sky_material);
+    b.sky_geometry.reset();
+    sky.material=original;
+    assert(sky.Attach(b,sky.scene,&paid,945) && b.sky_material==original);
     assert(b.previous_movie.serial && !b.tick_geometry && !b.endpoint_only);
     assert(!paid.Begin_Endpoint(b,paid.scene,945));
     assert(b.Endpoint_Assets() && !b.previous_movie.serial && b.revision==prior+1 &&

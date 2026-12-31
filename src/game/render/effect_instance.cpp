@@ -27,10 +27,16 @@ bool Planet_Inspection_Enabled() noexcept {
 bool Inspect_Planet(const char* name) noexcept {
  return name && (!_stricmp(name,"PLANET") || !_stricmp(name,"Planet.fx") || !_stricmp(name,"data/art/shaders/Planet.fx"));
 }
+// Only the first eight diagnostic observations need native parameter
+// names. Keep collecting the immutable values while inspection is active.
+unsigned planet_observations=0;
+bool Inspecting_Planets() noexcept {
+ return Planet_Inspection_Enabled() && planet_observations<8;
+}
 void Trace_Planet_Material(alD3dEffectInstance* self,std::uint32_t passes){
- static unsigned count=0;if(!Planet_Inspection_Enabled()||count>=8)return;
+ if(!Inspecting_Planets())return;
  const auto* name=self->Name_Text();if(!Inspect_Planet(name))return;
- ++count;auto* effect=self->Effect;
+ const auto count=++planet_observations;auto* effect=self->Effect;
  std::fprintf(stderr,"Fork planet material: draw=%u instance=%p effect=%s passes=%u lod=%d visible_passes=%u\n",count,self,name,passes,effect->Lod,effect->Visible_Passes);
  for(int i=0;i<self->Parameter_Count();++i){auto* p=self->Parameters.First[i];const auto kind=p->Methods->Type(p);const auto* parameter=self->Parameter_Name(i);
   if(kind==6){auto* t=reinterpret_cast<engine::graphics::Instance_Texture_Parameter*>(p);auto* gpu=t->Texture?Slot<void*(*)(void*)>(t->Texture,7)(t->Texture):nullptr;std::fprintf(stderr,"Fork planet texture: parameter=%s handle=%p name=%s texture=%p gpu=%p\n",parameter?parameter:"<missing>",p->Handle,t->Name.c_str(),t->Texture,gpu);}
@@ -231,11 +237,11 @@ using Material_Page=Page<8192,2048>;
 std::uint64_t Renderer_Hash(const void* renderer) noexcept {
     return (reinterpret_cast<std::uintptr_t>(renderer)>>4)*11400714819323198485ull;
 }
-bool Supported_Asset(alD3dEffect* asset) noexcept {
+bool Supported_Asset(alD3dEffect* asset,bool publishing=false) noexcept {
     if (!effect.Matches(asset) || !asset->Effect || asset->CPU_Skinning==1) return false;
     const auto refs=std::atomic_ref<std::uint32_t>(asset->RefCount).load(std::memory_order_relaxed);
     // The planet inspector needs original parameter names on this asset only.
-    return refs && refs!=UINT32_MAX && !(Planet_Inspection_Enabled() && Inspect_Planet(asset->Name.c_str()));
+    return refs && refs!=UINT32_MAX && (publishing || !Inspecting_Planets() || !Inspect_Planet(asset->Name.c_str()));
 }
 }
 
@@ -253,7 +259,7 @@ unsigned Publish_Tick_List(void* page,const void* renderer,unsigned& slot) noexc
     if (!page || !instance.Matches(renderer)) return 0;
     const auto& source=*static_cast<const alD3dEffectInstance*>(renderer);
     auto* asset=source.Effect;
-    if (!Supported_Asset(asset) || source.Cached_Generation!=asset->File_Generation) return 0;
+    if (!Supported_Asset(asset,true) || source.Cached_Generation!=asset->File_Generation) return 0;
     const Inputs list(source.Parameters);
     if (!list.count || list.count>256) return 0;
     auto& target=*static_cast<Material_Page*>(page);

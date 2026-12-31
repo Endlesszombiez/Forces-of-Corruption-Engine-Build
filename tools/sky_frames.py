@@ -19,7 +19,7 @@ FACING = schema('sky facing', 'sync serial generation projected relative fallbac
 ROUTES = schema('sky routes', 'serial issued retired accepted tasks dirty missing changed unmatched overflow')
 MATERIALS = schema('sky materials', 'serial bound unique shared values direct misses applied clean refreshed '
                                     'unsupported stale capacity unknown textures')
-LEASE = re.compile(r'Fork sky lease serial=\d+ reason=(movie|page|identity|resources|state)')
+LEASE = re.compile(r'Fork sky lease serial=\d+ reason=(movie|disjoint|page|identity|resources|state)')
 
 
 def check_geometry(frame, inputs, row):
@@ -67,6 +67,8 @@ def validate(log):
     require(overlap.accepted(report) and report['exact_matches'] == report['presented'],
             'Incomplete sky replay timeline')
     totals = Counter()
+    previous = None
+    writes = set()
     pending, ticks, times, plans = {}, {}, [], []
     presented = False
     for line in log.splitlines():
@@ -86,6 +88,9 @@ def validate(log):
                 presented = False
             require(presented == (kind in ('geometry', 'draws', 'fixed', 'facing', 'program')), 'Misplaced ' + line)
             pending[kind] = fields(line)
+        elif line.startswith('Fork scene miss ') and line.endswith(' reason=resource_write'):
+            write = fields(line)
+            writes.add((write['serial'], write['sync']))
         elif match := overlap.TICK.fullmatch(line):
             sync, start, end = map(int, match.groups())
             require(sync not in ticks, 'Duplicate tick interval')
@@ -102,7 +107,13 @@ def validate(log):
             if 'lease' in pending:
                 reason = pending['lease']['reason']
                 totals[reason] += 1
-                require(reason == 'movie' or not g, 'Rejected sky lease was used')
+                require(reason in ('movie', 'disjoint') or not g, 'Rejected sky lease was used')
+                if reason == 'disjoint':
+                    require(previous and previous['serial'] + 1 == f['serial']
+                            and previous['sync'] == f['sync'] and previous['generation'] == f['generation']
+                            and (previous['serial'], previous['sync']) in writes,
+                            'Missing adjacent movie write for sky materials')
+            previous = f if g and 'lease' not in pending else None
             routes = pending.get('routes')
             if routes:
                 require(routes['issued'] == routes['retired'] and routes['tasks'] <= routes['issued'],
@@ -113,7 +124,7 @@ def validate(log):
                     totals['routes_' + key] += routes[key]
             material = pending.get('materials')
             if material:
-                require(i and 'lease' not in pending and f['sync'] in pages
+                require(i and ('lease' not in pending or pending['lease']['reason'] == 'disjoint') and f['sync'] in pages
                         and material['direct'] <= material['unique'] <= material['values']
                         and material['unique'] + material['shared'] == material['bound']
                         and material['clean'] + material['refreshed'] <= material['applied'],

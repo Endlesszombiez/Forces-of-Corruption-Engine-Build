@@ -478,7 +478,7 @@ static Tape::Movie_Receipt Completed_Movie(const Slot& slot,HRESULT status) noex
         !t.world.through || !t.world.meshes || !t.tick_geometry || !t.tick_material ||
         !resource_revision || t.revision+1!=resource_revision || !display_updates.Closed() ||
         Has_Open_Uploads()) return {};
-    return {t.tick_geometry,t.tick_material,t.device,t.generation,t.serial,resource_revision,t.paid_sequence,t.frame,t.sky_geometry};
+    return {t.tick_geometry,t.tick_material,t.device,t.generation,t.serial,resource_revision,t.paid_sequence,t.frame,t.sky_geometry,t.movie_sky_values};
 }
 static Slot* World_Source(unsigned long long serial,float alpha,bool translated,bool whole=false) noexcept {
     auto& q=channel;

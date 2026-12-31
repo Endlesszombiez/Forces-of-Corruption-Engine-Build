@@ -67,6 +67,20 @@ class SkyFrames(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 validate(log.replace(extra, bad))
 
+    def test_movie_material_proof(self):
+        write = 'Fork scene miss sync=123 serial=1 reason=resource_write\n'
+        lease = 'Fork sky lease serial=2 reason=disjoint\n'
+        values = ('Fork sky materials serial=2 bound=6 unique=3 shared=3 values=15 direct=3 misses=0 applied=6 '
+                  'clean=6 refreshed=0 unsupported=0 stale=0 capacity=0 unknown=0 textures=0\n')
+        log = (CATALOGUE + display().replace('Fork sky geometry', write + 'Fork sky geometry') + tick()
+               + lease + display(2).replace('disabled=0\n', 'disabled=0\n' + values))
+        self.assertEqual(validate(log)['material_clean'], 6)
+        for bad in [log.replace(write, ''), log.replace('reason=disjoint', 'reason=movie'),
+                    log.replace(write, write.replace('serial=1', 'serial=2')),
+                    log.replace('serial=2', 'serial=3')]:
+            with self.assertRaises(RuntimeError):
+                validate(bad)
+
     def test_whole_program(self):
         line = 'Fork sky program sync=123 serial=1 generation=4 planned=5 compiled=5 status=2 begin=270 finish=310\n'
         fixed = 'Fork sky fixed sync=123 serial=1 generation=4 count=1\n'
