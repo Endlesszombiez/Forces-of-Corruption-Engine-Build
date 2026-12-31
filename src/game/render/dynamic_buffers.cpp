@@ -47,6 +47,7 @@ struct Mapping {
     UINT offset, bytes;
     DWORD flags;
     std::byte* data;
+    frames::Quad_Fill fill;
 };
 thread_local Mapping mappings[8]{};
 // Staging survives a recording barrier during a native fill. Range offsets
@@ -70,7 +71,7 @@ HRESULT Map_Upload(Buffer* buffer,UINT offset,UINT bytes,DWORD flags,void** outp
         if(auto* slot=Find_Mapping(nullptr)){
             if(auto* data=new(std::nothrow) std::byte[bytes]){
                 if (auto& table=ranges[slot-mappings]) table->Reset();
-                *slot={buffer,offset,bytes,flags,data};
+                *slot={buffer,offset,bytes,flags,data,{}};
                 *output=data;
                 return S_OK;
             }
@@ -95,7 +96,7 @@ HRESULT Record_Upload(const char* method,const void* frozen,unsigned bytes,effec
 }
 
 template<class Buffer>
-HRESULT End_Upload(Buffer* buffer,const char* method) noexcept {
+HRESULT End_Upload(Buffer* buffer,const char* method,const void* released=nullptr) noexcept {
     if(!buffer)return D3DERR_INVALIDCALL;
     auto* slot=Find_Mapping(buffer);
     if(!slot){
@@ -143,6 +144,9 @@ HRESULT End_Upload(Buffer* buffer,const char* method) noexcept {
     const auto count=staged ? staged->count : 0u;
     const auto metadata=staged ? staged->Bytes() : 0;
     auto* data=slot->data;
+    const auto* packet=frames::capturing;
+    const bool transfer=packet && released==data &&
+        slot->fill.Matches(buffer,released,bytes,packet->serial,packet->generation);
     *slot={};
     std::unique_ptr<std::byte[]> scratch(data);
     const auto styles=staged ? staged->used : 0u;
@@ -160,7 +164,7 @@ HRESULT End_Upload(Buffer* buffer,const char* method) noexcept {
     // The pool invalidated Locked before entering this function, and the
     // thread-local mapping was detached above. Recorded commands retain
     // these bytes through GPU retirement. Direct ABI locks still copy.
-    if(count && bytes>=65536 && frames::Recording() && frames::capturing->Admit_Upload(bytes)){
+    if(transfer && count && bytes>=65536 && frames::Recording() && frames::capturing->Admit_Upload(bytes)){
         if(auto* storage=frames::Reserve(metadata)){
             const auto batch=staged->Freeze(storage);
             auto* result=&frames::capturing->result;
@@ -233,9 +237,9 @@ bool frames::Stage_Quads(void* output,unsigned count,float alpha,std::uint64_t e
     if(!Recording() || !output || !count)return false;
     const auto address=reinterpret_cast<std::uintptr_t>(output);
     for(auto& item:mappings) {
-        if(!item.data)continue;
+        if(!item.fill.Matches(item.buffer,item.data,item.bytes,capturing->serial,capturing->generation) ||
+           !item.fill.Contains(output,count))continue;
         const auto base=reinterpret_cast<std::uintptr_t>(item.data);
-        if(address<base || address-base>=item.bytes)continue;
         auto& table=ranges[&item-mappings];
         if(!table)table.reset(new(std::nothrow) effects::Ranges);
         return table && table->Add(static_cast<unsigned>(address-base),count,item.bytes,alpha,epoch,style);
@@ -255,6 +259,18 @@ void* Construct_Dynamic_Index_Buffer(void* storage) {
 }
 void* Construct_Dynamic_Vertex_24(void* storage,std::uint32_t format){return Construct_Vertex(storage,format,0x17ffe8);}
 void* Construct_Dynamic_Vertex_36(void* storage,std::uint32_t format){return Construct_Vertex(storage,format,0x23ffdc);}
+void* Lock_Batch_Vertex_24(Dynamic_Vertex_Buffer* state,std::int32_t count) {
+    auto* data=Lock(*state,count,24,3);
+    if(data && frames::capturing) {
+        auto* slot=Find_Mapping(state->Buffer);
+        if(slot && slot->data==data && slot->bytes==unsigned(count)*24u)
+            slot->fill.Begin(state->Buffer,data,slot->bytes,24,frames::capturing->serial,frames::capturing->generation);
+    }
+    return data;
+}
+HRESULT Unlock_Batch_Vertex_24(Dynamic_Vertex_Buffer* state,const void* released) noexcept {
+    return End_Upload(state->Buffer,"UploadVertexBuffer",released);
+}
 void* Lock_Dynamic_Vertex_24(void* storage,std::int32_t count){return Lock(*static_cast<Dynamic_Vertex_Buffer*>(storage),count,24,3);}
 void* Lock_Dynamic_Vertex_32(void* storage,std::int32_t count){return Lock(*static_cast<Dynamic_Vertex_Buffer*>(storage),count,32,3);}
 void* Lock_Dynamic_Vertex_36(void* storage,std::int32_t count){return Lock(*static_cast<Dynamic_Vertex_Buffer*>(storage),count,36,3);}

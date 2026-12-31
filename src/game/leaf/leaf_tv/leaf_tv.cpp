@@ -11,6 +11,7 @@
 #include "game/ai/perception_manager.hpp"
 #include "game/pathfinding/space_pathfinder.hpp"
 #include "game/render/model_link.hpp"
+#include "game/render/frame_lifecycle.hpp"
 #include "game/gameobject/movement_layer.hpp"
 #include "game/players/index_lookup.hpp"
 #include "game/leaf/leaf_ua/leaf_api_ua.hpp"
@@ -138,7 +139,8 @@ void Draw_Vertex_Snapshot_TV(void* self) {
  if (!mesh->Snapshot) {
   void* vertices=nullptr;
   // IDirect3DVertexBuffer9 slot 11: Lock (D3DLOCK_READONLY).
-  mesh->Vertex_Buffer->Lock(0,0,&vertices,0x10);
+  if (FAILED(engine::graphics::frames::Before_Mesh_Read()) ||
+      FAILED(mesh->Vertex_Buffer->Lock(0,0,&vertices,D3DLOCK_READONLY))) return;
   void* snapshot=game_stl::Game_New(0x28);
   if(snapshot) snapshot=Init_Vertex_Snapshot(snapshot);
   mesh->Snapshot=snapshot;

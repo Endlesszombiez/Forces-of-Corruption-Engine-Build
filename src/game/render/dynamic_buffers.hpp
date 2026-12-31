@@ -25,6 +25,9 @@ void* Construct_Dynamic_Index_Buffer(void* storage);
 void* Construct_Dynamic_Vertex_24(void* storage,std::uint32_t format);
 void* Construct_Dynamic_Vertex_36(void* storage,std::uint32_t format);
 void* Lock_Dynamic_Vertex_24(void* storage,std::int32_t count);
+// Internal listener scope only. The registered direct lock never grants ownership.
+void* Lock_Batch_Vertex_24(Dynamic_Vertex_Buffer*,std::int32_t);
+HRESULT Unlock_Batch_Vertex_24(Dynamic_Vertex_Buffer*,const void* released) noexcept;
 void* Lock_Dynamic_Vertex_32(void* storage,std::int32_t count);
 void* Lock_Dynamic_Vertex_36(void* storage,std::int32_t count);
 void* Lock_Dynamic_Index_Buffer(void* storage,std::int32_t count);

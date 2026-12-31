@@ -1,4 +1,5 @@
 #include "mesh_readback.hpp"
+#include "frame_lifecycle.hpp"
 #include "game/model/vertex_types.hpp"
 #include "core/hook.hpp"
 #include <cmath>
@@ -126,6 +127,7 @@ HRESULT Read_Mesh_CPU_Arrays(void* mesh){
  auto* vb=static_cast<IDirect3DVertexBuffer9*>(geometry.Vertices_Buffer);
  auto* ib=static_cast<IDirect3DIndexBuffer9*>(geometry.Indices);
  if((vertices && !vb)||(indices && !ib))return E_POINTER;
+ if((vertices || indices) && FAILED(result=frames::Before_Mesh_Read()))return result;
  if(vertices){D3DVERTEXBUFFER_DESC desc{};result=vb->GetDesc(&desc);if(FAILED(result))return result;if(desc.Size<vertex_bytes)return E_INVALIDARG;}
  if(indices){D3DINDEXBUFFER_DESC desc{};result=ib->GetDesc(&desc);if(FAILED(result))return result;if(desc.Size<index_bytes || desc.Format!=D3DFMT_INDEX16)return E_INVALIDARG;}
  Staged_Arrays next;

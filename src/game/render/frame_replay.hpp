@@ -641,6 +641,13 @@ void Synchronize(const char* reason) noexcept {
     const auto& result=q.current->tape.result;
     if (result.errors) q.Fail(result);
 }
+long Before_Mesh_Read() noexcept {
+    // Only the submitting thread can have an outstanding worker packet.
+    // Never consume its fault here. The normal completion still owns reset.
+    if (!awaiting) return S_OK;
+    Barrier("mesh_readback");
+    return channel.fault;
+}
 HRESULT Readback() noexcept {
     Barrier("backbuffer_read");
     return channel.fault;

@@ -35,6 +35,7 @@
 // leaf_yl: original names unknown; layouts follow the assigned disassembly.
 #include "game/players/registry_access.hpp"
 #include "core/hook.hpp"
+#include "game/render/frame_lifecycle.hpp"
 #include "game/ui/named_control.hpp"
 #include "game/leaf/leaf_yl/leaf_api_yl.hpp"
 #include "game/collision/collision_common.hpp"
@@ -1065,6 +1066,7 @@ void* Merge_Transformed_Meshes_YL(void* transforms,void* sources,void* height,st
     auto* matrices=static_cast<game_stl::Vector<Merge_Transform_YL>*>(transforms);
     auto* meshes=static_cast<game_stl::Vector<Mesh*>*>(sources);
     const auto count=static_cast<std::int32_t>(matrices->Last-matrices->First);if(!count)return nullptr;
+    if (FAILED(engine::graphics::frames::Before_Mesh_Read())) return nullptr;
     void* memory=game_stl::Game_New(0x110);auto* result=memory?static_cast<Mesh*>(Construct_D3d_Mesh_KJ(memory)):nullptr;
     auto* first=meshes->First[0];result->Vertex_Type=first->Vertex_Type;result->Format=first->Format;result->Stride=first->Stride;result->Merge_Flag=flag;
     for(std::int64_t i=0;i<count;++i){auto* source=meshes->First[i];result->Triangle_Count=static_cast<std::int32_t>(static_cast<std::uint32_t>(result->Triangle_Count)+source->Triangle_Count);result->Vertex_Count=static_cast<std::int32_t>(static_cast<std::uint32_t>(result->Vertex_Count)+source->Vertex_Count);}

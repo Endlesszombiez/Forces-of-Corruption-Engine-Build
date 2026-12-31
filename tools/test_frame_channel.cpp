@@ -847,6 +847,7 @@ int main() {
         assert(!Drain("mid_scene") && Recording());
         { Capture nested(true,99); assert(!nested.Publish() && Recording()); }
         Record("BeginScene",ok);
+        assert(Before_Mesh_Read()==S_OK && Recording() && !awaiting);
         assert(!capturing->adopted && !capturing->Admit_Upload(0));
         assert(capturing->Admit_Upload(4096) && !capturing->Admit_Upload(1));
         assert(!capturing->Admit_Upload(SIZE_MAX) && capturing->adopted==4096);
@@ -906,7 +907,17 @@ int main() {
         if (i==1) {
             // Simulation can finish other phases while the draw is blocked.
             assert(awaiting && !presents && !progress.load());
-            release.store(true);
+            // Even a read-only D3D vertex lock cannot overlap a draw.
+            // The owner retains the packet and its pins after the join.
+            const auto prior=channel.submitted;
+            const auto reclaimed=channel.reclaimed;
+            assert(prior==reclaimed && !channel.cancelled);
+            std::thread unblock([&]{ Sleep(10); release.store(true); });
+            assert(Before_Mesh_Read()==S_OK && channel.joined && awaiting);
+            assert(progress.load()==1 && !retired && !presents);
+            assert(channel.submitted==prior+1 && channel.reclaimed==reclaimed && !channel.cancelled);
+            assert(channel.current->busy && channel.current->issued);
+            unblock.join();
             assert(Ready(2000) && channel.tick_fence==frozen_end);
             Poll_Presentation("after_script");
         }
@@ -942,6 +953,7 @@ int main() {
     Record("DrawPrimitive",[&](IDirect3DDevice9*) noexcept { ++executed; return S_OK; });
     Record("EndScene",[&](IDirect3DDevice9*) noexcept { closed=true; return S_OK; });
     assert(Seal());
+    assert(Before_Mesh_Read()==E_FAIL && channel.joined && awaiting);
     assert(Readback()==E_FAIL);
     assert(awaiting && presents==3 && channel.current);
     Complete("failure");

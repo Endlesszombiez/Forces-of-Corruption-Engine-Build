@@ -49,7 +49,7 @@ template<class Pool> void Reset(Pool* pool) noexcept {
     // The original leaves End and reserved padding intact.
     for(auto* p=pool->Buffers.First;p!=pool->Buffers.Last;++p)if(*p)(*p)->Discard=1;
 }
-template<class Pool> std::int32_t Lock_Pool(Pool* pool,std::int32_t count,unsigned stride,std::int32_t* output) {
+template<class Pool> std::int32_t Lock_Pool(Pool* pool,std::int32_t count,unsigned stride,std::int32_t* output,bool batch=false) {
     *output=-1;
     if(!pool || count<0 || count>65535 || pool->Current<0 || pool->Offset<0)return -1;
     const bool next=std::int64_t(pool->Offset)+count>=65535;
@@ -77,6 +77,7 @@ template<class Pool> std::int32_t Lock_Pool(Pool* pool,std::int32_t count,unsign
     }
     auto* buffer=buffers.First[current];void* locked;
     if constexpr(std::is_same_v<Pool,Primitive_Index_Pool>)locked=Lock_Dynamic_Index_Buffer(buffer,count);
+    else if(batch && stride==24)locked=Lock_Batch_Vertex_24(buffer,count);
     else locked=stride==24?Lock_Dynamic_Vertex_24(buffer,count):Lock_Dynamic_Vertex_36(buffer,count);
     if(!locked)return -1;
     pool->Current=current;pool->Offset=offset;pool->Locked=locked;
@@ -92,13 +93,15 @@ template<class Pool> std::uint32_t Advance(Pool* pool,std::int32_t count,void** 
     pool->Cursor=Add(pool->Cursor,count);pool->Offset=Add(pool->Offset,count);
     return static_cast<std::uint32_t>(*offset);
 }
-template<class Pool> HRESULT Unlock(Pool* pool,bool abort=false) noexcept {
+template<class Pool> HRESULT Unlock(Pool* pool,bool abort=false,bool batch=false) noexcept {
     if(!pool || !pool->Locked || !pool->Buffers.First || pool->Current<0 || pool->Current>=pool->Buffers.Last-pool->Buffers.First)return D3DERR_INVALIDCALL;
     // Unlock invalidates the CPU mapping, including any staged scratch.
     // The command's range metadata remains available to the draw pass.
-    pool->Locked=nullptr;
+    const auto* released=std::exchange(pool->Locked,nullptr);
     if(abort && frames::Discard_Upload(pool->Buffers.First[pool->Current]->Buffer))return S_OK;
     if constexpr(std::is_same_v<Pool,Primitive_Index_Pool>)return Unlock_Dynamic_Index_Buffer(pool->Buffers.First[pool->Current]);
+    else if(batch && !abort && pool->Count==pool->Cursor)
+        return Unlock_Batch_Vertex_24(pool->Buffers.First[pool->Current],released);
     else return Unlock_Dynamic_Vertex_Buffer(pool->Buffers.First[pool->Current]);
 }
 }
@@ -162,13 +165,13 @@ void Commit_Primitive_Buffer_Ranges(game_stl::Vector<void*>& listeners,void* arg
     struct Locks {
         bool Narrow=false,Wide=false,Indices=false,Completed=false;
         ~Locks(){
-            if(Narrow)Unlock(Primitive_Vertex_Buffers_24(),!Completed);
+            if(Narrow)Unlock(Primitive_Vertex_Buffers_24(),!Completed,true);
             if(Wide)Unlock(Primitive_Vertex_Buffers_36(),!Completed);
             if(Indices)Unlock(Primitive_Index_Buffers(),!Completed);
             if(!Completed)Reset_Primitive_Pools();
         }
     } locks;
-    if(count24>0){Lock_Primitive_Vertex_24(count24,&narrow);if(narrow<0)throw std::runtime_error("Cannot lock primitive vertex24 range");locks.Narrow=true;}
+    if(count24>0){Lock_Pool(Primitive_Vertex_Buffers_24(),count24,24,&narrow,true);if(narrow<0)throw std::runtime_error("Cannot lock primitive vertex24 range");locks.Narrow=true;}
     if(count36>0){Lock_Primitive_Vertex_36(count36,&wide);if(wide<0)throw std::runtime_error("Cannot lock primitive vertex36 range");locks.Wide=true;}
     if(count_index>0){Lock_Primitive_Indices(count_index,&indices);if(indices<0)throw std::runtime_error("Cannot lock primitive index range");locks.Indices=true;}
     for(auto* p=listeners.First;p!=listeners.Last;++p){

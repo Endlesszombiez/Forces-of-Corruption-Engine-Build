@@ -821,6 +821,8 @@ static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferre
         if(!self->Snapshot) {
             auto* buffer=static_cast<IDirect3DVertexBuffer9*>(self->Vertices_Buffer);
             void* vertices=nullptr;
+            const auto prior=frames::Before_Mesh_Read();
+            if(FAILED(prior))return static_cast<std::uint32_t>(prior);
             if(FAILED(buffer->Lock(0,0,&vertices,D3DLOCK_READONLY)))throw std::runtime_error("Mesh vertex buffer lock failed");
             struct Unlock {IDirect3DVertexBuffer9* Buffer;~Unlock(){Buffer->Unlock();}} unlock{buffer};
             auto* storage=static_cast<Mesh_Snapshot*>(foundation::Allocate(sizeof(Mesh_Snapshot)));

@@ -3,6 +3,8 @@
 #define NOMINMAX
 #endif
 #include "game/render/view_upload.hpp"
+#include "game/render/frame_upload.hpp"
+#include <thread>
 #include <array>
 #include <cstdio>
 #include <cstdlib>
@@ -34,6 +36,37 @@ struct Buffer {
     }
     HRESULT Unlock() { ++unlocks; return unlock; }
 };
+
+void Check_Batch() {
+    constexpr unsigned size=768*sizeof(effects::Quad);
+    static_assert(sizeof(effects::Quad)==96 && sizeof(effects::Vertex)==24);
+    auto scratch=std::make_unique<std::byte[]>(size);
+    auto* data=scratch.get();
+    int vertex,index;
+    frames::Quad_Fill fill;
+    CHECK(!fill.Matches(&vertex,data,size,3,2) && !fill.Contains(data,1));
+    for(auto stride:{2u,32u,36u}) {
+        fill.Begin(&vertex,data,size,stride,3,2);
+        CHECK(!fill.Contains(data,1));
+    }
+    fill.Begin(&vertex,data,size,24,3,2);
+    CHECK(!fill.Matches(&index,data,size,3,2));
+    CHECK(!fill.Matches(&vertex,data+24,size,3,2));
+    CHECK(!fill.Matches(&vertex,data,size-24,3,2));
+    CHECK(!fill.Matches(&vertex,data,size,4,2));
+    CHECK(!fill.Matches(&vertex,data,size,3,3));
+    CHECK(fill.Contains(data,768) && fill.Contains(data+24,767));
+    CHECK(fill.Contains(data+size-96,1) && !fill.Contains(data+size-72,1));
+    CHECK(!fill.Contains(data+1,1) && !fill.Contains(data,UINT_MAX));
+    CHECK(!fill.Contains(data,0) && !fill.Contains(nullptr,1));
+    CHECK(fill.Matches(&vertex,data,size,3,2));
+    fill={}; // cancellation or completed unlock
+    CHECK(!fill.Contains(data,1) && !fill.Matches(&vertex,data,size,3,2));
+    fill.Begin(&vertex,data,size,24,0,2);
+    CHECK(!fill.Contains(data,1));
+    fill.Begin(&vertex,data,size,24,3,0);
+    CHECK(!fill.Contains(data,1));
+}
 
 void Raw() {
     Tape source,fresh;
@@ -149,7 +182,9 @@ void Particles() {
     effects::Expand(expected.data(),scratch.data(),length,table->View());
     table.reset();
     scratch.fill(std::byte{0xee});
-    fresh.Execute();
+    std::thread worker([&] { fresh.Execute(); });
+    worker.join();
+    CHECK(fresh.result.thread!=GetCurrentThreadId());
     CHECK(!fresh.result.errors && buffer.bytes==expected);
     CHECK(fresh.result.shared_uploads==1 && fresh.result.shared_bytes==length && fresh.result.shared_quads==2);
     CHECK(fresh.result.quads==2 && fresh.result.interpolated==2 && fresh.result.billboards==1);
@@ -178,6 +213,7 @@ void Failure() {
 }
 }
 int main() {
+    Check_Batch();
     Raw();
     Particles();
     Failure();
