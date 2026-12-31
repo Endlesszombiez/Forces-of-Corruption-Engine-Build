@@ -997,6 +997,32 @@ static void Check_Paid_Inheritance() {
     assert(current.geometry.use_count()==1 && current.material.use_count()==1);
 }
 
+// Discard the complete tick publication before dispatch. Only the
+// retiring tape can keep the geometry and texture page alive.
+struct Sky_Pins {
+    std::weak_ptr<const void> geometry,material;
+    void Attach(Tape& tape) {
+        Sky_Assets sky;
+        sky.sync=tape.frame;
+        sky.scene={31,4,78,1};
+        sky.device=tape.device;
+        sky.generation=tape.generation;
+        sky.revision=resource_revision;
+        sky.geometry=std::make_shared<mesh_inputs::Sky_Page>();
+        sky.material=std::make_shared<int>(91);
+        const bool old=std::exchange(share_assets,true);
+        assert(sky.Attach(tape,sky.scene));
+        share_assets=old;
+        geometry=sky.geometry;
+        material=sky.material;
+        sky={};
+        Check(true);
+    }
+    void Check(bool alive) const {
+        assert(geometry.expired()==!alive && material.expired()==!alive);
+    }
+};
+
 int main() {
     Check_Paid_Inheritance();
     Marker markers[3];
@@ -1081,6 +1107,7 @@ int main() {
     Test_Optional_Arena(channel.slots[0].tape,channel.slots[1].tape);
     unsigned retired=0;
     DWORD worker=0;
+    Sky_Pins pins[3];
     std::atomic<unsigned> progress{0};
     std::atomic<bool> release{false},started{false};
     for (unsigned i=1;i<=3;++i) {
@@ -1091,6 +1118,7 @@ int main() {
         assert(!Drain("mid_scene") && Recording());
         { Capture nested(true,99); assert(!nested.Publish() && Recording()); }
         Record("BeginScene",ok);
+        pins[i-1].Attach(*capturing);
         assert(Before_Mesh_Read()==S_OK && Recording() && !awaiting);
         assert(!capturing->adopted && !capturing->Admit_Upload(0));
         assert(capturing->Admit_Upload(4096) && !capturing->Admit_Upload(1));
@@ -1161,12 +1189,14 @@ int main() {
             assert(progress.load()==1 && !retired && !presents);
             assert(channel.submitted==prior+1 && channel.reclaimed==reclaimed && !channel.cancelled);
             assert(channel.current->busy && channel.current->issued);
+            pins[0].Check(true);
             unblock.join();
             assert(Ready(2000) && channel.tick_fence==frozen_end);
             Poll_Presentation("after_script");
         }
         if (i==3) assert(Before_Frame());
         assert(progress.load()==i && !retired && presents==i);
+        for (unsigned j=0;j<i;++j) pins[j].Check(true);
     }
     channel.inside=true;
     assert(!Before_Frame() && !Before_Display_Change());
@@ -1178,6 +1208,9 @@ int main() {
     Arm(true,5);
     Begin();
     assert(Recording() && retired==1 && !capturing->adopted);
+    pins[0].Check(false);
+    pins[1].Check(true);
+    pins[2].Check(true);
     unsigned executed=0;
     Record("DrawPrimitive",[&](IDirect3DDevice9*) noexcept { ++executed; return S_OK; });
     assert(!Reserve(5000) && !Recording() && executed==1);
@@ -1205,6 +1238,7 @@ int main() {
     markers[0].ready=true;
     const auto generation=channel.generation;
     assert(Drain("retire") && channel.generation!=generation && retired==3);
+    for (const auto& pin:pins) pin.Check(false);
     // A failed Issue must not recycle even when the previous query read S_OK.
     channel.failed=false;
     channel.slots[0].done=&markers[0];
@@ -1212,6 +1246,7 @@ int main() {
     Arm(true,8);
     Begin();
     Record("BeginScene",ok);
+    pins[0].Attach(*capturing);
     auto keep=std::shared_ptr<Lifetime>(new Lifetime{retired});
     Record("DrawPrimitive",[keep](IDirect3DDevice9*) noexcept { return S_OK; });
     keep.reset();
@@ -1220,9 +1255,11 @@ int main() {
     assert(Ready(2000));
     Complete("ready");
     assert(channel.failed && !Drain("failed_marker") && retired==3);
+    pins[0].Check(true);
     markers[0].broken=false;
     markers[0].immediate=true;
     assert(Drain("retry") && retired==4);
+    pins[0].Check(false);
     // Reproduce device loss during the owner drain. Ordinary drains and
     // non-owner notifications cannot resume submission. A fresh generation
     // must create its own query and cannot replay the cancelled packet.
