@@ -1,4 +1,5 @@
 #include "game/render/effect_serialization.hpp"
+#include "game/simulation/work_profile.hpp"
 #include "game/chunk/chunk_reader.hpp"
 #include "game/foundation/memory.hpp"
 #include "core/hook.hpp"
@@ -32,7 +33,9 @@ HRESULT Load_Effect_Instance(alD3dEffectInstance& target,ChunkReaderClass& r,con
  std::swap(target.Effect,staged.Effect);std::swap(target.Parameters,staged.Parameters);target.Cached_Generation=staged.Cached_Generation;target.Phase=staged.Phase;target.Processing=staged.Processing;return S_OK;
  }catch(const Invalid_Record&){return HRESULT_FROM_WIN32(ERROR_BAD_FORMAT);}catch(const std::bad_alloc&){return E_OUTOFMEMORY;}catch(...){return E_FAIL;}
 }
-HRESULT Create_Loaded_Effect_Instance(ChunkReaderClass& reader,const Effect_Instance_Load_Options& options,alD3dEffectInstance** output) noexcept {if(!output)return E_POINTER;*output=nullptr;try{std::unique_ptr<alD3dEffectInstance> value(new alD3dEffectInstance);const auto status=Load_Effect_Instance(*value,reader,options);if(FAILED(status))return status;*output=value.release();return status;}catch(const std::bad_alloc&){return E_OUTOFMEMORY;}catch(...){return E_FAIL;}}
+HRESULT Create_Loaded_Effect_Instance(ChunkReaderClass& reader,const Effect_Instance_Load_Options& options,alD3dEffectInstance** output) noexcept {
+ engine::simulation::Work_Profile::Span cost(engine::simulation::Work_Profile::AssetMaterial);
+ if(!output)return E_POINTER;*output=nullptr;try{std::unique_ptr<alD3dEffectInstance> value(new alD3dEffectInstance);const auto status=Load_Effect_Instance(*value,reader,options);if(FAILED(status))return status;*output=value.release();return status;}catch(const std::bad_alloc&){return E_OUTOFMEMORY;}catch(...){return E_FAIL;}}
 }
 namespace leaf {
 void Load_Integer_Effect_Parameter_XS(void* p,void* r){engine::graphics::Load_Serialized_Numeric(*static_cast<alD3dEffectInstance*>(p),*static_cast<ChunkReaderClass*>(r),engine::graphics::Instance_Parameter_Kind::Int);}

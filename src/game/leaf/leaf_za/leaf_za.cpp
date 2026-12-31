@@ -941,6 +941,7 @@ void Find_Free_Position_ZA(void* self,const float* position,float* output,void* 
     struct Candidate { float x,y,z; Box_ZA box; };
     Direction directions[17];
     unsigned cached = 0;
+    unsigned width = 0;
     const unsigned controls = _mm_getcsr() & ~0x3fu;
     bool batch = space && std::isfinite(angle) && std::isfinite(end) &&
                  (controls & _MM_MASK_MASK) == _MM_MASK_MASK;
@@ -998,33 +999,49 @@ void Find_Free_Position_ZA(void* self,const float* position,float* output,void* 
                         if(cell){checked=true;std::uint32_t result=0;valid=Match_Faction_Mask_UB(cell,&result,nullptr);}
                     }
                 }
-                bool ray_hit=false;
+                bool ray_hit=false, dense=false;
                 const bool sample=profile && ++sample_index==127;
                 if (sample) sample_index=0;
                 auto start=sample ? Profile::Clock::now() : Profile::Clock::time_point{};
-                if (valid && batch && try_rays && cached==17 && distance>step) {
+                if (valid && batch && try_rays && width==cached && (width==16 || width==17)) {
                     auto& owner=*reinterpret_cast<engine::graphics::Cull_Query_Owner*>(p->Query);
-                    ray_hit=rays.Publish(owner,&box);
-                    if (!ray_hit && !ordinal) {
-                        // Only the broad phase looks ahead. Replay the exact float
-                        // additions and the 17 already evaluated directions. The
-                        // actual query is recomputed and byte-checked on use.
+                    if (!ordinal && !rays.Pending()) {
+                        // Repeated float additions can put the last angle past
+                        // the endpoint. Use only the completed ring's directions.
+                        // The actual query is recomputed and byte-checked on use.
                         float boxes[8][17][6];
                         float ahead=distance;
                         bool complete=true;
                         for (auto& ring:boxes) {
                             if (!(ahead<radius)) { complete=false; break; }
-                            for (unsigned i=0;i<17;++i) {
+                            for (unsigned i=0;i<width;++i) {
                                 const auto future=candidate(angle,i,ahead);
                                 std::memcpy(ring[i],&future.box,sizeof future.box);
                             }
                             ahead+=step;
                         }
                         if (complete) {
-                            const auto* root=local ? region.Select_Rays(owner,boxes,position,step) : owner.Root;
-                            ray_hit=rays.Prepare(owner,boxes,root) && rays.Publish(owner,&box);
+                            const auto* root=local ? region.Select_Rays(owner,boxes,position,step,width) : owner.Root;
+                            try_rays=rays.Prepare(owner,boxes,root,width);
+                            if (!try_rays) Profile::Hit(Profile::PlaceInvalid);
+                        } else {
+                            try_rays=false;
+                            Profile::Hit(Profile::PlaceTail);
                         }
-                        if (!ray_hit) try_rays=false;
+                    }
+                    if (try_rays) {
+                        ray_hit=rays.Publish(owner,&box);
+                        if (ray_hit) {
+                            if (width==16) Profile::Hit(Profile::PlaceShort);
+                        } else if (rays.Overflowed()) {
+                            // Only this query is too dense. Do not prime a
+                            // four-angle batch across subsequent ray lanes.
+                            dense=true;
+                            Profile::Hit(Profile::PlaceDense);
+                        } else {
+                            try_rays=false;
+                            Profile::Hit(Profile::PlaceInvalid);
+                        }
                     }
                     if (ray_hit && mode_rays==2) {
                         if (!rays.Verify(owner,&box)) {
@@ -1042,7 +1059,7 @@ void Find_Free_Position_ZA(void* self,const float* position,float* output,void* 
                     // ahead. Every attempted candidate still publishes its own list
                     // and runs the model callbacks in the original order.
                     bool published = ray_hit;
-                    if (!published && batch && distance > step) {
+                    if (!published && !dense && batch && distance > step) {
                         auto& owner = *reinterpret_cast<engine::graphics::Cull_Query_Owner*>(p->Query);
                         published = queries.Publish(owner, &box);
                         if (!published && ordinal < 14 && ordinal + 3 < cached) {
@@ -1083,6 +1100,7 @@ void Find_Free_Position_ZA(void* self,const float* position,float* output,void* 
                 }
                 if(checked&&distance==0.0f)break;
             }
+            width=ordinal;
         }
     }
     record(0);

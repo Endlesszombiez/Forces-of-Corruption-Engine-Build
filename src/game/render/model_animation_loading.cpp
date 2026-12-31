@@ -1,4 +1,5 @@
 #include "game/anim/animation_catalog.hpp"
+#include "game/simulation/work_profile.hpp"
 #include "game/render/asset_manager_state.hpp"
 #include "game/render/model_access.hpp"
 #include "game/render/model_animations.hpp"
@@ -29,6 +30,7 @@ void Configure_Model(void* raw,void* result,void* model) {
     auto* type=Slot_YP<Type_Link_YP*(*)(void*)>(model,4)(model);
     while(type && type!=engine::graphics::Hierarchy_Type<Type_Link_YP>()) type=type->Parent;
     if(!type) return;
+    engine::simulation::Work_Profile::Span cost(engine::simulation::Work_Profile::AssetAnims);
     char drive[256],directory[256],base[256],extension[256],path[256],name[256];
     foundation::Split_Path(filename,drive,directory,base,extension);
     if(animation_name) foundation::Split_Path(animation_name,nullptr,nullptr,base,nullptr);
@@ -69,6 +71,7 @@ void Configure_Model(void* raw,void* result,void* model) {
 }
 namespace leaf {
 void* Load_Model_Animations_YP(const char* filename,const char* animation_name) {
+    engine::simulation::Work_Profile::Span cost(engine::simulation::Work_Profile::AssetModel);
     Load_Context context{filename,animation_name};
     return engine::graphics::Construct_Configured_Model(&context,[](void* raw)->void* {
         return Find_Load_Model_YI(*engine::graphics::Asset_Manager_Field<void*>(),static_cast<Load_Context*>(raw)->Filename);

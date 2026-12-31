@@ -44,13 +44,13 @@ void require(bool ok, std::source_location at = std::source_location::current())
 }
 
 struct Tree {
-    Entry entries[33]{};
-    Entry* pointers[33]{};
+    Entry entries[34]{};
+    Entry* pointers[34]{};
     Cull_Query_Node nodes[7]{};
     Cull_Query_Owner owner{nullptr, entries + 32, nodes};
 
     Tree() {
-        for (unsigned i = 0; i < 33; ++i) {
+        for (unsigned i = 0; i < 34; ++i) {
             pointers[i] = entries + i;
             if (i) entries[i].Query_Next = entries + i - 1;
         }
@@ -70,7 +70,7 @@ struct Tree {
 // Compare every native link, including stale links outside the current result.
 struct State {
     Entry* head;
-    std::array<Entry*, 33> links;
+    std::array<Entry*, 34> links;
     Cull_Query_Statistics stats;
 
     explicit State(const Tree& t) : head(t.owner.Results), stats(Cull_Statistics()) {
@@ -88,15 +88,17 @@ struct State {
     }
 };
 
-void prepare(Placement_Rays& batch, Tree& t, const Boxes& boxes, bool success = true) {
+void prepare(Placement_Rays& batch, Tree& t, const Boxes& boxes, unsigned angles = 17) {
     State before(t);
-    require(batch.Prepare(t.owner, boxes) == success);
+    require(batch.Prepare(t.owner, boxes, nullptr, angles));
+    require(batch.Pending() && !batch.Overflowed());
     before.check(t);
 }
 
 void reject(Placement_Rays& batch, Tree& t, const float* box) {
     State before(t);
     require(!batch.Publish(t.owner, box));
+    require(!batch.Pending() && !batch.Overflowed());
     before.check(t);
 }
 
@@ -105,18 +107,20 @@ void publish(Placement_Rays& batch, Tree& t, const float* box) {
     Build_Cull_Box_Chain(t.owner, box);
     State expected(t);
     before.restore(t);
-    require(batch.Publish(t.owner, box));
+    require(batch.Pending());
+    require(batch.Publish(t.owner, box) && !batch.Overflowed());
     expected.check(t);
     require(batch.Verify(t.owner, box));
     expected.check(t);
     ++checked;
 }
 
-void compare(Tree& t, const Boxes& boxes) {
+void compare(Tree& t, const Boxes& boxes, unsigned angles = 17) {
     Placement_Rays batch;
-    prepare(batch, t, boxes);
+    prepare(batch, t, boxes, angles);
     for (const auto& ring : boxes)
-        for (const auto& box : ring) publish(batch, t, box);
+        for (unsigned a = 0; a < angles; ++a) publish(batch, t, ring[a]);
+    require(!batch.Pending());
     reject(batch, t, boxes[0][0]);
 }
 
@@ -183,6 +187,16 @@ void guards() {
     State same(t);
     require(!batch.Publish(other, box) && other.Results == t.owner.Results);
     same.check(t);
+    require(!batch.Pending() && !batch.Overflowed());
+
+    for (unsigned width : {0u, 15u, 18u}) {
+        prepare(batch, t, boxes);
+        State before(t);
+        require(!batch.Prepare(t.owner, boxes, nullptr, width));
+        require(!batch.Pending() && !batch.Overflowed());
+        before.check(t);
+        reject(batch, t, box);
+    }
 
     prepare(batch, t, boxes);
     box[5] = -0.f; // Same value, different last byte in the input buffer.
@@ -210,17 +224,59 @@ void capacity() {
     root.Entries = {t.pointers, t.pointers + 32, t.pointers + 33};
     compare(t, boxes);
 
-    // Only the final lane has 33 hits. Discard the entire batch, including
-    // any unused lanes from a previously successful preparation.
-    ++root.Entries.Last;
-    root.Bounds[3] = 10;
-    t.entries[32].Bounds[0] = 5;
+    // Two distant, loose children add hits 33 and 34 under containment.
+    // The overflow in the left child must stay masked in its sibling.
+    root.Left = &t.nodes[1];
+    root.Right = &t.nodes[2];
+    for (unsigned i = 1; i <= 2; ++i) {
+        auto& child = t.nodes[i];
+        child.Left = child.Right = nullptr;
+        child.Bounds[0] = 5;
+        auto** begin = t.pointers + 31 + i;
+        child.Entries = {begin, begin + 1, begin + 1};
+    }
     Placement_Rays batch;
-    prepare(batch, t, boxes);
-    publish(batch, t, boxes[0][0]);
-    boxes[7][16][3] = 5;
-    prepare(batch, t, boxes, false);
-    reject(batch, t, boxes[0][0]);
+    for (unsigned width : {16u, 17u}) {
+        Boxes search{};
+        for (unsigned r = 0; r < 8; ++r) {
+            for (unsigned a = 0; a < 17; ++a) {
+                auto& b = search[r][a];
+                if (a == 16 || a == 3 || (r % 2 == 0 && a == 0) ||
+                    ((r == 2 || r == 7) && a == width - 1))
+                    b[3] = b[4] = b[5] = 1;
+            }
+        }
+        prepare(batch, t, search, width);
+        for (const auto& ring : search) {
+            for (unsigned a = 0; a < width; ++a) {
+                const auto& b = ring[a];
+                if (!b[3]) {
+                    publish(batch, t, b);
+                    continue;
+                }
+                State before(t);
+                require(batch.Pending() && !batch.Publish(t.owner, b));
+                require(batch.Overflowed());
+                before.check(t);
+                Build_Cull_Box_Chain(t.owner, b);
+                require(t.owner.Results == t.entries + 33);
+            }
+        }
+        require(!batch.Pending() && batch.Overflowed());
+        reject(batch, t, search[0][0]);
+
+        // A failed identity check takes precedence over overflow, and a
+        // mutation during scalar fallback invalidates the rest of the batch.
+        prepare(batch, t, search, width);
+        reject(batch, t, search[0][1]);
+        prepare(batch, t, search, width);
+        require(!batch.Publish(t.owner, search[0][0]) && batch.Overflowed());
+        ++Cull_Mutation;
+        reject(batch, t, search[0][1]);
+        prepare(batch, t, search, width);
+        ++Cull_Mutation;
+        reject(batch, t, search[0][0]);
+    }
 }
 
 void region_guards() {
@@ -238,6 +294,12 @@ void region_guards() {
     for (const auto& ring:boxes) for (const auto& box:ring) publish(batch,t,box);
     // A change to the last extent alone must invalidate the filtered view.
     boxes[7][16][3]=60;
+    for (unsigned width : {0u, 15u, 18u})
+        require(region.Select_Rays(t.owner,boxes,origin,1.f,width)==t.owner.Root);
+    require(region.Select_Rays(t.owner,boxes,origin,1.f,16)==root);
+    require(batch.Prepare(t.owner,boxes,root,16));
+    for (const auto& ring:boxes) for (unsigned a=0;a<16;++a) publish(batch,t,ring[a]);
+    require(!batch.Pending());
     root=region.Select_Rays(t.owner,boxes,origin,1.f);
     require(root==t.owner.Root);
     require(batch.Prepare(t.owner,boxes,root));
@@ -247,6 +309,10 @@ void region_guards() {
     require(moved.Select_Rays(t.owner,boxes,origin,1.f)!=t.owner.Root);
     ++Cull_Mutation;
     require(moved.Select_Rays(t.owner,boxes,origin,1.f)==t.owner.Root);
+    Placement_Region replaced;
+    require(replaced.Select_Rays(t.owner,boxes,origin,1.f,16)!=t.owner.Root);
+    t.owner.Root = t.nodes + 2;
+    require(replaced.Select_Rays(t.owner,boxes,origin,1.f,16)==t.owner.Root);
 }
 
 void randomized() {
@@ -277,6 +343,7 @@ void randomized() {
             }
         }
         compare(t, boxes);
+        compare(t, boxes, 16);
     }
 }
 }

@@ -19,6 +19,7 @@ class Placement_Region {
         unsigned used, count;
         float low[3], high[3], extent[3];
         const Cull_Query_Owner* source;
+        const Node* source_root;
         std::uint64_t epoch;
         Node* root;
 
@@ -76,7 +77,8 @@ class Placement_Region {
             index->root = nullptr;
         }
         auto& region = *index;
-        if (region.root && (region.source != &owner || region.epoch != Cull_Mutation)) {
+        if (region.root && (region.source != &owner || region.source_root != owner.Root ||
+                            region.epoch != Cull_Mutation)) {
             disabled = true;
             return owner.Root;
         }
@@ -93,6 +95,7 @@ class Placement_Region {
         region.extent[2] = first[5];
         region.used = region.count = 0;
         region.source = &owner;
+        region.source_root = owner.Root;
         region.epoch = Cull_Mutation;
         if (!covered(region)) { disabled = true; return owner.Root; }
         if (!region.Copy(owner.Root, region.root) || !region.root || region.root == owner.Root) {
@@ -111,11 +114,11 @@ public:
         });
     }
     const Node* Select_Rays(Cull_Query_Owner& owner, const float (&boxes)[8][17][6],
-                            const float* origin, float step) noexcept {
-        if (disabled) return owner.Root;
+                            const float* origin, float step, unsigned angles=17) noexcept {
+        if (disabled || (angles!=16 && angles!=17)) return owner.Root;
         return Select_Region(owner,boxes[0][0],origin,step,[&](const Index& region) {
             for (const auto& ring:boxes)
-                for (const auto& box:ring) if (!region.Covers(box)) return false;
+                for (unsigned a=0;a<angles;++a) if (!region.Covers(ring[a])) return false;
             return true;
         });
     }

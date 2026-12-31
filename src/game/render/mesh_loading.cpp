@@ -1,4 +1,5 @@
 #include "mesh_loading.hpp"
+#include "game/simulation/work_profile.hpp"
 #include "vertex_batch.hpp"
 #include "game/application/development_session.hpp"
 #include <chrono>
@@ -258,7 +259,12 @@ bool Load_Mesh_Chunks(void* object,ChunkReaderClass* reader,void* source){
  if(!object||!reader)return false;auto* mesh=static_cast<alD3dMesh*>(object);
  const auto init=model::Initialize_Vertex_Types();if(FAILED(init))throw std::bad_alloc();
  Staged_Mesh next(new alD3dMesh);if(!Parse(*next,*reader,source))return false;
- if(Is_Render_Thread()){if(FAILED(Upload_Mesh_Storage(next.get())))return false;Commit(*mesh,*next);return true;}
+ if(Is_Render_Thread()){
+  const engine::simulation::Work_Profile::Sample upload_time;
+  const auto status=Upload_Mesh_Storage(next.get());
+  upload_time.Finish(engine::simulation::Work_Profile::AssetUpload);
+  if(FAILED(status))return false;Commit(*mesh,*next);return true;
+ }
  if(!std::atomic_ref<std::uint32_t>(mesh->RefCount).load(std::memory_order_acquire))return false;
  auto job=std::unique_ptr<Pending_Load>(new Pending_Load(mesh,std::move(next)));Enqueue_Before(Complete_Load,job.get());job.release();return true;
 }
@@ -294,6 +300,7 @@ std::uintptr_t Read_Mesh_Index_Chunk(void* object,void* reader){
  if(mesh.Indices)mesh.Indices->Release();mesh.Indices=buffer.Take();return 0;
 }
 alD3dMesh* Create_Loaded_Mesh(ChunkReaderClass* reader,void* source){
+ engine::simulation::Work_Profile::Span cost(engine::simulation::Work_Profile::AssetMesh);
  auto mesh=std::unique_ptr<alD3dMesh>(new alD3dMesh);mesh->AddRef();if(!Load_Mesh_Chunks(mesh.get(),reader,source))return nullptr;return mesh.release();
 }
 void Read_Mesh_General_Chunk(void* object,void* reader){Read_Converted_Chunk(object,reader,144);}

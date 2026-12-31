@@ -22,6 +22,11 @@ TIMED_FIELDS = (
     'opens',
     'reads',
 )
+ASSET_TIMED_FIELDS = (
+    'asset_model', 'asset_anims', 'asset_open', 'asset_read', 'asset_clone',
+    'asset_material', 'asset_shader', 'asset_texture', 'asset_mesh', 'asset_upload',
+)
+RAY_DETAIL_FIELDS = ('place_short', 'place_dense', 'place_invalid', 'place_tail')
 COUNT_ONLY_FIELDS = (
     'place_attempts',
     'place_bounds',
@@ -90,13 +95,8 @@ def _ns_to_ms(ns, label):
 
 
 def analyze(log, ticks=DEFAULT_TICKS, *, require_spawn_work=None, placement_rays=None):
-    counts = COUNT_ONLY_FIELDS
-    required = REQUIRED_FIELDS
-    if placement_rays is not None:
-        if placement_rays not in PLACEMENT_MODES:
-            raise ValueError(f'Invalid placement ray mode {placement_rays!r}')
-        counts += RAY_FIELDS
-        required += tuple(key for name in RAY_FIELDS for key in (name, f'{name}_calls')) + ('place_digest',)
+    if placement_rays is not None and placement_rays not in PLACEMENT_MODES:
+        raise ValueError(f'Invalid placement ray mode {placement_rays!r}')
     selected = _validate_ticks(ticks)
     wanted = set(selected)
     if require_spawn_work is None:
@@ -130,9 +130,25 @@ def analyze(log, ticks=DEFAULT_TICKS, *, require_spawn_work=None, placement_rays
     if missing_ticks:
         raise ValueError(f'Incomplete requested ticks: {missing_ticks}')
 
+    # A single duration or call count opts the entire selected window into
+    # its group. Historical traces omit whole groups, never individual keys.
+    def present(names):
+        return any(name in row or f'{name}_calls' in row for row in rows.values() for name in names)
+
+    assets = ASSET_TIMED_FIELDS if present(ASSET_TIMED_FIELDS) else ()
+    details = RAY_DETAIL_FIELDS if placement_rays is not None and present(RAY_DETAIL_FIELDS) else ()
+    rays_required = RAY_FIELDS if placement_rays is not None else ()
+    timed = TIMED_FIELDS + assets
+    counts = COUNT_ONLY_FIELDS + rays_required + details
+    required = REQUIRED_FIELDS + tuple(
+        key for name in assets + rays_required + details for key in (name, f'{name}_calls')
+    )
+    if placement_rays is not None:
+        required += ('place_digest',)
+
     by_tick = {}
-    agg_ns = dict.fromkeys(TIMED_FIELDS, 0)
-    agg_calls = dict.fromkeys(TIMED_FIELDS, 0)
+    agg_ns = dict.fromkeys(timed, 0)
+    agg_calls = dict.fromkeys(timed, 0)
     agg_counts = {f'{name}_calls': 0 for name in counts}
 
     for tick in selected:
@@ -143,12 +159,12 @@ def analyze(log, ticks=DEFAULT_TICKS, *, require_spawn_work=None, placement_rays
         for name in counts:
             if row[name] != 0:
                 raise ValueError(f'Unexpected nonzero duration for count-only {name} at tick {tick}')
-        for name in TIMED_FIELDS:
+        for name in timed:
             if row[name] > 0 and row[f'{name}_calls'] == 0:
                 raise ValueError(f'Nonzero duration with zero calls for {name} at tick {tick}')
 
-        tick_ms = {name: _ns_to_ms(row[name], f'{name}@{tick}') for name in TIMED_FIELDS}
-        tick_calls = {name: row[f'{name}_calls'] for name in TIMED_FIELDS}
+        tick_ms = {name: _ns_to_ms(row[name], f'{name}@{tick}') for name in timed}
+        tick_calls = {name: row[f'{name}_calls'] for name in timed}
         tick_counts = {f'{name}_calls': row[f'{name}_calls'] for name in counts}
         by_tick[str(tick)] = dict(
             sync=tick,
@@ -166,8 +182,13 @@ def analyze(log, ticks=DEFAULT_TICKS, *, require_spawn_work=None, placement_rays
                 raise ValueError(f'Incorrect placement verification count at tick {tick}')
             if placement_rays == '0' and rays:
                 raise ValueError(f'Unexpected placement rays at tick {tick}')
+            if details:
+                if row['place_short_calls'] > rays:
+                    raise ValueError(f'Short-ring hits exceed successful placement rays at tick {tick}')
+                if row['place_dense_calls'] > row['place_fallback_calls']:
+                    raise ValueError(f'Dense queries exceed placement fallbacks at tick {tick}')
             by_tick[str(tick)]['place_digest'] = row['place_digest']
-        for name in TIMED_FIELDS:
+        for name in timed:
             agg_ns[name] += row[name]
             agg_calls[name] += row[f'{name}_calls']
         for key, value in tick_counts.items():
@@ -178,7 +199,7 @@ def analyze(log, ticks=DEFAULT_TICKS, *, require_spawn_work=None, placement_rays
 
     aggregate = dict(
         tick_count=len(selected),
-        inclusive_ms={name: _ns_to_ms(agg_ns[name], f'aggregate.{name}') for name in TIMED_FIELDS},
+        inclusive_ms={name: _ns_to_ms(agg_ns[name], f'aggregate.{name}') for name in timed},
         calls=agg_calls,
         counts=agg_counts,
     )

@@ -21,7 +21,8 @@ class Placement_Rays {
         Entry* entries[Capacity][Rings][Angles];
     };
     std::unique_ptr<Scratch> data;
-    unsigned next=Rings*Angles;
+    unsigned ring=Rings, direction=0, width=Angles;
+    bool overflow=false;
     const Owner* source=nullptr;
     const Node* root=nullptr;
     std::uint64_t epoch=0;
@@ -29,6 +30,7 @@ class Placement_Rays {
 
     struct Ray {
         Box_Packet halves[2];
+        unsigned available=255;
         template<bool IsNode>
         unsigned Match(const float* bounds,unsigned active,unsigned& inside) const noexcept {
             unsigned lo=inside&15, hi=inside>>4;
@@ -38,7 +40,11 @@ class Placement_Rays {
             return a|(b<<4);
         }
         bool Visit(const Node& node, unsigned active, unsigned inside, Scratch& out,
-                   unsigned angle, unsigned depth) const noexcept {
+                   unsigned angle, unsigned depth) noexcept {
+            // A previous sibling may have saturated some contained lanes.
+            active&=available;
+            if (!active) return true;
+            inside&=active;
             if (depth>64) return false;
             if (!node.Left && !node.Right && node.Entries.First==node.Entries.Last) return true;
             active=Match<true>(node.Bounds,active,inside);
@@ -49,8 +55,15 @@ class Placement_Rays {
                 while (hits) {
                     const unsigned r=std::countr_zero(hits);
                     auto& count=out.counts[r][angle];
-                    if (count==Capacity) return false;
-                    out.entries[count++][r][angle]=entry;
+                    if (count==Capacity) {
+                        ++count; // One past capacity marks this query for scalar fallback.
+                        available&=~(1u<<r);
+                        active&=available;
+                        if (!active) return true;
+                        inside&=active;
+                    } else {
+                        out.entries[count++][r][angle]=entry;
+                    }
                     hits&=hits-1;
                 }
             }
@@ -81,16 +94,24 @@ class Placement_Rays {
     }
 
 public:
-    bool Prepare(const Owner& owner,const Boxes& boxes,const Node* local=nullptr) noexcept {
-        next=Rings*Angles;
+    bool Pending() const noexcept { return ring<Rings; }
+    bool Overflowed() const noexcept { return overflow; }
+
+    bool Prepare(const Owner& owner,const Boxes& boxes,const Node* local=nullptr,
+                 unsigned angles=Angles) noexcept {
+        ring=Rings;
+        overflow=false;
+        if (angles!=16 && angles!=Angles) return false;
         controls=_mm_getcsr()&~0x3fu;
         if (!owner.Root || (controls&_MM_MASK_MASK)!=_MM_MASK_MASK) return false;
         if (!data) data.reset(new(std::nothrow) Scratch);
         if (!data) return false;
         auto& out=*data;
-        std::memcpy(out.boxes,boxes,sizeof boxes);
+        // The unused final direction may be uninitialized on 16-angle searches.
+        for (unsigned r=0;r<Rings;++r)
+            std::memcpy(out.boxes[r],boxes[r],angles*sizeof boxes[r][0]);
         std::memset(out.counts,0,sizeof out.counts);
-        for (unsigned angle=0;angle<Angles;++angle) {
+        for (unsigned angle=0;angle<angles;++angle) {
             Ray ray;
             for (unsigned half=0;half<2;++half) {
                 const unsigned r=half*4;
@@ -101,20 +122,29 @@ public:
         source=&owner;
         root=owner.Root;
         epoch=Cull_Mutation;
-        next=0;
+        width=angles;
+        ring=direction=0;
         return true;
     }
     bool Publish(Owner& owner,const void* box) noexcept {
-        if (next==Rings*Angles) return false;
-        const unsigned r=next/Angles,a=next%Angles;
+        overflow=false;
+        if (!Pending()) return false;
+        const unsigned r=ring,a=direction;
         if (&owner!=source || epoch!=Cull_Mutation || owner.Root!=root ||
             (_mm_getcsr()&~0x3fu)!=controls || std::memcmp(box,data->boxes[r][a],sizeof(float)*6)) {
-            next=Rings*Angles;
+            ring=Rings;
             return false;
         }
-        ++next;
-        Entry* head=nullptr;
+        if (++direction==width) {
+            direction=0;
+            ++ring;
+        }
         const unsigned count=data->counts[r][a];
+        if (count>Capacity) {
+            overflow=true;
+            return false;
+        }
+        Entry* head=nullptr;
         for (unsigned i=0;i<count;++i) {
             auto* entry=data->entries[i][r][a];
             entry->Query_Next=head;

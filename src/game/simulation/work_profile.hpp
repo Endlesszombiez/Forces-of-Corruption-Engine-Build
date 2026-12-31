@@ -17,7 +17,10 @@ public:
         LuaSpawn, SpawnCreate, Construct, InitModel, InitBehaviors, InitScript,
         SpawnAssets, SpawnPlace, SpawnTeam, SpawnPublish, SpawnNeighbors, PlaceAttempts, PlaceBounds,
         PoseSources, PoseTargets, PlaceRays, PlaceVerified, PlaceFallback,
-        PlaceQuerySample, PlaceBoundsSample, PlaceTestSample, Count
+        PlaceQuerySample, PlaceBoundsSample, PlaceTestSample,
+        PlaceShort, PlaceDense, PlaceInvalid, PlaceTail,
+        AssetModel, AssetAnims, AssetOpen, AssetRead, AssetClone,
+        AssetMaterial, AssetShader, AssetTexture, AssetMesh, AssetUpload, Count
     };
 private:
     inline static thread_local Work_Profile* active=nullptr;
@@ -116,9 +119,12 @@ public:
             "lua_spawn","spawn_create","construct","init_model","init_behaviors","init_script",
             "spawn_assets","spawn_place","spawn_team","spawn_publish","spawn_neighbors","place_attempts","place_bounds",
             "pose_sources","pose_targets","place_rays","place_verified","place_fallback",
-            "place_query_sample","place_bounds_sample","place_test_sample"};
+            "place_query_sample","place_bounds_sample","place_test_sample",
+            "place_short","place_dense","place_invalid","place_tail",
+            "asset_model","asset_anims","asset_open","asset_read","asset_clone",
+            "asset_material","asset_shader","asset_texture","asset_mesh","asset_upload"};
         static_assert(sizeof names/sizeof *names==Count);
-        char line[4096];
+        char line[8192];
         int pos=std::snprintf(line,sizeof line,"Fork work sync=%u",tick);
         for (unsigned i=0;i<Count;++i) {
             const int n=std::snprintf(line+pos,sizeof line-pos," %s=%lld %s_calls=%u",

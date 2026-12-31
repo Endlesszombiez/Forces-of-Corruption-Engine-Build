@@ -7,7 +7,9 @@ import tempfile
 import unittest
 
 from analyze_spawn_waves import (
+    ASSET_TIMED_FIELDS,
     COUNT_ONLY_FIELDS,
+    RAY_DETAIL_FIELDS,
     DEFAULT_TICKS,
     TIMED_FIELDS,
     analyze,
@@ -123,7 +125,69 @@ def placement_row(sync, rays=0, verified=0, fallback=0, **overrides):
     return work_row(sync, **fields)
 
 
+def empty_counters(names):
+    return {key: 0 for name in names for key in (name, f'{name}_calls')}
+
+
 class SpawnWaves(unittest.TestCase):
+    def test_optional_asset_timings(self):
+        assets = empty_counters(ASSET_TIMED_FIELDS)
+        first = dict(assets, asset_model=1_250_000, asset_model_calls=1, asset_anims_calls=3)
+        second = dict(assets, asset_model=500_000, asset_model_calls=2, asset_upload=250_000,
+                      asset_upload_calls=1)
+        report = analyze(work_row(500, **first) + work_row(501, **second) + SHUTDOWN, [500, 501])
+        self.assertEqual(report['by_tick']['500']['inclusive_ms']['asset_model'], 1.25)
+        self.assertEqual(report['aggregate']['inclusive_ms']['asset_model'], 1.75)
+        self.assertEqual(report['aggregate']['inclusive_ms']['asset_upload'], .25)
+        self.assertEqual(report['aggregate']['calls']['asset_model'], 3)
+        self.assertEqual(report['aggregate']['calls']['asset_anims'], 3)
+        self.assertNotIn('place_short_calls', report['aggregate']['counts'])
+        # Unselected ticks cannot change the schema of a historical report.
+        old = work_row(500)
+        self.assertEqual(analyze(old + work_row(501, **second) + SHUTDOWN, [500]),
+                         analyze(old + SHUTDOWN, [500]))
+
+    def test_optional_placement_counts(self):
+        details = dict(empty_counters(RAY_DETAIL_FIELDS), place_short_calls=2, place_dense_calls=1,
+                       place_invalid_calls=1, place_tail_calls=1)
+        first = placement_row(500, 2, 2, 5, **details)
+        second = placement_row(501, **empty_counters(RAY_DETAIL_FIELDS))
+        report = analyze(first + second + SHUTDOWN, [500, 501], placement_rays='verify')
+        for name in RAY_DETAIL_FIELDS:
+            key = f'{name}_calls'
+            self.assertEqual(report['by_tick']['500']['counts'][key], details[key])
+            self.assertEqual(report['aggregate']['counts'][key], details[key])
+            self.assertNotIn(name, report['aggregate']['inclusive_ms'])
+        self.assertNotIn('asset_model', report['aggregate']['calls'])
+        self.assertNotIn('place_short_calls', analyze(first + SHUTDOWN, [500])['aggregate']['counts'])
+        combined = placement_row(500, 2, 2, 5, **details, **empty_counters(ASSET_TIMED_FIELDS))
+        both = analyze(combined + SHUTDOWN, [500], placement_rays='verify')
+        self.assertIn('asset_model', both['aggregate']['calls'])
+        self.assertEqual(both['aggregate']['counts']['place_short_calls'], 2)
+
+    def test_partial_or_invalid_optional_counters(self):
+        assets = empty_counters(ASSET_TIMED_FIELDS)
+        details = empty_counters(RAY_DETAIL_FIELDS)
+        for fields in (assets, details):
+            # Both a single missing key and a lone receipt (including a
+            # zero-valued calls-only field) must invalidate the entire bundle.
+            for key in fields:
+                partial = fields.copy()
+                del partial[key]
+                for invalid in ({key: 0}, partial):
+                    with self.subTest(key=key), self.assertRaises(ValueError):
+                        analyze(placement_row(500, 1, **invalid) + SHUTDOWN, [500], placement_rays='1')
+            for first, second in (({}, fields), (fields, {})):
+                with self.assertRaises(ValueError):
+                    analyze(placement_row(500, 1, **first) + placement_row(501, 1, **second) + SHUTDOWN,
+                            [500, 501], placement_rays='1')
+        for invalid in (dict(assets, asset_shader=1), dict(details, place_invalid=1),
+                        dict(details, place_tail=1), dict(details, place_short_calls=2),
+                        dict(details, place_dense_calls=2)):
+            with self.subTest(fields=invalid), self.assertRaises(ValueError):
+                analyze(placement_row(500, 1, 0, 1, **invalid) + SHUTDOWN, [500], placement_rays='1')
+
+
     def test_placement_modes_and_digest(self):
         for mode, rays, verified in [('0', 0, 0), ('1', 2, 0), ('verify', 2, 2)]:
             log = placement_row(500, rays, verified, 3) + placement_row(501, place_digest=0) + SHUTDOWN

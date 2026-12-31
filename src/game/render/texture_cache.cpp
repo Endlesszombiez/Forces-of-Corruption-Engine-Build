@@ -1,4 +1,5 @@
 #include "game/render/texture_cache.hpp"
+#include "game/simulation/work_profile.hpp"
 #include "game/render/texture.hpp"
 #include "game/render/texture_loading.hpp"
 #include "game/render/asset_paths.hpp"
@@ -31,6 +32,7 @@ alD3dTexture* Texture_Cache::Find_Load(const char* name,bool fallback,bool mipma
     const auto key=Asset_Basename(requested.c_str());auto found=Textures.find(key);
     if(found!=Textures.end())return found->second;
     if(kind!=0 && kind!=1)return nullptr;
+    engine::simulation::Work_Profile::Span cost(engine::simulation::Work_Profile::AssetTexture);
     // Reserve the cache entry before loading. Once creation is queued, no
     // container allocation may fail and strand a queued pointer to freed data.
     auto inserted=Textures.emplace(key,nullptr).first;

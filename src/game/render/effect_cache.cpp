@@ -1,4 +1,5 @@
 #include "game/render/effect_cache.hpp"
+#include "game/simulation/work_profile.hpp"
 #include "game/render/effect_compilation.hpp"
 #include "game/render/effect_state_manager.hpp"
 #include "game/render/effect_lifecycle.hpp"
@@ -57,6 +58,7 @@ std::size_t Effect_Search_Path_Count() noexcept{return Paths().Values.size();}
 const std::string& Effect_Search_Path(std::size_t index){return Paths().Values.at(index);}
 HRESULT Load_Cached_Effect_File(const char* name,const char* extension,const Effect_Load_Options& options,alD3dEffect** output) noexcept {
     if(!output)return E_POINTER;*output=nullptr;if(!name||!extension)return E_POINTER;
+    engine::simulation::Work_Profile::Span cost(engine::simulation::Work_Profile::AssetShader);
     HRESULT result=S_OK;
     try {std::string suffix=name;suffix+=extension;std::string candidate=suffix;FileClass file(candidate);bool opened=file.Open(FILE_ACCESS_READ,false);
         if(!opened)for(const auto& prefix:Paths().Values){candidate=prefix+suffix;if(file.Open_Name(candidate.c_str(),FILE_ACCESS_READ,false,false)){opened=true;break;}}
