@@ -12,6 +12,7 @@ PAGE = schema('sky page', 'sync entries parts skipped age')
 INPUTS = schema('sky inputs', 'serial frozen lights reads skipped pinned shared uses bypass invalid disabled')
 GEOMETRY = schema('sky geometry', 'sync serial generation bound submitted first last')
 POSE = schema('sky draws', 'sync serial generation count')
+FACING = schema('sky facing', 'sync serial generation projected relative fallback')
 LEASE = re.compile(r'Fork sky lease serial=\d+ reason=(movie|page|identity|resources|state)')
 
 
@@ -52,13 +53,13 @@ def validate(log):
             require(row['sync'] not in pages and 0 < row['entries'] <= 32 and row['age'] < 30
                     and row['entries'] <= row['parts'] <= 512, 'Invalid ' + line)
             pages[row['sync']] = row
-        elif line.startswith(('Fork sky inputs', 'Fork sky geometry', 'Fork sky draws', 'Fork sky lease')):
+        elif line.startswith(('Fork sky inputs', 'Fork sky geometry', 'Fork sky draws', 'Fork sky facing', 'Fork sky lease')):
             kind = line.split()[2]
-            pattern = dict(inputs=INPUTS, geometry=GEOMETRY, draws=POSE, lease=LEASE).get(kind)
+            pattern = dict(inputs=INPUTS, geometry=GEOMETRY, draws=POSE, facing=FACING, lease=LEASE).get(kind)
             require(pattern and pattern.fullmatch(line) and kind not in pending, 'Malformed or duplicate ' + line)
             if not pending and kind in ('inputs', 'lease'):
                 presented = False
-            require(presented == (kind in ('geometry', 'draws')), 'Misplaced ' + line)
+            require(presented == (kind in ('geometry', 'draws', 'facing')), 'Misplaced ' + line)
             pending[kind] = fields(line)
         elif match := overlap.TICK.fullmatch(line):
             sync, start, end = map(int, match.groups())
@@ -77,7 +78,17 @@ def validate(log):
                 reason = pending['lease']['reason']
                 totals[reason] += 1
                 require(reason == 'movie' or not g, 'Rejected sky lease was used')
+            facing = pending.get('facing')
             pending.clear()
+            if facing:
+                oriented = facing['projected'] + facing['relative']
+                require(facing['generation'] == f['generation'] and facing['sync'] == f['sync']
+                        and oriented + facing['fallback'] > 0
+                        and oriented <= f.get('derived_worlds', 0)
+                        and (not oriented or g and oriented <= g['submitted'])
+                        and i and oriented + facing['fallback'] <= i['uses'],
+                        'Invalid camera-dependent sky submission')
+                totals.update({k: facing[k] for k in ('projected', 'relative', 'fallback')})
             if p:
                 require(p['sync'] == f['sync'] and p['generation'] == f['generation']
                         and 0 < p['count'] <= f.get('tick_worlds', 0), 'Invalid sky pose receipts')
@@ -93,6 +104,11 @@ def validate(log):
                 check_geometry(f, i, g)
                 totals['frames'] += 1
                 totals['submitted'] += g['submitted']
+                if facing and p and not (i['pinned'] or i['invalid'] or i['disabled'] or i['bypass']):
+                    count = facing['projected'] + facing['relative'] + p['count']
+                    require(count <= g['submitted'], 'Sky submissions counted twice')
+                    if count == g['submitted'] == i['uses'] and not facing['fallback']:
+                        totals['covered'] += 1
                 if f['inside']:
                     times.append((f['sync'] + 1, g))
             else:

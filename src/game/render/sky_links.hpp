@@ -45,9 +45,10 @@ void Publish(const Model& m,Id root) noexcept {
     auto& page=journal->facing;
     const auto count=tick_attachments::Count(m.Children);
     if (count>tick_attachments::child_limit) return;
-    for (unsigned i=0;i<count && page.count<Sky_Bones::limit;++i) {
+    for (unsigned i=0;i<count;++i) {
         Sky_Bones::Entry e{};
         if (!Describe(m,i,root,e)) continue;
+        if (page.count==Sky_Bones::limit) { ++page.overflow; continue; }
         e.dirty=!!(m.Flags[0]&0x20);
         if (!e.dirty) {
             const auto* rows=m.Skeleton->Matrices[0].First;
@@ -55,6 +56,7 @@ void Publish(const Model& m,Id root) noexcept {
             e.source.Base(rows[e.key.bone].Row[0],rows[e.parent].Row[0]);
             e.ready=true;
         }
+        page.displays[page.count]={};
         page.entries[page.count++]=e;
     }
 }

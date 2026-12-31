@@ -34,6 +34,24 @@ class SkyFrames(unittest.TestCase):
         totals = validate(log)
         self.assertEqual((totals['inside'], totals['pinned'], totals['submitted']), (1, 2, 10))
 
+    def test_facing_draws(self):
+        line = 'Fork sky facing sync=123 serial=1 generation=4 projected=1 relative=1 fallback=0\n'
+        log = CATALOGUE + display().replace('count=2', 'count=4').replace('Fork replay', line + 'Fork replay') + tick()
+        totals = validate(log)
+        self.assertEqual((totals['projected'], totals['relative'], totals['covered']), (1, 1, 1))
+        partial = validate(log.replace('relative=1 fallback=0', 'relative=0 fallback=1'))
+        self.assertEqual(partial['fallback'], 1)
+        self.assertNotIn('covered', partial)
+        for bad in [line + line, line.replace('serial=1', 'serial=2'), line.replace('sync=123', 'sync=124'),
+                    line.replace('generation=4', 'generation=5'), line.replace('relative=1', 'relative=2'),
+                    line.replace('projected=1 relative=1', 'projected=0 relative=0')]:
+            with self.assertRaises(RuntimeError):
+                validate(log.replace(line, bad))
+        for bad in [log.replace('derived_worlds=2', 'derived_worlds=1'),
+                    log.replace('bound=6 submitted=6', 'bound=5 submitted=5')]:
+            with self.assertRaises(RuntimeError):
+                validate(bad)
+
     def test_corruption(self):
         for old, new in [('entries=4', 'entries=0'), ('age=0', 'age=30'), ('shared=6', 'shared=7'),
                          ('bound=6', 'bound=4'), ('submitted=6', 'submitted=0'), ('last=380', 'last=445'),

@@ -23,6 +23,8 @@ struct History {
     Id next_id=0, serial=0;
     Views views;
     sky_facing::Recipe facing[tick_transforms::Sky_Bones::limit];
+    unsigned facing_slot[tick_transforms::Sky_Bones::limit];
+    int facing_bone[tick_transforms::Sky_Bones::limit];
 };
 inline thread_local std::unique_ptr<History> history;
 inline thread_local Id epoch=1;
@@ -105,7 +107,7 @@ class Scene {
     unsigned draws=0, matched=0, owner_draws=0;
     bool sky=false;
     unsigned sky_direct=0,sky_prepared=0,fixed_sky=0;
-    unsigned facing_count=0,facing_changed=0,facing_full=0;
+    unsigned facing_count=0,facing_changed=0,facing_full=0,facing_repeated=0;
     unsigned qualified=0,clean=0,lazy=0,unbound=0;
     unsigned sourced=0, derived=0, revised=0, absent=0, endpoints_used=0, tick_samples=0;
     unsigned queued_lasers=0, laser_draws=0, laser_used=0, laser_checked=0;
@@ -132,8 +134,8 @@ public:
         if (queued_lasers || laser_draws)
             std::fprintf(stderr,"Fork lasers sync=%u queued=%u draws=%u prepared=%u checked=%u fallback=%u\n",
                 tick,queued_lasers,laser_draws,laser_used,laser_checked,laser_draws-laser_used);
-        if (sky) std::fprintf(stderr,"Fork sky worker sync=%u prepared=%u oriented=%u changed=%u full=%u\n",
-                              tick,sky_prepared,facing_count,facing_changed,facing_full);
+        if (sky) std::fprintf(stderr,"Fork sky worker sync=%u prepared=%u oriented=%u changed=%u full=%u repeated=%u\n",
+                              tick,sky_prepared,facing_count,facing_changed,facing_full,facing_repeated);
         if (sky) std::fprintf(stderr,
             "Fork sky capture sync=%u direct=%u sealed=%u invalid=%u revised=%u missing=%u derived=%u endpoints=%u interpolated=%u\n",
             tick,sky_direct,clean,unbound,revised,absent,derived,endpoints_used,tick_samples);
@@ -181,7 +183,19 @@ public:
             e.from=e.to=now;
             e.serial=0;
         }
-        if (e.serial==h.serial) return;
+        if (e.serial==h.serial) {
+            // Multiple submeshes can read the same transform. A later
+            // rejected or rebound child must not inherit an earlier lease.
+            if (sky && e.index<input->count && input->data->poses[e.index].facing) {
+                const auto* b=tick_transforms::binding;
+                const auto* link=tick_transforms::Binding::Applies(owner,object) ? b->Facing() : nullptr;
+                const auto slot=input->data->poses[e.index].facing-1;
+                if (!link || link->key.root!=b->facing_root || !b->facing_root ||
+                    h.facing_slot[slot]!=b->Ordinal() || link->key.bone!=h.facing_bone[slot] ||
+                    (renderable->Flags[1]&(2u|8u))) e.frozen=0;
+            }
+            return;
+        }
         Pose pose{e.id,e.from,e.to};
         if (const auto* table=tick_transforms::Published(mode_key,generation,tick)) {
             const auto& journal=*tick_transforms::journal;
@@ -204,12 +218,19 @@ public:
             if (sky_layer && valid && scoped && !value && !exact &&
                 tick_transforms::binding->facing_root==k.root && k.root &&
                 !(renderable->Flags[1]&(2u|8u))) {
-                const auto& recipe=tick_transforms::binding->facing;
-                Matrix check;
+                auto recipe=tick_transforms::binding->facing;
+                auto& page=tick_transforms::journal->facing;
+                const auto* entry=page.Find(k,tick_transforms::binding->Ordinal());
+                using Continuation=sky_facing::Continuation;
+                const auto match=entry ? page.displays[entry-page.entries].Resolve(recipe,now.row) :
+                                         Continuation::Different;
                 if (facing_count==tick_transforms::Sky_Bones::limit) ++facing_full;
-                else if (!recipe.Expand(check.row) || std::memcmp(&check,&now,sizeof now)) ++facing_changed;
+                else if (match==Continuation::Different) ++facing_changed;
                 else {
+                    facing_repeated+=match==Continuation::Repeated;
                     h.facing[facing_count]=recipe;
+                    h.facing_slot[facing_count]=tick_transforms::binding->Ordinal();
+                    h.facing_bone[facing_count]=k.bone;
                     pose.facing=++facing_count;
                     pose.previous=pose.current=now;
                     pose.id=e.id|tick_transforms::animated;
@@ -244,6 +265,10 @@ public:
                 else ++derived;
             }
         }
+        // Never interpolate display history across an unresolved sky
+        // orientation, binding change or material callback. Keep the
+        // ordinary task's exact, current camera-dependent transform.
+        if (sky && !(pose.id&(tick_transforms::tag|tick_transforms::animated))) return;
         // Current endpoints travel straight to the graphics tape. Do not
         // submit a fake interpolation job or count this as visual motion.
         if (fraction<1) {

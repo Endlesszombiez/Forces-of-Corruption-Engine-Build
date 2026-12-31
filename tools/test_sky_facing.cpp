@@ -65,6 +65,33 @@ void Equations() {
     r.offset=1;
     r.axis[1]=std::numeric_limits<float>::quiet_NaN();
     CHECK(!r.Expand(actual));
+
+    // A repeat starts with the previously computed axis. Find a camera
+    // direction whose normalization changed its low bits on this CPU.
+    bool repeated=false;
+    for (unsigned i=1;i<=64 && !repeated;++i) {
+        r={};
+        r.kind=6;
+        r.axis[2]=1;
+        r.view[5]=1;
+        r.view[3]=float(i);
+        r.view[7]=5;
+        r.view[11]=11;
+        CHECK(r.Expand(actual));
+        sky_facing::Continuation history;
+        CHECK(history.Resolve(r,actual)==sky_facing::Continuation::Original);
+        auto next=r;
+        next.view[3]+=3;
+        auto reference=next;
+        for (unsigned j=0;j<3;++j) reference.axis[j]=actual[j*4+2];
+        CHECK(reference.Expand(actual));
+        const auto match=history.Resolve(next,actual);
+        CHECK(match!=sky_facing::Continuation::Different);
+        repeated=match==sky_facing::Continuation::Repeated;
+        actual[11]+=4;
+        CHECK(history.Resolve(next,actual)==sky_facing::Continuation::Different);
+    }
+    CHECK(repeated);
 }
 
 template<class T> struct Array { T *First,*Last,*End; };
@@ -227,7 +254,7 @@ void Publication() {
         --wrong.bone;
         CHECK(!page.Find(wrong,0));
         for (unsigned i=0;i<tt::Sky_Bones::limit+4;++i) sky_links::Publish(m,id+i+1);
-        CHECK(page.count==tt::Sky_Bones::limit && page.Find(key,0)==entry);
+        CHECK(page.count==tt::Sky_Bones::limit && page.overflow==5 && page.Find(key,0)==entry);
         CHECK(tick.Publish(&f.mode,7,11,11));
     }
     tt::Reset();

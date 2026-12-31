@@ -194,7 +194,8 @@ struct Sky_Bones {
     };
     static constexpr unsigned limit=32;
     Entry entries[limit];
-    unsigned count=0;
+    sky_facing::Continuation displays[limit];
+    unsigned count=0,overflow=0;
     void Complete(Id root,Playback clip,const auto* world,unsigned n) noexcept {
         for (unsigned j=0;j<count;++j) {
             auto& e=entries[j];
@@ -349,7 +350,7 @@ public:
         previous=prior.get();
         j.published.reset();
         j.sky=0;
-        j.facing.count=0;
+        j.facing.count=j.facing.overflow=0;
         if (parallel) {
             packet=lease.Acquire(queue);
             if (packet) {

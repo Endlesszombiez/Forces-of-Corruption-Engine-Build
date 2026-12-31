@@ -523,6 +523,9 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  // collector across callbacks and reject nested or replaced collections.
  auto* sky=frames::tick_assets && rigid::active==&poses && poses.Sky_Layer() ? frames::capturing : nullptr;
  const auto sky_serial=sky ? sky->serial : 0;
+ // The whole-display reuse gate validates only the RTS view. A new sky
+ // visit needs fresh lighting and camera rows even within the same tick.
+ if (sky && sky->body.open && !sky->body.veto) sky->body.veto="body_sky";
  const auto sky_revision=sky ? Membership_Revision(p) : 0;
  World_Sample sample;
  if (scene.Camera && sample.Begin(scene,members,*static_cast<Camera_Geometry*>(view()),light,flags,translated)) {

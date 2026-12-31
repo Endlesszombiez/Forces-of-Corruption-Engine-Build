@@ -861,9 +861,33 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
     if (pose) {
         const auto& state=Transforms();
         if (mesh_world::Record_Pose(tape,mesh,*pose,state.World_Rows,state.View,state.Projection,
-                                    storage,bytes+count*sizeof(*table)) ||
-            (!pose->facing && mesh_world::Record(mesh,*pose,state.World_Rows,state.View,state.Projection,
-                               reinterpret_cast<float*>(storage)))) {
+                                    storage,bytes+count*sizeof(*table))) {
+            result=S_OK;
+            return true;
+        }
+        if (mesh.sky && (pose->endpoints.id>>60)==9) {
+            static thread_local unsigned reported=0;
+            if (reported<8 || !(tape.frame%512)) {
+                if (reported<8) ++reported;
+                float reference[3][16];
+                rigid::Matrix sampled;
+                std::memcpy(&sampled,pose->sampled,sizeof sampled);
+                mesh_world::Snapshot::Project(sampled,state.View,state.Projection,mesh_world::Clip,reference);
+                unsigned found=0,ambiguous=0;
+                for (unsigned j=0;j<4;++j) {
+                    mesh_world::Snapshot::Binding binding{};
+                    if (mesh_world::Snapshot::Locate(mesh,reference[j%3],binding,j==3)) {
+                        found|=1u<<j;
+                        if (binding.ambiguous) ambiguous|=1u<<j;
+                    }
+                }
+                std::fprintf(stderr,"Fork sky layout sync=%u serial=%llu low=%u high=%u channels=%u products=%u rows=%u found=%u ambiguous=%u\n",
+                    tape.frame,tape.serial,low,high,pose->semantics,pose->products.available,
+                    unsigned(!std::memcmp(&sampled,state.World_Rows,sizeof sampled)),found,ambiguous);
+            }
+        }
+        if (!pose->facing && mesh_world::Record(mesh,*pose,state.World_Rows,state.View,state.Projection,
+                                                reinterpret_cast<float*>(storage))) {
             result=S_OK;
             return true;
         }

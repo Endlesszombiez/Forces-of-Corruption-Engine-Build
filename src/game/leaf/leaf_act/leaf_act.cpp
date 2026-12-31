@@ -1262,6 +1262,8 @@ struct Sky_Observer_ACT {
             if (model.Before_Render && model.Before_Render!=&leaf::Update_Render_Color_Callback_VV) ++callbacks;
             tick_attachments::Observe(model,root,*this,&leaf::Update_Render_Color_Callback_VV);
         }
+        if (tick_transforms::journal->facing.overflow)
+            std::fprintf(stderr,"Fork sky limit sync=%u facing=%u\n",frame,tick_transforms::journal->facing.overflow);
         return skipped ? "pages" : "none";
     }
 };

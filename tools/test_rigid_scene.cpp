@@ -303,6 +303,67 @@ void Sky_Children() {
     }
 }
 
+void Sky_Rejections() {
+    using namespace tick_transforms;
+    Fixture f;
+    f.parent->Set_Attachment_Parent(&f.layer);
+    for (unsigned n=1;n<=4;++n) {
+        f.Set(float(n),float(n*3));
+        Tick t(&f.mode,rigid::epoch,n,n-1);
+        CHECK(t.Begin_Sky(&f.layer,motion::Scene_Birth(f.layer.Transform),2));
+        const auto id=t.Root(f.parent->Transform,&f.layer);
+        auto& page=journal->facing;
+        page.entries[0]={};
+        auto& entry=page.entries[0];
+        entry.key=Key::Read(f.child->Transform,&*f.parent);
+        entry.key.root=id;
+        entry.key.bone=7;
+        entry.ready=true;
+        page.count=1;
+        CHECK(t.Publish(&f.mode,rigid::epoch,n,n));
+        Render scope(&f.mode,rigid::epoch,n);
+        Binding active(f.context.get(),&*f.parent,&f.layer,&*f.child,7,0);
+        CHECK(active.Facing()==&entry);
+        auto& recipe=active.facing;
+        recipe={};
+        recipe.kind=7;
+        recipe.axis[2]=1;
+        recipe.offset=2;
+        recipe.light[0]=1;
+        recipe.view[3]=float(n*3);
+        recipe.view[5]=1;
+        active.facing_root=id;
+        if (n<=2) {
+            // A rejected numeric proposal must not blend the last eye
+            // position into a fractional display.
+            Fixture::Display(f,n,.5f,false).Reject();
+            continue;
+        }
+        CHECK(recipe.Expand(f.child->Transform));
+        rigid::World world;
+        rigid::Frame frame(true,&f.mode,n,.5f,0,true);
+        rigid::Scene scene(f.context.get(),&f.layer);
+        scene.Capture(f.context.get(),&*f.child,f.child->Transform);
+        {
+            Binding other(f.context.get(),&*f.parent,&f.layer,&*f.child,7,n==4 ? 1 : 0);
+            other.facing=recipe;
+            other.facing_root=id;
+            scene.Capture(f.context.get(),&*f.child,f.child->Transform);
+        }
+        scene.Submit(f.context.get(),f.camera);
+        Pose pair{};
+        Id identity=0;
+        Matrix sampled{};
+        sky_facing::Recipe sealed{};
+        CHECK(!scene.Sample(f.child->Transform,&sampled,&identity,&pair));
+        CHECK(scene.Sample(f.child->Transform,&sampled,&identity,&pair,0,&sealed)==(n==3));
+        if (n==3) {
+            CHECK(pair.facing && sealed.kind==7 && (identity>>60)==4);
+            CHECK(!std::memcmp(sampled.row,f.child->Transform,sizeof sampled));
+        }
+    }
+}
+
 void Frozen_Tasks() {
     Fixture f;
     const auto expected=f.Seed();
@@ -502,6 +563,7 @@ int main() {
     Published_Tick();
     Qualified_Children();
     Sky_Children();
+    Sky_Rejections();
     Frozen_Tasks();
     CHECK(!rigid::active && !rigid::history && !rigid::in_world);
     std::puts("Translated endpoint admission, same-tick history and renderable lifetime passed");

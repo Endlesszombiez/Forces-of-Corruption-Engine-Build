@@ -129,6 +129,15 @@ def main():
                        f"Of those timestamps, {inside} fell inside the next tick. "
                        f"Another {tasks['pinned']} sky tasks used private geometry. "
                        "Pose and lighting coverage differ.</p>")
+            if re.search(r'^Fork sky facing sync=\d+ serial=' + str(serial) + r' ', game, re.M):
+                facing = receipt('sky facing')
+                oriented = facing['projected'] + facing['relative']
+                require(facing['generation'] == frame['generation'] and facing['sync'] == frame['sync']
+                        and oriented <= min(frame['derived_worlds'], sky['submitted']), 'Invalid facing receipt')
+                detail += (f"<p>Graphics rebuilt {oriented} camera-facing sky submissions from numeric inputs. "
+                           f"{facing['projected']} used the projected light and {facing['relative']} used "
+                           f"the camera position. {facing['fallback']} proposed submissions fell back. "
+                           "These counts exclude direct simulation poses. The gold marks cover the layer.</p>")
         else:
             detail += "<p>No shared sky draw was verified on this display.</p>"
     marker = x(draw['at'])

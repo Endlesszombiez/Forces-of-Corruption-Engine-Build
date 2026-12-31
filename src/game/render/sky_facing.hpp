@@ -37,4 +37,30 @@ struct Recipe : Source {
         return true;
     }
 };
+// Kept on the application thread for this publication only. The native
+// orientation step preserves the *length* of its previous third column.
+// On a repeat, rounding that column again can change the next scale.
+// Retain only a column computed from a previously verified recipe, never
+// copy a display transform back into the simulation's pose publication.
+struct Continuation {
+    float axis[3]{};
+    bool available=false;
+    enum Match { Different, Original, Repeated };
+    Match Resolve(Recipe& recipe,const float* expected) noexcept {
+        float result[12];
+        auto matches=[&] {
+            return recipe.Expand(result) && !std::memcmp(result,expected,sizeof result);
+        };
+        auto match=Original;
+        if (!matches()) {
+            if (!available) return Different;
+            std::memcpy(recipe.axis,axis,sizeof axis);
+            if (!matches()) return Different;
+            match=Repeated;
+        }
+        for (unsigned i=0;i<3;++i) axis[i]=result[i*4+2];
+        available=true;
+        return match;
+    }
+};
 }
