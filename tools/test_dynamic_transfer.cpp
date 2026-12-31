@@ -29,7 +29,8 @@ IDirect3DDevice9* Device() noexcept { std::abort(); }
 const char* Diagnostic_Name(std::int32_t) noexcept { std::abort(); }
 Render_Statistics& Statistics() noexcept { static Render_Statistics state{}; return state; }
 namespace frames {
-HRESULT Check_Submission(HRESULT status) noexcept { return status; }
+static HRESULT fault=S_OK;
+HRESULT Check_Submission(HRESULT status) noexcept { fault=status; return status; }
 static bool capacity=false;
 static unsigned flushed=0,continued=0;
 void Synchronize(const char* reason) noexcept {
@@ -57,6 +58,7 @@ struct Mock_Buffer final : Interface {
     unsigned locks=0,unlocks=0;
     UINT expected_offset=0,expected_length=bytes;
     DWORD expected_flags=D3DLOCK_DISCARD;
+    bool direct=false,null_map=false;
     HRESULT lock_status=S_OK,unlock_status=S_OK;
     std::vector<std::byte> pixels=std::vector<std::byte>(bytes);
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID,void**) override { return E_NOINTERFACE; }
@@ -72,13 +74,13 @@ struct Mock_Buffer final : Interface {
     D3DRESOURCETYPE STDMETHODCALLTYPE GetType() override { return Type; }
     HRESULT STDMETHODCALLTYPE GetDesc(Description*) override { return E_NOTIMPL; }
     HRESULT STDMETHODCALLTYPE Lock(UINT offset,UINT length,void** out,DWORD flags) override {
-        assert((GetCurrentThreadId()==owner)==frames::capacity);
+        assert((GetCurrentThreadId()==owner)==(frames::capacity || direct));
         assert(!frames::capacity || (frames::continued==1 && frames::flushed==1));
         assert(offset==expected_offset && length==expected_length && flags==expected_flags);
         assert(offset+length<=pixels.size());
-        assert(!locks++ && refs==2);
+        assert(!locks++ && refs==(direct ? 1u : 2u));
         if (FAILED(lock_status)) return lock_status;
-        *out=pixels.data()+offset;
+        *out=null_map ? nullptr : pixels.data()+offset;
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE Unlock() override { assert(locks && !unlocks++);return unlock_status; }
@@ -86,6 +88,91 @@ struct Mock_Buffer final : Interface {
 
 using Buffer=Mock_Buffer<IDirect3DVertexBuffer9,D3DVERTEXBUFFER_DESC,D3DRTYPE_VERTEXBUFFER>;
 using Index_Buffer=Mock_Buffer<IDirect3DIndexBuffer9,D3DINDEXBUFFER_DESC,D3DRTYPE_INDEXBUFFER>;
+
+enum class Partial { Vertex, Index, EmptyIndex, Success };
+void Check_Partial(Partial kind) {
+    Buffer v;
+    Index_Buffer i;
+    v.direct=i.direct=true;
+    v.expected_length=96;
+    i.expected_length=12;
+    i.expected_flags=D3DLOCK_NOOVERWRITE;
+    i.expected_offset=16;
+    Dynamic_Vertex_Buffer vb{};
+    Dynamic_Index_Buffer ib{};
+    vb.Capacity=ib.Capacity=65535;
+    vb.Buffer=&v;
+    ib.Buffer=&i;
+    vb.Discard=1;
+    ib.Position=8;
+    if (kind==Partial::Vertex) v.lock_status=D3DERR_DEVICELOST;
+    if (kind==Partial::Index) i.lock_status=D3DERR_DEVICELOST;
+    if (kind==Partial::EmptyIndex) i.null_map=true;
+    frames::fault=S_OK;
+    assert(!frames::capturing && !frames::Has_Open_Uploads());
+    void* vp=&vb;
+    void* ip=&ib;
+    if (kind==Partial::Success) {
+        assert(overlay::Map_Stream(vb,ib,4,6,vp,ip));
+        assert(vp==v.pixels.data() && ip==i.pixels.data()+16 && vb.Pending==4 && ib.Pending==6);
+        assert(Unlock_Dynamic_Vertex_Buffer(&vb)==S_OK && Unlock_Dynamic_Index_Buffer(&ib)==S_OK);
+        assert(v.locks==1 && v.unlocks==1 && i.locks==1 && i.unlocks==1);
+    } else {
+        assert(!overlay::Map_Stream(vb,ib,4,6,vp,ip));
+        assert(!vp && !ip && !vb.Pending && !ib.Pending && vb.Discard);
+        assert(v.locks==1 && v.unlocks==unsigned(kind!=Partial::Vertex));
+        assert(i.locks==unsigned(kind!=Partial::Vertex) && i.unlocks==unsigned(kind==Partial::EmptyIndex));
+        assert(frames::fault==(kind==Partial::EmptyIndex ? D3DERR_INVALIDCALL : D3DERR_DEVICELOST));
+    }
+    assert(!frames::Has_Open_Uploads());
+}
+
+void Check_Fan() {
+    overlay::Tile tiles[]={
+        {1,2,7,8,4,0,0,1,1,1,0,255,1,2,3,1,1,0,25},
+        {0,0,0,2,2,0,0,1,1,1,~0u,255,1,2,3,0,0,1},
+        {1,2,7,8,4,0,0,1,1,1,0,255,1,2,3,1,1,0,95}
+    };
+    Buffer v;
+    Index_Buffer i;
+    v.expected_length=(8+4+3)*24;
+    i.expected_length=(18+6+3)*2;
+    i.expected_offset=12;
+    i.expected_flags=D3DLOCK_NOOVERWRITE;
+    Dynamic_Vertex_Buffer vb{};
+    Dynamic_Index_Buffer ib{};
+    vb.Capacity=ib.Capacity=65535;
+    vb.Buffer=&v;
+    ib.Buffer=&i;
+    vb.Discard=1;
+    ib.Position=6;
+    auto tape=std::make_unique<frames::Tape>();
+    assert(tape->Init(4096));
+    tape->controls=_mm_getcsr();
+    frames::capturing=tape.get();
+    tiles[0].percent=101;
+    assert(!overlay::Publish_Stream(vb,ib,tiles,3) && tape->result.overlay.unsafe==1);
+    tiles[0].percent=25;
+    assert(overlay::Publish_Stream(vb,ib,tiles,3));
+    frames::capturing=nullptr;
+    assert(vb.Position==15 && ib.Position==33 && !vb.Pending && !ib.Pending);
+    tiles[0].percent=100;
+    std::thread worker([&]{tape->Execute();});
+    worker.join();
+    assert(!tape->result.errors && tape->result.overlay.groups==2 && tape->result.overlay.submitted==1 && tape->result.overlay.fans==2);
+    constexpr std::uint16_t indices[]={0,1,2,0,2,3,0,3,4,0,4,5,0,5,6,0,6,7,8,9,10,9,10,11,0,1,2};
+    assert(!std::memcmp(i.pixels.data()+12,indices,sizeof indices));
+    effects::Vertex out[15];
+    std::memcpy(out,v.pixels.data(),sizeof out);
+    for (const auto& p:out) assert(p.color==0xff010203 && p.position[2]==0);
+    assert(out[0].position[0]==1 && out[0].position[1]==2 && out[0].u==.5f && out[0].v==.5f);
+    assert(out[1].position[0]==5 && out[1].position[1]==2 && out[1].u==1 && out[1].v==.5f);
+    assert(out[7].position[0]==1 && out[7].position[1]==4 && out[8].position[0]==-1);
+    assert(out[13].position[0]==-3.f+4.f*.6f && out[13].u==.3f && out[13].v==0);
+    assert(out[14].position[0]==1 && out[14].position[1]==4);
+    tape->Clear();
+    assert(v.refs==1 && i.refs==1);
+}
 
 enum class Stream { Discard, Append, First, Gap, PendingVB, PendingIB, LimitVB, LimitIB,
                     Capacity, LockVB, LockIB, UnlockIB };
@@ -385,6 +472,10 @@ void Check(Case kind,bool detached=false,bool interrupt=false) {
 }
 }
 int main() {
+    Check_Fan();
+    std::puts("Variable fan topology, fractional perimeter, adjacent quad and index restart passed");
+    for(auto kind:{Partial::Vertex,Partial::Index,Partial::EmptyIndex,Partial::Success}) Check_Partial(kind);
+    std::puts("Paired overlay fallback lock failure, unwinding and mixed flags passed");
     for(auto c:{Case::Direct,Case::Wide,Case::Cancel,Case::Incomplete,Case::Changed,Case::MissingRelease,Case::Batch})
         Check(c);
     Check(Case::Batch,true);

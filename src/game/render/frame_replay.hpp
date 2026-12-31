@@ -904,6 +904,8 @@ void Complete(const char* reason) noexcept {
     if (r.attachment_draws) std::fprintf(stderr,"Fork attachment draws sync=%u serial=%llu count=%u\n",
         sync,serial,r.attachment_draws);
     const auto& hud=r.overlay;
+    if (hud.fans) std::fprintf(stderr,"Fork hud fans serial=%llu generation=%llu count=%u\n",
+        serial,generation,hud.fans);
     if (overlay_plan.offered || hud.submitted) std::fprintf(stderr,
         "Fork overlay serial=%llu generation=%llu offered=%u planned=%u submitted=%u quads=%u groups=%u cold=%u capacity=%u unsafe=%u runs=%u recorded=%u applied=%u draws=%u rendered=%u fallback=%u first=%lld last=%lld\n",
         serial,generation,overlay_plan.offered,overlay_plan.planned,hud.submitted,hud.quads,overlay_plan.groups,

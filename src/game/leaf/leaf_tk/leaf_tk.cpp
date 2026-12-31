@@ -1139,8 +1139,11 @@ void Draw_Quad_Array_TK(void* self,DrawResourceTK* resource,DrawArrayTK& array,s
   }
  }
  void* vertices; void* indices;
- // Keep the allocation result ignored, as at the recovered call site.
- (void)leaf::Add_Int_To_Current_Float_Then_Forward_KY_Entry(verticesCount,&vertices,indicesCount,&indices);
+ if(!engine::graphics::overlay::Map_Stream(*engine::graphics::Primitive_Vertex_24(),
+       *engine::graphics::Primitive_Indices(),verticesCount,indicesCount,vertices,indices)) {
+  Clear_Draw_Array_TK(array);
+  return;
+ }
  std::uint16_t base=0;
  for(std::int32_t i=0;i<array.Count;++i) {
   auto* quad=static_cast<DrawQuadTK*>(array.Data[i]);
@@ -1166,7 +1169,14 @@ class Bar_Batch_TK {
  };
  static constexpr unsigned limit=512;
  struct Scratch { Tile tiles[limit]; Group groups[limit]; };
+ // Reuse the numeric storage between layers. A nested owner callback
+ // cannot alias a live batch. No wrapper is retained between uses.
+ static inline thread_local std::unique_ptr<Scratch> spare;
  std::unique_ptr<Scratch> scratch;
+ void Reset() noexcept {
+  while(groups) scratch->groups[--groups]={};
+  used=0;
+ }
  unsigned used=0,groups=0;
 
  void Add(DrawResourceTK* resource,unsigned mode,unsigned count,DrawArrayTK* clear) {
@@ -1175,8 +1185,14 @@ class Bar_Batch_TK {
  }
 public:
  Bar_Batch_TK() {
-  if(engine::graphics::frames::Transparent_Pass::Can_Publish_Overlay())
-   scratch.reset(new(std::nothrow) Scratch);
+  if(engine::graphics::frames::Transparent_Pass::Can_Publish_Overlay()) {
+   scratch=std::move(spare);
+   if(!scratch) scratch.reset(new(std::nothrow) Scratch);
+  }
+ }
+ ~Bar_Batch_TK() {
+  Reset();
+  if(!spare) spare=std::move(scratch);
  }
  void Flush() {
   using namespace engine::graphics;
@@ -1193,15 +1209,29 @@ public:
   unsigned first=0;
   for(unsigned j=0;j<groups;++j) {
    const auto& group=scratch->groups[j];
-   const int nv=int(4*group.count),ni=int(6*group.count);
+   int nv=0,ni=0;
+   for(unsigned k=0;k<group.count;++k) {
+    const auto& tile=scratch->tiles[first+k];
+    nv+=tile.Vertex_Count();
+    ni+=tile.Index_Count();
+   }
    if(!published) {
     // An unsupported range, ring wrap or arena miss uses the existing
     // lock and consumption contract with exactly the same frozen inputs.
     void* v=nullptr;void* i=nullptr;
-    leaf::Add_Int_To_Current_Float_Then_Forward_KY_Entry(nv,&v,ni,&i);
+    if(!overlay::Map_Stream(vb,ib,nv,ni,v,i)) {
+     for(unsigned k=j;k<groups;++k)
+      if(auto* clear=scratch->groups[k].clear) Clear_Draw_Array_TK(*clear);
+     Reset();
+     return;
+    }
+    unsigned base=0,index=0;
     for(unsigned k=0;k<group.count;++k) {
-     scratch->tiles[first+k].Vertices(static_cast<std::byte*>(v)+96*k);
-     scratch->tiles[first+k].Indices(static_cast<std::byte*>(i)+12*k);
+     const auto& tile=scratch->tiles[first+k];
+     tile.Vertices(static_cast<std::byte*>(v)+24*base);
+     tile.Indices(static_cast<std::byte*>(i)+2*index,base);
+     base+=tile.Vertex_Count();
+     index+=tile.Index_Count();
     }
    }
    ::Set_Slot_Object_Flags(0,group.resource->Texture,0,0);
@@ -1218,29 +1248,30 @@ public:
    first+=group.count;
    if(group.clear) Clear_Draw_Array_TK(*group.clear);
   }
-  used=groups=0;
+  Reset();
  }
  void Array(void* self,DrawResourceTK* resource,DrawArrayTK& array,unsigned mode,bool radial,std::uint8_t modulate) {
   if(!array.Count) return;
-  bool supported=scratch && unsigned(array.Count)<=limit;
-  if(supported && radial) for(int i=0;i<array.Count;++i)
-   if(static_cast<DrawQuadTK*>(array.Data[i])->Percent!=100) { supported=false; break; }
-  if(!supported) {
+  if(!scratch || unsigned(array.Count)>limit) {
    Flush();
    if(scratch && engine::graphics::frames::capturing) {
     auto& stats=engine::graphics::frames::capturing->result.overlay;
     ++stats.offered;
-    if(unsigned(array.Count)>limit) ++stats.capacity;
-    else ++stats.unsafe;
+    ++stats.capacity;
    }
    Draw_Quad_Array_TK(self,resource,array,mode,radial,modulate);
    return;
   }
   Add(resource,mode,unsigned(array.Count),&array);
   for(int i=0;i<array.Count;++i) {
-   const auto& q=*static_cast<DrawQuadTK*>(array.Data[i]);
-   scratch->tiles[used++]={q.X,q.Y,q.Z,q.Width,q.Height,q.U0,q.V0,q.U1,q.V1,q.Scale,q.Alpha,
-                           q.A,q.R,q.G,q.B,q.PixelSnap,modulate,std::uint16_t(i)};
+   auto& q=*static_cast<DrawQuadTK*>(array.Data[i]);
+   if(radial) q.Percent=q.Percent<0 ? 0 : q.Percent>100 ? 100 : q.Percent;
+   const auto progress=radial ? unsigned(q.Percent) : 100u;
+   // Partial fans may only expose fields through the packed color.
+   const bool fan=progress!=100;
+   scratch->tiles[used++]={q.X,q.Y,fan ? 0.f : q.Z,q.Width,q.Height,q.U0,q.V0,q.U1,q.V1,q.Scale,
+                           fan ? ~0u : q.Alpha,q.A,q.R,q.G,q.B,fan ? std::uint8_t(0) : q.PixelSnap,
+                           modulate,std::uint16_t(i),progress};
   }
  }
  void Icon(void* self,const float* pos,const float* size,void* resource,const float* uv0,

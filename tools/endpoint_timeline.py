@@ -112,7 +112,7 @@ def main():
             detail += (f"<p>The white dot marks the last packed HUD draw at +{us(t):.1f} μs, "
                        f"{when} the next tick. Graphics expanded {hud['quads']} quads across "
                        f"{hud['submitted']} upload batches and submitted {hud['rendered']} HUD draws. "
-                       f"{hud['cold'] + hud['capacity'] + hud['unsafe']} batches stayed on the native path.</p>")
+                       f"Native batches on this display totaled {hud['cold'] + hud['capacity'] + hud['unsafe']}.</p>")
     marker = x(draw['at'])
     html = f"""<!DOCTYPE html><html lang="en"><meta charset="utf-8">
 <title>{location} | Simulation and graphics</title>

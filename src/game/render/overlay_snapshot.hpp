@@ -54,7 +54,45 @@ struct Tile {
     unsigned alpha;
     std::uint8_t a,r,g,b,snap,modulate;
     std::uint16_t local;
+    unsigned percent=100;
+    unsigned Segment() const noexcept { return percent*2/25; }
+    unsigned Vertex_Count() const noexcept { return percent==100 ? 4 : 10-Segment(); }
+    unsigned Index_Count() const noexcept { return percent==100 ? 6 : (8-Segment())*3; }
+
+    // Native command-bar countdown. The first perimeter point is the
+    // fractional progress along one of eight sides. Fans ignore alpha
+    // overrides, modulation, z and pixel snap.
+    void Fan(void* target) const noexcept {
+        constexpr float uv[10][2]={{.5f,.5f},{.5f,0},{1,0},{1,.5f},{1,1},
+                                  {.5f,1},{0,1},{0,.5f},{0,0},{.5f,0}};
+        const auto segment=Segment();
+        const auto fraction=(float(percent)-float(segment)*12.5f)/12.5f;
+        const auto w=width*scale,h=height*scale,left=x-w/2.f,top=y+h/2.f;
+        const auto du=u1-u0,dv=v1-v0;
+        const auto color=(unsigned(a)<<24)|(unsigned(r)<<16)|(unsigned(g)<<8)|b;
+        struct Vertex { float x,y,z; unsigned color; float u,v; };
+        Vertex data[10];
+        unsigned used=0;
+        for (unsigned j=0;j<10;++j) {
+            if (j && j<=segment) continue;
+            const auto u=uv[j][0],v=uv[j][1];
+            auto& out=data[used++];
+            out={w*u+left,top-h*v,0,color,du*u+u0,dv*v+v0};
+            if (j!=segment+1) continue;
+            if (uv[j+1][0]!=u) {
+                const auto delta=(uv[j+1][0]-u)*fraction;
+                out.x+=delta*w;
+                out.u+=delta*du;
+            } else {
+                const auto delta=(uv[j+1][1]-v)*fraction;
+                out.y-=delta*h;
+                out.v+=delta*dv;
+            }
+        }
+        std::memcpy(target,data,sizeof(Vertex)*used);
+    }
     void Vertices(void* target) const noexcept {
+        if (percent<100) { Fan(target); return; }
         const auto hx=(width/2.f)*scale,hy=(height/2.f)*scale;
         const auto cx=snap ? (std::floor(x-hx)+.5f)+hx : x;
         const auto cy=snap ? (std::floor(y+hy)-.5f)-hy : y;
@@ -70,14 +108,26 @@ struct Tile {
         static_assert(sizeof data==96);
         std::memcpy(target,data,sizeof data);
     }
-    void Indices(void* target) const noexcept {
-        const unsigned base=local*4;
+    void Indices(void* target,unsigned base) const noexcept {
+        if (percent<100) {
+            std::uint16_t data[24];
+            unsigned used=0;
+            for (unsigned j=1;j<=8-Segment();++j) {
+                data[used++]=std::uint16_t(base);
+                data[used++]=std::uint16_t(base+j);
+                data[used++]=std::uint16_t(base+j+1);
+            }
+            std::memcpy(target,data,used*sizeof(*data));
+            return;
+        }
         const std::uint16_t data[]={std::uint16_t(base),std::uint16_t(base+1),std::uint16_t(base+2),
                                    std::uint16_t(base+1),std::uint16_t(base+2),std::uint16_t(base+3)};
         std::memcpy(target,data,sizeof data);
     }
 };
-static_assert(sizeof(Tile)==52 && std::is_trivially_copyable_v<Tile>);
+static_assert(sizeof(Tile)==56 && std::is_trivially_copyable_v<Tile>);
 bool Publish_Stream(Dynamic_Vertex_Buffer&,Dynamic_Index_Buffer&,const Tile*,unsigned count) noexcept;
+// Either both outputs are writable or neither one belongs to this draw.
+bool Map_Stream(Dynamic_Vertex_Buffer&,Dynamic_Index_Buffer&,int nv,int ni,void*& v,void*& i) noexcept;
 }
 }

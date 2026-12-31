@@ -165,7 +165,7 @@ public:
         struct Overlay {
             unsigned offered=0,planned=0,submitted=0,quads=0,groups=0;
             unsigned cold=0,capacity=0,unsafe=0,runs=0,recorded=0,applied=0;
-            unsigned draws=0,rendered=0,fallback=0;
+            unsigned draws=0,rendered=0,fallback=0,fans=0;
             long long first=0,last=0;
         } overlay;
         unsigned samples=0,quads=0,interpolated=0,billboards=0;

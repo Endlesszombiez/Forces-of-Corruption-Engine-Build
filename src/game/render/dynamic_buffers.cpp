@@ -214,7 +214,7 @@ void Cancel_Mapping(const void* buffer) noexcept {
     }
 }
 
-template<class State> void* Lock(State& state,std::int32_t count,std::uint32_t stride,unsigned statistic) {
+template<class State> void* Lock(State& state,std::int32_t count,std::uint32_t stride,unsigned statistic,HRESULT* fault=nullptr) {
     auto& stats=Statistics();stats.Samples[stats.Index].Values[statistic]+=1.0f;
     if(state.Pending>0){state.Position=Add(state.Position,state.Pending);state.Pending=0;}
     // Retail D3D drivers may accept out-of-range locks after rounding their
@@ -226,7 +226,12 @@ template<class State> void* Lock(State& state,std::int32_t count,std::uint32_t s
                                  discard?D3DLOCK_DISCARD:D3DLOCK_NOOVERWRITE,&result);
     // The original returned an uninitialized output and advanced Pending even
     // when Lock failed. Return null and publish a range only after a real lock.
-    if(FAILED(status))return nullptr;
+    if(FAILED(status) || !result) {
+        // A successful native Lock with no mapping still owns an Unlock.
+        const auto done=SUCCEEDED(status) ? state.Buffer->Unlock() : status;
+        if(fault) *fault=FAILED(done) ? done : D3DERR_INVALIDCALL;
+        return nullptr;
+    }
     state.Position=position;state.Pending=Add(state.Pending,count);
     if(discard)state.Discard=0;
     return result;
@@ -265,18 +270,27 @@ struct Stream_Upload {
     Microsoft::WRL::ComPtr<IDirect3DVertexBuffer9> vertices;
     Microsoft::WRL::ComPtr<IDirect3DIndexBuffer9> indices;
     const Tile* tiles;
-    unsigned count,vo,io;
+    unsigned count,vo,io,nv,ni,fans;
     DWORD vf,inf;
     template<bool vertex,class Buffer>
     HRESULT Fill(Buffer* buffer,unsigned offset,DWORD flags) const noexcept {
-        constexpr unsigned bytes=vertex ? 96 : 12;
+        const unsigned bytes=vertex ? nv*24 : ni*2;
         void* target=nullptr;
-        const auto hr=buffer->Lock(offset,count*bytes,&target,flags);
+        const auto hr=buffer->Lock(offset,bytes,&target,flags);
         if (FAILED(hr)) return hr;
-        if (target) for (unsigned i=0;i<count;++i) {
-            auto* dest=static_cast<std::byte*>(target)+i*bytes;
-            if constexpr (vertex) tiles[i].Vertices(dest);
-            else tiles[i].Indices(dest);
+        unsigned at=0,base=0;
+        if (target) for (unsigned j=0;j<count;++j) {
+            auto* dest=static_cast<std::byte*>(target)+at;
+            const auto& tile=tiles[j];
+            if constexpr (vertex) {
+                tile.Vertices(dest);
+                at+=tile.Vertex_Count()*24;
+            } else {
+                if (!tile.local) base=0;
+                tile.Indices(dest,base);
+                at+=tile.Index_Count()*2;
+                base+=tile.Vertex_Count();
+            }
         }
         const auto done=buffer->Unlock();
         return target ? done : D3DERR_INVALIDCALL;
@@ -286,6 +300,7 @@ struct Stream_Upload {
         if (FAILED(first)) return first;
         const auto second=Fill<false>(indices.Get(),io,inf);
         if (SUCCEEDED(second)) {
+            out.result.overlay.fans+=fans;
             ++out.result.overlay.submitted;
             out.result.overlay.quads+=count;
         }
@@ -305,6 +320,39 @@ void Track_Body(frames::Tape& tape,const void* buffer,unsigned offset,unsigned b
 }
 }
 
+bool Map_Stream(Dynamic_Vertex_Buffer& vb,Dynamic_Index_Buffer& ib,int nv,int ni,void*& v,void*& i) noexcept {
+    v=i=nullptr;
+    auto fail=[](HRESULT hr) {
+        frames::Barrier("overlay_lock");
+        frames::Check_Submission(hr);
+        return false;
+    };
+    // Never unwind a mapping owned by a caller. In particular a rejected
+    // overlay publication may have seen a different stream still in use.
+    if (!vb.Buffer || !ib.Buffer || nv<=0 || ni<=0 || nv>vb.Capacity || ni>ib.Capacity ||
+        Find_Mapping(vb.Buffer) || Find_Mapping(ib.Buffer)) return fail(D3DERR_INVALIDCALL);
+    HRESULT error=D3DERR_INVALIDCALL;
+    auto* vertices=Lock(vb,nv,24,3,&error);
+    if (!vertices) return fail(error);
+    auto* indices=Lock(ib,ni,2,4,&error);
+    if (!indices) {
+        // Never issue a recorded upload of unwritten scratch. The next
+        // reservation starts with a rename even if the aborted one wrapped.
+        if (!frames::Discard_Upload(vb.Buffer)) {
+            const auto status=vb.Buffer->Unlock();
+            if (FAILED(status)) frames::Check_Submission(status);
+        }
+        vb.Pending=0;
+        vb.Discard=1;
+        return fail(error);
+    }
+    auto& stats=Statistics();
+    stats.Samples[stats.Index].Values[0]+=float(nv);
+    v=vertices;
+    i=indices;
+    return true;
+}
+
 bool Publish_Stream(Dynamic_Vertex_Buffer& vb,Dynamic_Index_Buffer& ib,const Tile* tiles,unsigned count) noexcept {
     auto* tape=frames::capturing;
     if (!tape) return false;
@@ -318,28 +366,33 @@ bool Publish_Stream(Dynamic_Vertex_Buffer& vb,Dynamic_Index_Buffer& ib,const Til
         return false;
     }
     const unsigned v=vb.Discard ? 0 : vb.Position,i=ib.Discard ? 0 : ib.Position;
-    if (count>10922 || v+count*4>=65535 || i+count*6>=65535) { ++stats.capacity; return false; }
-    unsigned groups=0;
+    if (count>16383) { ++stats.capacity; return false; }
+    unsigned groups=0,nv=0,ni=0,fans=0;
     for (unsigned j=0;j<count;++j) {
+        if (tiles[j].percent>100) { ++stats.unsafe; return false; }
+        fans+=tiles[j].percent!=100;
+        nv+=tiles[j].Vertex_Count();
+        ni+=tiles[j].Index_Count();
         if (!tiles[j].local) ++groups;
         else if (!j || tiles[j].local!=tiles[j-1].local+1) { ++stats.unsafe; return false; }
     }
+    if (v+nv>=65535 || i+ni>=65535) { ++stats.capacity; return false; }
     const auto before=tape->used;
     auto* frozen=static_cast<Tile*>(tape->Space(sizeof(Tile)*count));
-    auto* cmd=frozen ? tape->Store("OverlayStream",Stream_Upload{vb.Buffer,ib.Buffer,frozen,count,v*24,i*2,
+    auto* cmd=frozen ? tape->Store("OverlayStream",Stream_Upload{vb.Buffer,ib.Buffer,frozen,count,v*24,i*2,nv,ni,fans,
         DWORD(vb.Discard ? D3DLOCK_DISCARD : D3DLOCK_NOOVERWRITE),
         DWORD(ib.Discard ? D3DLOCK_DISCARD : D3DLOCK_NOOVERWRITE)}) : nullptr;
     if (!cmd) { tape->used=before; ++stats.capacity; return false; }
     std::memcpy(frozen,tiles,sizeof(Tile)*count);
-    Track_Body(*tape,vb.Buffer,cmd->vo,count*96,cmd->vf);
-    Track_Body(*tape,ib.Buffer,cmd->io,count*12,cmd->inf);
+    Track_Body(*tape,vb.Buffer,cmd->vo,nv*24,cmd->vf);
+    Track_Body(*tape,ib.Buffer,cmd->io,ni*2,cmd->inf);
     tape->uploaded=true;
-    vb.Position=int(v+4*count);
-    ib.Position=int(i+6*count);
+    vb.Position=int(v+nv);
+    ib.Position=int(i+ni);
     vb.Discard=ib.Discard=0;
     auto& totals=Statistics();
     auto* values=totals.Samples[totals.Index].Values;
-    values[0]+=float(4*count);
+    values[0]+=float(nv);
     values[3]+=1.f;
     values[4]+=1.f;
     ++stats.planned;

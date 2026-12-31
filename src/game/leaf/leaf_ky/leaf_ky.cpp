@@ -1,3 +1,5 @@
+#include "game/render/overlay_snapshot.hpp"
+#include "game/render/primitive_buffers.hpp"
 #include "game/pathfinding/space_pathfinder.hpp"
 #include "game/leaf/leaf_jk/leaf_api_jk.hpp"
 #include "game/audio/music_database.hpp"
@@ -475,8 +477,11 @@ void Draw_Centered_Quad_KY(void*,const float* position,const float* size,void* o
     std::uint8_t r=255,g=255,b=255,a=255;
     if(color) { r=Color_Byte(color[0]); b=Color_Byte(color[2]); g=Color_Byte(color[1]); a=Color_Byte(color[3]); }
     float half_x=size[0]/2.0f,half_y=size[1]/2.0f; // .rdata 1408007d4
-    Vertex* vertices; std::uint16_t* indices;
-    leaf::Add_Int_To_Current_Float_Then_Forward_KY_Entry(4,&vertices,6,&indices);
+    void *vout,*iout;
+    if(!engine::graphics::overlay::Map_Stream(*engine::graphics::Primitive_Vertex_24(),
+          *engine::graphics::Primitive_Indices(),4,6,vout,iout)) return;
+    auto* vertices=static_cast<Vertex*>(vout);
+    auto* indices=static_cast<std::uint16_t*>(iout);
     const std::uint32_t packed=(((static_cast<std::uint32_t>(a)<<8|r)<<8|g)<<8)|b;
     // Keep loads before stores within each vertex, as the original does.
     float z=position[2]+0.0f, v=uv0[1], y=half_y+position[1], x=-half_x+position[0], u=uv0[0];
