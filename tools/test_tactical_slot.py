@@ -1,5 +1,6 @@
-"""Cross-load a stock mid-battle scout save in isolated Direct3D 9 installations."""
+"""Cross-load a stock mid-battle scout save in private installations."""
 import argparse
+import re
 from pathlib import Path
 import tempfile
 
@@ -10,17 +11,19 @@ from test_vulkan import require
 
 def signature(profile):
     root = profile / 'EngineFork/FoC'
-    return tuple(map(t.digest, (profile / 'package.txt', profile / 'campaign.log', root / 'save-probe-state.bin',
-                                root / 'userdata/Save/ForkTacticalProbe.PetroglyphFoC64Save')))
+    paths = (profile / 'package.txt', profile / 'campaign.log', root / 'save-probe-state.bin',
+             root / 'userdata/Save/ForkTacticalProbe.PetroglyphFoC64Save')
+    require(profile.parent == t.BUILD and all(path.resolve() == path for path in paths), profile)
+    return tuple(map(t.digest, paths))
 
 
-def run(game, package, source=None):
+def run(game, package, source=None, *, snapshots=False):
     t.idle()
     before = signature(source) if source else None
     with tempfile.TemporaryDirectory(dir=t.BUILD, prefix='tactical-install-') as private:
         exe = t.stage_install(game, Path(private), *package)
         print('Tactical package', package[1], flush=True)
-        profile = t.campaign(exe, package[1], source, fixed_step=True, scout='tactical')
+        profile = t.campaign(exe, package[1], source, fixed_step=True, scout='tactical', snapshot_scene=snapshots)
         require(t.digest(exe) == package[1], 'Changed staged executable')
     t.idle()
     if source:
@@ -32,10 +35,22 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('game', type=Path)
     parser.add_argument('--previous', required=True, help='Verified retained package for upgrade and rollback')
+    parser.add_argument('--snapshot-reader', metavar='SUFFIX', help='Only restore a retained tactical writer on Vulkan')
+    parser.add_argument('--save-sha256', help='Required native save digest for --snapshot-reader')
     args = parser.parse_args()
+    if (args.snapshot_reader is None) != (args.save_sha256 is None):
+        parser.error('Supply both --snapshot-reader and --save-sha256')
     t.idle()
     current, old = t.archive(), t.retained(args.previous)
     require(old[1] != current[1], 'Cross-load requires different builds')
+    if args.snapshot_reader is not None:
+        require(re.fullmatch(r'[a-z0-9_]{8}', args.snapshot_reader), 'Invalid private writer suffix')
+        donor = t.BUILD / ('check-campaign-write-' + args.snapshot_reader)
+        require(signature(donor)[-1] == args.save_sha256 and (donor / 'package.txt').read_text().strip() == old[1],
+                'Unexpected tactical donor')
+        run(args.game, current, donor, snapshots=True)
+        require(current == t.archive() and old == t.retained(args.previous), 'Package changed during restore')
+        return
     writer = run(args.game, current)
     verify_spatial(run(args.game, current, writer))
     run(args.game, old, writer)

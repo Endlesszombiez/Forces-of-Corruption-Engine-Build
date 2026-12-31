@@ -61,6 +61,34 @@ CYCLE = PRE + BATTLE + POST + SHUTDOWN
 
 
 class ScoutGenerations(unittest.TestCase):
+    def test_cold_tactical_reader(self):
+        from scout_generations import tactical_restore
+        from test_endpoint_assets import VALID, PAGE
+        dialog = DIALOG.replace('ForkArrival', 'ForkTacticalProbe')
+        loaded = 'Fork save load returned: result=1\n'
+        restored = 'Fork tactical state restored: planet=40 frame=762 actor=82089 ships=2\n'
+        step = 'Fork fixed step sync=124 hz=30 credit=20 mode=2\n'
+        paid = 'Fork display admission sync=124 sampled=199 credit=20\n'
+        done = 'Fork space tactical complete: planet=40 native_mode=SpaceMode\n'
+        scene = VALID.replace(TICK, TACTICAL + step + TICK + paid)
+        returned = 'Fork campaign loop: stage=RenderReturned updates=201 renders=11 sync_frame=123 mode_frame=762\n'
+        first = TACTICAL.replace('id=12', 'id=11') + replay(1, 4, 0).replace('Fork replay', returned + restored + 'Fork replay')
+        report = dialog + CLEAR + loaded + first + scene + done + retirement(4, 2) + CLOSE + SHUTDOWN
+        result = tactical_restore(report)
+        self.assertEqual(result['retired'], {4: 2})
+        self.assertEqual(result['after_load'], 1)
+        self.assertEqual(result['admissions']['matched'], 1)
+        self.assertEqual(result['snapshots']['presented'], 1)
+        for old, new in ((dialog, DIALOG), (restored, ''), (paid, ''), (TACTICAL, TACTICAL * 2),
+                         (loaded + first, first + loaded), (CLEAR, ''), (CLOSE, ''), (returned, ''),
+                         (first + scene, TACTICAL + first + scene.replace(TACTICAL, '')),
+                         (PAGE, PAGE.replace('generation=4', 'generation=3')),
+                         (TACTICAL, TACTICAL.replace('scheduled=1', 'scheduled=0')),
+                         (retirement(4, 2), retirement(4, 3)), (done, done + scene),
+                         (SHUTDOWN, 'Fork fallback sync=123 reason=arena\n' + SHUTDOWN)):
+            with self.subTest(old=old), self.assertRaises((RuntimeError, ValueError)):
+                tactical_restore(report.replace(old, new, 1))
+
     def test_tactical_snapshots(self):
         from scout_generations import tactical_snapshots
         from test_endpoint_assets import VALID, PAGE

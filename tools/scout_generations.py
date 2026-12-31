@@ -506,6 +506,90 @@ def galactic(report: str, *, require_admission=False) -> dict:
     return summary
 
 
+def tactical_restore(report: str) -> dict:
+    """Verify a native mid-battle restore with no parent galaxy or battle pop."""
+    from endpoint_assets import coverage
+    from test_vulkan import require
+    lines = report.splitlines()
+
+    def single(prefix):
+        matches = [i for i, line in enumerate(lines) if line.startswith(prefix)]
+        require(len(matches) == 1, 'Expected exactly one ' + prefix)
+        return matches[0]
+
+    dialog = single('Fork load dialog opened:')
+    loaded = single('Fork save load returned:')
+    restored = single('Fork tactical state restored:')
+    done = single('Fork space tactical complete:')
+    events = [(i, m) for i, line in enumerate(lines) if (m := _TRANSITION.fullmatch(line))]
+    require([(m[1], m[2]) for _, m in events] == [('mode_clear', 'before'), ('mode_clear', 'after')] * 2,
+            'Expected tactical load and shutdown clears')
+    first, opened, close, _ = events
+    require(dialog < first[0] < opened[0] < loaded < restored < done < close[0] and
+            ' title=ForkTacticalProbe title_match=1 ' in lines[dialog] and
+            lines[loaded] == 'Fork save load returned: result=1', 'Invalid tactical load order')
+    fence = dict(zip(_FIELDS, map(int, opened[1].groups()[2:])))
+    generation = fence['generation']
+    require(fence['attached'] and generation, 'Tactical load did not drain the graphics channel')
+
+    # The first RenderReturned verifies the restored actors during Present.
+    # Its replay log follows that callback. Verify the entire display and
+    # retirement, but never use it as post-restore overlap evidence.
+    bootstrap = None
+    decisions, displays, replays = {}, {}, {}
+    for i, line in enumerate(lines):
+        if line.startswith(('Fork galaxy ', 'Fork fallback', 'Fork visibility mismatch')):
+            raise ValueError('Unexpected cold tactical path ' + line)
+        if line.startswith(('Fork endpoint ', 'Fork tick lease ', 'Fork tick assets ', 'Fork removal collection ')):
+            require(loaded < i < close[0] and
+                    (restored < i or line.startswith(('Fork tick assets ', 'Fork tick lease '))),
+                    'Asset published outside restored mode')
+            if line.startswith(('Fork endpoint assets ', 'Fork tick lease ', 'Fork tick assets ')):
+                require(f' generation={generation} ' in line + ' ', 'Wrong restored asset generation')
+        elif line.startswith('Fork frame dispatch'):
+            row = _DISPATCH.fullmatch(line)
+            require(row and row[1] not in decisions, 'Malformed or duplicate tactical dispatch')
+            decisions[row[1]] = i, row.groups()[1:]
+        elif line.startswith('Fork present '):
+            row = PRESENT.fullmatch(line)
+            require(row and row[1] not in displays, 'Invalid tactical presentation')
+            displays[row[1]] = i, row[2], row[3]
+        elif line.startswith('Fork replay'):
+            row = FRAME.fullmatch(line)
+            require(row and row[22] in decisions and row[22] in displays and row[22] not in replays,
+                    'Unmatched restored replay')
+            pid = row[22]
+            dispatch_at, decision = decisions[pid]
+            present_at, sync, status = displays[pid]
+            require(loaded < dispatch_at < present_at < i < close[0] and decision == ('1', '1', '1', 'scheduled')
+                    and row[1] == sync and row[13] == row[14] == status == '0' and row[3] == 'worker'
+                    and int(row[20] or 0) == generation and int(row[2]) > fence['serial'],
+                    'Stale or unsuccessful tactical replay')
+            if dispatch_at < restored:
+                require(not replays and present_at < restored < i and int(row[2]) == fence['serial'] + 1
+                        and any(event.startswith('Fork campaign loop: stage=RenderReturned ')
+                                and f' renders={pid} sync_frame={sync} ' in event
+                                for event in lines[present_at+1:restored]), 'Invalid first restored display')
+                bootstrap = i
+            replays[pid] = i
+
+    require(bootstrap and len(replays) > 1 and all((flags[1] == flags[2] == '1' and pid in replays) or
+                             (flags[1] == flags[2] == '0' and pid not in replays)
+                             for pid, (_, flags) in decisions.items()), 'Missing tactical replay')
+    battle = '\n'.join(lines[bootstrap+1:close[0]])
+    stats = analyze(battle, 'worker')
+    require(accepted(stats) and stats['exact_matches'] == stats['presented'] == len(replays) - 1,
+            f'Invalid restored tactical timeline {stats["first_issues"]}')
+    summary = _lifecycle(report, stats)
+    require(summary['retired'] == {generation: len(replays)}, 'Unmatched restored retirement')
+    summary['after_load'] = summary.pop('battle_presented')
+    summary['snapshots'] = coverage(battle)
+    summary['admissions'] = display_admissions(battle)
+    require(summary['admissions']['example']['present_id'] in
+            {int(pid) for pid, i in replays.items() if i < done}, 'No in-battle restored admission')
+    return summary
+
+
 def _lifecycle(report, restored=None):
     lines = report.splitlines()
     pending = battle = None

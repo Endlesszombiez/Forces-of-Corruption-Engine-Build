@@ -813,7 +813,8 @@ def dxvk_failed(report, driver_log):
             or (driver_log.exists() and 'VK_ERROR_DEVICE_LOST' in driver_log.read_text(errors='replace')))
 
 
-def verify_dxvk_replay(report, driver, *, campaign=False, galactic=False, campaign_cycle=False):
+def verify_dxvk_replay(report, driver, *, campaign=False, galactic=False, campaign_cycle=False,
+                       tactical_reader=False):
     """Verify the actual private device and require a single owner across the run."""
     require('Graphics backend: Vulkan (DXVK)' in report and 'Vulkan unavailable' not in report
             and 'Graphics backend: Direct3D 9' not in report and 'Scene target: 1280x720 viewport=1280x720' in report
@@ -838,12 +839,12 @@ def verify_dxvk_replay(report, driver, *, campaign=False, galactic=False, campai
     result = re.compile(r'Fork vk result presenter=([1-9][0-9]*) frame=([1-9][0-9]*) status=0')
     acquired, presented, gameplay = {}, {}, {}
     offers, results, seen = set(), set(), set()
-    require(sum(map(bool, (campaign, galactic, campaign_cycle))) <= 1, 'Select one Vulkan replay mode')
+    require(sum(map(bool, (campaign, galactic, campaign_cycle, tactical_reader))) <= 1, 'Select one Vulkan replay mode')
     # A completed drain separates the old mode's final replay from the next
     # generation. Async queue results can still arrive across either boundary.
     withdrawal = campaign or campaign_cycle
     boundary = 'Fork generation reason=battle_load phase=after ' if withdrawal else 'Skirmish battle ready:'
-    phase = 1 if galactic else 0
+    phase = 1 if galactic or tactical_reader else 0
     replay_phases = set()
     for line in report.splitlines():
         if line.startswith(boundary):
