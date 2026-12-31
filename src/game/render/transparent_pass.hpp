@@ -260,7 +260,10 @@ class Transparent_Pass {
         static HRESULT Execute_Sky(Tape::Playback& out,Command* command,IDirect3DDevice9* device) noexcept {
             auto& r=out.result;
             auto& receipt=r.sky_sorted;
-            if (!receipt.ready || Tape::Playback::In_Range()) return Run::Execute(out,command,device);
+            if (!receipt.ready || Tape::Playback::In_Range()) {
+                r.pass_bytes+=unsigned(sizeof(Sky_Run)-sizeof(Run));
+                return Run::Execute(out,command,device);
+            }
             const auto& stream=*static_cast<const Sky_Run*>(command);
             ++r.pass_runs;
             r.pass_bytes+=unsigned(sizeof(Sky_Run))+stream.size;

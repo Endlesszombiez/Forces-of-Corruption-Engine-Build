@@ -479,7 +479,10 @@ float Min(float a,float b){return a<b?a:b;}float Max(float a,float b){return a>b
 template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Quality quality,Terrain terrain,float debug_height){
  // Nested callbacks append to the outer command range but have their
  // own membership and drain. Never reuse the combined range.
- if (frames::capturing) frames::capturing->Reject_Reuse("nested_scene");
+ if (auto* tape=frames::capturing) {
+  mesh_world::Sky_Pass::Interrupt(*tape);
+  tape->Reject_Reuse("nested_scene");
+ }
  Draw_Profile::Span timer(Draw_Profile::Scene);
  auto& scene=*static_cast<Scene*>(p);auto& members=*static_cast<Simple_Scene_Members*>(p);
  // A sampled camera lives through task cleanup. Never install this copy
@@ -561,6 +564,16 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  // visit needs fresh lighting and camera rows even within the same tick.
  if (sky && sky->body.open && !sky->body.veto) sky->body.veto="body_sky";
  const auto sky_revision=sky ? Membership_Revision(p) : 0;
+ const auto sky_birth=sky ? motion::Scene_Birth(scene.Transform) : 0;
+ const auto sky_epoch=rigid::epoch;
+ const auto sky_sequence=sky ? visibility::ticks.sequence : 0;
+ const auto sky_camera=sky ? scene.Camera : nullptr;
+ const auto current_sky=[&]() noexcept {
+  return sky && sky==frames::capturing && sky->serial==sky_serial && rigid::active==&poses &&
+      rigid::epoch==sky_epoch && rigid::tick==light_tick && poses.Sky_Layer() &&
+      sky_birth==motion::Scene_Birth(scene.Transform) && sky_revision==Membership_Revision(p) &&
+      visibility::ticks.sequence==sky_sequence && sky_camera && scene.Camera==sky_camera;
+ };
  if (sky && members.Submit && !members.Debug_Camera && !scene.Terrain && !(flags&6) &&
      !sky->sky_geometry && !sky->sky_material && !sky->offer && !sky->source && !sky->view_source &&
      !sky->world.before && !frames::Has_Open_Uploads() && !mesh_inputs::Frame::Active()) {
@@ -717,8 +730,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
     sky_program.Begin(*sky);
    return sealed;
   };
-  const char* miss=sky!=frames::capturing || sky->serial!=sky_serial || rigid::active!=&poses ||
-      !poses.Sky_Layer() || sky_revision!=Membership_Revision(p) ? "scene" :
+  const char* miss=!current_sky() ? "scene" :
       !members.Submit || members.Debug_Camera || scene.Terrain || (flags&6) ? "layer" :
       sky->offer || sky->source || sky->view_source || sky->world.before ||
       frames::Has_Open_Uploads() || mesh_inputs::Frame::Active() ? "collection" :
@@ -731,7 +743,10 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
       sky && sky==frames::capturing && sky->serial==sky_serial && sky->sky_pass});
   Render_Queued_Passes(&context,0xbff,quality,groups);
  }
- sky_program.Close(true);
+ if (sky && sky==frames::capturing && sky->serial==sky_serial && sky->sky_pass &&
+     !inputs.Complete_Sky(*sky)) mesh_world::Sky_Pass::Reject_Mesh(*sky);
+ sky_program.Close(current_sky() && members.Submit && !members.Debug_Camera && !scene.Terrain &&
+                   !frames::Has_Open_Uploads());
  Clear_Render_Tasks(&context);
  report_light("draw");
  sample.Close(scene,members);

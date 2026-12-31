@@ -852,7 +852,7 @@ void Sky_Programs() {
     const auto old=std::exchange(gfx::frames::independent_registers,true);
     using Sorted=gfx::frames::Transparent_Pass;
     const bool was_enabled=std::exchange(Sorted::enabled,true);
-    for (unsigned bad=0;bad<14;++bad) {
+    for (unsigned bad=0;bad<17;++bad) {
         Tape tape;
         CHECK(tape.Init(8192));
         tape.begins=1;
@@ -920,6 +920,9 @@ void Sky_Programs() {
         }
         if (bad==12) ++tape.draws; // Unclassified callback draw outside the typed stream.
         if (bad==13) tape.optional_used=1024*1024;
+        if (bad==14) Pass::Interrupt(tape);
+        if (bad==15) tape.endpoint_only=true;
+        if (bad==16) Pass::Reject_Mesh(tape);
         if (bad==3) ++tape.result.sky_bindings;
         if (bad==8) ++tape.legacy_meshes;
         { mw::Sky_Collection nested; nested.Begin(tape); }
@@ -939,7 +942,7 @@ void Sky_Programs() {
         CHECK(out.head->run(out,out.head,nullptr)==S_OK);
         constexpr unsigned expected[]={Pass::Ready,Pass::Layout,Pass::Pose,Pass::Incomplete,
             Pass::Open,Pass::Identity,Pass::Identity,Pass::Capacity,Pass::Incomplete,
-            Pass::Capacity,Pass::Identity,Pass::Identity,Pass::Untyped,Pass::Capacity};
+            Pass::Capacity,Pass::Identity,Pass::Identity,Pass::Untyped,Pass::Capacity,Pass::Nested,Pass::Identity,Pass::Incomplete};
         CHECK(tape.result.sky_status==expected[bad]);
         // A failure on the second entry must also leave the first upload native.
         for (unsigned j=0;j<plan->used;++j) {

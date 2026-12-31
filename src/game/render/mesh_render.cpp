@@ -960,6 +960,9 @@ static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferre
     auto* pinned=input ? input->geometry->declaration.Get() : nullptr;
     auto& stats=engine::graphics::Statistics_Field<Draw_Stats_TJ,16>()[*engine::graphics::Statistics_Field<std::int32_t,0>()];
     stats.Vertices=static_cast<float>(self->Vertices)+stats.Vertices; stats.Calls+=1.0f;
+    if (auto* tape=frames::capturing; tape && tape->sky_pass &&
+        (snapshot || !pinned || submission::active || submission::recording))
+        mesh_world::Sky_Pass::Reject_Mesh(*tape);
     if(snapshot) {
         if(!self->Snapshot) {
             auto* buffer=static_cast<IDirect3DVertexBuffer9*>(self->Vertices_Buffer);

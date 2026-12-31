@@ -16,7 +16,7 @@ FIXED = schema('sky fixed', 'sync serial generation count')
 PROGRAM = schema('sky program', 'sync serial generation planned compiled status begin finish')
 PROGRAM = re.compile(PROGRAM.pattern + r'(?: streams=1)?')
 SORTED = schema('sky sorted', 'sync serial generation runs ops draws issued submitted first last')
-STATUS = ('', 'open', 'ready', 'incomplete', 'capacity', 'identity', 'pose', 'layout', 'untyped')
+STATUS = ('', 'open', 'ready', 'incomplete', 'capacity', 'identity', 'pose', 'layout', 'untyped', 'nested')
 FACING = schema('sky facing', 'sync serial generation projected relative fallback')
 ROUTES = schema('sky routes', 'serial issued retired accepted tasks dirty missing changed unmatched overflow')
 MATERIALS = schema('sky materials', 'serial bound unique shared values direct misses applied clean refreshed '
@@ -151,6 +151,10 @@ def validate(log):
                 status = check_program(f, g, program)
                 if program.get('streams'):
                     require(bool(stream) == (status == 'ready'), 'Missing or rejected sky stream')
+                    if stream:
+                        require(g and i and i['uses'] == g['submitted'] and i['frozen'] == i['shared']
+                                and not any(i[k] for k in ('pinned', 'bypass', 'invalid', 'disabled', 'skipped')),
+                                'Incomplete sky mesh coverage')
                 if stream:
                     require(stream['sync'] == f['sync'] and stream['generation'] == f['generation']
                             and stream['runs'] == stream['issued'] <= 128

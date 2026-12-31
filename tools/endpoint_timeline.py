@@ -161,6 +161,18 @@ def main():
                     detail += (f"<p>The purple line marks graphics preparing {program['compiled']} sky transforms "
                                f"from +{us(a):.1f} to +{us(b):.1f} μs. That work overlapped the next simulation "
                                f"tick by {during/1000:.1f} μs. Material callbacks still ran on the owner.</p>")
+                    if program.get('streams'):
+                        stream = receipt('sky sorted')
+                        if stream['submitted']:
+                            left, right = stream['first'], stream['last']
+                            hits = sum(start < at < end for at in {left, right})
+                            bars.append(f'<path d="M{x(left)},78 V87 M{x(right)},78 V87" '
+                                        'stroke="#a43175" stroke-width="3"/>')
+                            detail += (f"<p>The pink marks show the first and last returns from "
+                                       f"{stream['submitted']} sky primitive draws at +{us(left):.1f} and "
+                                       f"+{us(right):.1f} μs. {hits} of these timestamps fell inside the next tick. "
+                                       f"Graphics prepared {stream['ops']} operations in {stream['runs']} runs. "
+                                       "The original callbacks still determined the order.</p>")
                 else:
                     detail += (f"<p>The sky used the original shader uploads for this display. "
                                f"The recorded fallback reason was {status}.</p>")

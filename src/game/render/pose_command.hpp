@@ -61,7 +61,7 @@ struct Pose_Camera {
 struct Sky_Pass {
     using Tape=frames::Tape;
     static constexpr unsigned limit=32;
-    enum Status : unsigned { Open=1, Ready, Incomplete, Capacity, Identity, Pose, Layout, Untyped };
+    enum Status : unsigned { Open=1, Ready, Incomplete, Capacity, Identity, Pose, Layout, Untyped, Nested };
     struct Patch {
         float matrix[16];
         unsigned offset;
@@ -177,13 +177,22 @@ struct Sky_Pass {
         plan->legacy=tape.legacy_meshes;
         tape.sky_pass=plan;
     }
+    static void Reject_Mesh(Tape& tape) noexcept {
+        if (tape.sky_pass && tape.sky_pass->status==Open) tape.sky_pass->status=Incomplete;
+    }
+    static void Interrupt(Tape& tape) noexcept {
+        // A nested scene may emit only primitive draws, which would
+        // otherwise look like valid input to the outer stream.
+        if (tape.sky_pass && tape.sky_pass->status==Open) tape.sky_pass->status=Nested;
+    }
     static void Seal(Tape& tape,bool complete=true) noexcept {
         tape.sky_collecting=false;
         auto* plan=std::exchange(tape.sky_pass,nullptr);
         if (!plan || plan->status!=Open) return;
         if (!complete || tape.generation!=plan->generation || tape.frame!=plan->frame ||
             tape.serial!=plan->serial || plan->revision!=frames::resource_revision ||
-            !frames::display_updates.Closed()) {
+            tape.offer || tape.source || tape.view_source || tape.endpoint_only || tape.world.before ||
+            tape.begins!=1 || tape.ends || !tape.sky_geometry || !frames::display_updates.Closed()) {
             plan->status=Identity;
             return;
         }

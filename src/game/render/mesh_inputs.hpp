@@ -181,6 +181,15 @@ public:
         if (approved) return Seal(context,table,0,nullptr,layout,bind,routes);
         return Seal(context,table,0,nullptr,layout);
     }
+    // A CPU snapshot or changed attachment can be drawn as ordinary
+    // primitives. Never let those calls stand in for a paid mesh.
+    bool Complete_Sky(const frames::Tape& tape) const noexcept {
+        return current==this && sky_serial && tape.serial==sky_serial && sky_page &&
+            tape.sky_geometry==sky_page && !tape.sky_geometry.owner_before(sky_page) &&
+            !sky_page.owner_before(tape.sky_geometry) && count && shared==count &&
+            !skipped && !bypass && !invalid && !disabled && !pinned &&
+            uses && uses==tape.result.sky_bindings;
+    }
     Frame()=default;
     Frame(const Frame&)=delete;
     ~Frame() {

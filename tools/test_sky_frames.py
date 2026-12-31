@@ -95,8 +95,10 @@ class SkyFrames(unittest.TestCase):
                     row.replace('ops=20', 'ops=2049'), row.replace('sync=123', 'sync=124')]:
             with self.assertRaises(RuntimeError):
                 validate(log.replace(row, bad))
-        with self.assertRaises(RuntimeError):
-            validate(log.replace(' streams=1', ''))
+        for bad in [log.replace(' streams=1', ''), log.replace('bypass=0', 'bypass=1'),
+                    log.replace('skipped=0 pinned', 'skipped=1 pinned'), log.replace('uses=6', 'uses=7')]:
+            with self.assertRaises(RuntimeError):
+                validate(bad)
 
     def test_whole_program(self):
         line = 'Fork sky program sync=123 serial=1 generation=4 planned=5 compiled=5 status=2 begin=270 finish=310\n'
