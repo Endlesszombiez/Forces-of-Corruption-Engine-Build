@@ -484,7 +484,8 @@ static void Check_Movie_Transition(Marker& marker) {
     sky.sync=paid.sync;
     sky.revision=paid.revision;
     sky.geometry=std::make_shared<mesh_inputs::Sky_Page>();
-    assert(sky.Attach(a,sky.scene));
+    sky.material=std::make_shared<int>(72);
+    assert(sky.Attach(a,sky.scene) && a.sky_material==sky.material);
     a.Start_World(.25f);
     assert(paid.Attach(a));
     a.paid_sequence=945;
@@ -537,6 +538,7 @@ static void Check_Movie_Transition(Marker& marker) {
     sky.geometry=pins;
     ++resource_revision; assert(!sky.Attach(b,sky.scene,&paid,945)); --resource_revision;
     assert(sky.Attach(b,sky.scene,&paid,945) && b.sky_geometry==pins);
+    assert(!a.sky_material && !b.sky_material && sky.material.use_count()==1);
     assert(b.previous_movie.serial && !b.tick_geometry && !b.endpoint_only);
     assert(!paid.Begin_Endpoint(b,paid.scene,945));
     assert(b.Endpoint_Assets() && !b.previous_movie.serial && b.revision==prior+1 &&
@@ -562,7 +564,13 @@ static void Check_Sky_Attachment(Marker& marker) {
     sky.generation=tape.generation=channel.generation;
     sky.revision=resource_revision;
     sky.geometry=std::make_shared<mesh_inputs::Sky_Page>();
-    auto reject=[&](Asset_Scene key) { assert(!sky.Attach(tape,key) && !tape.sky_geometry); };
+    sky.material=std::make_shared<int>(91);
+    tape.sky_material=std::make_shared<int>(90);
+    assert(!sky.Attach(tape,sky.scene) && tape.sky_material!=sky.material && !tape.sky_geometry);
+    tape.sky_material.reset();
+    auto reject=[&](Asset_Scene key) {
+        assert(!sky.Attach(tape,key) && !tape.sky_geometry && !tape.sky_material);
+    };
     reject({31,4,79,1});
     reject({31,4,78,2});
     reject({32,4,78,1});
@@ -576,11 +584,12 @@ static void Check_Sky_Attachment(Marker& marker) {
     display_updates.End(&marker,S_OK);
     assert(sky.Attach(tape,sky.scene) && !sky.Attach(tape,sky.scene));
     assert(!tape.tick_geometry && !tape.geometry_page && !tape.endpoint_only);
-    std::weak_ptr<const void> retained=sky.geometry;
+    assert(tape.sky_material==sky.material && !tape.tick_material && !tape.material_page);
+    std::weak_ptr<const void> retained=sky.geometry,values=sky.material;
     sky={};
-    assert(!retained.expired());
+    assert(!retained.expired() && !values.expired());
     tape.Clear();
-    assert(retained.expired());
+    assert(retained.expired() && values.expired());
 }
 
 static void Check_Endpoint_Attachment(Marker& marker) {

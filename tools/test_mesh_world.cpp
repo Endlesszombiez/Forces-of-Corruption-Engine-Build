@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <thread>
 
 namespace {
 namespace gfx=engine::graphics;
@@ -780,12 +781,22 @@ void Sky_Commands() {
         auto* command=record();
         CHECK(command && command->facing && command->facing!=&recipe && !command->previous);
         CHECK(command->current==Matrix{} && tape.used>0);
+        mw::Sky_Pass::Patch patch{};
+        mw::Sky_Pass::Entry entry{{},pair,rows,1.f,mw::Clip,command->camera,command->facing,&patch};
+        entry.mesh.low=6;
+        entry.mesh.high_first=249;
+        entry.mesh.high_count=6;
+        entry.mesh.constants=expected;
         pair={}; rows={}; recipe={};
         std::memset(view,0x33,sizeof view);
         std::memset(projection,0x33,sizeof projection);
         gfx::frames::capturing=nullptr;
         Mesh original{};
         original.constants=expected; original.low=6; original.high_first=249; original.high_count=6;
+        CHECK(entry.Compile()==mw::Sky_Pass::Ready);
+        CHECK(patch.offset==0 && !std::memcmp(patch.matrix,expected,64));
+        ++entry.endpoints.current.row[3];
+        CHECK(entry.Compile()==mw::Sky_Pass::Pose);
         Device out{&original,true};
         CHECK(command->Submit(&out,tape.result)==S_OK && out.calls==4);
         Device failed{&original,true,0,E_FAIL};
@@ -794,6 +805,172 @@ void Sky_Commands() {
         CHECK(tape.result.sky_projected==unsigned(kind==6) && tape.result.sky_relative==unsigned(kind==7));
         tape.Clear();
     }
+}
+
+// Run the actual ordered commands against the device ABI. No native
+// scene, camera or effect remains reachable by the recording thread.
+struct Sky_Device {
+    void** table=slots;
+    void* slots[95]{};
+    Device draw[2]{};
+    unsigned next=0,fail=0;
+    static HRESULT STDMETHODCALLTYPE Declaration(Sky_Device* d,IDirect3DVertexDeclaration9* value) {
+        CHECK(d->next<2);
+        return d->draw[d->next].SetVertexDeclaration(value);
+    }
+    static HRESULT STDMETHODCALLTYPE Constants(Sky_Device* d,UINT first,const float* data,UINT count) {
+        CHECK(d->next<2);
+        const auto hr=d->draw[d->next].SetVertexShaderConstantF(first,data,count);
+        return first && d->fail==d->next+1 ? D3DERR_DEVICELOST : hr;
+    }
+    static HRESULT STDMETHODCALLTYPE Draw(Sky_Device* d,D3DPRIMITIVETYPE type,INT base,UINT minimum,
+                                          UINT vertices,UINT start,UINT triangles) {
+        CHECK(d->next<2);
+        return d->draw[d->next++].DrawIndexedPrimitive(type,base,minimum,vertices,start,triangles);
+    }
+    Sky_Device() {
+        slots[87]=reinterpret_cast<void*>(&Declaration);
+        slots[94]=reinterpret_cast<void*>(&Constants);
+        slots[82]=reinterpret_cast<void*>(&Draw);
+    }
+};
+
+void Sky_Programs() {
+    using Pass=mw::Sky_Pass;
+    const auto old=std::exchange(gfx::frames::independent_registers,true);
+    for (unsigned bad=0;bad<12;++bad) {
+        Tape tape;
+        CHECK(tape.Init(8192));
+        tape.begins=1;
+        tape.serial=71;
+        tape.generation=3;
+        tape.controls=_mm_getcsr();
+        tape.sky_geometry=std::make_shared<unsigned>(1);
+        gfx::frames::capturing=&tape;
+        if (bad==9) tape.optional_used=1024*1024;
+        mw::Sky_Collection scope;
+        scope.Begin(tape);
+        auto* plan=tape.sky_pass;
+        if (bad==9) {
+            CHECK(!plan && tape.result.sky_status==Pass::Capacity && !tape.Commands().head);
+            CHECK(tape.sky_collecting);
+            scope.Close(true);
+            CHECK(!tape.sky_collecting);
+            gfx::frames::capturing=nullptr;
+            continue;
+        }
+        CHECK(plan && tape.Commands().head && tape.Commands().head->primary_only);
+        gfx::mesh_inputs::Pins pins{};
+        for (unsigned j=0;j<2;++j) {
+            gfx::rigid::Pose pair{};
+            pair.id=(9ull<<60)+j;
+            pair.previous={{1,0,0,2,0,1,0,4,0,0,1,6}};
+            pair.current={{1,0,0,6,0,1,0,8,0,0,1,10}};
+            float view[16],projection[16],ref[3][16];
+            engine::math::Matrix_Translation(view,-8,3,6);
+            engine::math::Matrix_Perspective_Fov_RH(projection,1.1f,1.65f,1,1000);
+            Matrix rows;
+            CHECK(pair.Interpolate(.25f,rows));
+            mw::Capture capture(&pair,pair,&rows,.25f);
+            capture.semantics=mw::Clip;
+            mw::Snapshot::Project(rows,view,projection,mw::Clip,ref);
+            auto* data=static_cast<float*>(tape.Space(192));
+            std::memset(data,0,192);
+            if (j) engine::math::Matrix_Transpose(data+32,ref[2]);
+            else std::memcpy(data,ref[2],64);
+            if (j && bad==1) std::memcpy(data,ref[2],64);
+            if (j && bad==2) ++rows.row[3];
+            Mesh mesh{};
+            mesh.shared=&pins;
+            mesh.sky=true;
+            mesh.constants=data;
+            mesh.low=8;
+            mesh.high_first=247;
+            mesh.high_count=4;
+            ++tape.result.sky_bindings;
+            if (j && bad==7) tape.optional_used=1024*1024;
+            CHECK(plan->Record(tape,mesh,capture,&rows,view,projection,
+                               reinterpret_cast<std::byte*>(data),192)==!(j && bad==7));
+            pair={};
+            rows={};
+            std::memset(view,0,sizeof view);
+            std::memset(projection,0,sizeof projection);
+        }
+        if (bad==3) ++tape.result.sky_bindings;
+        if (bad==8) ++tape.legacy_meshes;
+        { mw::Sky_Collection nested; nested.Begin(tape); }
+        CHECK(tape.sky_collecting && tape.sky_pass==plan);
+        if (bad==10) ++gfx::frames::resource_revision;
+        if (bad!=4) scope.Close(bad!=11);
+        if (bad==10) --gfx::frames::resource_revision;
+        gfx::frames::capturing=nullptr;
+        auto out=tape.Commands();
+        if (bad==5) ++out.generation;
+        if (bad==6) out.controls^=0x2000;
+        CHECK(out.head->run(out,out.head,nullptr)==S_OK);
+        constexpr unsigned expected[]={Pass::Ready,Pass::Layout,Pass::Pose,Pass::Incomplete,
+            Pass::Open,Pass::Identity,Pass::Identity,Pass::Capacity,Pass::Incomplete,
+            Pass::Capacity,Pass::Identity,Pass::Identity};
+        CHECK(tape.result.sky_status==expected[bad]);
+        // A failure on the second entry must also leave the first upload native.
+        for (unsigned j=0;j<plan->used;++j) {
+            const auto& draw=*plan->entries[j];
+            Device device{&draw.mesh,!bad};
+            CHECK(draw.Submit(&device,tape.result)==S_OK && device.calls==4);
+            Device failure{&draw.mesh,!bad,0,E_FAIL};
+            CHECK(draw.Submit(&failure,tape.result)==E_FAIL);
+        }
+        CHECK(tape.result.sky_planned==plan->used && tape.result.sky_compiled==(bad ? 0u : 2u));
+        CHECK(tape.result.sky_draws==tape.result.sky_compiled);
+        if (bad<=2) {
+            for (unsigned fail:{0u,1u,2u}) {
+                Sky_Device device;
+                device.fail=fail;
+                for (unsigned j=0;j<2;++j) device.draw[j]={&plan->entries[j]->mesh,!bad};
+                tape.result={};
+                tape.device=reinterpret_cast<IDirect3DDevice9*>(&device);
+                auto playback=tape.Commands();
+                std::thread worker([playback]() mutable { playback.Execute(); });
+                worker.join();
+                const unsigned success=fail ? fail-1 : 2;
+                CHECK(tape.result.thread!=GetCurrentThreadId() && tape.result.sky_status==expected[bad]);
+                CHECK(device.next==success && tape.result.sky_submitted==success);
+                CHECK(tape.result.sky_compiled==(bad ? 0u : success));
+                CHECK(fail ? tape.result.errors==1 && tape.result.lost==D3DERR_DEVICELOST : !tape.result.errors);
+            }
+        }
+        tape.Clear();
+        CHECK(!tape.sky_pass && !tape.sky_collecting && !tape.result.sky_status);
+    }
+    {
+        Tape tape;
+        CHECK(tape.Init(4096));
+        gfx::frames::capturing=&tape;
+        auto start=[&](unsigned id) {
+            tape.serial=id;
+            tape.sky_geometry=std::make_shared<unsigned>(id);
+        };
+        start(82);
+        mw::Sky_Collection prior;
+        prior.Begin(tape);
+        CHECK(tape.sky_collecting && tape.sky_pass);
+        // Prefix consumed during a callback. The same tape address is
+        // already recording a different scene when that callback returns.
+        tape.Clear();
+        start(83);
+        {
+            mw::Sky_Collection next;
+            next.Begin(tape);
+            auto* plan=tape.sky_pass;
+            prior.Close(true);
+            CHECK(plan && tape.sky_collecting && tape.sky_pass==plan && plan->status==Pass::Open);
+        }
+        CHECK(!tape.sky_collecting && !tape.sky_pass);
+        auto out=tape.Commands();
+        CHECK(out.head->run(out,out.head,nullptr)==S_OK && out.result.sky_status==Pass::Identity);
+        gfx::frames::capturing=nullptr;
+    }
+    gfx::frames::independent_registers=old;
 }
 
 void Entire_Upload() {
@@ -978,6 +1155,7 @@ int main() {
     Source_Cases();
     Compact_Cases();
     Sky_Commands();
+    Sky_Programs();
     Fixed_Sky();
     Entire_Upload();
     Storage();

@@ -105,7 +105,9 @@ class Frame {
         local.mesh_key=reinterpret_cast<std::uintptr_t>(&mesh);
         if (sky_page) {
             unsigned slot;
-            if (const auto* entry=sky_page->Find(mesh,layout,slot)) {
+            const auto* entry=hint && hint<=sky_page->used ? &sky_page->entries[hint-1] : nullptr;
+            if (!entry || !entry->Matches(mesh,layout)) entry=sky_page->Find(mesh,layout,slot);
+            if (entry) {
                 local.geometry=entry;
                 local.page=sky_page.get();
                 local.sky_revision=frames::resource_revision;
@@ -159,10 +161,13 @@ public:
     } programs;
     materials::Numeric_Run::Stats numeric;
     // Sky tasks use their own paid pins or a private per-task fallback.
-    // Use no main-world batch index, material proxy or shared page.
+    // Keep the main-world serial zero. Only an exact sky attachment
+    // can supply material values or hints to this layer.
+    template<class Bind=std::nullptr_t>
     bool Seal_Sky(Render_Task_Context& context,const void* table,unsigned long long id,
                   IDirect3DVertexDeclaration9*(*layout)(std::size_t) noexcept,
-                  const std::shared_ptr<const Sky_Page>& approved={}) noexcept {
+                  const std::shared_ptr<const Sky_Page>& approved={},Bind bind=nullptr,
+                  const mesh_batch::Index* routes=nullptr) noexcept {
         if (!id || current || storage) return false;
         sky_serial=id;
         // A tape can still own a page for commands from an earlier visit.
@@ -173,6 +178,7 @@ public:
                 approved.owner_before(tape->sky_geometry) || tape->sky_geometry.owner_before(approved)) return false;
             sky_page=approved;
         }
+        if (approved) return Seal(context,table,0,nullptr,layout,bind,routes);
         return Seal(context,table,0,nullptr,layout);
     }
     Frame()=default;
@@ -270,7 +276,7 @@ public:
         if (!sky_serial && layout && frames::share_assets) Acquire_Page();
         unsigned phase=0;
         for (auto& list:context.Lists) {
-            const auto dense=mesh_batch::Arena::Ordered(&context,phase++,mesh_batch::Arena::Use::Seal,id,batches);
+            const auto dense=mesh_batch::Arena::Ordered(&context,phase++,mesh_batch::Arena::Use::Seal,sky_serial ? sky_serial : id,batches);
             if constexpr (!std::is_same_v<Capture,std::nullptr_t>) capture->Begin(phase-1,dense.size);
             // The native +0 walk is newest first. Keep proxy interning,
             // ticket allocation and skin budget admission in that order.
@@ -332,13 +338,16 @@ public:
                     local.reads=&skin_reads;
                 }
                 const auto& mesh=*static_cast<const Mesh_Geometry*>(task.Mesh);
-                const auto hint=mesh_batch::Arena::Lookup(&context,base,serial,batches);
+                const auto hint=mesh_batch::Arena::Lookup(&context,base,sky_serial ? sky_serial : serial,batches);
                 if (!layout) ++disabled;
                 else if (!Capture_Geometry(local,mesh,layout(std::size_t(mesh.Format)),hint.geometry)) ++invalid;
                 else {
                     local.uses=&uses;
                     local.bypass=&bypass;
-                    if constexpr (!std::is_same_v<Bind,std::nullptr_t>) bind(base->Context,hint.material);
+                    if constexpr (!std::is_same_v<Bind,std::nullptr_t>) {
+                        if (!sky_serial || (sky_page && local.page==sky_page.get()))
+                            bind(base->Context,hint.material);
+                    }
                     if constexpr (!std::is_same_v<Capture,std::nullptr_t>) {
                         if (ordinal<opaque::Packet::capacity && palette.paid && order) {
                             local.ordinal=ordinal;
@@ -413,6 +422,7 @@ public:
         return nullptr;
     }
 };
-bool Seal_Sky(Frame&,Render_Task_Context&,unsigned long long,const std::shared_ptr<const Sky_Page>&) noexcept;
+bool Seal_Sky(Frame&,materials::Frame&,Render_Task_Context&,unsigned long long,
+              const std::shared_ptr<const Sky_Page>&,const mesh_batch::Index*) noexcept;
 void Seal(Frame&,materials::Frame&,Render_Task_Context&,unsigned long long,const mesh_batch::Index*,opaque::Work&) noexcept;
 }

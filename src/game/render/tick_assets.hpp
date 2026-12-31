@@ -27,6 +27,8 @@ struct Sky_Assets {
     unsigned long long generation=0,revision=0;
     unsigned sync=0,age=0,parts=0,skipped=0;
     std::shared_ptr<const mesh_inputs::Sky_Page> geometry;
+    std::shared_ptr<const void> material;
+    std::shared_ptr<mesh_batch::Index> routes;
     bool Current(const Asset_Scene& expected,unsigned frame) const noexcept {
         return expected.layer && scene==expected && frame==sync && device && generation &&
             geometry && revision==resource_revision && display_updates.Closed();
@@ -38,6 +40,7 @@ struct Sky_Assets {
 class Sky_Writer {
     Sky_Assets pending;
     std::shared_ptr<mesh_inputs::Sky_Page> page;
+    std::shared_ptr<void> material;
 public:
     void Begin(const Sky_Assets&,Asset_Scene,unsigned) noexcept;
     void Observe(const Hierarchy_Model&) noexcept;
@@ -111,7 +114,7 @@ inline bool Sky_Assets::Attach(Tape& tape,const Asset_Scene& expected,const Paid
         !geometry || !device || device!=tape.device || !generation || generation!=tape.generation ||
         !display_updates.Closed() || !tape.serial || tape.begins!=1 || tape.ends ||
         tape.malformed || tape.rejected || tape.source || tape.view_source || tape.offer ||
-        tape.world.before || tape.sky_geometry || tape.tick_geometry || tape.tick_material) return false;
+        tape.world.before || tape.sky_geometry || tape.sky_material || tape.tick_geometry || tape.tick_material) return false;
     if (revision!=resource_revision) {
         // A single completed texture upload cannot modify the sky's index,
         // vertex or declaration buffers. Require the exact preceding pages
@@ -124,6 +127,9 @@ inline bool Sky_Assets::Attach(Tape& tape,const Asset_Scene& expected,const Paid
             return false;
     }
     tape.sky_geometry=geometry;
+    // A completed movie update is disjoint from geometry. The main
+    // material exclusion proof says nothing about sky texture aliases.
+    if (revision==resource_revision) tape.sky_material=material;
     return true;
 }
 

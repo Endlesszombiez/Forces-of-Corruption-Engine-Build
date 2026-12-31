@@ -13,7 +13,12 @@ INPUTS = schema('sky inputs', 'serial frozen lights reads skipped pinned shared 
 GEOMETRY = schema('sky geometry', 'sync serial generation bound submitted first last')
 POSE = schema('sky draws', 'sync serial generation count')
 FIXED = schema('sky fixed', 'sync serial generation count')
+PROGRAM = schema('sky program', 'sync serial generation planned compiled status')
+STATUS = ('', 'open', 'ready', 'incomplete', 'capacity', 'identity', 'pose', 'layout')
 FACING = schema('sky facing', 'sync serial generation projected relative fallback')
+ROUTES = schema('sky routes', 'serial issued retired accepted tasks dirty missing changed unmatched overflow')
+MATERIALS = schema('sky materials', 'serial bound unique shared values direct misses applied clean refreshed '
+                                    'unsupported stale capacity unknown textures')
 LEASE = re.compile(r'Fork sky lease serial=\d+ reason=(movie|page|identity|resources|state)')
 
 
@@ -54,13 +59,15 @@ def validate(log):
             require(row['sync'] not in pages and 0 < row['entries'] <= 32 and row['age'] < 30
                     and row['entries'] <= row['parts'] <= 512, 'Invalid ' + line)
             pages[row['sync']] = row
-        elif line.startswith(('Fork sky inputs', 'Fork sky geometry', 'Fork sky draws', 'Fork sky fixed', 'Fork sky facing', 'Fork sky lease')):
+        elif line.startswith(('Fork sky inputs', 'Fork sky geometry', 'Fork sky draws', 'Fork sky fixed', 'Fork sky facing',
+                               'Fork sky lease', 'Fork sky routes', 'Fork sky materials', 'Fork sky program')):
             kind = line.split()[2]
-            pattern = dict(inputs=INPUTS, geometry=GEOMETRY, draws=POSE, fixed=FIXED, facing=FACING, lease=LEASE).get(kind)
+            pattern = dict(inputs=INPUTS, geometry=GEOMETRY, draws=POSE, fixed=FIXED, facing=FACING, lease=LEASE,
+                           routes=ROUTES, materials=MATERIALS, program=PROGRAM).get(kind)
             require(pattern and pattern.fullmatch(line) and kind not in pending, 'Malformed or duplicate ' + line)
             if not pending and kind in ('inputs', 'lease'):
                 presented = False
-            require(presented == (kind in ('geometry', 'draws', 'fixed', 'facing')), 'Misplaced ' + line)
+            require(presented == (kind in ('geometry', 'draws', 'fixed', 'facing', 'program')), 'Misplaced ' + line)
             pending[kind] = fields(line)
         elif match := overlap.TICK.fullmatch(line):
             sync, start, end = map(int, match.groups())
@@ -79,12 +86,56 @@ def validate(log):
                 reason = pending['lease']['reason']
                 totals[reason] += 1
                 require(reason == 'movie' or not g, 'Rejected sky lease was used')
+            routes = pending.get('routes')
+            if routes:
+                require(routes['issued'] == routes['retired'] and routes['tasks'] <= routes['issued'],
+                        'Unretired or invalid sky tasks')
+                totals['routed'] += routes['tasks']
+                totals['retired'] += routes['retired']
+                for key in ('dirty', 'missing', 'changed', 'unmatched', 'overflow'):
+                    totals['routes_' + key] += routes[key]
+            material = pending.get('materials')
+            if material:
+                require(i and 'lease' not in pending and f['sync'] in pages
+                        and material['direct'] <= material['unique'] <= material['values']
+                        and material['unique'] + material['shared'] == material['bound']
+                        and material['clean'] + material['refreshed'] <= material['applied'],
+                        'Invalid sky material application')
+                failures = ('misses', 'unsupported', 'stale', 'capacity', 'unknown', 'textures')
+                require(material['bound'] + sum(material[k] for k in failures) == i['shared'],
+                        'Unaccounted sky material')
+                for key in ('bound', 'unique', 'values', 'direct', 'applied', 'clean', 'refreshed', *failures):
+                    totals['material_' + key] += material[key]
+            elif i:
+                totals['without_material_page'] += i['shared']
             fixed = pending.get('fixed')
             if fixed:
                 require(g and p and fixed['sync'] == f['sync'] and fixed['generation'] == f['generation']
                         and 0 < fixed['count'] <= min(p['count'], g['submitted']), 'Invalid fixed-function receipt')
                 totals['fixed'] += fixed['count']
             facing = pending.get('facing')
+            program = pending.get('program')
+            if program:
+                status = program['status']
+                require(0 < status < len(STATUS) and program['sync'] == f['sync']
+                        and program['generation'] == f['generation'] and program['planned'] <= 32
+                        and (not program['planned'] or g and program['planned'] <= g['submitted']),
+                        'Invalid sky program identity or count')
+                fixed_count = fixed['count'] if fixed else 0
+                direct = p['count'] if p else 0
+                oriented = facing['projected'] + facing['relative'] if facing else 0
+                if STATUS[status] == 'ready':
+                    count = program['compiled']
+                    require(g and 0 < count == program['planned']
+                            and count + fixed_count == g['submitted'] == direct + oriented,
+                            'Partial graphics sky program')
+                else:
+                    require(not program['compiled'] and direct == fixed_count and not oriented,
+                            'Rejected sky program reported programmable pose draws')
+                totals['program_' + STATUS[status]] += 1
+                totals['compiled'] += program['compiled']
+            elif g:
+                totals['without_program'] += 1
             pending.clear()
             if facing:
                 oriented = facing['projected'] + facing['relative']

@@ -52,6 +52,40 @@ class SkyFrames(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 validate(bad)
 
+    def test_owned_sky_materials(self):
+        extra = ('Fork sky materials serial=1 bound=5 unique=4 shared=1 values=20 direct=3 misses=1 applied=7 '
+                 'clean=5 refreshed=1 unsupported=0 stale=0 capacity=0 unknown=0 textures=0\n'
+                 'Fork sky routes serial=1 issued=6 retired=6 accepted=2 tasks=6 dirty=0 missing=0 changed=0 '
+                 'unmatched=0 overflow=0\n')
+        log = CATALOGUE + display().replace('disabled=0\n', 'disabled=0\n' + extra) + tick()
+        totals = validate(log)
+        self.assertEqual((totals['material_clean'], totals['material_misses'], totals['retired']), (5, 1, 6))
+        for bad in [extra + extra, extra.replace('clean=5', 'clean=7'), extra.replace('retired=6', 'retired=5'),
+                    extra.replace('misses=1', 'misses=0'), extra.replace('direct=3', 'direct=5'),
+                    extra.replace('serial=1', 'serial=2'), extra.replace('tasks=6', 'tasks=7'),
+                    'Fork sky lease serial=1 reason=movie\n' + extra]:
+            with self.assertRaises(RuntimeError):
+                validate(log.replace(extra, bad))
+
+    def test_whole_program(self):
+        line = 'Fork sky program sync=123 serial=1 generation=4 planned=5 compiled=5 status=2\n'
+        fixed = 'Fork sky fixed sync=123 serial=1 generation=4 count=1\n'
+        facing = 'Fork sky facing sync=123 serial=1 generation=4 projected=1 relative=1 fallback=0\n'
+        log = CATALOGUE + display().replace('count=2', 'count=4').replace(
+            'Fork replay', line + fixed + facing + 'Fork replay') + tick()
+        totals = validate(log)
+        self.assertEqual((totals['program_ready'], totals['compiled']), (1, 5))
+        native = validate(log.replace('compiled=5 status=2', 'compiled=0 status=7').replace(
+            'count=4', 'count=1').replace(facing, ''))
+        self.assertEqual((native['program_layout'], native['compiled']), (1, 0))
+        with self.assertRaises(RuntimeError):
+            validate(log.replace('compiled=5 status=2', 'compiled=0 status=7'))
+        for bad in [line + line, line.replace('compiled=5', 'compiled=4'), line.replace('status=2', 'status=8'),
+                    line.replace('status=2', 'status=3'), line.replace('serial=1', 'serial=2'),
+                    line.replace('generation=4', 'generation=5'), line.replace('planned=5', 'planned=6')]:
+            with self.assertRaises(RuntimeError):
+                validate(log.replace(line, bad))
+
     def test_fixed_subset(self):
         line = 'Fork sky fixed sync=123 serial=1 generation=4 count=1\n'
         log = CATALOGUE + display().replace('Fork replay', line + 'Fork replay') + tick()

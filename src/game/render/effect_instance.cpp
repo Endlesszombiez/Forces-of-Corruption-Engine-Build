@@ -74,11 +74,13 @@ std::int32_t alD3dEffectInstance::Find_Parameter(const char* name){const auto ha
 std::int32_t alD3dEffectInstance::Parameter_Type(std::int32_t i){Refresh_Parameters();auto* p=Parameters.First[i];return p->Methods->Type(p);}const char* alD3dEffectInstance::Parameter_Name(std::int32_t i){Refresh_Parameters();auto* p=Parameters.First[i];if(!p->Handle)return nullptr;engine::graphics::Effect_Parameter_Description description{};Slot<HRESULT(*)(void*,void*,engine::graphics::Effect_Parameter_Description*)>(Effect->Effect,4)(Effect->Effect,p->Handle,&description);return description.Name;}
 void alD3dEffectInstance::Set_Float(std::int32_t i,float value){Set_Vector2(i,&value);}void alD3dEffectInstance::Set_Vector2(std::int32_t i,const void* value){Refresh_Parameters();auto* p=Parameters.First[i];p->Methods->Set(p,value);}void alD3dEffectInstance::Set_Vector3(std::int32_t i,const void* v){Set_Vector2(i,v);}void alD3dEffectInstance::Set_Vector4(std::int32_t i,const void* v){Set_Vector2(i,v);}void alD3dEffectInstance::Set_Int(std::int32_t i,const void* v){Set_Vector2(i,v);}void alD3dEffectInstance::Set_Texture(std::int32_t i,void* v){Refresh_Parameters();engine::graphics::Set_Instance_Texture(Parameters.First[i],v);}
 void alD3dEffectInstance::Set_Context(void* value) noexcept{Context=value;Key_Hash=game::crc32_words(&Context,8,0);for(auto* p=Parameters.First;p!=Parameters.Last;++p)if((*p)->Methods->Type(*p)==6){auto* texture=static_cast<engine::graphics::Instance_Texture_Parameter*>(static_cast<void*>(*p))->Texture;Key_Hash=game::crc32_words(&texture,8,Key_Hash);}}
-static std::uint32_t Begin_Bound_Effect(alD3dEffectInstance* owner,void* a,void* b) {
+static std::uint32_t Begin_Bound_Effect(alD3dEffectInstance* owner,void* a,void* b,bool* clean=nullptr) {
     auto* asset=owner->Effect;
     if (*engine::graphics::Alternate_Effect_Bindings_Storage()) {
         if (FAILED(engine::graphics::Apply_Effect_Bindings(asset,a,b))) return 0;
-        Slot<HRESULT(*)(void*)>(asset->Effect,65)(asset->Effect);
+        const auto status=Slot<HRESULT(*)(void*)>(asset->Effect,65)(asset->Effect);
+        // Preserve the native pass count, but never certify a failed commit.
+        if (clean && status!=S_OK) *clean=false;
         Trace_Planet_Material(owner,1);
         return 1;
     }
@@ -123,7 +125,7 @@ struct Proxy final : alD3dEffectInstance {
             original=raw;
             technique=Effect->Technique;
         }
-        const auto passes=Begin_Bound_Effect(this,a,b);
+        const auto passes=Begin_Bound_Effect(this,a,b,&clean);
         if (endpoint_applied && clean && passes && Effect->Effect==raw &&
             Cached_Generation==Effect->File_Generation && technique==Effect->Technique) ++*endpoint_applied;
         return passes;
@@ -278,7 +280,7 @@ struct Frame::Storage {
     // A source and its translated view can both have a paid page and
     // no supplemental page. Keep the role independent of allocation.
     unsigned long long owner_serial;
-    bool publishing,endpoint;
+    bool publishing,endpoint,sky;
     unsigned endpoint_applied;
     unsigned tick_hits,tick_values,tick_misses,direct;
     unsigned published,reused,borrowed,misses,mismatch,full,allocation;
@@ -293,16 +295,21 @@ struct Frame::Storage {
         catch (const std::bad_alloc&) { ++allocation; return false; }
         return true;
     }
-    void Reset(unsigned long long serial) noexcept {
+    void Reset(unsigned long long serial,bool background) noexcept {
         std::memset(cache,0,sizeof cache);
         count=bound=hits=applied=refreshed=unsupported=stale=capacity=unknown=textures=0;
         published=reused=borrowed=misses=mismatch=full=allocation=used=0;
         tick_hits=tick_values=tick_misses=direct=0;
         owner_serial=serial;
         publishing=endpoint=false;
+        sky=background;
         endpoint_applied=0;
         auto* tape=frames::capturing;
         if (!tape || tape->serial!=serial) return;
+        if (sky) {
+            tick=std::static_pointer_cast<const Material_Page>(tape->sky_material);
+            return;
+        }
         if (const auto* source=tape->View_Assets()) {
             reading.Read(source->material_page);
         } else if (tape->Publishing_Assets() && !tape->material_page) {
@@ -321,6 +328,22 @@ struct Frame::Storage {
         out.handles=handles+used;
         auto* tape=frames::capturing;
         const bool current=list.count && tape && tape->serial==owner_serial;
+        if (sky) {
+            // Never substitute a private or main-world page for an
+            // unverified sky list. Leave that task's native renderer intact.
+            if (current && tick && tape->sky_material==tick && tape->sky_geometry &&
+                !tape->offer && !tape->source && !tape->view_source && !tape->world.before &&
+                frames::display_updates.Closed()) {
+                const bool indexed=hint && tick->At(hint,tag,source.Cached_Generation,list,Read_Texture,out)==Failure::None;
+                if (indexed || tick->Find(tag,source.Cached_Generation,list,Read_Texture,out)==Failure::None) {
+                    direct+=indexed;
+                    ++tick_hits;
+                    tick_values+=list.count;
+                    return Failure::None;
+                }
+            }
+            return Failure::Miss;
+        }
         const bool publish=current && publishing && tape->material_page.get()==writing.Identity() &&
                            tape->tick_material.get()==tick.get() && tape->Publishing_Assets();
         const auto* prior=current && !publishing && (reading || tick) ? tape->View_Assets() : nullptr;
@@ -396,6 +419,7 @@ struct Frame::Storage {
           case Failure::None: break;
           case Failure::Capacity: ++capacity; return;
           case Failure::Texture: ++textures; return;
+          case Failure::Miss: ++tick_misses; return;
           default: ++unknown; return;
         }
         auto& target=entries[count].emplace();
@@ -412,7 +436,7 @@ struct Frame::Storage {
         target.applied=&applied;
         // Count actual uses of matched nonempty endpoint lists, never
         // a locally copied fallback, failed setter or a stale effect.
-        target.endpoint_applied=endpoint && tick_hits!=before ? &endpoint_applied : nullptr;
+        target.endpoint_applied=(endpoint || sky) && tick_hits!=before ? &endpoint_applied : nullptr;
         target.refreshed=&refreshed;
         *slot={renderer,count++};
         renderer=&target;
@@ -420,34 +444,40 @@ struct Frame::Storage {
     }
 };
 
-void Frame::Bind(void*& renderer,unsigned long long id,unsigned hint) noexcept {
+void Frame::Bind(void*& renderer,unsigned long long id,unsigned hint,bool background) noexcept {
     if (!serial) {
         serial=id;
         storage=Storage::spare.release();
         if (!storage) storage=new(std::nothrow) Storage;
-        if (storage) storage->Reset(id);
+        if (storage) storage->Reset(id,background);
         else std::fprintf(stderr,"Fork material unavailable serial=%llu reason=allocation\n",id);
     }
-    if (storage) storage->Bind(renderer,hint);
+    if (storage && id==serial && storage->sky==background) storage->Bind(renderer,hint);
 }
 
 Frame::~Frame() {
     if (!storage) return;
     auto& s=*storage;
-    std::fprintf(stderr,"Fork material inputs serial=%llu bound=%u unique=%u shared=%u values=%u applied=%u refreshed=%u unsupported=%u stale=%u capacity=%u unknown=%u textures=%u\n",
-        serial,s.bound,s.count,s.hits,s.used,s.applied,s.refreshed,s.unsupported,s.stale,s.capacity,s.unknown,s.textures);
-    const std::size_t bytes=s.writing.Bytes();
-    const unsigned stored=s.writing.Size()+(s.publishing ? s.tick_values : 0u);
-    if (s.tick) std::fprintf(stderr,"Fork indexed material serial=%llu direct=%u\n",serial,s.direct);
-    if (s.endpoint) std::fprintf(stderr,"Fork endpoint material serial=%llu applied=%u\n",serial,s.endpoint_applied);
-    if (s.tick && s.publishing)
-        std::fprintf(stderr,"Fork material supplement serial=%llu bytes=%zu\n",serial,bytes);
-    if (s.publishing || s.reading || s.tick) std::fprintf(stderr,
-        "Fork material page serial=%llu bytes=%zu published=%u stored=%u reused=%u borrowed=%u misses=%u mismatch=%u full=%u allocation=%u\n",
-        serial,bytes,s.published,stored,
-        s.reused,s.borrowed,s.misses,s.mismatch,s.full,s.allocation);
-    if (s.tick) std::fprintf(stderr,"Fork tick material serial=%llu hits=%u values=%u misses=%u\n",
-        serial,s.tick_hits,s.tick_values,s.tick_misses);
+    if (s.sky) {
+        std::fprintf(stderr,"Fork sky materials serial=%llu bound=%u unique=%u shared=%u values=%u direct=%u misses=%u applied=%u clean=%u refreshed=%u unsupported=%u stale=%u capacity=%u unknown=%u textures=%u\n",
+            serial,s.bound,s.count,s.hits,s.tick_values,s.direct,s.tick_misses,s.applied,s.endpoint_applied,
+            s.refreshed,s.unsupported,s.stale,s.capacity,s.unknown,s.textures);
+    } else {
+        std::fprintf(stderr,"Fork material inputs serial=%llu bound=%u unique=%u shared=%u values=%u applied=%u refreshed=%u unsupported=%u stale=%u capacity=%u unknown=%u textures=%u\n",
+            serial,s.bound,s.count,s.hits,s.used,s.applied,s.refreshed,s.unsupported,s.stale,s.capacity,s.unknown,s.textures);
+        const std::size_t bytes=s.writing.Bytes();
+        const unsigned stored=s.writing.Size()+(s.publishing ? s.tick_values : 0u);
+        if (s.tick) std::fprintf(stderr,"Fork indexed material serial=%llu direct=%u\n",serial,s.direct);
+        if (s.endpoint) std::fprintf(stderr,"Fork endpoint material serial=%llu applied=%u\n",serial,s.endpoint_applied);
+        if (s.tick && s.publishing)
+            std::fprintf(stderr,"Fork material supplement serial=%llu bytes=%zu\n",serial,bytes);
+        if (s.publishing || s.reading || s.tick) std::fprintf(stderr,
+            "Fork material page serial=%llu bytes=%zu published=%u stored=%u reused=%u borrowed=%u misses=%u mismatch=%u full=%u allocation=%u\n",
+            serial,bytes,s.published,stored,
+            s.reused,s.borrowed,s.misses,s.mismatch,s.full,s.allocation);
+        if (s.tick) std::fprintf(stderr,"Fork tick material serial=%llu hits=%u values=%u misses=%u\n",
+            serial,s.tick_hits,s.tick_values,s.tick_misses);
+    }
     while (s.count) s.entries[--s.count].reset();
     s.tick.reset();
     s.reading.Reset();

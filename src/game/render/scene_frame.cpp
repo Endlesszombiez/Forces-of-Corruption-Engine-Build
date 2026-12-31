@@ -10,6 +10,7 @@
 #include "particle_owner_dispatch.hpp"
 #include "mesh_packet.hpp"
 #include "mesh_inputs.hpp"
+#include "pose_command.hpp"
 #include "material_frame.hpp"
 #include "rigid_scene.hpp"
 #include "vulkan_display.hpp"
@@ -548,10 +549,20 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  // collector across callbacks and reject nested or replaced collections.
  auto* sky=frames::tick_assets && rigid::active==&poses && poses.Sky_Layer() ? frames::capturing : nullptr;
  const auto sky_serial=sky ? sky->serial : 0;
+ mesh_world::Sky_Collection sky_program;
  // The whole-display reuse gate validates only the RTS view. A new sky
  // visit needs fresh lighting and camera rows even within the same tick.
  if (sky && sky->body.open && !sky->body.veto) sky->body.veto="body_sky";
  const auto sky_revision=sky ? Membership_Revision(p) : 0;
+ if (sky && members.Submit && !members.Debug_Camera && !scene.Terrain && !(flags&6) &&
+     !sky->sky_geometry && !sky->sky_material && !sky->offer && !sky->source && !sky->view_source &&
+     !sky->world.before && !frames::Has_Open_Uploads() && !mesh_inputs::Frame::Active()) {
+  const auto& source=visibility::ticks.sky;
+  if (source.Current({reinterpret_cast<std::uintptr_t>(p),rigid::epoch,sky_revision,
+                      motion::Scene_Birth(scene.Transform)},sky->frame) &&
+      source.device==sky->device && source.generation==sky->generation)
+   batch.Begin(&context,sky_serial,source.routes,false,true);
+ }
  World_Sample sample;
  if (scene.Camera && sample.Begin(scene,members,*static_cast<Camera_Geometry*>(view()),staged,flags,translated)) {
   report_light("reuse");
@@ -693,7 +704,11 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
         attached ? "movie" : !layers.sky.geometry ? "page" :
         layers.sky.revision!=frames::resource_revision ? "resources" :
         layers.sky.scene!=expected ? "identity" : "state");
-   return mesh_inputs::Seal_Sky(inputs,context,sky_serial,attached ? layers.sky.geometry : nullptr);
+   const bool sealed=mesh_inputs::Seal_Sky(inputs,materials,context,sky_serial,
+       attached ? layers.sky.geometry : nullptr,attached ? layers.sky.routes.get() : nullptr);
+   if (sealed && attached && frames::capturing==sky && sky->serial==sky_serial)
+    sky_program.Begin(*sky);
+   return sealed;
   };
   const char* miss=sky!=frames::capturing || sky->serial!=sky_serial || rigid::active!=&poses ||
       !poses.Sky_Layer() || sky_revision!=Membership_Revision(p) ? "scene" :
@@ -704,7 +719,9 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
   if (miss) std::fprintf(stderr,"Fork sky unavailable serial=%llu reason=%s\n",sky_serial,miss);
  }
  sample.Check_Tasks(context);
- Render_Queued_Passes(&context,0xbff,quality,groups);Clear_Render_Tasks(&context);
+ Render_Queued_Passes(&context,0xbff,quality,groups);
+ sky_program.Close(true);
+ Clear_Render_Tasks(&context);
  report_light("draw");
  sample.Close(scene,members);
  if(members.Debug_Camera && scene.Camera){

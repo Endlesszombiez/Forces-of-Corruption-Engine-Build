@@ -13,7 +13,7 @@
 #include <utility>
 #include <xmmintrin.h>
 
-namespace engine::graphics::mesh_world { struct Draw; }
+namespace engine::graphics::mesh_world { struct Draw; struct Sky_Pass; }
 namespace engine::graphics::frames {
 inline long long Stamp() noexcept {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -180,6 +180,7 @@ public:
         } skin;
         unsigned asset_bindings=0,asset_draws=0,tick_bindings=0,tick_draws=0;
         unsigned sky_bindings=0,sky_submitted=0,sky_fixed=0;
+        unsigned sky_planned=0,sky_compiled=0,sky_status=0;
         unsigned sky_projected=0,sky_relative=0,sky_fallback=0;
         long long sky_first=0,sky_last=0;
         unsigned view_meshes=0,view_poses=0,view_moved=0;
@@ -328,9 +329,11 @@ public:
     std::shared_ptr<void> tick_geometry,tick_material,effect_order;
     // Independent from the retained RTS range. Commands can share the
     // simple scene's immutable pins until this exact tape is retired.
-    std::shared_ptr<const void> sky_geometry;
+    std::shared_ptr<const void> sky_geometry,sky_material;
     // Recorder-only state. Unknown vertex state never proves fixed function.
     const void* sky_transform=nullptr;
+    mesh_world::Sky_Pass* sky_pass=nullptr;
+    bool sky_collecting=false;
     bool fixed_vertex=false;
     std::shared_ptr<const void> section_plan;
     unsigned section_mask=0;
@@ -533,7 +536,10 @@ public:
         state_index=nullptr;
         library={};
         sky_geometry.reset();
+        sky_material.reset();
         sky_transform=nullptr;
+        sky_pass=nullptr;
+        sky_collecting=false;
         fixed_vertex=false;
         tick_geometry.reset();
         tick_material.reset();

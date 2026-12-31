@@ -174,6 +174,7 @@ class Arena {
     std::unique_ptr<Storage> storage;
     unsigned issued=0,retired=0,overflow=0,unmatched=0,limit=block;
     unsigned routed=0,changed=0,dirty=0,missing=0,issued_parts=0;
+    bool background=false;
     void* table=nullptr;
     unsigned sizes[12]{},tracked=0,recycled=0,consumed[4]{},missed=0;
     unsigned Position(const void* task) const noexcept {
@@ -189,7 +190,7 @@ class Arena {
 public:
     Arena()=default;
     Arena(const Arena&)=delete;
-    void Begin(const void* owner,unsigned long long id,const std::shared_ptr<Index>& hints,bool paged=false) noexcept {
+    void Begin(const void* owner,unsigned long long id,const std::shared_ptr<Index>& hints,bool paged=false,bool sky=false) noexcept {
         if (!owner || !id || !hints || context || current) return;
         storage=std::move(spare);
         if (!storage) storage.reset(new(std::nothrow) Storage);
@@ -198,6 +199,7 @@ public:
             return;
         }
         limit=paged ? capacity : block;
+        background=sky;
         context=owner;
         serial=id;
         index=hints;
@@ -327,6 +329,12 @@ public:
     ~Arena() {
         if (!context) return;
         current=outer;
+        if (background) {
+            std::fprintf(stderr,"Fork sky routes serial=%llu issued=%u retired=%u accepted=%u tasks=%u dirty=%u missing=%u changed=%u unmatched=%u overflow=%u\n",
+                serial,issued,retired,routed,issued_parts,dirty,missing,changed,unmatched,overflow);
+            if (retired==issued) spare=std::move(storage);
+            return;
+        }
         std::fprintf(stderr,"Fork mesh arena serial=%llu issued=%u retired=%u unmatched=%u overflow=%u\n",
                      serial,issued,retired,unmatched,overflow);
         std::fprintf(stderr,"Fork mesh routes serial=%llu accepted=%u tasks=%u dirty=%u missing=%u changed=%u\n",

@@ -84,6 +84,19 @@ static Mesh_Geometry Describe_Mesh(const alD3dMesh& mesh) noexcept {
     descriptor.Primitive_Levels=mesh.Primitive_Levels;
     return descriptor;
 }
+// Identical material publication and phase hints for both scene layers.
+// The numeric slot never authorizes skipping live validation at the seal.
+static unsigned Publish_Part(void* page,void* renderer,mesh_batch::Part* route,unsigned geometry) noexcept {
+    unsigned slot;
+    const auto count=materials::Publish_Tick_List(page,renderer,slot);
+    if (route) {
+        const auto phase=materials::instance.Matches(renderer)
+            ? static_cast<const alD3dEffectInstance*>(renderer)->Phase : 12u;
+        mesh_batch::Index::Set(*route,{std::uint16_t(geometry),std::uint16_t(slot)},phase);
+    }
+    return count;
+}
+
 void frames::Sky_Writer::Begin(const Sky_Assets& prior,Asset_Scene scene,unsigned frame) noexcept {
     if (!share_assets || HD_Units_Active() || !display_updates.Closed()) return;
     pending.device=Native_Device();
@@ -95,11 +108,17 @@ void frames::Sky_Writer::Begin(const Sky_Assets& prior,Asset_Scene scene,unsigne
     if (frame && prior.Current(scene,frame-1) && prior.device==pending.device &&
         prior.generation==pending.generation && prior.age<29 && !prior.skipped) {
         pending.geometry=prior.geometry;
+        pending.material=prior.material;
+        pending.routes=prior.routes;
         pending.parts=prior.parts;
         pending.age=prior.age+1;
         return;
     }
-    try { page=std::make_shared_for_overwrite<mesh_inputs::Sky_Page>(); }
+    material=materials::New_Tick_Page();
+    try {
+        page=std::make_shared_for_overwrite<mesh_inputs::Sky_Page>();
+        pending.routes=std::make_shared<mesh_batch::Index>();
+    }
     catch (const std::bad_alloc&) {}
 }
 void frames::Sky_Writer::Observe(const Hierarchy_Model& model) noexcept {
@@ -113,19 +132,27 @@ void frames::Sky_Writer::Observe(const Hierarchy_Model& model) noexcept {
         const auto& parts=static_cast<const Renderable_Mesh*>(child)->Submeshes;
         if (!parts.Data || parts.Count<=0 || unsigned(parts.Count)>(parts.Capacity&0x7fffffffu) ||
             parts.Count>512) { ++pending.skipped; continue; }
+        auto* route=pending.routes ? pending.routes->Reserve(child->Transform,unsigned(parts.Count),
+            {i,unsigned(children),model.Children.First[i].Bone}) : nullptr;
         for (int n=0;n<parts.Count;++n) {
             if (pending.parts>=512) { ++pending.skipped; return; }
             ++pending.parts;
             const auto& part=parts.Data[n];
             if (!materials::mesh_asset.Matches(part.Mesh)) { ++pending.skipped; continue; }
             const auto& mesh=*static_cast<const alD3dMesh*>(part.Mesh);
-            if (!page->Intern(Describe_Mesh(mesh),::model::Vertex_Declaration(std::size_t(mesh.Format))))
-                ++pending.skipped;
+            const auto* entry=page->Intern(Describe_Mesh(mesh),::model::Vertex_Declaration(std::size_t(mesh.Format)));
+            if (!entry) { ++pending.skipped; continue; }
+            Publish_Part(material.get(),part.Effect,route ? route+n : nullptr,
+                unsigned(entry-page->entries+1));
         }
     }
 }
 void frames::Sky_Writer::Publish(Sky_Assets& out) noexcept {
-    if (page && page->used) pending.geometry=std::move(page);
+    if (page && page->used) {
+        if (!pending.routes || !material) ++pending.skipped;
+        pending.geometry=std::move(page);
+        pending.material=std::move(material);
+    }
     if (!pending.Current(pending.scene,pending.sync) || pending.device!=Native_Device() ||
         pending.generation!=Device_Generation()) return;
     std::fprintf(stderr,"Fork sky page sync=%u entries=%u parts=%u skipped=%u age=%u\n",
@@ -165,13 +192,8 @@ void frames::Asset_Writer::Observe(const Hierarchy_Model& model) noexcept {
                 ++skipped;
                 continue;
             }
-            unsigned slot;
-            const auto count=materials::Publish_Tick_List(pending.material.get(),part.Effect,slot);
-            if (route) {
-                const auto phase=materials::instance.Matches(part.Effect)
-                    ? static_cast<const alD3dEffectInstance*>(part.Effect)->Phase : 12u;
-                mesh_batch::Index::Set(route[n],{std::uint16_t(entry-page.entries+1),std::uint16_t(slot)},phase);
-            }
+            const auto count=Publish_Part(pending.material.get(),part.Effect,route ? route+n : nullptr,
+                unsigned(entry-page.entries+1));
             pending.lists+=count!=0;
             pending.values+=count;
         }
@@ -231,9 +253,15 @@ static_assert(offsetof(Material_Context, Entries) == 0x28);
 static_assert(offsetof(Material_Context, Index) == 0xb0);
 
 }
-bool mesh_inputs::Seal_Sky(mesh_inputs::Frame& inputs,Render_Task_Context& context,unsigned long long serial,
-                           const std::shared_ptr<const Sky_Page>& approved) noexcept {
-    return inputs.Seal_Sky(context,Mesh_Task_Table,serial,HD_Units_Active() ? nullptr : model::Vertex_Declaration,approved);
+bool mesh_inputs::Seal_Sky(mesh_inputs::Frame& inputs,materials::Frame& materials,Render_Task_Context& context,
+                           unsigned long long serial,const std::shared_ptr<const Sky_Page>& approved,
+                           const mesh_batch::Index* routes) noexcept {
+    return inputs.Seal_Sky(context,Mesh_Task_Table,serial,HD_Units_Active() ? nullptr : model::Vertex_Declaration,
+        approved,[&](void*& renderer,unsigned hint) noexcept {
+            auto* t=frames::capturing;
+            if (t && t->serial==serial && t->sky_material && t->sky_geometry==approved)
+                materials.Bind(renderer,serial,hint,true);
+        },routes);
 }
 void mesh_inputs::Seal(mesh_inputs::Frame& inputs,materials::Frame& materials,Render_Task_Context& context,unsigned long long serial,const mesh_batch::Index* batches,opaque::Work& groups) noexcept {
     auto trusted=[](const Mesh_Render_Task& task) noexcept {
@@ -860,14 +888,19 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
     }
     if (pose) {
         const auto& state=Transforms();
-        if (mesh_world::Record_Pose(tape,mesh,*pose,state.World_Rows,state.View,state.Projection,
-                                    storage,bytes+count*sizeof(*table))) {
+        const auto reserved=bytes+count*sizeof(*table);
+        auto* pass=tape.sky_pass;
+        const bool recorded=tape.sky_collecting ?
+            pass && pass->Record(tape,mesh,*pose,state.World_Rows,state.View,state.Projection,storage,reserved) :
+            mesh_world::Record_Pose(tape,mesh,*pose,state.World_Rows,state.View,state.Projection,storage,reserved)!=nullptr;
+        if (recorded) {
             result=S_OK;
             return true;
         }
         if (mesh.sky && (pose->endpoints.id>>60)==9) {
             const bool shader=*Device_Cache_Field<void*,0>()!=nullptr;
             if (mesh_world::Record_Fixed(tape,mesh,*pose,state.World_Rows,shader)) {
+                if (pass) ++pass->fixed;
                 result=S_OK;
                 return true;
             }
@@ -895,7 +928,7 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
                     unsigned(tape.fixed_vertex));
             }
         }
-        if (!pose->facing && mesh_world::Record(mesh,*pose,state.World_Rows,state.View,state.Projection,
+        if (!tape.sky_collecting && !pose->facing && mesh_world::Record(mesh,*pose,state.World_Rows,state.View,state.Projection,
                                                 reinterpret_cast<float*>(storage))) {
             result=S_OK;
             return true;

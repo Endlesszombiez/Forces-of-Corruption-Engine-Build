@@ -56,6 +56,6 @@ public:
     Frame(const Frame&)=delete;
     Frame& operator=(const Frame&)=delete;
     ~Frame();
-    void Bind(void*& renderer,unsigned long long id,unsigned hint=0) noexcept;
+    void Bind(void*& renderer,unsigned long long id,unsigned hint=0,bool background=false) noexcept;
 };
 }

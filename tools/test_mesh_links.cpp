@@ -182,7 +182,37 @@ void Test_Pages() {
         CHECK(!Arena::Ordered(owner.get(),3,Arena::Use::Effect));
     }
 }
+void Test_Sky_Routes() {
+    auto owner=std::make_unique<Render_Task_Context>();
+    auto index=std::make_shared<mesh_batch::Index>();
+    auto world=std::make_shared<mesh_batch::Index>();
+    float rows[12]{};
+    const mesh_batch::Attachment link{1,2,4};
+    auto* parts=index->Reserve(rows,2,link);
+    CHECK(parts);
+    index->Set(parts[0],{1,11},3);
+    index->Set(parts[1],{2,12},8);
+    Arena arena;
+    arena.Begin(owner.get(),9,index,false,true);
+    auto valid=[](unsigned n,const auto& part) { return part.Matches(n ? 8 : 3); };
+    CHECK(!Arena::Route(owner.get(),rows,2,{1,2,5},true,valid));
+    CHECK(!Arena::Route(owner.get(),rows,2,link,false,valid));
+    CHECK(!Arena::Route(owner.get(),rows,2,link,true,[](unsigned,const auto& part){return part.Matches(3);}));
+    const auto* route=Arena::Route(owner.get(),rows,2,link,true,valid);
+    CHECK(route==parts);
+    auto* primary=Arena::Allocate(owner.get(),rows,1,2,true,route+1);
+    auto* extra=Arena::Allocate(owner.get(),rows,0,2,false,route);
+    CHECK(primary && extra && primary!=extra);
+    CHECK(!Arena::Lookup(owner.get(),primary,9,world.get()).geometry);
+    CHECK(!Arena::Lookup(owner.get(),primary,10,index.get()).geometry);
+    CHECK(Arena::Lookup(owner.get(),primary,9,index.get()).material==12);
+    CHECK(!Arena::Lookup(owner.get(),extra,9,index.get()).material);
+    CHECK(Arena::Retire(primary) && Arena::Retire(extra));
+    CHECK(!Arena::Lookup(owner.get(),primary,9,index.get()).geometry);
+}
+
 int main() {
+    Test_Sky_Routes();
     Test();
     Test_Pages();
     CHECK(!foundation::testing::Outstanding_Allocations());
