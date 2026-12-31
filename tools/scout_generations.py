@@ -162,7 +162,7 @@ def movie_transitions(report: str) -> dict:
     return dict(count=len(transfers), draws=len(transfers.keys() & drawn))
 
 
-def display_admissions(report: str) -> dict:
+def display_admissions(report: str, *, galaxy=False) -> dict:
     """Join a repeat display to the fixed step admitted from the same pump."""
     from analyze_frame_overlap import TICK
     from analyze_scene_reuse import fields
@@ -172,18 +172,29 @@ def display_admissions(report: str) -> dict:
     admission = re.compile(r'Fork display admission sync=(\d+) sampled=(\d+) credit=(\d+)')
     admitted, intervals, frames, endpoints, draws, phases = {}, {}, {}, {}, {}, set()
     eligible = pending = None
+    publications = {}
     checked, applied = set(), set()
     for line in report.splitlines():
-        if match := _DISPATCH.fullmatch(line):
-            eligible = int(match[1]) if match.groups()[1:] == ('1', '1', '1', 'scheduled') else None
+        if match := _GALAXY.fullmatch(line):
+            eligible = int(match[1]) if galaxy and match[3] == '1' else None
+            if eligible:
+                publications[eligible] = int(match[2])
             pending = None
-        elif line.startswith('Fork mouse update returned:'):
+        elif match := _DISPATCH.fullmatch(line):
+            eligible = int(match[1]) if not galaxy and match.groups()[1:] == ('1', '1', '1', 'scheduled') else None
+            pending = None
+        elif line.startswith(('Fork mouse update returned:', 'Fork generation', 'Fork retirement', 'Fork load ')):
             eligible = pending = None
         elif match := step.fullmatch(line):
+            if eligible:
+                require(int(match[1]) not in intervals, 'Late fixed step')
             pending = (eligible, *map(int, match.groups()))
             eligible = None
         elif match := TICK.fullmatch(line):
             row = fields(line)
+            if pending and pending[0]:
+                require(pending[1] == row['sync'] and row['sync'] not in intervals,
+                        'Misordered or duplicate interval')
             intervals[row['sync']] = row
         elif line.startswith('Fork display admission'):
             match = admission.fullmatch(line)
@@ -191,7 +202,7 @@ def display_admissions(report: str) -> dict:
             sync, _, credit = map(int, match.groups())
             pid, frame, hz, paid, mode = pending
             pending = None
-            require(sync == frame and mode == 2 and 0 < hz <= 1000 and credit == paid < 1000
+            require(sync == frame and mode == (0 if galaxy else 2) and 0 < hz <= 1000 and credit == paid < 1000
                     and sync in intervals and pid not in admitted and sync not in admitted.values(),
                     'Incorrect admitted step')
             admitted[pid] = sync
@@ -222,6 +233,21 @@ def display_admissions(report: str) -> dict:
                 and not frame['errors'] and frame['queued'] <= intervals[sync]['start'],
                 f'Invalid admitted display {pid}')
         serial = frame['serial']
+        if galaxy:
+            tick = intervals[sync]
+            require(frame['generation'] == publications[pid] and frame['consumer'] != frame['producer'],
+                    'Incorrect galactic generation or owner')
+            if frame['inside']:
+                require(tick['start'] < frame['sample'] < tick['end'] and
+                        frame['first_draw'] <= frame['sample'] <= frame['last_draw'],
+                        'Incorrect admitted galactic draw')
+                matched += 1
+                if not example:
+                    example = dict(serial=serial, present_id=pid, sync=sync-1, generation=frame['generation'],
+                                   producer=frame['producer'], consumer=frame['consumer'], queued=frame['queued'],
+                                   first=frame['first_draw'], last=frame['last_draw'], at=frame['sample'],
+                                   inside=frame['inside'], start=tick['start'], end=tick['end'])
+            continue
         if serial not in draws or serial not in checked or serial not in applied:
             continue
         draw, tick = draws[serial], intervals[sync]
@@ -232,6 +258,9 @@ def display_admissions(report: str) -> dict:
         if not example:
             example = dict(**draw, present_id=pid, sync=sync-1, sequence=endpoints[serial]['sequence'],
                            start=tick['start'], end=tick['end'])
+    if galaxy:
+        require(example, 'No restored galactic draw during a step admitted after publication')
+        return dict(admitted=len(admitted), matched=matched, example=example)
     require(example, 'No direct paid draw during a step admitted after publication')
     return dict(admitted=len(admitted), matched=matched, closed=closed, example=example)
 
@@ -373,7 +402,7 @@ def cycle(report: str) -> dict:
     return summary
 
 
-def galactic(report: str) -> dict:
+def galactic(report: str, *, require_admission=False) -> dict:
     """Audit a cold galactic load and require overlap in the restored game."""
     decisions, presents, replays = {}, {}, {}
     fallbacks, attempts = Counter(), Counter()
@@ -465,12 +494,15 @@ def galactic(report: str) -> dict:
         if line.startswith('Fork replay') and not replays[int(FRAME.fullmatch(line)[22])]:
             continue
         tail.append(line)
-    after = analyze('\n'.join(tail), 'worker')
+    timeline = '\n'.join(tail)
+    after = analyze(timeline, 'worker')
     require(accepted(after) and after['exact_matches'] == after['presented'] == sum(replays.values()),
             f'invalid restored timeline {after["first_issues"]}')
     summary = _lifecycle(report, after)
     summary['before_load'] = len(replays) - after['presented']
     summary['after_load'] = summary.pop('battle_presented')
+    if require_admission:
+        summary['admissions'] = display_admissions(timeline, galaxy=True)
     return summary
 
 

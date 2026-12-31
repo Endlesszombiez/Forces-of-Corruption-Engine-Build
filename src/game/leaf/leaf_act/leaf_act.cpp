@@ -1102,13 +1102,15 @@ Game_Mode_ACT* Local_Mode_ACT(I32 submode) {
 Game_Mode_ACT* Local_Space_Battle_ACT() { return Local_Mode_ACT(2); }
 // Retry only the local fixed-step admission that was waiting for time.
 // All native services and input dispatch have already run on this pump.
-struct Space_Admission_ACT {
+struct Local_Admission_ACT {
     Game_Mode_ACT* mode=nullptr;
     unsigned long long epoch=0,generation=0;
     U32 boundary=0;
     I32 kind=0;
     U8 input=0,active=0,media_paused=0;
-    void Observe(Game_Mode_ACT* owner) noexcept {
+    bool galactic=false;
+    void Observe(Game_Mode_ACT* owner,bool galaxy) noexcept {
+        galactic=galaxy;
         mode=owner;
         epoch=engine::graphics::rigid::epoch;
         generation=engine::graphics::frames::Device_Generation();
@@ -1131,9 +1133,15 @@ struct Space_Admission_ACT {
         if (timeline.observed!=timing::load_sequence || graphics::rigid::epoch!=epoch ||
             graphics::frames::Device_Generation()!=generation || !graphics::frames::Enabled())
             return "generation";
-        if (!mode || kind!=*modes::Manager_Field<I32,0x18>() || Local_Space_Battle_ACT()!=mode ||
+        if (!mode || kind!=*modes::Manager_Field<I32,0x18>()) return "mode";
+        if (galactic) {
+            // The galactic pause query is a native mode method. Never
+            // interpret a galaxy as a tactical object or reuse its world.
+            if (ui::Deferred_Dialog().Active) return "dialog";
+            if (!leaf::Can_Draw_Galaxy_ACT(mode,generation)) return "galactic_change";
+        } else if (Local_Space_Battle_ACT()!=mode ||
             mode->Vtable!=modes::Native_Mode_Table(modes::Mode_Kind::Space).data()) return "mode";
-        if (mode->Tactical_Paused || *simulation::Synchronizer_Field<U8,0x37>() ||
+        if ((!galactic && mode->Tactical_Paused) || *simulation::Synchronizer_Field<U8,0x37>() ||
             *simulation::Synchronizer_Field<U8,0xb0b5>() || *simulation::Synchronizer_Field<U8,0xb0b1>() ||
             *simulation::Synchronizer_Field<U8,0xb0b2>() || *simulation::Synchronizer_Field<U8,0xb0b3>())
             return "pacing";
@@ -1495,14 +1503,14 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                     ULONGLONG next_status = 0;
                     void* last_mode = nullptr;
                     int last_flags = -1;
-                    const bool coupled_deadlines=scheduled_draws && engine::graphics::frames::tick_assets &&
+                    const bool coupled_deadlines=scheduled_draws &&
                         engine::development::Environment("EAW_FORK_DUE_STEP")=="1";
                     // One owner pump can service a repeat display and a newly due step.
                     // Reuse the entire scheduler and post-step render path, including
                     // the effect delta. Only the first pass owns the wall-clock delta.
                     const auto schedule_frame=[&](U32& frame,U32& now,U32 elapsed,bool retry) -> bool {
                         bool render=true;
-                        Space_Admission_ACT admission;
+                        Local_Admission_ACT admission;
                         bool repeated=false;
                         Game_Mode_ACT* galaxy=nullptr;
                         unsigned long long galaxy_generation=0;
@@ -1548,10 +1556,11 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                     galaxy=owner;
                                     galaxy_generation=engine::graphics::frames::Device_Generation();
                                 }
-                                if (coupled_deadlines && !retry && !restored && submode==2 && hz && owner &&
+                                if (coupled_deadlines && !retry && !restored && hz && owner &&
+                                    ((submode==2 && engine::graphics::frames::tick_assets) || galaxy==owner) &&
                                     !*engine::simulation::Synchronizer_Field<U8,0xb0b5>() &&
                                     !*engine::simulation::Synchronizer_Field<U8,0x37>())
-                                    admission.Observe(owner);
+                                    admission.Observe(owner,galaxy==owner);
                                 clock.Sample(reinterpret_cast<std::uintptr_t>(owner),frame,now,hz,
                                     *engine::simulation::Synchronizer_Field<U32,0x50>());
                             }
@@ -1834,11 +1843,13 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                     if (galaxy) return {true,"galactic",galaxy,galaxy_generation};
                                     return {true,modal ? "modal" : "scheduled"};
                                 }();
-                                repeated=admission.mode && admission.mode==local && dispatch.Record && !modal &&
-                                    share_wait && regular && current_frame==frame;
-                                Render_Loop_Frame_ACQ(static_cast<U8>(regular && delta!=0.0f), midpoint,
-                                                      share_wait ? &presentation : nullptr,draws.Active(),dispatch);
-                                if (extraction_start && engine::graphics::frames::awaiting) {
+                                repeated=admission.mode && dispatch.Record && !modal && regular && current_frame==frame &&
+                                    (admission.galactic ? dispatch.Galaxy==admission.mode && dispatch.Generation==admission.generation :
+                                        share_wait && admission.mode==local);
+                                const bool published=Render_Loop_Frame_ACQ(static_cast<U8>(regular && delta!=0.0f),
+                                    midpoint,share_wait ? &presentation : nullptr,draws.Active(),dispatch);
+                                repeated=repeated && published;
+                                if (published && extraction_start && engine::graphics::frames::awaiting) {
                                     const auto elapsed_ns=engine::graphics::frames::Publication_Time()-extraction_start;
                                     // Galactic draws also alternate a post-update and
                                     // a repeat capture. Train their costs separately and

@@ -248,10 +248,10 @@ void Render_Frame_ACQ(std::uint8_t allow_capture) {
     Render_Loop_Frame_ACQ(allow_capture, false);
 }
 
-void Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::timing::Presentation_Wait* wait, bool scheduled, Frame_Dispatch_ACQ dispatch) {
+bool Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::timing::Presentation_Wait* wait, bool scheduled, Frame_Dispatch_ACQ dispatch) {
     engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::RenderEntered);
     // rule 15: every return has only a residual call/temporary rax.
-    if (!engine::application::Current().UI_Ready) return;
+    if (!engine::application::Current().UI_Ready) return false;
     engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::RenderUIReady);
     const float elapsed = static_cast<float>(*engine::simulation::Synchronizer_Field<std::int32_t,0x0>());
     void* timing = engine::simulation::Synchronizer_Field<void,0x0>();
@@ -264,7 +264,7 @@ void Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::ti
     if (dispatch.Galaxy && !Can_Draw_Galaxy_ACT(dispatch.Galaxy,dispatch.Generation))
         dispatch={false,"galactic_change"};
     engine::graphics::frames::Capture recording(dispatch.Record,*engine::simulation::Synchronizer_Field<std::uint32_t,0>());
-    if (!leaf::Begin_Render_Frame_ZO(nullptr,nullptr,1,1,1,0)) return;
+    if (!leaf::Begin_Render_Frame_ZO(nullptr,nullptr,1,1,1,0)) return false;
     engine::graphics::shader_jobs::Frame shader_frame(*engine::simulation::Synchronizer_Field<std::uint32_t,0x0>());
     engine::graphics::frame_metrics::Begin(*engine::simulation::Synchronizer_Field<std::uint32_t,0x0>());
     engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::RenderFrameBegun);
@@ -398,7 +398,7 @@ void Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::ti
     if (delay) engine::timing::Sleep_Frame(delay);
     if (!handed_off) engine::graphics::frame_metrics::Finish();
     engine::development::Trace_Startup_Phase(engine::development::Startup_Phase::RenderPacingReturned);
-    if (engine::ui::Splash_Control().Create_After_Frame != 1) return;
+    if (engine::ui::Splash_Control().Create_After_Frame != 1) return handed_off;
     engine::ui::Splash_Control().Create_After_Frame = 0;
     engine::ui::Create_Splash_Rectangle(Load_Texture_Wrapper_BT(reimpl::at<const char>(0x140803228), 1, 0));
     game_stl::String event;
@@ -420,6 +420,7 @@ void Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::ti
     if (auto* owner = *engine::modes::Manager_Field<Splash_Owner_ACQ*,0x38>()) {
         if (owner->State) reimpl::original<void (*)(void*)>(0x140341fe0)(owner->State);
     }
+    return false;
 }
 REIMPL_REPLACE(0x140060330, leaf::Render_Frame_ACQ);
 

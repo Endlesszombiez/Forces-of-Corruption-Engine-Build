@@ -168,6 +168,23 @@ class ScoutGenerations(unittest.TestCase):
             with self.subTest(record=record), self.assertRaises(ValueError):
                 cycle(CYCLE.replace(POST, f'Fork {record} serial=4 source=3\n' + POST))
 
+    def test_restored_admission(self):
+        step = 'Fork fixed step sync=124 hz=30 credit=20 mode=0\n'
+        paid = 'Fork display admission sync=124 sampled=199 credit=20\n'
+        pump = 'Fork mouse update returned: frame=123 application_active=0\n'
+        tape = galaxy(2, 4)
+        report = GALAXY.replace(TICK, '').replace(tape, pump + tape + step + TICK + paid)
+        proof = galactic(report, require_admission=True)['admissions']
+        self.assertEqual((proof['admitted'], proof['matched'], proof['example']['generation']), (1, 1, 4))
+        self.assertEqual(proof['example']['at'], 380)
+        for old, new in ((paid, ''), (paid, paid*2), (step, pump + step), (TICK, pump + TICK),
+                         (step, step.replace('mode=0', 'mode=2')), (step, step.replace('hz=30', 'hz=0')),
+                         (paid, paid.replace('credit=20', 'credit=30')), (step + TICK, TICK + step),
+                         (TICK + paid, paid + TICK), (RESTORE + pump + tape, tape + RESTORE + pump),
+                         (tape, tape.replace('generation=4', 'generation=3'))):
+            with self.subTest(old=old, new=new), self.assertRaises((ValueError, RuntimeError)):
+                galactic(report.replace(old, new, 1), require_admission=True)
+
     def test_galactic_cold_load(self):
         for name in ('ForkArrival', 'ForkPostbattle'):
             stats = galactic(GALAXY.replace('ForkArrival', name))

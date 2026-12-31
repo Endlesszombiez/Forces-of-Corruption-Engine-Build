@@ -134,6 +134,7 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
     if galactic_replay or campaign_cycle:
         env.update(EAW_FORK_GALACTIC_REPLAY='1', EAW_FORK_DRAW_CLOCK='1', EAW_FORK_DRAW_CARRY='1',
                    EAW_FORK_FRAME_REPLAY='worker', EAW_FORK_FRAME_METRICS='regions', EAW_FORK_WORKERS='4')
+        env['EAW_FORK_DUE_STEP'] = '1'
     if projection:
         env['EAW_FORK_PROJECTION'] = projection
     if bindings:
@@ -189,7 +190,7 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
             if snapshot_scene:
                 env.update(EAW_FORK_SHARE_ASSETS='1', EAW_FORK_TICK_ASSETS='1',
                            EAW_FORK_INDEPENDENT_REGISTERS='1', EAW_FORK_RIGID_RUNS='1',
-                           EAW_FORK_SHADOW_FRAMES='verify', EAW_FORK_DUE_STEP='1')
+                           EAW_FORK_SHADOW_FRAMES='verify')
     info = subprocess.STARTUPINFO()
     info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     info.wShowWindow = subprocess.SW_HIDE
@@ -258,7 +259,7 @@ def campaign(exe, sha, saved=None, *, fixed_step=False, type_index=None, threat_
             print('Campaign cycle', generations, flush=True)
             require(queue['queued'] == generations['presented'], 'Unmatched Vulkan campaign receipts')
         elif galactic_replay:
-            generations = scout_generations.galactic(report)
+            generations = scout_generations.galactic(report, require_admission=True)
             print('Galactic generations', generations, flush=True)
             require(queue['queued'] == generations['presented'], 'Unmatched Vulkan galactic receipts')
         else:

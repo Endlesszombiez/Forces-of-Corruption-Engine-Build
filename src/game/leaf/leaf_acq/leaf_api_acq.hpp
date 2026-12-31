@@ -15,7 +15,8 @@ struct Frame_Dispatch_ACQ {
 };
 void* Tactical_Layer_ACT();
 bool Can_Draw_Galaxy_ACT(const void* sampled,unsigned long long generation);
-void Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::timing::Presentation_Wait* wait=nullptr, bool scheduled=false, Frame_Dispatch_ACQ dispatch={});
+// True only when this call submitted a packet and returned without a splash transition.
+bool Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::timing::Presentation_Wait* wait=nullptr, bool scheduled=false, Frame_Dispatch_ACQ dispatch={});
 void Play_Second_Logo_ACQ(); // 0x140065780
 void Play_Intro_Or_Demo_ACQ(); // 0x1400662f0
 std::uint32_t Orient_Skeleton_Bone_ACQ(void* self, std::int32_t index, void* context); // 0x140147390
