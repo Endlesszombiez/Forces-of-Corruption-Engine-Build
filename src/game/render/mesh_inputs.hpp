@@ -35,6 +35,7 @@ struct Local {
     const Geometry* geometry=nullptr;
     std::uintptr_t mesh_key=0;
     const void* page=nullptr;
+    unsigned long long sky_revision=0;
     unsigned* uses=nullptr;
     unsigned* bypass=nullptr;
     bool lit=false;
@@ -67,6 +68,7 @@ class Frame {
     std::shared_ptr<Geometry_Page> page;
     std::shared_ptr<Geometry_Supplement> supplement;
     std::shared_ptr<const Geometry_Page> tick;
+    std::shared_ptr<const Sky_Page> sky_page;
     unsigned tick_hits=0,tick_distinct=0,tick_misses=0,direct=0;
     std::uint64_t seen[8]{};
     bool publish=false;
@@ -101,6 +103,16 @@ class Frame {
     }
     bool Capture_Geometry(Local& local,const Mesh_Geometry& mesh,IDirect3DVertexDeclaration9* layout,unsigned hint) noexcept {
         local.mesh_key=reinterpret_cast<std::uintptr_t>(&mesh);
+        if (sky_page) {
+            unsigned slot;
+            if (const auto* entry=sky_page->Find(mesh,layout,slot)) {
+                local.geometry=entry;
+                local.page=sky_page.get();
+                local.sky_revision=frames::resource_revision;
+                ++shared;
+                return true;
+            }
+        }
         if (tick) {
             unsigned vacant;
             const auto* entry=hint && hint<=tick->used ? &tick->entries[hint-1] : nullptr;
@@ -146,12 +158,14 @@ public:
         unsigned invalid=0,state=0,registers=0,mismatch=0,compact=0,bytes=0;
     } programs;
     materials::Numeric_Run::Stats numeric;
-    // Sky tasks keep private geometry pins and ACT material callbacks.
+    // Sky tasks use their own paid pins or a private per-task fallback.
     // Use no main-world batch index, material proxy or shared page.
     bool Seal_Sky(Render_Task_Context& context,const void* table,unsigned long long id,
                   IDirect3DVertexDeclaration9*(*layout)(std::size_t) noexcept) noexcept {
         if (!id || current || storage) return false;
         sky_serial=id;
+        if (auto* tape=frames::capturing; tape && tape->serial==id && tape->sky_geometry)
+            sky_page=std::static_pointer_cast<const Sky_Page>(tape->sky_geometry);
         return Seal(context,table,0,nullptr,layout);
     }
     Frame()=default;
@@ -160,8 +174,8 @@ public:
         if (!storage) return;
         current=outer;
         if (sky_serial) std::fprintf(stderr,
-            "Fork sky inputs serial=%llu frozen=%u lights=%u reads=%u skipped=%u pinned=%u uses=%u bypass=%u invalid=%u disabled=%u\n",
-            sky_serial,count,lights,draws,skipped,pinned,uses,bypass,invalid,disabled);
+            "Fork sky inputs serial=%llu frozen=%u lights=%u reads=%u skipped=%u pinned=%u shared=%u uses=%u bypass=%u invalid=%u disabled=%u\n",
+            sky_serial,count,lights,draws,skipped,pinned,shared,uses,bypass,invalid,disabled);
         if (serial) std::fprintf(stderr,"Fork mesh inputs serial=%llu frozen=%u lights=%u draws=%u skipped=%u\n",
                                  serial,count,lights,draws,skipped);
         if (serial && (builder.tasks || skin_misses))

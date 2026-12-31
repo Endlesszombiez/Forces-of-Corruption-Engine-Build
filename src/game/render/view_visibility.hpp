@@ -562,6 +562,7 @@ inline thread_local std::unique_ptr<Shadow_Queue> shadows;
 
 struct Publication {
     frames::Paid_Assets assets,prior_assets;
+    frames::Sky_Assets sky,prior_sky;
     using Queue=jobs::Snapshot_Queue<Tick_Packet,2>;
     Queue queue;
     std::optional<Queue::Lease> lease;
@@ -609,11 +610,15 @@ struct Publication {
     // even this private reference, regardless of display leases.
     void Advance() noexcept {
         auto prior=std::move(assets);
+        auto background=std::move(sky);
         Invalidate();
         prior_assets=std::move(prior);
+        prior_sky=std::move(background);
     }
     void Invalidate() noexcept {
         prior_assets={};
+        prior_sky={};
+        sky={};
         assets={};
         drain={};
         ++sequence;

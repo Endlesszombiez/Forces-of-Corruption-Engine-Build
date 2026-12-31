@@ -653,12 +653,18 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
                 tape.serial,tick.membership,sample.key.membership);
   mesh_inputs::Seal(inputs,materials,context,tape.serial,attached ? tick.assets.batches.get() : nullptr,groups);
  } else if (sky) {
+  const auto seal_sky=[&] {
+   const frames::Asset_Scene expected{reinterpret_cast<std::uintptr_t>(p),rigid::epoch,sky_revision,
+                                     motion::Scene_Birth(scene.Transform)};
+   visibility::ticks.sky.Attach(*sky,expected);
+   return mesh_inputs::Seal_Sky(inputs,context,sky_serial);
+  };
   const char* miss=sky!=frames::capturing || sky->serial!=sky_serial || rigid::active!=&poses ||
       !poses.Sky_Layer() || sky_revision!=Membership_Revision(p) ? "scene" :
       !members.Submit || members.Debug_Camera || scene.Terrain || (flags&6) ? "layer" :
       sky->offer || sky->source || sky->view_source || sky->world.before ||
       frames::Has_Open_Uploads() || mesh_inputs::Frame::Active() ? "collection" :
-      !mesh_inputs::Seal_Sky(inputs,context,sky_serial) ? "capacity" : nullptr;
+      !seal_sky() ? "capacity" : nullptr;
   if (miss) std::fprintf(stderr,"Fork sky unavailable serial=%llu reason=%s\n",sky_serial,miss);
  }
  sample.Check_Tasks(context);

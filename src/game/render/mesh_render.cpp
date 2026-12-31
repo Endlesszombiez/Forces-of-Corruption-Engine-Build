@@ -70,6 +70,69 @@ void frames::Asset_Writer::Begin(const Paid_Assets& prior,Asset_Scene scene,unsi
     elapsed=Stamp()-start;
 }
 
+static Mesh_Geometry Describe_Mesh(const alD3dMesh& mesh) noexcept {
+    Mesh_Geometry descriptor{};
+    descriptor.Indices=mesh.Indices;
+    descriptor.Vertices_Buffer=mesh.Vertex_Buffer;
+    descriptor.Vertices=mesh.Vertices;
+    descriptor.Primitives=mesh.Primitives;
+    descriptor.Format=mesh.Format;
+    descriptor.Stride=mesh.Stride;
+    descriptor.Levels=mesh.Levels;
+    descriptor.Scale_Level=mesh.Scale_Level;
+    descriptor.Vertex_Levels=mesh.Vertex_Levels;
+    descriptor.Primitive_Levels=mesh.Primitive_Levels;
+    return descriptor;
+}
+void frames::Sky_Writer::Begin(const Sky_Assets& prior,Asset_Scene scene,unsigned frame) noexcept {
+    if (!share_assets || HD_Units_Active() || !display_updates.Closed()) return;
+    pending.device=Native_Device();
+    pending.generation=Device_Generation();
+    if (!pending.device || !pending.generation) return;
+    pending.scene=scene;
+    pending.sync=frame;
+    pending.revision=resource_revision;
+    if (frame && prior.Current(scene,frame-1) && prior.device==pending.device &&
+        prior.generation==pending.generation && prior.age<29 && !prior.skipped) {
+        pending.geometry=prior.geometry;
+        pending.parts=prior.parts;
+        pending.age=prior.age+1;
+        return;
+    }
+    try { page=std::make_shared_for_overwrite<mesh_inputs::Sky_Page>(); }
+    catch (const std::bad_alloc&) {}
+}
+void frames::Sky_Writer::Observe(const Hierarchy_Model& model) noexcept {
+    if (!page) return;
+    const auto children=tick_attachments::Count(model.Children);
+    const auto* table=collision_children::mesh_table.load(std::memory_order_relaxed);
+    if (!table || children>tick_attachments::child_limit) { ++pending.skipped; return; }
+    for (unsigned i=0;i<children;++i) {
+        const auto* child=model.Children.First[i].Object;
+        if (!child || materials::Table::Read(child)!=table || child->Parent!=&model) continue;
+        const auto& parts=static_cast<const Renderable_Mesh*>(child)->Submeshes;
+        if (!parts.Data || parts.Count<=0 || unsigned(parts.Count)>(parts.Capacity&0x7fffffffu) ||
+            parts.Count>512) { ++pending.skipped; continue; }
+        for (int n=0;n<parts.Count;++n) {
+            if (pending.parts>=512) { ++pending.skipped; return; }
+            ++pending.parts;
+            const auto& part=parts.Data[n];
+            if (!materials::mesh_asset.Matches(part.Mesh)) { ++pending.skipped; continue; }
+            const auto& mesh=*static_cast<const alD3dMesh*>(part.Mesh);
+            if (!page->Intern(Describe_Mesh(mesh),::model::Vertex_Declaration(std::size_t(mesh.Format))))
+                ++pending.skipped;
+        }
+    }
+}
+void frames::Sky_Writer::Publish(Sky_Assets& out) noexcept {
+    if (page && page->used) pending.geometry=std::move(page);
+    if (!pending.Current(pending.scene,pending.sync) || pending.device!=Native_Device() ||
+        pending.generation!=Device_Generation()) return;
+    std::fprintf(stderr,"Fork sky page sync=%u entries=%u parts=%u skipped=%u age=%u\n",
+                 pending.sync,pending.geometry->used,pending.parts,pending.skipped,pending.age);
+    out=std::move(pending);
+}
+
 void frames::Asset_Writer::Observe(const Hierarchy_Model& model) noexcept {
     auto& parts=pending.parts;
     auto& skipped=pending.skipped;
@@ -96,17 +159,7 @@ void frames::Asset_Writer::Observe(const Hierarchy_Model& model) noexcept {
             const auto& mesh=*static_cast<const alD3dMesh*>(part.Mesh);
             if (pending.batches && mesh.Bones.Count>0)
                 pending.batches->Capture_Order(mesh.Bones.Values,mesh.Bones.Count,mesh.Bones.Capacity);
-            Mesh_Geometry descriptor{};
-            descriptor.Indices=mesh.Indices;
-            descriptor.Vertices_Buffer=mesh.Vertex_Buffer;
-            descriptor.Vertices=mesh.Vertices;
-            descriptor.Primitives=mesh.Primitives;
-            descriptor.Format=mesh.Format;
-            descriptor.Stride=mesh.Stride;
-            descriptor.Levels=mesh.Levels;
-            descriptor.Scale_Level=mesh.Scale_Level;
-            descriptor.Vertex_Levels=mesh.Vertex_Levels;
-            descriptor.Primitive_Levels=mesh.Primitive_Levels;
+            const auto descriptor=Describe_Mesh(mesh);
             const auto* entry=page.Intern(descriptor,::model::Vertex_Declaration(std::size_t(mesh.Format)));
             if (!entry) {
                 ++skipped;
@@ -473,6 +526,9 @@ std::uintptr_t Draw_Mesh_Render_Task(void* self,void* argument,std::uintptr_t pa
 // admitting an isolated draw and again at capture after effect callbacks.
 static const mesh_inputs::Pins* Shared_Pins(const frames::Tape& tape,const mesh_inputs::Local* input) noexcept {
     if (!input || !input->page) return nullptr;
+    if (input->page==tape.sky_geometry.get())
+        return !tape.offer && !tape.source && !tape.view_source && !tape.world.before &&
+            input->sky_revision==frames::resource_revision && frames::display_updates.Closed() ? input->geometry : nullptr;
     if (tape.Endpoint_Assets() && tape.tick_geometry.get()==input->page) return input->geometry;
     const auto* owner=tape.Publishing_Assets() ? &tape : tape.View_Assets();
     if (owner && (owner->geometry_page.get()==input->page ||
@@ -735,9 +791,10 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
         if (!bindings.change_indices) bindings.indices=static_cast<IDirect3DIndexBuffer9*>(geometry.Indices);
         if (!bindings.change_stream) bindings.stream=static_cast<IDirect3DVertexBuffer9*>(geometry.Vertices_Buffer);
         bindings.declaration=declaration;
-    } else ++tape.result.asset_bindings;
+    } else if (tape.sky_geometry.get()==input->page) ++tape.result.sky_bindings;
+    else ++tape.result.asset_bindings;
     frames::Mesh mesh{{std::move(bindings.indices),std::move(bindings.stream),std::move(bindings.declaration)},
-        shared,bindings.change_indices,bindings.change_stream,false,geometry.Stride,{geometry.Vertices,geometry.Primitives},
+        shared,bindings.change_indices,bindings.change_stream,false,shared && tape.sky_geometry.get()==input->page,geometry.Stride,{geometry.Vertices,geometry.Primitives},
         geometry.Levels,level,static_cast<unsigned>(count),low,table,
         reinterpret_cast<const float*>(storage),first,high};
     if (shared && tape.tick_geometry.get()==input->page) {

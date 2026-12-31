@@ -899,6 +899,9 @@ void Complete(const char* reason) noexcept {
         if (!veto) q.available=&slot;
         else std::fprintf(stderr,"Fork scene miss sync=%u serial=%llu reason=%s\n",sync,serial,veto);
     }
+    if (r.sky_bindings || r.sky_submitted) std::fprintf(stderr,
+        "Fork sky geometry sync=%u serial=%llu generation=%llu bound=%u submitted=%u first=%lld last=%lld\n",
+        sync,serial,generation,r.sky_bindings,r.sky_submitted,r.sky_first,r.sky_last);
     if (r.sky_draws) std::fprintf(stderr,"Fork sky draws sync=%u serial=%llu generation=%llu count=%u\n",
         sync,serial,generation,r.sky_draws);
     if (r.clip_draws) std::fprintf(stderr,"Fork clip draws sync=%u serial=%llu count=%u\n",

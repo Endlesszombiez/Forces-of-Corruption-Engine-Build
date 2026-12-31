@@ -535,7 +535,40 @@ static void Check_Movie_Transition(Marker& marker) {
     share_assets=sharing;
 }
 
+static void Check_Sky_Attachment(Marker& marker) {
+    Tape tape;
+    tape.serial=91;
+    tape.begins=1;
+    Sky_Assets sky;
+    sky.sync=tape.frame=5;
+    sky.scene={31,4,78,1};
+    sky.device=tape.device=channel.real;
+    sky.generation=tape.generation=channel.generation;
+    sky.revision=resource_revision;
+    sky.geometry=std::make_shared<mesh_inputs::Sky_Page>();
+    auto reject=[&](Asset_Scene key) { assert(!sky.Attach(tape,key) && !tape.sky_geometry); };
+    reject({31,4,79,1});
+    reject({31,4,78,2});
+    reject({32,4,78,1});
+    ++tape.frame; reject(sky.scene); --tape.frame;
+    ++tape.generation; reject(sky.scene); --tape.generation;
+    ++resource_revision; reject(sky.scene); --resource_revision;
+    tape.source=&tape; reject(sky.scene); tape.source=nullptr;
+    tape.offer=true; reject(sky.scene); tape.offer=false;
+    display_updates.Begin(&marker);
+    reject(sky.scene);
+    display_updates.End(&marker,S_OK);
+    assert(sky.Attach(tape,sky.scene) && !sky.Attach(tape,sky.scene));
+    assert(!tape.tick_geometry && !tape.geometry_page && !tape.endpoint_only);
+    std::weak_ptr<const void> retained=sky.geometry;
+    sky={};
+    assert(!retained.expired());
+    tape.Clear();
+    assert(retained.expired());
+}
+
 static void Check_Endpoint_Attachment(Marker& marker) {
+    Check_Sky_Attachment(marker);
     Tape tape;
     tape.serial=72;
     tape.begins=1;

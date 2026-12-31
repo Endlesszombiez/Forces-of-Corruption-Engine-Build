@@ -134,6 +134,7 @@ struct Directory {
     }
 };
 using Geometry_Page=Directory<Geometry>;
+using Sky_Page=Directory<Geometry,32,128>;
 
 // A few missing descriptors should not allocate another complete catalogue.
 // Keep the first block and every published pin at its original address even

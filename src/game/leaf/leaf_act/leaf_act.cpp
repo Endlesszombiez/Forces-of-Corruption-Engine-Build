@@ -1173,7 +1173,8 @@ struct Sky_Observer_ACT {
         if (engine::graphics::tick_transforms::Sky_Key(rows,parent)) tick.Child(rows,parent,root,bone);
         else ++skipped;
     }
-    const char* Capture(const Game_Mode_ACT* mode,const void* main_layer) noexcept {
+    const char* Capture(const Game_Mode_ACT* mode,const void* main_layer,unsigned frame,
+                        engine::graphics::frames::Sky_Writer& assets,unsigned pose_batches) noexcept {
         using namespace engine::graphics;
         void* wrapper=nullptr;
         std::memcpy(&wrapper,reinterpret_cast<const std::byte*>(mode)+0x320,sizeof wrapper);
@@ -1203,6 +1204,9 @@ struct Sky_Observer_ACT {
         }
         if (node!=&list.Sentinel) return "membership";
         if (!tick.Begin_Sky(layer,motion::Scene_Birth(scene.Transform),needed)) return "capacity";
+        assets.Begin(visibility::ticks.prior_sky,
+                     {reinterpret_cast<std::uintptr_t>(layer),rigid::epoch,Membership_Revision(layer),
+                      motion::Scene_Birth(scene.Transform)},frame);
         for (unsigned i=0;i<list.Count;++i) {
             const auto* object=items[i];
             if (!tick_transforms::Sky_Key(object->Transform,layer)) { ++skipped; continue; }
@@ -1211,7 +1215,22 @@ struct Sky_Observer_ACT {
             ++roots;
             if (!tick_attachments::Known(object)) { ++unknown; continue; }
             const auto& model=*static_cast<const Hierarchy_Model*>(object);
-            if (model.Flags[0]&0x20) { ++dirty; continue; }
+            assets.Observe(model);
+            if (model.Flags[0]&0x20) {
+                ++dirty;
+                // Model capture interns a clip and child keys. Optional
+                // additions must not invalidate the finished RTS rows.
+                if (!pose_batches) continue;
+                const auto count=tick_attachments::Count(model.Children);
+                bool valid=count<=tick_attachments::child_limit &&
+                    (!model.ClipA || tick_transforms::Sky_Key(model.ClipA,&model));
+                for (unsigned j=0;valid && j<count;++j) {
+                    const auto* child=model.Children.First[j].Object;
+                    if (child && !tick_transforms::Sky_Key(child->Transform,&model)) valid=false;
+                }
+                if (valid) engine::animation::poses::publication.Capture_Model(root,model);
+                continue;
+            }
             // The stock color callback still runs before collection. No
             // child is accepted without matching its actual post-callback
             // transform, binding, root and scene in rigid::Scene::Capture.
@@ -1262,14 +1281,18 @@ void Publish_Space_Visibility_ACT(Game_Mode_ACT* mode,unsigned frame,engine::gra
             if (collect_assets) assets.Observe(model);
         }
     }
+    // Both catalogues finish reading their preceding generation before
+    // visibility publication invalidates it. Ownership remains disjoint.
+    frames::Sky_Writer background;
+    Sky_Observer_ACT sky{transforms};
+    const auto before=transforms.Clean_Count();
+    const auto* reason=frames::tick_assets ? sky.Capture(mode,layer,frame,background,pose_batches) : nullptr;
     visibility::ticks.Publish(layer,rigid::epoch,frame,*a,a->Count,*b,b->Count,
                               *static_cast<const Camera_Geometry*>(scene.Camera),Membership_Revision(layer),
                               motion::Scene_Birth(scene.Transform));
     if (frames::tick_assets) {
         assets.Publish(visibility::ticks.assets,visibility::ticks.sequence,frame);
-        Sky_Observer_ACT sky{transforms};
-        const auto before=transforms.Clean_Count();
-        const auto* reason=sky.Capture(mode,layer);
+        background.Publish(visibility::ticks.sky);
         std::fprintf(stderr,"Fork sky tick sync=%u roots=%u children=%u skipped=%u dirty=%u callbacks=%u unknown=%u reason=%s\n",
                      frame,sky.roots,transforms.Clean_Count()-before,sky.skipped,sky.dirty,sky.callbacks,sky.unknown,reason);
     }

@@ -1,6 +1,7 @@
 #pragma once
 #include "frame_tape.hpp"
 #include "mesh_batch.hpp"
+#include "geometry_inputs.hpp"
 
 namespace engine::graphics {
 class Hierarchy_Model;
@@ -16,6 +17,36 @@ struct Asset_Scene {
     unsigned long long epoch=0,membership=0;
     unsigned birth=0;
     bool operator==(const Asset_Scene&) const noexcept=default;
+};
+
+// The sky has its own identity and expiry. Never borrow a main scene
+// lease, even when the two scenes use the same device and camera.
+struct Sky_Assets {
+    Asset_Scene scene;
+    IDirect3DDevice9* device=nullptr;
+    unsigned long long generation=0,revision=0;
+    unsigned sync=0,age=0,parts=0,skipped=0;
+    std::shared_ptr<const mesh_inputs::Sky_Page> geometry;
+    bool Current(const Asset_Scene& expected,unsigned frame) const noexcept {
+        return expected.layer && scene==expected && frame==sync && device && generation &&
+            geometry && revision==resource_revision && display_updates.Closed();
+    }
+    bool Attach(Tape& tape,const Asset_Scene& expected) const noexcept {
+        if (!share_assets || !Current(expected,tape.frame) || tape.device!=device ||
+            tape.generation!=generation || !tape.serial || tape.begins!=1 || tape.ends ||
+            tape.malformed || tape.rejected || tape.source || tape.view_source || tape.offer ||
+            tape.world.before || tape.sky_geometry || tape.tick_geometry || tape.tick_material) return false;
+        tape.sky_geometry=geometry;
+        return true;
+    }
+};
+class Sky_Writer {
+    Sky_Assets pending;
+    std::shared_ptr<mesh_inputs::Sky_Page> page;
+public:
+    void Begin(const Sky_Assets&,Asset_Scene,unsigned) noexcept;
+    void Observe(const Hierarchy_Model&) noexcept;
+    void Publish(Sky_Assets&) noexcept;
 };
 
 struct Paid_Assets {

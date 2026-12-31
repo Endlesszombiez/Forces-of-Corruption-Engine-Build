@@ -179,6 +179,8 @@ public:
             long long first=0,last=0;
         } skin;
         unsigned asset_bindings=0,asset_draws=0,tick_bindings=0,tick_draws=0;
+        unsigned sky_bindings=0,sky_submitted=0;
+        long long sky_first=0,sky_last=0;
         unsigned view_meshes=0,view_poses=0,view_moved=0;
         unsigned pose_draws=0,pose_endpoints=0;
         unsigned deferred_sources=0,cached_sources=0,source_draws=0;
@@ -322,6 +324,9 @@ public:
     // any synchronous prefix flush inside a native material callback.
     std::shared_ptr<void> geometry_page,material_page;
     std::shared_ptr<void> tick_geometry,tick_material,effect_order;
+    // Independent from the retained RTS range. Commands can share the
+    // simple scene's immutable pins until this exact tape is retired.
+    std::shared_ptr<const void> sky_geometry;
     std::shared_ptr<const void> section_plan;
     unsigned section_mask=0;
     void* state_index=nullptr;
@@ -522,6 +527,7 @@ public:
         section_mask=0;
         state_index=nullptr;
         library={};
+        sky_geometry.reset();
         tick_geometry.reset();
         tick_material.reset();
         geometry_page.reset();
