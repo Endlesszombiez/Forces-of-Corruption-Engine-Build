@@ -103,8 +103,7 @@ void Translated(const mw::Mapped_Draw& draw,bool transpose,float alpha) {
     auto rows=target;
     auto bind=[&](mw::Mapped_View& cmd) {
         cmd.source=&draw;
-        cmd.output=&destination;
-        return cmd.Capture_View(fresh,capture,&rows,camera.view,camera.projection);
+        return cmd.Capture_View(destination,fresh,capture,&rows,camera.view,camera.projection);
     };
     auto reject=[&] {
         mw::Mapped_View bad{};
@@ -120,7 +119,7 @@ void Translated(const mw::Mapped_Draw& draw,bool transpose,float alpha) {
         rows=camera.sampled=target;
         for (HRESULT status:{D3DERR_DEVICELOST,S_OK}) {
             Device device{native,status};
-            CHECK(cmd.Submit(&device)==status && device.draws==1);
+            CHECK(cmd.Submit(&device,destination.Commands())==status && device.draws==1);
             const auto& stats=destination.result;
             const unsigned success=unsigned(SUCCEEDED(status));
             CHECK(stats.view_meshes==success && stats.world_rejected==success &&
@@ -234,7 +233,7 @@ void Translated(const mw::Mapped_Draw& draw,bool transpose,float alpha) {
     rows={}; std::memset(producer,0xcd,sizeof producer);
     for (HRESULT status:{D3DERR_DEVICELOST,S_OK}) {
         Device device{expected,status};
-        CHECK(cmd.Submit(&device)==status && device.draws==1);
+        CHECK(cmd.Submit(&device,destination.Commands())==status && device.draws==1);
         const unsigned success=unsigned(SUCCEEDED(status));
         CHECK(!destination.result.mapped_view_fallback && !destination.result.world_rejected);
         CHECK(destination.result.view_meshes==success && destination.result.view_poses==success &&
@@ -469,8 +468,8 @@ void Worker_View(const Snapshot& base,const Mesh& mesh,bool transpose,float alph
     capture.observe=true;
     capture.semantics=base.semantics;
     capture.inputs=next.inputs;
-    mw::Projected_View view{{&source,&output,delta}};
-    auto bind=[&]{return view.Capture_View(capture,&next.sampled,next.view,next.projection);};
+    mw::Projected_View view{{&source,delta}};
+    auto bind=[&]{return view.Capture_View(output,capture,&next.sampled,next.view,next.projection);};
     capture.semantics|=mw::Fixed_Pose;
     CHECK(!bind());
     capture.semantics=base.semantics;
@@ -489,7 +488,7 @@ void Worker_View(const Snapshot& base,const Mesh& mesh,bool transpose,float alph
         std::memset(view.native.mask,0,sizeof view.native.mask);
         view.native.Pack(fresh,delta);
         Device device{fresh,status};
-        CHECK(view.Submit(&device)==status && device.draws==1);
+        CHECK(view.Submit(&device,output.Commands())==status && device.draws==1);
         const auto ok=SUCCEEDED(status);
         CHECK(output.result.projected_submitted==unsigned(ok));
         CHECK(output.result.projected_exact==unsigned(ok && exact));

@@ -336,7 +336,7 @@ int main() {
     f.reset(); // destroy every input before the consumer gets control
     frames::Consumer worker;
     assert(worker.Start());
-    worker.Submit(source);
+    worker.Submit(source.Commands());
     worker.Join_Frame();
     auto& result=*static_cast<const Snapshot*>(source.visibility);
     assert(result.trees[0].accepted==n && !result.trees[1].accepted);
@@ -396,7 +396,7 @@ int main() {
         assert(!previous.Matches(translated,f.get(),4,10,2));
         assert(!previous.Matches(source,f.get(),4,9,2));
         target.view_source=&translated;
-        worker.Submit(translated);
+        worker.Submit(translated.Commands());
         worker.Join_Frame();
         auto check=[&]{
             Cull_Dispatch first,second;

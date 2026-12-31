@@ -18,11 +18,50 @@
 namespace engine::graphics::frames {
 namespace {
 using Microsoft::WRL::ComPtr;
+// The captured bindings live in the source command arena. Slots retain
+// only an owner-side lookup, valid through the last dependent GPU event.
+struct Scene_Entry {
+    frame_state_detail::Starting_State state;
+    bool acquired=false;
+    HRESULT operator()(IDirect3DDevice9* device) noexcept {
+        const auto hr=state.Acquire(device);
+        acquired=SUCCEEDED(hr);
+        return hr==D3DERR_DEVICELOST || hr==D3DERR_DEVICENOTRESET ? hr : S_OK;
+    }
+};
+struct Scene_Sample {
+    Tape::Slice slice;
+    const frame_state_detail::Starting_State* entry;
+    float alpha;
+    HRESULT operator()(Tape::Playback& out,IDirect3DDevice9* d) const noexcept {
+        if (!entry || !slice.first || !slice.last || slice.serial+1!=out.serial ||
+            slice.generation!=out.generation || slice.frame!=out.frame ||
+            slice.device!=d || d!=out.device) return D3DERR_INVALIDCALL;
+        frame_state_detail::Starting_State return_to;
+        auto hr=return_to.Acquire(d);
+        if (FAILED(hr)) return hr;
+        // A driver or unshadowed state change must not redirect this sample
+        // into another window or detach an unrelated discardable depth buffer.
+        if (!entry->Same_Output(return_to)) return D3DERR_INVALIDCALL;
+        hr=entry->Apply(d);
+        if (SUCCEEDED(hr)) hr=out.Resample(slice,alpha);
+        if (slice.whole && SUCCEEDED(hr) && out.result.samples!=slice.draws) hr=D3DERR_INVALIDCALL;
+        auto restored=return_to.Apply(d);
+        if (SUCCEEDED(restored)) {
+            frame_state_detail::Output_State actual;
+            restored=actual.Read_Output(d,return_to.targets);
+            if (SUCCEEDED(restored) && !return_to.Same_Output(actual)) restored=D3DERR_INVALIDCALL;
+        }
+        if (restored==D3DERR_DEVICELOST || restored==D3DERR_DEVICENOTRESET) return restored;
+        out.result.body_applied=slice.whole && SUCCEEDED(hr) && SUCCEEDED(restored);
+        return FAILED(hr) ? hr : restored;
+    }
+};
 struct Slot {
     Tape tape;
-    frame_state_detail::Starting_State entry,body_entry;
-    bool body_acquired=false;
-    bool acquired=false,offscreen=false;
+    const Scene_Entry *entry=nullptr,*body_entry=nullptr;
+    bool Saved() const noexcept { return entry && entry->acquired; }
+    bool offscreen=false;
     ComPtr<IDirect3DQuery9> done;
     bool busy=false,issued=false;
     mesh_lifetime::Proof lifetime;
@@ -78,10 +117,8 @@ struct Channel {
     }
     void Release(Slot& slot,bool lost=false) noexcept {
         if (available==&slot) available=nullptr;
-        slot.entry={};
-        slot.body_entry={};
-        slot.body_acquired=false;
-        slot.acquired=slot.offscreen=false;
+        slot.entry=slot.body_entry=nullptr;
+        slot.offscreen=false;
         if (slot.busy) {
             if (lost) ++cancelled;
             else ++reclaimed;
@@ -378,11 +415,8 @@ void Open_Body() noexcept {
     if (!body_frames || !scene_reuse || !channel.worker || !slot || !t || slot->Dependent() ||
         t->begins!=1 || t->ends || t->draws || t->uploaded || t->body.range.before ||
         !display_updates.Closed() || Has_Open_Uploads()) return;
-    if (!t->Primary("SaveBodyEntry",[slot](IDirect3DDevice9* d) noexcept {
-        const auto hr=slot->body_entry.Acquire(d);
-        slot->body_acquired=SUCCEEDED(hr);
-        return hr==D3DERR_DEVICELOST || hr==D3DERR_DEVICENOTRESET ? hr : S_OK;
-    })) { Reject_World("body_capacity"); return; }
+    slot->body_entry=t->Store_Primary("SaveBodyEntry",Scene_Entry{});
+    if (!slot->body_entry) { Reject_World("body_capacity"); return; }
     t->Start_Body(input_revision);
 }
 bool Open_World(float alpha) noexcept {
@@ -394,11 +428,8 @@ bool Open_World(float alpha) noexcept {
     if (t->uploaded || Has_Open_Uploads()) { Reject_World("earlier_upload"); return false; }
     // Device-only cache. Captured in command order on the graphics thread,
     // with all bindings pinned by this slot until the last submission retires.
-    if (!t->Primary("SaveSceneEntry",[slot](IDirect3DDevice9* d) noexcept {
-        const auto hr=slot->entry.Acquire(d);
-        slot->acquired=SUCCEEDED(hr);
-        return hr==D3DERR_DEVICELOST || hr==D3DERR_DEVICENOTRESET ? hr : S_OK;
-    })) { Reject_World("entry_capacity"); return false; }
+    slot->entry=t->Store_Primary("SaveSceneEntry",Scene_Entry{});
+    if (!slot->entry) { Reject_World("entry_capacity"); return false; }
     t->Start_World(alpha);
     return true;
 }
@@ -424,7 +455,7 @@ static bool Offscreen_Candidate(const Slot& slot,HRESULT status) noexcept {
     const auto& t=slot.tape;
     return offscreen_worlds && scene_reuse && channel.worker && status==S_PRESENT_OCCLUDED &&
         channel.owner==GetCurrentThreadId() && !channel.needs_restore && !channel.failed &&
-        slot.busy && slot.issued && slot.done && !slot.Dependent() && slot.acquired &&
+        slot.busy && slot.issued && slot.done && !slot.Dependent() && slot.Saved() &&
         t.result.thread && t.result.thread!=channel.owner && !t.result.errors &&
         t.draws && t.result.samples==t.draws && t.world.draws && t.world.meshes &&
         t.world.before && t.world.through && !t.rejected && display_updates.Closed() &&
@@ -440,7 +471,7 @@ static Tape::Movie_Receipt Completed_Movie(const Slot& slot,HRESULT status) noex
     const auto& t=slot.tape;
     if (!t.movie_command || !t.result.movie_written || status!=S_OK || !channel.worker ||
         !channel.joined || channel.failed || channel.needs_restore || channel.owner!=GetCurrentThreadId() ||
-        !slot.busy || !slot.done || !slot.issued || !slot.acquired || slot.Dependent() ||
+        !slot.busy || !slot.done || !slot.issued || !slot.Saved() || slot.Dependent() ||
         t.device!=channel.real || t.generation!=channel.generation || !t.serial || !t.paid_sequence ||
         t.producer!=channel.owner || !t.result.thread || t.result.thread==t.producer || t.result.errors ||
         t.begins!=1 || t.ends!=1 || t.malformed || t.offer || t.rejected || t.endpoint_only ||
@@ -461,7 +492,7 @@ static Slot* World_Source(unsigned long long serial,float alpha,bool translated,
     const auto& old=slot->tape;
     const auto& range=old.world;
     if (old.serial!=serial || old.serial+1!=t->serial || old.frame!=t->frame ||
-        old.generation!=t->generation || old.device!=t->device || !slot->acquired ||
+        old.generation!=t->generation || old.device!=t->device || !slot->Saved() ||
         !display_updates.Closed() || old.revision!=resource_revision || !(alpha>range.alpha && alpha<=1) ||
         t->uploaded || Has_Open_Uploads() || t->begins!=1 || t->ends) {
         Reject_World(old.revision!=resource_revision ? "resource_revision" : "invalid_source");
@@ -473,7 +504,7 @@ static Slot* World_Source(unsigned long long serial,float alpha,bool translated,
     }
     if (whole) {
         const auto& body=old.body;
-        const char* veto=slot->offscreen ? "body_offscreen" : !slot->body_acquired ? "body_entry" :
+        const char* veto=slot->offscreen ? "body_offscreen" : (!slot->body_entry || !slot->body_entry->acquired) ? "body_entry" :
             body.veto ? body.veto : body.open || !body.range.before || !body.range.through ||
             body.range.draws!=old.draws || old.draws!=old.result.samples || !body.suffix ||
             old.result.errors || old.rejected || t->draws || t->body.open ? "body_incomplete" :
@@ -500,7 +531,7 @@ static Slot* World_Source(unsigned long long serial,float alpha,bool translated,
             return nullptr;
         }
     }
-    if (!Matches_Recorded_Output(whole ? slot->body_entry : slot->entry,t->device)) {
+    if (!Matches_Recorded_Output((whole ? slot->body_entry : slot->entry)->state,t->device)) {
         if (whole) { Reject_World("body_output"); return nullptr; }
         q.available=nullptr;
         Reject_World("output_change");
@@ -522,27 +553,13 @@ static bool Sample(unsigned long long serial,float alpha,bool whole) noexcept {
     if (!slot) return false;
     auto* t=capturing;
     const auto& range=whole ? slot->tape.body.range : slot->tape.world;
-    if (!t->Push("SampleScene",[t,slot,alpha,whole](IDirect3DDevice9* d) noexcept -> HRESULT {
-        const auto& entry=whole ? slot->body_entry : slot->entry;
-        frame_state_detail::Starting_State return_to;
-        auto hr=return_to.Acquire(d);
-        if (FAILED(hr)) return hr;
-        // A driver or unshadowed state change must not redirect this sample
-        // into another window or detach an unrelated discardable depth buffer.
-        if (!entry.Same_Output(return_to)) return D3DERR_INVALIDCALL;
-        hr=entry.Apply(d);
-        if (SUCCEEDED(hr)) hr=t->Resample(slot->tape,alpha,whole);
-        if (whole && SUCCEEDED(hr) && t->result.samples!=slot->tape.draws) hr=D3DERR_INVALIDCALL;
-        auto restored=return_to.Apply(d);
-        if (SUCCEEDED(restored)) {
-            frame_state_detail::Output_State actual;
-            restored=actual.Read_Output(d,return_to.targets);
-            if (SUCCEEDED(restored) && !return_to.Same_Output(actual)) restored=D3DERR_INVALIDCALL;
-        }
-        if (restored==D3DERR_DEVICELOST || restored==D3DERR_DEVICENOTRESET) return restored;
-        t->body.applied=whole && SUCCEEDED(hr) && SUCCEEDED(restored);
-        return FAILED(hr) ? hr : restored;
-    })) { Reject_World("sample_capacity"); return false; }
+    const auto slice=slot->tape.Freeze(whole);
+    if (!slice.first || !slice.last) { Reject_World("incomplete_range"); return false; }
+    const auto* saved=whole ? slot->body_entry : slot->entry;
+    if (!t->Push("SampleScene",Scene_Sample{slice,&saved->state,alpha})) {
+        Reject_World("sample_capacity");
+        return false;
+    }
     if (slot->offscreen) std::fprintf(stderr,
         "Fork offscreen sample sync=%u source=%llu serial=%llu generation=%llu draws=%u mapped=%u fence=1\n",
         t->frame,serial,t->serial,t->generation,range.draws,slot->tape.result.mapped_draws);
@@ -598,7 +615,7 @@ bool Seal() noexcept {
     q.joined=false;
     q.tick_start=q.tick_fence=0;
     awaiting=true;
-    if (q.worker) q.consumer.Submit(q.current->tape);
+    if (q.worker) q.consumer.Submit(q.current->tape.Commands());
     else {
         q.current->tape.Execute();
         Complete("inline");
@@ -865,14 +882,14 @@ void Complete(const char* reason) noexcept {
         std::fprintf(stderr,"Fork display lease serial=%llu old=%llu version=%llu pages=%u selection=%llu\n",
             serial,b.display.version,display.version,display.count,display.selection);
         std::fprintf(stderr,"Fork body sample sync=%u source=%llu serial=%llu prefix=%u world=%u suffix=%u uploads=%u frame_draws=%u applied=%u status=%ld\n",
-            sync,source,serial,b.prefix,t.source->world.draws,b.suffix,b.uploads,draws,unsigned(t.body.applied),static_cast<long>(status));
+            sync,source,serial,b.prefix,t.source->world.draws,b.suffix,b.uploads,draws,unsigned(r.body_applied),static_cast<long>(status));
     }
     q.movie=Completed_Movie(slot,status);
     if (Offscreen_Candidate(slot,status)) {
         slot.offscreen=true;
         q.available=&slot;
     } else if (status==S_OK && !q.failed && generation==q.generation && t.world.through && !slot.Dependent()) {
-        const char* veto=t.rejected ? t.rejected : !slot.acquired ? "entry_state" :
+        const char* veto=t.rejected ? t.rejected : !slot.Saved() ? "entry_state" :
             (r.deferred_sources!=r.source_draws || r.object_outputs!=r.object_draws || r.mapped_draws!=r.mapped_expected ||
              !r.channels.Complete() || !r.rigid_layouts.Complete() || r.independent_expected!=r.independent_draws) ? "unwritten_registers" :
             !t.world.meshes ? "no_mesh" : t.revision!=resource_revision ? "resource_write" : nullptr;

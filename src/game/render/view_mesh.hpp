@@ -14,7 +14,6 @@ namespace engine::graphics::mesh_world {
 // trajectory and equal float4 values come from the previous display.
 struct View_Draw {
     const Draw* source;
-    frames::Tape* output;
     const float* delta;
     unsigned mask[8]{};
     bool indices,stream;
@@ -39,14 +38,14 @@ struct View_Draw {
     // Compile only a proven register range shared by both views. The second
     // command carries neither the resulting matrix nor a sampled transform.
     // Unrecognized or ambiguous registers use ordinary exact delta encoding.
-    void Compile(const frames::Mesh& fresh,const Capture& capture,const void* rows,
+    void Compile(frames::Tape& tape,const frames::Mesh& fresh,const Capture& capture,const void* rows,
                  const void* view,const void* projection) noexcept {
         const auto& base=*source->pose;
         if (!(capture.alpha>base.alpha && capture.alpha<=1) ||
             !(capture.semantics & base.semantics & (Clip|World_View)) ||
             std::memcmp(projection,base.projection,64) ||
             std::memcmp(rows,capture.sampled,sizeof(rigid::Matrix)) ||
-            ((_mm_getcsr()^output->controls)&~63u)) return;
+            ((_mm_getcsr()^tape.controls)&~63u)) return;
         rigid::Matrix target;
         if (capture.alpha==1) target=base.endpoints.current;
         else if (!base.endpoints.Interpolate(capture.alpha,target)) return;
@@ -79,7 +78,7 @@ struct View_Draw {
                 if (k>=12 && k<15) translated|=camera_view[k]!=base.view[k];
                 if (k<12 && k%4==3) moved|=target.row[k]!=base.sampled.row[k];
             }
-            camera=Camera::Intern(*output,view,capture.alpha);
+            camera=Camera::Intern(tape,view,capture.alpha);
             if (!camera) return;
             offset=to.offset;
             matrix=i;
@@ -124,7 +123,7 @@ struct View_Draw {
         else std::memcpy(destination,calculated[matrix],64);
         return true;
     }
-    template<class Device> HRESULT Submit(Device* device) const noexcept {
+    template<class Device> HRESULT Submit(Device* device,const frames::Tape::Playback& out) const noexcept {
         alignas(16) float packed[4*255];
         Expand(packed);
         rigid::Matrix target;
@@ -132,7 +131,7 @@ struct View_Draw {
         const auto hr=source->mesh.Submit_View(device,packed,indices,stream);
         if (FAILED(hr)) return hr;
         const auto at=moving && observe ? frames::Stamp() : 0;
-        auto& stats=output->result;
+        auto& stats=out.result;
         ++stats.view_meshes;
         if (camera) {
             const auto& base=*source->pose;
@@ -140,12 +139,14 @@ struct View_Draw {
             Record_World_Draw(stats,base.endpoints.id);
             if (moving) {
                 ++stats.view_moved;
-                if (at) output->Observe(base.endpoints.id,target.row,at);
+                if (at) out.Observe(base.endpoints.id,target.row,at);
             }
         } else if (source->pose) ++stats.world_rejected;
         return hr;
     }
-    HRESULT operator()(IDirect3DDevice9* device) const noexcept { return Submit(device); }
+    HRESULT operator()(frames::Tape::Playback& out,IDirect3DDevice9* device) const noexcept {
+        return Submit(device,out);
+    }
 };
 
 // A fresh viewpoint can change visibility and material state. Keep the
@@ -164,7 +165,7 @@ struct Projected_View {
     const float* statics=nullptr;
     bool compact=false;
 
-    bool Pack_Channels(const float* fresh) noexcept {
+    bool Pack_Channels(frames::Tape& tape,const float* fresh) noexcept {
         const auto& p=*native.source->pose;
         const auto* layout=p.Layout();
         if (!layout || !layout->Matches(native.source->mesh,p.semantics) || !fresh) return false;
@@ -172,7 +173,7 @@ struct Projected_View {
         for (unsigned i=0;i<layout->gap_count;++i) {
             const auto g=layout->gaps[i];
             if (!std::memcmp(prior+g.start,fresh+g.start,4*g.length)) continue;
-            auto* storage=native.output->Optional<float>(layout->static_lanes);
+            auto* storage=tape.Optional<float>(layout->static_lanes);
             if (!storage) return false;
             statics=storage;
             for (unsigned j=0;j<layout->gap_count;++j) {
@@ -261,9 +262,8 @@ struct Projected_View {
         return true;
     }
 
-    bool Capture_View(const Capture& capture,const void* rows,const void* view,const void* projection) noexcept {
+    bool Capture_View(frames::Tape& tape,const Capture& capture,const void* rows,const void* view,const void* projection) noexcept {
         const auto& pose=*native.source->pose;
-        auto& tape=*native.output;
         if (!pose.endpoints.id || capture.serial!=tape.serial ||
             !(capture.alpha>pose.alpha && capture.alpha<=1) || capture.semantics!=pose.semantics ||
             !(pose.semantics&(Clip|World_View)) || (pose.semantics&~(Supported|Eye|Light)) ||
@@ -364,7 +364,8 @@ struct Projected_View {
         }
         return true;
     }
-    template<class Device> HRESULT Submit(Device* device,const float* oracle=nullptr) const noexcept {
+    template<class Device> HRESULT Submit(Device* device,const frames::Tape::Playback& out,
+                                         const float* oracle=nullptr) const noexcept {
         alignas(16) float packed[4*255];
         // A typed slot retains its fresh upload directly. Other commands
         // retain the exact delta. Neither is input to reconstruction.
@@ -382,7 +383,7 @@ struct Projected_View {
         const auto hr=mesh.Submit_View(device,compact && valid ? generated : oracle,native.indices,native.stream);
         if (FAILED(hr)) return hr;
         const auto at=moved && observe ? frames::Stamp() : 0;
-        auto& stats=native.output->result;
+        auto& stats=out.result;
         ++stats.projected_submitted;
         if (compact && native.source->pose->rigid_layout) {
             stats.rigid_layouts.submitted+=valid;
@@ -413,12 +414,14 @@ struct Projected_View {
             ++stats.view_moved;
             if (at) {
                 if (!stats.projected_at) stats.projected_at=at;
-                native.output->Observe(id,target.row,at);
+                out.Observe(id,target.row,at);
             }
         }
         return hr;
     }
-    HRESULT operator()(IDirect3DDevice9* device) const noexcept { return Submit(device); }
+    HRESULT operator()(frames::Tape::Playback& out,IDirect3DDevice9* device) const noexcept {
+        return Submit(device,out);
+    }
 };
 
 // Compact source draws have no materialized upload of their own. Only
@@ -576,21 +579,20 @@ inline Independent_Source* Record_Independent(frames::Tape& tape,const frames::M
 // pinned command supplies the register map, trajectory and mesh resources.
 struct Mapped_View {
     const Mapped_Draw* source=nullptr;
-    frames::Tape* output=nullptr;
     const View_Draw::Camera* camera=nullptr;
     Object_Inputs inputs{};
     rigid::Matrix expected{};
     const float* native=nullptr;
     bool indices=false,stream=false,observe=false;
 
-    bool Capture_View(const frames::Mesh& fresh,const Capture& capture,const void* rows,
+    bool Capture_View(frames::Tape& tape,const frames::Mesh& fresh,const Capture& capture,const void* rows,
                       const void* view,const void* projection) noexcept {
-        if (!source || !source->Ready() || !output || !source->mesh.constants || !fresh.constants ||
-            capture.serial!=output->serial || !capture.endpoints.id || fresh.count ||
+        if (!source || !source->Ready() || !source->mesh.constants || !fresh.constants ||
+            capture.serial!=tape.serial || !capture.endpoints.id || fresh.count ||
             !(capture.alpha>source->alpha && capture.alpha<=1.f) ||
             !Library::Same(source->mesh,fresh) || fresh.low>255 || fresh.high_count>255-fresh.low ||
-            !output->Last_Reservation(fresh.constants,16*(fresh.low+fresh.high_count)) ||
-            ((_mm_getcsr()^output->controls)&~63u)) return false;
+            !tape.Last_Reservation(fresh.constants,16*(fresh.low+fresh.high_count)) ||
+            ((_mm_getcsr()^tape.controls)&~63u)) return false;
         const auto& pair=source->pair;
         const auto& other=capture.endpoints;
         if (pair.id!=other.id || pair.laser!=other.laser ||
@@ -607,7 +609,7 @@ struct Mapped_View {
                 capture.inputs.light_lanes!=base->inputs.light_lanes ||
                 std::memcmp(projection,base->projection,64)) return false;
         }
-        camera=View_Draw::Camera::Intern(*output,view,capture.alpha);
+        camera=View_Draw::Camera::Intern(tape,view,capture.alpha);
         if (!camera) return false;
         std::memcpy(&expected,rows,sizeof expected);
         native=fresh.constants;
@@ -648,14 +650,14 @@ struct Mapped_View {
         moving=moved && source->map.Clip_Changed(packed,old[2]);
         return true;
     }
-    template<class Device> HRESULT Submit(Device* device) const noexcept {
-        if (!camera || !native || !source || !output) return D3DERR_INVALIDCALL;
+    template<class Device> HRESULT Submit(Device* device,const frames::Tape::Playback& out) const noexcept {
+        if (!camera || !native || !source) return D3DERR_INVALIDCALL;
         alignas(16) float packed[4*255];
         bool moving=false;
         const bool valid=Build(packed,moving);
         const auto status=source->mesh.Submit_View(device,valid ? packed : native,indices,stream);
         if (FAILED(status)) return status;
-        auto& stats=output->result;
+        auto& stats=out.result;
         ++stats.view_meshes;
         if (!valid) {
             ++stats.mapped_view_fallback;
@@ -676,12 +678,14 @@ struct Mapped_View {
             if (observe) {
                 const auto at=frames::Stamp();
                 if (source->own && !stats.independent_at) stats.independent_at=at;
-                output->Observe(id,expected.row,at);
+                out.Observe(id,expected.row,at);
             }
         }
         return status;
     }
-    HRESULT operator()(IDirect3DDevice9* device) const noexcept { return Submit(device); }
+    HRESULT operator()(frames::Tape::Playback& out,IDirect3DDevice9* device) const noexcept {
+        return Submit(device,out);
+    }
 };
 
 // A translated display binds only new operands to the physical source
@@ -690,26 +694,27 @@ struct Mapped_View {
 // the prefix, changes the rest of the order or prevents block admission.
 struct Slot_Draw {
     const Draw* source;
-    frames::Tape* output;
     const float* oracle;
     bool indices,stream;
 
-    void Returned(bool projected,bool failed,bool moving=false) const noexcept {
-        auto& s=output->result.slots;
+    void Returned(const frames::Tape::Playback& out,bool projected,bool failed,bool moving=false) const noexcept {
+        auto& s=out.result.slots;
         s.pending=true;
         s.projection=projected;
         s.motion=moving;
         s.failed+=failed;
     }
-    template<class Device> HRESULT Submit(Device* device) const noexcept {
+    template<class Device> HRESULT Submit(Device* device,const frames::Tape::Playback& out) const noexcept {
         const auto hr=source->mesh.Submit_View(device,oracle,indices,stream);
         if (SUCCEEDED(hr)) {
-            ++output->result.view_meshes;
-            Returned(false,false);
+            ++out.result.view_meshes;
+            Returned(out,false,false);
         }
         return hr;
     }
-    HRESULT operator()(IDirect3DDevice9* device) const noexcept { return Submit(device); }
+    HRESULT operator()(frames::Tape::Playback& out,IDirect3DDevice9* device) const noexcept {
+        return Submit(device,out);
+    }
 };
 struct Slot_View {
     Slot_Draw slot;
@@ -718,17 +723,19 @@ struct Slot_View {
     rigid::Matrix expected;
     Object_Inputs inputs;
     bool observe;
-    template<class Device> HRESULT Submit(Device* device) const noexcept {
-        Projected_View sample{{slot.source,slot.output,nullptr,{},slot.indices,slot.stream},
+    template<class Device> HRESULT Submit(Device* device,const frames::Tape::Playback& out) const noexcept {
+        Projected_View sample{{slot.source,nullptr,{},slot.indices,slot.stream},
                               camera,expected,inputs,observe,statics,true};
-        const auto& result=slot.output->result;
+        const auto& result=out.result;
         const auto failures=result.projected_fallback;
         const auto moved=result.projected_moved;
-        const auto hr=sample.Submit(device,slot.oracle);
-        if (SUCCEEDED(hr)) slot.Returned(true,result.projected_fallback!=failures,result.projected_moved!=moved);
+        const auto hr=sample.Submit(device,out,slot.oracle);
+        if (SUCCEEDED(hr)) slot.Returned(out,true,result.projected_fallback!=failures,result.projected_moved!=moved);
         return hr;
     }
-    HRESULT operator()(IDirect3DDevice9* device) const noexcept { return Submit(device); }
+    HRESULT operator()(frames::Tape::Playback& out,IDirect3DDevice9* device) const noexcept {
+        return Submit(device,out);
+    }
 };
 static_assert(sizeof(Slot_View)<sizeof(Projected_View));
 
@@ -743,7 +750,7 @@ inline bool Bind_Slot(frames::Tape& tape,const frames::Mesh& mesh,const Capture*
         !Library::Same(entry->mesh,mesh)) return false;
     const auto before=tape.used;
     const auto bytes=16u*(mesh.low+mesh.high_count);
-    Slot_Draw slot{entry,&tape,mesh.constants,mesh.change_indices,mesh.change_stream};
+    Slot_Draw slot{entry,mesh.constants,mesh.change_indices,mesh.change_stream};
     unsigned retained=bytes;
     if (!capture) {
         if (!bytes || !std::memcmp(entry->mesh.constants,mesh.constants,bytes)) {
@@ -765,10 +772,10 @@ inline bool Bind_Slot(frames::Tape& tape,const frames::Mesh& mesh,const Capture*
             std::memcmp(&pair.current,&capture->endpoints.current,sizeof pair.current)) return false;
         const auto saved=tape.optional_used;
         auto* last=tape.view_camera;
-        Projected_View sample{{entry,&tape,nullptr,{},slot.indices,slot.stream}};
-        if (!sample.Capture_View(*capture,rows,view,projection)) return false;
+        Projected_View sample{{entry,nullptr,{},slot.indices,slot.stream}};
+        if (!sample.Capture_View(tape,*capture,rows,view,projection)) return false;
         tape.used=before-reserved+bytes;
-        if (!sample.Pack_Channels(slot.oracle) ||
+        if (!sample.Pack_Channels(tape,slot.oracle) ||
             !tape.Push("DrawMesh",Slot_View{slot,sample.camera,sample.statics,sample.expected,sample.inputs,sample.observe})) {
             tape.used=before;
             tape.optional_used=saved;
@@ -809,8 +816,8 @@ inline bool Share(frames::Tape& tape,frames::Mesh& mesh,const Capture* capture,
         if (const auto* command=library.mapped->Find(mesh,capture->endpoints.id)) {
             const auto used=tape.used,optional=tape.optional_used;
             auto* camera=tape.view_camera;
-            Mapped_View draw{command,&tape};
-            if (draw.Capture_View(mesh,*capture,rows,view,projection)) {
+            Mapped_View draw{command};
+            if (draw.Capture_View(tape,mesh,*capture,rows,view,projection)) {
                 if (tape.Push("DrawMesh",draw)) {
                     ++tape.result.mapped_view_expected;
                     return true;
@@ -824,7 +831,7 @@ inline bool Share(frames::Tape& tape,frames::Mesh& mesh,const Capture* capture,
     }
     const auto* entry=library.Find(mesh,capture,frames::independent_registers && mesh.paid ? projection : nullptr);
     if (!entry) return false;
-    View_Draw draw{entry,&tape,storage,{},mesh.change_indices,mesh.change_stream};
+    View_Draw draw{entry,storage,{},mesh.change_indices,mesh.change_stream};
     // Stage the delta separately until Store succeeds. Failed admission
     // leaves all original ranges intact, including the removed matrix.
     const auto saved=tape.optional_used;
@@ -834,10 +841,10 @@ inline bool Share(frames::Tape& tape,frames::Mesh& mesh,const Capture* capture,
     if (frames::independent_registers && capture && mesh.paid && entry->mesh.paid &&
         tape.View_Assets()==old && tape.tick_geometry && old->tick_geometry==tape.tick_geometry) {
         Projected_View projected{draw};
-        if (projected.Capture_View(*capture,rows,view,projection)) {
+        if (projected.Capture_View(tape,*capture,rows,view,projection)) {
             const auto* channels=entry->pose->channels;
             const bool eligible=channels && channels->valid;
-            if (eligible) projected.Pack_Channels(storage);
+            if (eligible) projected.Pack_Channels(tape,storage);
             const auto n=projected.native.Pack(storage,delta);
             tape.used=before-reserved+16*n;
             if (tape.Push("DrawMesh",projected)) {
@@ -860,7 +867,7 @@ inline bool Share(frames::Tape& tape,frames::Mesh& mesh,const Capture* capture,
         }
     }
     if (capture && capture->serial==tape.serial)
-        draw.Compile(mesh,*capture,rows,view,projection);
+        draw.Compile(tape,mesh,*capture,rows,view,projection);
     const auto count=draw.Pack(storage,delta);
     tape.used=before-reserved+16*count;
     if (tape.Push("DrawMesh",draw)) {

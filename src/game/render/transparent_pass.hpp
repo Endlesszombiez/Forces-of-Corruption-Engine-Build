@@ -163,7 +163,7 @@ class Transparent_Pass {
         const Run* prior=nullptr;
         Run(const std::byte* begin,unsigned pass,bool optimize) noexcept :
             Command{nullptr,Execute,Release,false,false,false,false},data(begin),size(0),phase(pass),resolve(optimize) {}
-        static HRESULT Execute(Tape& out,Command* command,IDirect3DDevice9* device) noexcept {
+        static HRESULT Execute(Tape::Playback& out,Command* command,IDirect3DDevice9* device) noexcept {
             const auto& run=*static_cast<Run*>(command);
             auto& r=out.result;
             State state;

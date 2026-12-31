@@ -55,10 +55,13 @@ inline thread_local bool share_assets=false,independent_registers=false;
 inline thread_local float sample_alpha=-1.f;
 
 class Tape {
+public:
+    struct Playback;
+private:
     friend class Transparent_Pass;
     struct Command {
         Command* next;
-        HRESULT (*run)(Tape&,Command*,IDirect3DDevice9*) noexcept;
+        HRESULT (*run)(Playback&,Command*,IDirect3DDevice9*) noexcept;
         void (*destroy)(Command*) noexcept;
         bool draw,begin,end,cleanup;
         bool track_vertex=false,sorted_state=false;
@@ -67,8 +70,11 @@ class Tape {
     template<class F> struct Item : Command {
         F action;
         Item(bool draw,bool begin,bool end,bool cleanup,F fn) noexcept : Command{nullptr,
-            [](Tape&,Command* c,IDirect3DDevice9* real) noexcept -> HRESULT {
-                return static_cast<Item*>(c)->action(real);
+            [](Playback& out,Command* c,IDirect3DDevice9* real) noexcept -> HRESULT {
+                auto& action=static_cast<Item*>(c)->action;
+                if constexpr (std::is_invocable_r_v<HRESULT,F&,Playback&,IDirect3DDevice9*>)
+                    return action(out,real);
+                else return action(real);
             },
             [](Command* c) noexcept { static_cast<Item*>(c)->~Item(); },draw,begin,end,cleanup},
             action(std::move(fn)) {}
@@ -91,7 +97,7 @@ public:
     struct Result {
         long long start=0,first=0,final=0,end=0;
         unsigned thread=0,errors=0;
-        bool movie_written=false;
+        bool movie_written=false,body_applied=false;
         Vertex_Registers::Stats vs{};
         Pass_Bindings::Counts phase{},sampled_phase{};
         struct Blocks {
@@ -186,7 +192,7 @@ public:
         unsigned long long endpoint_id=0;
         bool paid_endpoint=false;
         unsigned world_draws=0,world_rejected=0,tick_worlds=0,derived_worlds=0,attachment_draws=0,clip_draws=0;
-    } result;
+    };
     inline static thread_local Result* executing=nullptr;
     template<class Device>
     static HRESULT Upload_Vertex(Device* device,unsigned first,const float* data,unsigned count) noexcept {
@@ -220,7 +226,7 @@ public:
         Display_Publication display;
         unsigned long long resources=0,buffers=0,input=0;
         unsigned uploads=0,prefix=0,suffix=0;
-        bool open=false,sampled=false,applied=false;
+        bool open=false,sampled=false;
         const char* veto=nullptr;
     } body;
     void Start_Body(unsigned long long input) noexcept {
@@ -373,6 +379,18 @@ public:
                       packed.capacity-world.packed.capacity,packed.states-world.packed.states,
                       packed.state_fallback-world.packed.state_fallback};
     }
+    lasers::View scene_view{};
+    unsigned long long view_identity=0,view_epoch=0;
+    unsigned begins=0,ends=0,meshes=0,legacy_meshes=0;
+    bool malformed=false;
+    unsigned count=0,draws=0,controls=0,frame=0,producer=0;
+    std::size_t used=0,adopted=0,optional_used=0;
+    unsigned long long serial=0,generation=0;
+    long long queued=0,baseline=0;
+    IDirect3DDevice9* device=nullptr; // lifetime pinned by the owner until drain
+    // Keep receipt storage separate from the producer header. Neither
+    // submission nor a retained range needs that header to stay readable.
+    Result result{};
     // Instrument only successful calls, never a gap between state changes.
     long long completed[8192];
     // Aligned by actual successful command index. Zero for any draw
@@ -384,12 +402,6 @@ public:
     struct Receipt { unsigned long long id; long long at; float xyz[3]; };
     Receipt receipts[2048];
     unsigned points=0;
-    lasers::View scene_view{};
-    unsigned long long view_identity=0,view_epoch=0;
-    unsigned begins=0,ends=0,meshes=0,legacy_meshes=0;
-    bool malformed=false;
-    unsigned count=0,draws=0,controls=0,frame=0,producer=0;
-    std::size_t used=0,adopted=0,optional_used=0;
     // Transform descriptors are optional. An unusually large visible set
     // must not force an otherwise complete scene to flush a prefix.
     template<class T> T* Optional(unsigned count=1) noexcept {
@@ -413,9 +425,6 @@ public:
         adopted+=bytes;
         return true;
     }
-    unsigned long long serial=0,generation=0;
-    long long queued=0,baseline=0;
-    IDirect3DDevice9* device=nullptr; // lifetime pinned by the owner until drain
     // Leave all links intact until a complete closed interval is proven.
     // A device barrier can execute any prefix during a native callback.
     class Phase {
@@ -551,38 +560,75 @@ public:
         return Store(method,std::forward<Fn>(fn))!=nullptr;
     }
     template<class Fn> bool Primary(const char* method,Fn&& fn) noexcept {
-        if (!Push(method,std::forward<Fn>(fn))) return false;
-        last->primary_only=true;
-        return true;
+        return Store_Primary(method,std::forward<Fn>(fn))!=nullptr;
     }
-    void Observe(unsigned long long id,const float* rows,long long at) noexcept {
-        if (points<2048) receipts[points++]={id,at,{rows[3],rows[7],rows[11]}};
+    template<class Fn> auto* Store_Primary(const char* method,Fn&& fn) noexcept {
+        auto* payload=Store(method,std::forward<Fn>(fn));
+        if (payload) last->primary_only=true;
+        return payload;
     }
-    void Note_Draw(HRESULT hr) noexcept {
-        result.final=Stamp();
-        // Attribute the same successful return to every observer. A tick
-        // boundary can occur even between two consecutive clock reads.
-        if (result.slots.pending) {
-            if (SUCCEEDED(hr)) result.slots.Complete(result.final);
-            else result.slots.pending=false;
+    // Freeze both cursors before submission. Neither the source header
+    // nor its device query is needed to walk the retained commands.
+    struct Slice {
+        Command *first=nullptr,*last=nullptr,*world_first=nullptr,*world_last=nullptr;
+        IDirect3DDevice9* device=nullptr;
+        unsigned long long generation=0,serial=0;
+        unsigned frame=0,controls=0,draws=0;
+        float original=0;
+        bool whole=false;
+    };
+    Slice Freeze(bool whole) const noexcept;
+    // This is the entire mailbox payload. The owner retains the arena,
+    // GPU fence, source pin and publication indices. Only receipt storage
+    // and explicit command outputs may be written until the consumer joins.
+    struct Playback {
+        Command* head;
+        Command* movie_command;
+        IDirect3DDevice9* device;
+        unsigned long long generation,serial;
+        unsigned frame,controls;
+        Result& result;
+        decltype(Tape::completed)& completed;
+        decltype(Tape::endpoint_ids)& endpoint_ids;
+        decltype(Tape::paid_endpoints)& paid_endpoints;
+        decltype(Tape::receipts)& receipts;
+        unsigned& points;
+        void Execute() noexcept;
+        HRESULT Resample(const Slice& range,float alpha) noexcept;
+        void Observe(unsigned long long id,const float* rows,long long at) const noexcept {
+            if (points<2048) receipts[points++]={id,at,{rows[3],rows[7],rows[11]}};
         }
-        if (SUCCEEDED(hr) && result.samples<sizeof(completed)/sizeof(*completed)) {
-            endpoint_ids[result.samples]=result.endpoint_id;
-            // Attribute a return to a closed phase at the actual call,
-            // never by timing it between two possibly disjoint blocks.
-            const auto* pass=Pass_Bindings::active;
-            paid_endpoints[result.samples]=!result.paid_endpoint ? 0 :
-                pass && pass->stats==&result.phase ? 2 : 1;
-            completed[result.samples++]=result.final;
+        void Note_Draw(HRESULT hr) noexcept {
+            result.final=Stamp();
+            // Attribute the same successful return to every observer. A tick
+            // boundary can occur even between two consecutive clock reads.
+            if (result.slots.pending) {
+                if (SUCCEEDED(hr)) result.slots.Complete(result.final);
+                else result.slots.pending=false;
+            }
+            if (SUCCEEDED(hr) && result.samples<sizeof(completed)/sizeof(*completed)) {
+                endpoint_ids[result.samples]=result.endpoint_id;
+                // Attribute a return to a closed phase at the actual call,
+                // never by timing it between two possibly disjoint blocks.
+                const auto* pass=Pass_Bindings::active;
+                paid_endpoints[result.samples]=!result.paid_endpoint ? 0 :
+                    pass && pass->stats==&result.phase ? 2 : 1;
+                completed[result.samples++]=result.final;
+            }
+            result.endpoint_id=0;
+            result.paid_endpoint=false;
         }
-        result.endpoint_id=0;
-        result.paid_endpoint=false;
+    };
+    Playback Commands() noexcept {
+        return {head,movie_command,device,generation,serial,frame,controls,result,
+                completed,endpoint_ids,paid_endpoints,receipts,points};
     }
+    void Note_Draw(HRESULT hr) noexcept { Commands().Note_Draw(hr); }
     HRESULT Resample(const Tape& previous,float alpha,bool whole=false) noexcept;
     // A nested device submission owns its receipts even if the caller
     // is replaying a range into a different destination.
     struct Sample_Scope {
-        Tape* outer;
+        Playback* outer;
         Result* output;
         float alpha;
         Sample_Scope() noexcept;
@@ -607,7 +653,7 @@ public:
             }
             block.~Phase_Block();
         }
-        static HRESULT Run(Tape& out,Command* command,IDirect3DDevice9* real) noexcept {
+        static HRESULT Run(Playback& out,Command* command,IDirect3DDevice9* real) noexcept {
             const auto& block=*static_cast<const Phase_Block*>(command);
             const bool sampled=sample_alpha>=0;
             auto& stats=out.result;
@@ -670,54 +716,56 @@ public:
             return hr;
         }
     };
-    void Execute() noexcept {
-        Sample_Scope standalone;
-        auto saved=_mm_getcsr();
-        _mm_setcsr(controls);
-        result.thread=GetCurrentThreadId();
-        ULONG64 before=0,after=0;
-        QueryThreadCycleTime(GetCurrentThread(),&before);
-        result.start=Stamp();
-        auto* outer=std::exchange(executing,&result);
-        Invalidate_Vertex();
-        Vertex_Registers file; // Per execution, never inherited across generations.
-        auto* previous=Pass_Bindings::active;
-        Pass_Bindings::Interrupt();
-        Pass_Bindings bindings;
-        bool open=false;
-        for (auto* c=head;c;c=c->next) {
-            if (result.errors && !c->cleanup && !(c->end && open)) continue;
-            if (c->draw && !result.first) result.first=Stamp();
-            if ((c->track_vertex || c->run==Phase_Block::Run) && !outer && sample_alpha<0) active_vertex=&file;
-            else if (active_vertex) Invalidate_Vertex();
-            if (c->phase_start) bindings.Begin(result.phase);
-            const auto hr=c->run(*this,c,device);
-            if (c==movie_command) result.movie_written=hr==S_OK;
-            if (Pass_Bindings::active && c->track_vertex && SUCCEEDED(hr)) {
-                auto& p=result.phase;
-                p.last=Stamp();
-                if (!p.first) p.first=p.last;
-            }
-            if (FAILED(hr) || c->phase_end) {
-                if (c->phase_end && SUCCEEDED(hr)) ++result.phase.ended;
-                Pass_Bindings::active=nullptr;
-            }
-            if (FAILED(hr)) Invalidate_Vertex();
-            if (c->draw) Note_Draw(hr);
-            if (c->begin) open=SUCCEEDED(hr);
-            if (c->end) open=false;
-            if (hr==D3DERR_DEVICELOST || hr==D3DERR_DEVICENOTRESET) result.lost=hr;
-            if (FAILED(hr) && !result.errors++) result.failure=hr;
-        }
-        active_vertex=nullptr;
-        Pass_Bindings::active=previous;
-        executing=outer;
-        result.end=Stamp();
-        if (before && QueryThreadCycleTime(GetCurrentThread(),&after) && after>=before) result.cycles=after-before;
-        _mm_setcsr(saved);
-    }
+    void Execute() noexcept { Commands().Execute(); }
 };
-inline thread_local Tape* sampling=nullptr;
+static_assert(std::is_trivially_copyable_v<Tape::Playback> && sizeof(Tape::Playback)<=128);
+inline void Tape::Playback::Execute() noexcept {
+    Sample_Scope standalone;
+    auto saved=_mm_getcsr();
+    _mm_setcsr(controls);
+    result.thread=GetCurrentThreadId();
+    ULONG64 before=0,after=0;
+    QueryThreadCycleTime(GetCurrentThread(),&before);
+    result.start=Stamp();
+    auto* outer=std::exchange(executing,&result);
+    Invalidate_Vertex();
+    Vertex_Registers file; // Per execution, never inherited across generations.
+    auto* previous=Pass_Bindings::active;
+    Pass_Bindings::Interrupt();
+    Pass_Bindings bindings;
+    bool open=false;
+    for (auto* c=head;c;c=c->next) {
+        if (result.errors && !c->cleanup && !(c->end && open)) continue;
+        if (c->draw && !result.first) result.first=Stamp();
+        if ((c->track_vertex || c->run==Phase_Block::Run) && !outer && sample_alpha<0) active_vertex=&file;
+        else if (active_vertex) Invalidate_Vertex();
+        if (c->phase_start) bindings.Begin(result.phase);
+        const auto hr=c->run(*this,c,device);
+        if (c==movie_command) result.movie_written=hr==S_OK;
+        if (Pass_Bindings::active && c->track_vertex && SUCCEEDED(hr)) {
+            auto& p=result.phase;
+            p.last=Stamp();
+            if (!p.first) p.first=p.last;
+        }
+        if (FAILED(hr) || c->phase_end) {
+            if (c->phase_end && SUCCEEDED(hr)) ++result.phase.ended;
+            Pass_Bindings::active=nullptr;
+        }
+        if (FAILED(hr)) Invalidate_Vertex();
+        if (c->draw) Note_Draw(hr);
+        if (c->begin) open=SUCCEEDED(hr);
+        if (c->end) open=false;
+        if (hr==D3DERR_DEVICELOST || hr==D3DERR_DEVICENOTRESET) result.lost=hr;
+        if (FAILED(hr) && !result.errors++) result.failure=hr;
+    }
+    active_vertex=nullptr;
+    Pass_Bindings::active=previous;
+    executing=outer;
+    result.end=Stamp();
+    if (before && QueryThreadCycleTime(GetCurrentThread(),&after) && after>=before) result.cycles=after-before;
+    _mm_setcsr(saved);
+}
+inline thread_local Tape::Playback* sampling=nullptr;
 inline void Observe_Retimed(unsigned long long id,const float* rows,long long at) noexcept {
     if (sampling) sampling->Observe(id,rows,at);
 }
@@ -733,19 +781,28 @@ inline Tape::Sample_Scope::~Sample_Scope() {
 inline Tape::Result& Results(Tape::Result& original) noexcept {
     return sample_result ? *sample_result : original;
 }
+inline Tape::Slice Tape::Freeze(bool whole) const noexcept {
+    const auto& range=whole ? body.range : world;
+    if (source || view_source || endpoint_only || !range.before || !range.through || !range.draws ||
+        (whole && (body.open || body.veto || body.sampled || !world.before ||
+                   !world.through || !world.draws || !body.suffix ||
+                   range.draws!=draws || range.draws!=result.samples))) return {};
+    return {range.before->next,range.through,whole ? world.before->next : nullptr,
+            whole ? world.through : nullptr,device,generation,serial,frame,controls,range.draws,range.alpha,whole};
+}
 inline HRESULT Tape::Resample(const Tape& previous,float alpha,bool whole) noexcept {
+    return Commands().Resample(previous.Freeze(whole),alpha);
+}
+inline HRESULT Tape::Playback::Resample(const Slice& range,float alpha) noexcept {
     // Retimed draws can issue direct register restores outside Submit_View.
     // Keep the entire resample, including failure cleanup, untracked.
     Invalidate_Vertex();
-    const auto& range=whole ? previous.body.range : previous.world;
-    if (whole && (previous.body.open || previous.body.veto || previous.body.sampled ||
-        previous.source || previous.view_source || previous.serial+1!=serial ||
-        !previous.world.before || !previous.world.through || !previous.world.draws || !previous.body.suffix ||
-        range.draws!=previous.draws || range.draws!=previous.result.samples)) return D3DERR_INVALIDCALL;
-    if (sample_result || !range.before || !range.through || !range.draws ||
-        previous.device!=device || previous.generation!=generation || previous.frame!=frame ||
-        ((previous.controls^controls)&~63u) ||
-        !(range.alpha>=0 && alpha>range.alpha && alpha<=1)) return D3DERR_INVALIDCALL;
+    const bool whole=range.whole;
+    if (sample_result || !range.first || !range.last || !range.draws ||
+        (whole && (!range.world_first || !range.world_last || range.serial+1!=serial)) ||
+        range.device!=device || range.generation!=generation || range.frame!=frame ||
+        ((range.controls^controls)&~63u) ||
+        !(range.original>=0 && alpha>range.original && alpha<=1)) return D3DERR_INVALIDCALL;
     // Retimed samples retain the original device calls.
     auto* previous_pass=Pass_Bindings::active;
     Pass_Bindings::Interrupt();
@@ -759,11 +816,11 @@ inline HRESULT Tape::Resample(const Tape& previous,float alpha,bool whole) noexc
     // to this display, but retime only the enclosed tactical world.
     sample_alpha=whole ? -1.f : alpha;
     HRESULT hr=D3DERR_INVALIDCALL;
-    for (auto* c=range.before->next;c;c=c->next) {
+    for (auto* c=range.first;c;c=c->next) {
         if (c->begin || c->end) { hr=D3DERR_INVALIDCALL; break; }
-        if (whole && c==previous.world.before->next) sample_alpha=alpha;
+        if (whole && c==range.world_first) sample_alpha=alpha;
         if (c->primary_only) {
-            if (c==range.through) { hr=S_OK; break; }
+            if (c==range.last) { hr=S_OK; break; }
             continue;
         }
         if (c->draw && !result.first) result.first=Stamp();
@@ -779,8 +836,8 @@ inline HRESULT Tape::Resample(const Tape& previous,float alpha,bool whole) noexc
             if (c->phase_end && SUCCEEDED(hr)) ++result.sampled_phase.ended;
             Pass_Bindings::active=nullptr;
         }
-        if (whole && c==previous.world.through) sample_alpha=-1.f;
-        if (FAILED(hr) || c==range.through) break;
+        if (whole && c==range.world_last) sample_alpha=-1.f;
+        if (FAILED(hr) || c==range.last) break;
         hr=D3DERR_INVALIDCALL;
     }
     Pass_Bindings::active=previous_pass;

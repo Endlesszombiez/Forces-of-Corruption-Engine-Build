@@ -2,6 +2,7 @@
 #include "frame_tape.hpp"
 #include <condition_variable>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 namespace engine::graphics::frames {
@@ -12,7 +13,7 @@ class Consumer {
     std::mutex mutex;
     std::condition_variable changed;
     std::thread thread;
-    Tape* pending=nullptr;
+    std::optional<Tape::Playback> pending;
     bool stopping=false;
 
     void Run() noexcept {
@@ -20,11 +21,11 @@ class Consumer {
         for (;;) {
             changed.wait(lock,[this]{ return pending || stopping; });
             if (!pending) return;
-            auto* packet=pending;
+            auto packet=*pending;
             lock.unlock();
-            packet->Execute();
+            packet.Execute();
             lock.lock();
-            pending=nullptr;
+            pending.reset();
             changed.notify_one();
         }
     }
@@ -36,10 +37,10 @@ public:
         catch (...) { return false; }
         return true;
     }
-    void Submit(Tape& packet) noexcept {
+    void Submit(Tape::Playback packet) noexcept {
         std::lock_guard lock(mutex);
         if (pending || stopping || !thread.joinable()) std::terminate();
-        pending=&packet;
+        pending.emplace(packet);
         changed.notify_one();
     }
     bool Ready(unsigned milliseconds) noexcept {

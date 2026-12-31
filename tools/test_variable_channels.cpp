@@ -135,16 +135,16 @@ void Projected(const mw::Draw& source,bool transpose,bool corrupt,bool changed=t
         expected[56]+=1.f;
     }
     Upload delta{};
-    mw::Projected_View view{{&source,destination.get(),delta.data(),{},false,false}};
+    mw::Projected_View view{{&source,delta.data(),{},false,false}};
     {
         mw::Capture capture(&fresh,fresh.endpoints,&fresh.sampled,.75f);
         capture.serial=destination->serial;
         capture.observe=capture.grouped=true;
         capture.semantics=fresh.semantics;
         capture.inputs=fresh.inputs;
-        CHECK(view.Capture_View(capture,&fresh.sampled,fresh.view,fresh.projection));
+        CHECK(view.Capture_View(*destination,capture,&fresh.sampled,fresh.view,fresh.projection));
         auto input=expected;
-        CHECK(view.Pack_Channels(input.data()) && view.compact);
+        CHECK(view.Pack_Channels(*destination,input.data()) && view.compact);
         CHECK(bool(view.statics)==changed);
         CHECK(view.native.Pack(input.data(),delta.data())>0);
         std::memset(input.data(),0xff,sizeof input);
@@ -161,12 +161,12 @@ void Projected(const mw::Draw& source,bool transpose,bool corrupt,bool changed=t
             full.statics=nullptr;
             const auto prior=destination->optional_used;
             destination->optional_used=1024*1024;
-            CHECK(!full.Pack_Channels(expected.data()) && !full.compact);
+            CHECK(!full.Pack_Channels(*destination,expected.data()) && !full.compact);
             destination->optional_used=prior;
         }
     }
     Device d{expected};
-    CHECK(view.Submit(&d)==S_OK && d.draws==1);
+    CHECK(view.Submit(&d,destination->Commands())==S_OK && d.draws==1);
     const auto& stats=destination->result;
     CHECK(stats.compact.failed==unsigned(corrupt) && stats.compact.submitted==unsigned(!corrupt));
     CHECK(stats.compact.moved==unsigned(!corrupt) && bool(stats.compact.first)==!corrupt);

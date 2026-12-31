@@ -94,6 +94,113 @@ static void Test_Optional_Arena(Tape& packet,Tape& other) {
     other.Clear();
 }
 
+// Give the consumer real commands with both producer headers inaccessible.
+// Its only writable packet memory is the destination receipt region. The
+// source arena stays pinned, as it does through a dependent GPU event.
+static void Check_Sealed_Playback() {
+    SYSTEM_INFO info{};
+    GetSystemInfo(&info);
+    const auto page=info.dwPageSize;
+    auto layout=std::make_unique<Tape>();
+    const auto offset=reinterpret_cast<std::uintptr_t>(&layout->result)-
+        reinterpret_cast<std::uintptr_t>(layout.get());
+    assert(reinterpret_cast<std::uintptr_t>(&layout->device)+sizeof(layout->device)<=
+           reinterpret_cast<std::uintptr_t>(&layout->result));
+    const auto pad=(page-offset%page)%page;
+    const auto length=sizeof(Tape)+pad;
+    assert((pad%alignof(Tape))==0 && offset && (pad+offset)%page==0);
+    auto make=[&] {
+        auto* p=static_cast<std::byte*>(VirtualAlloc(nullptr,length,MEM_COMMIT|MEM_RESERVE,PAGE_READWRITE));
+        assert(p);
+        auto* tape=::new(p+pad) Tape{};
+        assert(tape->Init(4096));
+        tape->frame=25;
+        tape->generation=61;
+        tape->controls=_mm_getcsr();
+        return tape;
+    };
+    auto base=[&](Tape* t){ return reinterpret_cast<std::byte*>(t)-pad; };
+    auto drop=[&](Tape* t) {
+        t->~Tape();
+        assert(VirtualFree(base(t),0,MEM_RELEASE));
+    };
+    auto* src=make();
+    auto* dst=make();
+    src->serial=40;
+    dst->serial=41;
+    auto ok=[](IDirect3DDevice9*) noexcept { return S_OK; };
+    auto draw=[result=&src->result](IDirect3DDevice9*) noexcept {
+        auto& stats=Results(*result);
+        if (sample_result) {
+            assert(sample_alpha==(stats.quads==1 ? .75f : -1.f));
+            float rows[12]{};
+            rows[3]=25;
+            Observe_Retimed(19,rows,Stamp());
+        }
+        ++stats.quads;
+        stats.endpoint_id=19;
+        return S_OK;
+    };
+    assert(src->Push("BeginScene",ok));
+    src->Start_Body(1);
+    assert(src->Push("DrawSky",draw));
+    assert(src->Primary("SaveSceneEntry",[](IDirect3DDevice9*) noexcept {
+        assert(!sample_result);
+        return S_OK;
+    }));
+    src->Start_World(.25f);
+    assert(src->Push("DrawMesh",draw));
+    src->Close_World();
+    assert(src->Push("DrawHUD",draw));
+    src->Close_Body();
+    assert(src->Push("EndScene",ok));
+    Consumer consumer;
+    assert(consumer.Start());
+    auto run=[&](Tape* t) {
+        const auto packet=t->Commands();
+        DWORD prior=0,ignored=0;
+        assert(VirtualProtect(base(t),pad+offset,PAGE_NOACCESS,&prior));
+        consumer.Submit(packet);
+        consumer.Join_Frame();
+        assert(VirtualProtect(base(t),pad+offset,prior,&ignored));
+        assert(!t->result.errors && t->result.thread!=owner && t->result.samples==3 && t->result.quads==3);
+    };
+    run(src);
+    const auto closed=src->Freeze(true);
+    assert(closed.first && closed.last && closed.whole && closed.draws==3);
+    src->endpoint_only=true;
+    assert(!src->Freeze(false).first && !src->Freeze(true).first);
+    src->endpoint_only=false;
+    src->view_source=dst;
+    assert(!src->Freeze(false).first && !src->Freeze(true).first);
+    src->view_source=nullptr;
+    src->source=dst;
+    assert(!src->Freeze(false).first && !src->Freeze(true).first);
+    src->source=nullptr;
+    ++dst->generation;
+    assert(FAILED(dst->Commands().Resample(closed,.75f)));
+    --dst->generation;
+    ++dst->serial;
+    assert(FAILED(dst->Commands().Resample(closed,.75f)));
+    --dst->serial;
+    assert(dst->Push("BeginScene",ok));
+    assert(dst->Push("SampleScene",[closed](Tape::Playback& out,IDirect3DDevice9*) noexcept {
+        return out.Resample(closed,.75f);
+    }));
+    assert(dst->Push("EndScene",ok));
+    dst->source=src;
+    DWORD prior=0,ignored=0;
+    assert(VirtualProtect(base(src),length,PAGE_NOACCESS,&prior));
+    run(dst);
+    assert(VirtualProtect(base(src),length,prior,&ignored));
+    assert(src->result.thread==dst->result.thread && src->result.quads==3 && !src->points);
+    assert(dst->points==3 && dst->receipts[1].xyz[0]==25 && dst->endpoint_ids[2]==19);
+    consumer.Stop();
+    drop(dst);
+    drop(src);
+    std::printf("Sealed %zu-byte playback with inaccessible owner and source headers passed\n",sizeof(Tape::Playback));
+}
+
 static void Check_Resample() {
     auto& source=channel.slots[0];
     auto& later=channel.slots[1];
@@ -119,7 +226,7 @@ static void Check_Resample() {
         if (sample_alpha==.75f) {
             child->Execute();
             assert(child->result.world_draws==1 && sample_alpha==.75f);
-            assert(sampling==&b && sample_result==&b.result);
+            assert(sampling && &sampling->result==&b.result && sample_result==&b.result);
         }
         ++Results(a.result).world_draws;
         return sample_alpha==1 ? D3DERR_DEVICELOST : S_OK;
@@ -198,7 +305,9 @@ static void Check_Body() {
     b.begins=1;
     channel.current=&target;
     channel.available=&source;
-    source.acquired=source.body_acquired=true;
+    Scene_Entry saved;
+    saved.acquired=true;
+    source.entry=source.body_entry=&saved;
     capturing=&b;
     for (auto* revision:{&input_revision,&body_revision,&display_updates.version,&resource_revision}) {
         ++*revision;
@@ -213,7 +322,7 @@ static void Check_Body() {
     assert(writes==2 && a.result.quads==3 && b.result.quads==3 && b.result.samples==3);
     channel.Release(target);
     channel.Release(source);
-    assert(!source.body_acquired && !a.body.range.before && !a.body.uploads);
+    assert(!source.body_entry && !source.entry && !a.body.range.before && !a.body.uploads);
 }
 
 static void Check_Offscreen(Marker& marker) {
@@ -236,7 +345,9 @@ static void Check_Offscreen(Marker& marker) {
     assert(a.Push("EndScene",ok));
     std::thread consumer([&] { a.Execute(); });
     consumer.join();
-    source.acquired=true;
+    Scene_Entry saved;
+    saved.acquired=true;
+    source.entry=&saved;
     channel.Retire(source);
     auto eligible=[&] { return Offscreen_Candidate(source,S_PRESENT_OCCLUDED); };
     assert(!eligible());
@@ -294,7 +405,9 @@ static void Check_Movie_Transition(Marker& marker) {
     auto& a=src->tape;
     auto& b=*dst;
     src->done=&marker;
-    src->acquired=src->busy=src->issued=true;
+    Scene_Entry saved;
+    saved.acquired=src->busy=src->issued=true;
+    src->entry=&saved;
     Paid_Assets paid;
     paid.sync=a.frame=b.frame=98;
     paid.scene={29,3,73,8};
@@ -531,7 +644,9 @@ static void Check_Translated_Views(Marker (&markers)[3]) {
     assert(!Pin_View(33,.5f));
     channel.available=&source;
     assert(!Pin_View(33,.5f)); // no entry saved
-    source.acquired=true;
+    Scene_Entry saved;
+    saved.acquired=true;
+    source.entry=&saved;
     assert(!Pin_View(33,.25f) && !Pin_View(33,1.1f));
     assert(!Pin_View(32,.5f));
     ++next.frame;
@@ -827,6 +942,7 @@ int main() {
     changes.Begin(&markers[0]);
     changes.End(&markers[0],E_FAIL);
     assert(!changes.Closed() && changes.version==2);
+    Check_Sealed_Playback();
     Check_Resample();
     Check_Body();
     Check_Offscreen(markers[0]);

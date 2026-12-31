@@ -433,8 +433,8 @@ void View_Cases() {
     auto prepare=[&](bool expected) {
         Mesh submitted=mesh;
         submitted.constants=fresh;
-        command={&original,&target,delta,{},false,false};
-        command.Compile(submitted,capture,&camera.expected,camera.view,camera.projection);
+        command={&original,delta,{},false,false};
+        command.Compile(target,submitted,capture,&camera.expected,camera.view,camera.projection);
         CHECK(bool(command.camera)==expected);
         CHECK(command.Pack(fresh,delta)==(expected ? 3u : 7u));
         CHECK(command.moving==expected);
@@ -445,7 +445,7 @@ void View_Cases() {
         target.points=0;
         target.result={};
         Sample_Device device{mesh,fresh,status,S_OK};
-        CHECK(command.Submit(&device)==status);
+        CHECK(command.Submit(&device,target.Commands())==status);
         CHECK(device.draws==1);
         CHECK(target.result.view_meshes==unsigned(SUCCEEDED(status)));
         CHECK(target.result.view_poses==unsigned(projected && SUCCEEDED(status)));
@@ -473,7 +473,7 @@ void View_Cases() {
     CHECK(command.camera->alpha==1.f);
     Sample_Device endpoint{mesh,fresh,S_OK,S_OK};
     target.points=0;
-    CHECK(command.Submit(&endpoint)==S_OK && target.points==1 && target.receipts[0].xyz[0]==6.f);
+    CHECK(command.Submit(&endpoint,target.Commands())==S_OK && target.points==1 && target.receipts[0].xyz[0]==6.f);
     CHECK(target.optional_used>=2*sizeof(mw::View_Draw::Camera));
     target.optional_used=0;
     target.view_camera=nullptr;
@@ -538,7 +538,7 @@ void View_Cases() {
     for (unsigned i=0;i<255;++i) if (i%3) b[4*i]=float(i);
     float expected[1020];
     std::memcpy(expected,b,sizeof b);
-    mw::View_Draw large{&original,&target,b};
+    mw::View_Draw large{&original,b};
     CHECK(large.Pack(b,b)==170);
     large.Expand(out);
     CHECK(!std::memcmp(out,expected,sizeof out));
@@ -625,7 +625,7 @@ void Source_Cases() {
         CHECK(destination.retimed_worlds==1 && !destination.source_draws);
         CHECK(tape.result.source_draws==1 && !std::memcmp(packed,expected,192));
         Tape target;
-        mw::View_Draw translated{draw,&target,nullptr};
+        mw::View_Draw translated{draw,nullptr};
         float expanded[48];
         translated.Expand(expanded);
         CHECK(!std::memcmp(expanded,expected,192));
@@ -642,11 +642,11 @@ void Source_Cases() {
         encode(next);
         Mesh fresh=draw->mesh;
         fresh.constants=next;
-        translated.Compile(fresh,endpoint,&source.endpoints.current,view,source.projection);
+        translated.Compile(target,fresh,endpoint,&source.endpoints.current,view,source.projection);
         CHECK(translated.camera && translated.moving && translated.offset==8);
         CHECK(!translated.Pack(next,expanded));
         Sample_Device third{fresh,next,S_OK,S_OK};
-        CHECK(translated.Submit(&third)==S_OK);
+        CHECK(translated.Submit(&third,target.Commands())==S_OK);
         CHECK(!std::memcmp(packed,expected,192) && tape.result.source_draws==1);
         gfx::frames::capturing=nullptr;
     }
