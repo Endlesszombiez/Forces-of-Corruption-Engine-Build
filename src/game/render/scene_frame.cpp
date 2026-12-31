@@ -663,7 +663,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
         attached ? "movie" : !layers.sky.geometry ? "page" :
         layers.sky.revision!=frames::resource_revision ? "resources" :
         layers.sky.scene!=expected ? "identity" : "state");
-   return mesh_inputs::Seal_Sky(inputs,context,sky_serial);
+   return mesh_inputs::Seal_Sky(inputs,context,sky_serial,attached ? layers.sky.geometry : nullptr);
   };
   const char* miss=sky!=frames::capturing || sky->serial!=sky_serial || rigid::active!=&poses ||
       !poses.Sky_Layer() || sky_revision!=Membership_Revision(p) ? "scene" :

@@ -304,6 +304,15 @@ void Full_Trees() {
     }
 }
 int main() {
+    {
+        // A paid step may skip publication during teardown or a pause.
+        ticks.sky.geometry=std::make_shared<mesh_inputs::Sky_Page>();
+        std::weak_ptr<const void> page=ticks.sky.geometry;
+        ticks.Advance();
+        assert(!ticks.sky.geometry && !page.expired());
+        ticks.Drop_Priors();
+        assert(page.expired());
+    }
     Requested_Views();
     Full_Trees();
     Reentrancy();

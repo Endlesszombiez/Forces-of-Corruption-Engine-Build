@@ -351,8 +351,18 @@ void Frozen_Tasks() {
     }
     {
         mesh_inputs::Frame sky,nested;
+        auto tape=std::make_unique<frames::Tape>();
+        tape->serial=9;
+        frames::capturing=tape.get();
+        auto earlier=std::make_shared<mesh_inputs::Sky_Page>();
+        tape->sky_geometry=earlier;
         CHECK(!sky.Seal_Sky(context,&mesh,0,nullptr));
+        CHECK(!sky.Seal_Sky(context,&mesh,10,nullptr,earlier));
+        CHECK(!sky.Seal_Sky(context,&mesh,9,nullptr,std::make_shared<mesh_inputs::Sky_Page>()));
+        // A rejected visit takes no new reference to the first visit's pins.
         CHECK(sky.Seal_Sky(context,&mesh,9,nullptr) && task.Matrix!=live);
+        CHECK(earlier.use_count()==2 && tape->sky_geometry==earlier);
+        frames::capturing=nullptr;
         CHECK(!nested.Seal_Sky(context,&mesh,10,nullptr));
         CHECK(!mesh_inputs::Frame::Current(9) && mesh_inputs::Frame::Resolve(&task,task.Matrix));
         sh[26]=12;

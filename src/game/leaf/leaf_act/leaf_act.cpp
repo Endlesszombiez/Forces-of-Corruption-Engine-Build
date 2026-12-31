@@ -1795,7 +1795,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                         transforms.Accepts(final_owner,epoch,sync,after))
                                         Publish_Space_Visibility_ACT(final_owner,new_frame,transforms,pose_batches);
                                     if (engine::graphics::frames::tick_assets)
-                                        engine::graphics::visibility::ticks.prior_assets={};
+                                        engine::graphics::visibility::ticks.Drop_Priors();
                                     if (!transforms.Publish(final_owner,epoch,sync,after)) {
                                         engine::graphics::visibility::ticks.Invalidate();
                                         engine::animation::poses::publication.Invalidate();

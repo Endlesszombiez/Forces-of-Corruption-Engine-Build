@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <string_view>
+#include <thread>
 
 using engine::graphics::frames::Mesh;
 namespace {
@@ -132,7 +133,7 @@ void Check_Refs(const Device& device,ULONG expected) {
           device.declaration.refs==expected);
 }
 
-Mesh Shared_Command(Device& device,Geometry_Page& page) {
+template<class Page> Mesh Shared_Command(Device& device,Page& page) {
     // Neither the game mesh nor its level arrays survive extraction.
     int vertices[]={11,45,75},triangles[]={3,12,23};
     engine::graphics::Mesh_Geometry input{};
@@ -153,6 +154,35 @@ Mesh Shared_Command(Device& device,Geometry_Page& page) {
     mesh.base={owned->view.Vertex_Levels.First[2],owned->view.Primitive_Levels.First[2]};
     mesh.levels=mesh.selected=1;
     return mesh;
+}
+
+void Sky_Submission() {
+    using engine::graphics::mesh_inputs::Sky_Page;
+    Device device;
+    auto tape=std::make_unique<Tape>();
+    CHECK(tape->Init(4096));
+    tape->controls=_mm_getcsr();
+    std::weak_ptr<Sky_Page> lifetime;
+    {
+        auto page=std::make_shared<Sky_Page>();
+        lifetime=page;
+        tape->sky_geometry=page;
+        auto mesh=Shared_Command(device,*page);
+        mesh.sky=true;
+        CHECK(tape->Push("DrawMesh",[mesh,&device](IDirect3DDevice9*) noexcept {
+            return mesh.Submit(&device);
+        }));
+    }
+    CHECK(lifetime.use_count()==1);
+    std::thread worker([&]{ tape->Execute(); });
+    worker.join();
+    const auto& r=tape->result;
+    CHECK(!r.errors && !r.asset_draws && !r.tick_draws && r.sky_submitted==1);
+    CHECK(r.sky_first && r.sky_last==r.sky_first && r.first<=r.sky_first && r.sky_last<=r.final);
+    Check_Refs(device,2);
+    tape->Clear();
+    CHECK(lifetime.expired() && !tape->sky_geometry);
+    Check_Refs(device,1);
 }
 
 void Shared_Submission() {
@@ -336,6 +366,7 @@ void Submission() {
 int main() {
     Geometry();
     Submission();
+    Sky_Submission();
     Shared_Submission();
     Translated_Lease();
     std::puts("Mesh submission, shared pins, translated leases, binding order and HRESULTs passed");

@@ -161,11 +161,18 @@ public:
     // Sky tasks use their own paid pins or a private per-task fallback.
     // Use no main-world batch index, material proxy or shared page.
     bool Seal_Sky(Render_Task_Context& context,const void* table,unsigned long long id,
-                  IDirect3DVertexDeclaration9*(*layout)(std::size_t) noexcept) noexcept {
+                  IDirect3DVertexDeclaration9*(*layout)(std::size_t) noexcept,
+                  const std::shared_ptr<const Sky_Page>& approved={}) noexcept {
         if (!id || current || storage) return false;
         sky_serial=id;
-        if (auto* tape=frames::capturing; tape && tape->serial==id && tape->sky_geometry)
-            sky_page=std::static_pointer_cast<const Sky_Page>(tape->sky_geometry);
+        // A tape can still own a page for commands from an earlier visit.
+        // That pin never grants permission to share on a subsequent visit.
+        if (approved) {
+            const auto* tape=frames::capturing;
+            if (!tape || tape->serial!=id || tape->sky_geometry!=approved ||
+                approved.owner_before(tape->sky_geometry) || tape->sky_geometry.owner_before(approved)) return false;
+            sky_page=approved;
+        }
         return Seal(context,table,0,nullptr,layout);
     }
     Frame()=default;
@@ -406,6 +413,6 @@ public:
         return nullptr;
     }
 };
-bool Seal_Sky(Frame&,Render_Task_Context&,unsigned long long) noexcept;
+bool Seal_Sky(Frame&,Render_Task_Context&,unsigned long long,const std::shared_ptr<const Sky_Page>&) noexcept;
 void Seal(Frame&,materials::Frame&,Render_Task_Context&,unsigned long long,const mesh_batch::Index*,opaque::Work&) noexcept;
 }

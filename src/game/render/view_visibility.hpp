@@ -615,9 +615,12 @@ struct Publication {
         prior_assets=std::move(prior);
         prior_sky=std::move(background);
     }
-    void Invalidate() noexcept {
+    void Drop_Priors() noexcept {
         prior_assets={};
         prior_sky={};
+    }
+    void Invalidate() noexcept {
+        Drop_Priors();
         sky={};
         assets={};
         drain={};

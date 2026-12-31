@@ -231,8 +231,9 @@ static_assert(offsetof(Material_Context, Entries) == 0x28);
 static_assert(offsetof(Material_Context, Index) == 0xb0);
 
 }
-bool mesh_inputs::Seal_Sky(mesh_inputs::Frame& inputs,Render_Task_Context& context,unsigned long long serial) noexcept {
-    return inputs.Seal_Sky(context,Mesh_Task_Table,serial,HD_Units_Active() ? nullptr : model::Vertex_Declaration);
+bool mesh_inputs::Seal_Sky(mesh_inputs::Frame& inputs,Render_Task_Context& context,unsigned long long serial,
+                           const std::shared_ptr<const Sky_Page>& approved) noexcept {
+    return inputs.Seal_Sky(context,Mesh_Task_Table,serial,HD_Units_Active() ? nullptr : model::Vertex_Declaration,approved);
 }
 void mesh_inputs::Seal(mesh_inputs::Frame& inputs,materials::Frame& materials,Render_Task_Context& context,unsigned long long serial,const mesh_batch::Index* batches,opaque::Work& groups) noexcept {
     auto trusted=[](const Mesh_Render_Task& task) noexcept {
