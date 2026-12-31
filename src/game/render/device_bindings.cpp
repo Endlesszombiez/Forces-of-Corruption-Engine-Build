@@ -75,7 +75,7 @@ std::int32_t Set_Cached_Indices_LY(void* value) {
     }
     ++*engine::graphics::Device_Cache_Field<std::uint32_t,0x1ce8>();
     cached = indices;
-    if (auto* draw=engine::graphics::submission::recording) {
+    if (auto* draw=engine::graphics::submission::Recording()) {
         draw->change_indices=true;
         if (!draw->external) draw->indices=indices;
         return 0;
@@ -148,7 +148,7 @@ std::uint32_t Set_Stream_Source_MS(std::uint32_t stream, void* buffer, std::uint
     }
     ++*engine::graphics::Device_Cache_Field<std::uint32_t,0x1ce0>();
     cached[stream] = key;
-    if (auto* draw=engine::graphics::submission::recording) {
+    if (auto* draw=engine::graphics::submission::Recording()) {
         draw->change_stream=true;
         if (!draw->external) draw->stream=static_cast<IDirect3DVertexBuffer9*>(buffer);
         draw->stride=stride;
@@ -183,8 +183,8 @@ void Flush_Vertex_Shader_Constants() {
     const auto low_end = *engine::graphics::Device_Cache_Field<std::uint32_t,0x18>();
     if (low_end != 0) {
         const auto* data=engine::graphics::Device_Cache_Field<float,0xce0>();
-        if (auto* draw=engine::graphics::submission::recording) draw->Upload(0,data,low_end);
-        else (*engine::graphics::Device_Field<IDirect3DDevice9*>())->SetVertexShaderConstantF(0,data,low_end);
+        if (!engine::graphics::submission::Capture_Upload(0,data,low_end))
+            (*engine::graphics::Device_Field<IDirect3DDevice9*>())->SetVertexShaderConstantF(0,data,low_end);
         ++*engine::graphics::Device_Cache_Field<std::uint32_t,0x1cf4>();
     }
     const auto high_end = *engine::graphics::High_Constant_End();
@@ -193,8 +193,8 @@ void Flush_Vertex_Shader_Constants() {
         // This path sign-extends the wrapped index, unlike the cache writer.
         const auto float_index = static_cast<std::int32_t>(high_begin * 4u);
         const auto* data=engine::graphics::Device_Cache_Field<float,0xce0>() + float_index;
-        if (auto* draw=engine::graphics::submission::recording) draw->Upload(high_begin,data,high_end - high_begin);
-        else (*engine::graphics::Device_Field<IDirect3DDevice9*>())->SetVertexShaderConstantF(high_begin,data,high_end - high_begin);
+        if (!engine::graphics::submission::Capture_Upload(high_begin,data,high_end - high_begin))
+            (*engine::graphics::Device_Field<IDirect3DDevice9*>())->SetVertexShaderConstantF(high_begin,data,high_end - high_begin);
         ++*engine::graphics::Device_Cache_Field<std::uint32_t,0x1cf4>();
     }
     ++*engine::graphics::Device_Cache_Field<std::uint32_t,0x1d00>();

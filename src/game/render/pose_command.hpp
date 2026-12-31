@@ -324,7 +324,17 @@ public:
 // nor a failed match can change the order of physical draws.
 struct Endpoint_Pass {
     using Tape=frames::Tape;
-    struct Output : Pose_Patch { bool valid=false; };
+    // Only clean one-pass rigid commits can supply a complete object
+    // program. The arena reserves an independent output, never a view of
+    // the native register file. Preparation runs before any phase starts.
+    struct Object {
+        Object_Inputs inputs;
+        float* registers;
+    };
+    struct Output : Pose_Patch {
+        bool valid=false,complete=false,affine=false;
+        unsigned retained=0;
+    };
     struct Entry {
         frames::Mesh mesh;
         rigid::Id id;
@@ -332,15 +342,40 @@ struct Endpoint_Pass {
         unsigned semantics;
         const Pose_Camera* camera;
         Output* output;
+        const Object* object;
         Entry* next=nullptr;
+
+        void Compile(Tape::Result::Fresh& stats) const noexcept {
+            auto& patch=*output;
+            if (object) {
+                Snapshot pose{};
+                pose.semantics=semantics;
+                std::memcpy(pose.projection,camera->projection,sizeof pose.projection);
+                Snapshot::Channels layout{};
+                if (pose.Resolve(mesh,current,camera->view,object->inputs,layout,object->registers)) {
+                    patch.affine=layout.slots[0].registers==3;
+                    patch.retained=layout.static_lanes;
+                    patch.complete=patch.valid=true;
+                    ++stats.compiled;
+                    return;
+                }
+                ++stats.objects.unresolved;
+            } else ++stats.objects.unsupported;
+            // A partial proof retains all other native constants. It can
+            // witness a pose, never a complete set of object channels.
+            patch.valid=patch.Compile(mesh,current,*camera,semantics&Supported);
+            if (patch.valid) ++stats.compiled;
+            else ++stats.layout;
+        }
 
         template<class Device> HRESULT Submit(Device* device,Tape::Playback& out) const noexcept {
             auto& r=out.result;
             auto& stats=r.fresh;
             if (!output->valid || stats.identity || !stats.end || Tape::Playback::In_Range())
                 return mesh.Submit(device);
-            alignas(16) float upload[4*255];
-            output->Expand(mesh,upload);
+            alignas(16) float partial[4*255];
+            if (!output->complete) output->Expand(mesh,partial);
+            const float* upload=output->complete ? object->registers : partial;
             // The closed pass binds its first use and resolves changes
             // itself. Preserve ACT's flags there for conflict detection.
             const auto hr=frames::Pass_Bindings::active ? mesh.Submit(device,upload) :
@@ -348,6 +383,21 @@ struct Endpoint_Pass {
             if (SUCCEEDED(hr)) {
                 stats.last=frames::Stamp();
                 if (!stats.submitted++) stats.first=stats.last;
+                if (output->complete) {
+                    auto& o=stats.objects;
+                    if (!o.complete++) o.first=stats.last;
+                    o.last=stats.last;
+                    const auto* active=frames::Pass_Bindings::active;
+                    o.phase+=active && active->stats==&r.phase;
+                    o.matrices+=unsigned(bool(semantics&World))+unsigned(bool(semantics&World_View))+
+                                unsigned(bool(semantics&Clip));
+                    o.affine+=output->affine;
+                    o.eyes+=bool(semantics&Eye);
+                    o.lights+=bool(semantics&Light);
+                    o.triples+=(semantics&Light) && object->inputs.light_lanes==3;
+                    o.retained+=output->retained;
+                    o.dynamic+=4*(mesh.low+mesh.high_count)-output->retained;
+                }
                 Record_World_Draw(r,id);
                 ++r.pose_draws;
                 ++r.pose_endpoints;
@@ -373,12 +423,7 @@ struct Endpoint_Pass {
             ((out.controls^controls)&~63u) || ((_mm_getcsr()^controls)&~63u) || Tape::Playback::In_Range())
             r.identity=r.planned;
         else {
-            for (const auto* draw=first;draw;draw=draw->next) {
-                auto& patch=*draw->output;
-                patch.valid=patch.Compile(draw->mesh,draw->current,*draw->camera,draw->semantics);
-                if (patch.valid) ++r.compiled;
-                else ++r.layout;
-            }
+            for (const auto* draw=first;draw;draw=draw->next) draw->Compile(r);
         }
         r.end=frames::Stamp();
     }
@@ -432,7 +477,22 @@ struct Endpoint_Pass {
         const auto* camera=Pose_Camera::Intern(tape,view,projection);
         auto* output=tape.Optional<Output>();
         if (camera && output) {
-            Entry draw{std::move(mesh),pose.id,pose.current,mask,camera,output};
+            const auto semantics=capture.semantics;
+            Object* object=nullptr;
+            if (capture.grouped && capture.clean_commit && capture.applications==1 && capture.technique>0 &&
+                (semantics&(Clip|World_View)) && !(semantics&~(Supported|Eye|Light))) {
+                const auto mark=tape.optional_used;
+                auto* value=tape.Optional<Object>();
+                auto* data=value ? tape.Optional<float>(4*(mesh.low+mesh.high_count)) : nullptr;
+                if (data) {
+                    *value={capture.inputs,data};
+                    object=value;
+                } else {
+                    tape.optional_used=mark;
+                    ++tape.result.fresh.capacity;
+                }
+            }
+            Entry draw{std::move(mesh),pose.id,pose.current,semantics,camera,output,object};
             if (auto* placed=tape.Store("DrawMesh",std::move(draw))) {
                 if (plan->last) plan->last->next=placed;
                 else plan->first=placed;

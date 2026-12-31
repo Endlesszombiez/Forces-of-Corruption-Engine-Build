@@ -23,6 +23,8 @@ PATTERNS = {
     'endpoint order': schema('endpoint order', 'serial groups'),
     'endpoint compiler': schema('endpoint compiler', 'serial planned compiled submitted layout identity capacity '
                                                      'begin end first last'),
+    'endpoint objects': schema('endpoint objects', 'serial complete phase matrices affine eyes lights triples '
+                                                   'dynamic retained unsupported unresolved first last'),
     'endpoint phase': schema('endpoint phase', 'serial id at'),
     'opaque groups': GROUPS, 'phase blocks': BLOCK, 'owned phase': PHASE, 'sorted state': SORTED,
     'endpoint rebound': schema('endpoint rebound', 'serial prior revision'),
@@ -74,6 +76,36 @@ def _validate_compiler(row, frame, bindings, pose, following, totals):
         totals['either_inside'] += first_inside or last_inside
 
 
+def _validate_objects(row, compiler, phase, following, totals):
+    serial, complete = row['serial'], row['complete']
+    require(complete + row['unsupported'] + row['unresolved'] == compiler['planned'] - compiler['identity']
+            and row['phase'] <= complete <= compiler['submitted'], f'Invalid endpoint object counts {serial}')
+    if row['phase']:
+        require(phase and phase['closed'] and row['phase'] <= phase['meshes'],
+                f'Unbacked endpoint object phase {serial}')
+    matrices, affine = row['matrices'], row['affine']
+    eyes, lights, triples = row['eyes'], row['lights'], row['triples']
+    require(complete <= matrices <= 3 * complete and affine <= complete
+            and eyes <= complete and triples <= lights <= complete, f'Invalid endpoint channels {serial}')
+    # A three-register affine matrix omits one float4. A packed light
+    # shares its fourth lane with a retained material scalar.
+    lanes = 16 * matrices - 4 * affine + 4 * (eyes + lights) - triples
+    require(row['dynamic'] == lanes and (lanes + row['retained']) % 4 == 0
+            and lanes + row['retained'] <= 1020 * complete,
+            f'Invalid endpoint object lanes {serial}')
+    first, last = row['first'], row['last']
+    if complete:
+        require(compiler['first'] <= first <= last <= compiler['last'] and (complete > 1 or first == last),
+                f'Invalid endpoint object returns {serial}')
+        if following:
+            totals['either_inside'] += any(following['start'] < stamp < following['end'] for stamp in (first, last))
+    else:
+        require(first == last == 0, f'Unexpected endpoint object returns {serial}')
+    for key in ('complete', 'phase', 'matrices', 'affine', 'eyes', 'lights', 'triples', 'dynamic', 'retained',
+                'unsupported', 'unresolved'):
+        totals[key] += row[key]
+
+
 def coverage(log):
     """Run after tick_assets.coverage and the replay audits on the same gameplay window.
 
@@ -109,7 +141,7 @@ def coverage(log):
                     and all(row[k] == latest[k] for k in ('sequence', 'sync', 'generation'))
                     and rows['tick lease'].get(key) == row, 'Unleased endpoint ' + line)
         elif kind in ('endpoint material', 'endpoint draw', 'endpoint rebound', 'endpoint order', 'endpoint phase',
-                      'endpoint compiler'):
+                      'endpoint compiler', 'endpoint objects'):
             require(key in rows['endpoint assets'], 'Orphaned endpoint receipt ' + line)
         require(key not in rows[kind], 'Duplicate endpoint evidence ' + line)
         rows[kind][key] = row
@@ -118,6 +150,10 @@ def coverage(log):
     if compilers:
         require(compilers.keys() == rows['endpoint assets'].keys(), 'Missing endpoint compiler')
         totals = Counter(first_inside=0, last_inside=0, either_inside=0)
+    objects = rows['endpoint objects']
+    if objects:
+        require(objects.keys() == compilers.keys(), 'Missing endpoint object or compiler receipt')
+        object_totals = Counter(either_inside=0)
     removals = rows['removal collection']
     for n, pending in removals.items():
         lease = rows['endpoint assets'].get(n)
@@ -194,12 +230,15 @@ def coverage(log):
             result['exact'] += int(bool(applied['applied']))
         pose = rows['pose commands'].get(n)
         following = rows['tick interval'].get(sync + 1)
+        phase = rows['owned phase'].get(n)
         if compilers:
             verified = checked and applied['applied'] and not frame['status'] and n in rows['endpoint draw']
-            _validate_compiler(compilers[n], frame, bindings, pose, following if verified else None, totals)
+            interval = following if verified else None
+            _validate_compiler(compilers[n], frame, bindings, pose, interval, totals)
+            if objects:
+                _validate_objects(objects[n], compilers[n], phase, interval, object_totals)
         order = rows['endpoint order'].get(n)
         groups = rows['opaque groups'].get(n)
-        phase = rows['owned phase'].get(n)
         block = rows['phase blocks'].get(n)
         state = rows['sorted state'].get(n)
         if order:
@@ -259,6 +298,8 @@ def coverage(log):
                  unavailable=dict(Counter(row['reason'] for row in misses.values())))
     if compilers:
         proof['compiler'] = dict(totals)
+    if objects:
+        proof['objects'] = dict(object_totals)
     return proof
 
 

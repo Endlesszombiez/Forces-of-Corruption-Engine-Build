@@ -825,6 +825,10 @@ void Complete(const char* reason) noexcept {
         const auto& c=r.fresh;
         std::fprintf(stderr,"Fork endpoint compiler serial=%llu planned=%u compiled=%u submitted=%u layout=%u identity=%u capacity=%u begin=%lld end=%lld first=%lld last=%lld\n",
             serial,c.planned,c.compiled,c.submitted,c.layout,c.identity,c.capacity,c.begin,c.end,c.first,c.last);
+        const auto& o=c.objects;
+        std::fprintf(stderr,"Fork endpoint objects serial=%llu complete=%u phase=%u matrices=%u affine=%u eyes=%u lights=%u triples=%u dynamic=%u retained=%u unsupported=%u unresolved=%u first=%lld last=%lld\n",
+            serial,o.complete,o.phase,o.matrices,o.affine,o.eyes,o.lights,o.triples,o.dynamic,o.retained,
+            o.unsupported,o.unresolved,o.first,o.last);
     }
     const auto& groups=r.opaque;
     if (groups.offered || groups.busy || groups.unsupported) std::fprintf(stderr,

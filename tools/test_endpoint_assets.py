@@ -19,6 +19,8 @@ DISPLAY = (replay(2).rstrip() + ' quads=8 moved=0 meshes=6 other_meshes=0 adopte
            ' worlds=4 rejected_worlds=0 tick_worlds=2 optional=0 derived_worlds=1\n')
 COMPILER = ('Fork endpoint compiler serial=2 planned=3 compiled=2 submitted=2 layout=1 identity=0 capacity=1 '
             'begin=240 end=300 first=350 last=387\n')
+OBJECTS = ('Fork endpoint objects serial=2 complete=2 phase=0 matrices=3 affine=1 eyes=1 lights=2 triples=1 '
+           'dynamic=55 retained=9 unsupported=0 unresolved=1 first=350 last=387\n')
 CHECKED = EYE.replace('endpoint=0', 'endpoint=1')
 VALID = (PAID + PAGE + CHECKED + evidence(2).replace(LEASE, LEASE + ENDPOINT) + MATERIAL
          + tick() + DRAW + POSE + DISPLAY)
@@ -127,6 +129,58 @@ class EndpointAssets(unittest.TestCase):
                     extra.replace(POSE.replace('serial=2', 'serial=3'), '') + receipt):
             with self.subTest(bad=bad), self.assertRaises(RuntimeError):
                 coverage(VALID + COMPILER + bad)
+
+    def test_object_channels(self):
+        log = VALID + COMPILER
+        self.assertNotIn('objects', coverage(log))
+        proof = coverage(log + OBJECTS)['objects']
+        self.assertEqual(proof, dict(complete=2, phase=0, matrices=3, affine=1, eyes=1, lights=2, triples=1,
+                                     dynamic=55, retained=9, unsupported=0, unresolved=1, either_inside=1))
+        _, phase = self.immediate_order()
+        self.assertEqual(coverage(log + phase + OBJECTS.replace('phase=0', 'phase=1'))['objects']['phase'], 1)
+        # Only the partial reconstruction falls inside the next tick.
+        one = ('Fork endpoint objects serial=2 complete=1 phase=0 matrices=1 affine=0 eyes=0 lights=0 triples=0 '
+               'dynamic=16 retained=1004 unsupported=1 unresolved=1 first=350 last=350\n')
+        proof = coverage(log + one)
+        self.assertEqual((proof['compiler']['either_inside'], proof['objects']['either_inside']), (1, 0))
+        with self.assertRaises(RuntimeError):
+            coverage(log + one.replace('last=350', 'last=387'))
+
+    def test_object_misses(self):
+        empty = ('Fork endpoint objects serial=2 complete=0 phase=0 matrices=0 affine=0 eyes=0 lights=0 triples=0 '
+                 'dynamic=0 retained=0 unsupported=1 unresolved=2 first=0 last=0\n')
+        self.assertEqual(coverage(VALID + COMPILER + empty)['objects']['either_inside'], 0)
+        rejected = ('Fork endpoint compiler serial=2 planned=3 compiled=0 submitted=0 layout=0 identity=3 capacity=1 '
+                    'begin=240 end=300 first=0 last=0\n')
+        self.assertEqual(coverage(VALID + rejected + empty.replace('unsupported=1 unresolved=2',
+                                                                  'unsupported=0 unresolved=0'))['objects']['complete'], 0)
+        with self.assertRaises(RuntimeError):
+            coverage(VALID + rejected + empty)
+        for key in ('matrices', 'eyes', 'lights', 'dynamic', 'retained', 'first', 'last'):
+            with self.subTest(key=key), self.assertRaises(RuntimeError):
+                coverage(VALID + COMPILER + empty.replace(key + '=0', key + '=1'))
+
+    def test_invalid_object_channels(self):
+        for old, new in [('serial=2', 'serial=3'), ('phase=0', 'phase=1'), ('unresolved=1', 'unresolved=0'),
+                         ('unsupported=0', 'unsupported=1'), ('matrices=3', 'matrices=7'),
+                         ('matrices=3', 'matrices=1'), ('affine=1', 'affine=3'), ('eyes=1', 'eyes=3'),
+                         ('lights=2', 'lights=3'), ('triples=1', 'triples=3'), ('dynamic=55', 'dynamic=56'),
+                         ('retained=9', 'retained=10'), ('retained=9', 'retained=1989'), ('first=350', 'first=349'), ('last=387', 'last=388'),
+                         ('last=387', 'last=349')]:
+            with self.subTest(old=old), self.assertRaises(RuntimeError):
+                coverage(VALID + COMPILER + OBJECTS.replace(old, new))
+        for bad in (OBJECTS, COMPILER + OBJECTS * 2, COMPILER + OBJECTS.rstrip() + ' extra=1'):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                coverage(VALID + bad)
+
+    def test_object_coverage_requires_all_compilers(self):
+        log = VALID + COMPILER + OBJECTS
+        extra = (log.removeprefix(PAID + PAGE).replace(tick(), '').replace(DRAW, '')
+                 .replace('serial=2', 'serial=3').replace('id=12 ', 'id=13 '))
+        proof = coverage(log + extra)['objects']
+        self.assertEqual((proof['complete'], proof['dynamic'], proof['either_inside']), (4, 110, 1))
+        with self.assertRaises(RuntimeError):
+            coverage(VALID + COMPILER + extra)
 
     def test_retired_membership(self):
         previous = replay(1, inside=0, sample=0).replace('at=701', 'at=105')

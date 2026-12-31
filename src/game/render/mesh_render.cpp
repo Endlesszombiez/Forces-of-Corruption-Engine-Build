@@ -339,7 +339,7 @@ struct Commit_Check {
     const mesh_world::Draw* last=nullptr;
     mesh_world::Register_Map previous{};
     bool interior=false,compacted=false;
-    bool Compact(frames::Tape&,frames::Mesh&,const mesh_world::Capture&,std::size_t,const float*);
+    bool Compact(frames::Tape&,frames::Mesh&,const mesh_world::Capture&,std::size_t,const submission::Frame_Bindings&);
     mesh_inputs::Frame::Programs& stats;
 
     explicit Commit_Check(mesh_inputs::Frame::Programs& out) noexcept : stats(out) {}
@@ -389,7 +389,7 @@ struct Commit_Check {
 };
 
 bool Commit_Check::Compact(frames::Tape& tape,frames::Mesh& mesh,const mesh_world::Capture& capture,
-                           std::size_t before,const float* native) {
+                           std::size_t before,const submission::Frame_Bindings& native) {
     if (!interior || !last || !Current(&tape) || !tape.offer || tape.source || tape.view_source ||
         capture.serial!=tape.serial || !capture.endpoints.id || mesh.count ||
         ((_mm_getcsr()^tape.controls)&~63u)) return false;
@@ -416,8 +416,8 @@ bool Commit_Check::Compact(frames::Tape& tape,frames::Mesh& mesh,const mesh_worl
     mesh_world::Snapshot predicted;
     if (cmd.Build(predicted,staging) &&
         !std::memcmp(&predicted.sampled,capture.sampled,sizeof predicted.sampled) &&
-        !std::memcmp(staging,native,cmd.mesh.low*16) &&
-        (!cmd.mesh.high_count || !std::memcmp(staging+4*cmd.mesh.low,native+4*cmd.mesh.high_first,cmd.mesh.high_count*16))) {
+        (!cmd.mesh.low || !std::memcmp(staging,native.low,cmd.mesh.low*16)) &&
+        (!cmd.mesh.high_count || !std::memcmp(staging+4*cmd.mesh.low,native.high,cmd.mesh.high_count*16))) {
         const auto end=tape.used;
         tape.used=before;
         if (auto* stored=tape.Store("DrawMesh",std::move(cmd))) {
@@ -521,6 +521,9 @@ static std::uintptr_t Render_Mesh(void* self,void* argument,std::uintptr_t pass_
     if (check) run->commit=check->Open();
     const auto count=Sealed ? int(run->Begin(p->Renderer,argument,self)) :
         (*static_cast<Count**>(p->Renderer))[8](p->Renderer,argument,self);
+    // Run::Begin sets previous only after an intact native transaction,
+    // including a commit on the same effect and technique.
+    if constexpr (Sealed) pose.clean_commit=count==1 && run->previous==p->Renderer;
     for(std::int32_t i=0;i<count;++i) {
         // Signature from call sites 14015e249/261: slot 9 RCX+EDX index, slot 10 RCX only.
         if constexpr (!Sealed) (*static_cast<void(***)(void*,std::int32_t)>(p->Renderer))[9](p->Renderer,i);
@@ -579,7 +582,7 @@ bool Known_Mesh_Task(const Mesh_Render_Task& task) noexcept {
 unsigned Draw_Opaque_Run(void** first,void** last,void* effect,void* context,
                          const opaque::Range& range,const opaque::Packet* packet) {
     auto* frame=mesh_inputs::Frame::Current(frames::Serial());
-    if (!frame || last-first<1 || submission::active || submission::recording ||
+    if (!frame || last-first<1 || submission::active || submission::Recording() ||
         !*Alternate_Effect_Bindings_Storage() || !materials::effect.Matches(effect)) return 0;
     static const bool enabled=[]() noexcept {
         try { return development::Background() && development::Environment("EAW_FORK_RIGID_RUNS")=="1"; }
@@ -724,7 +727,8 @@ struct Skin_Draw {
     }
 };
 static bool Record_Skin(frames::Tape& tape,frames::Mesh& mesh,const mesh_inputs::Local& input,
-                        const float* native,float* storage) noexcept {
+                        const submission::Frame_Bindings& source,float* storage) noexcept {
+    const auto* native=source.low;
     auto& stats=tape.result.skin;
     ++stats.attempts;
     auto* binding=skin_inputs::Binding::active;
@@ -771,7 +775,7 @@ static bool Record_Skin(frames::Tape& tape,frames::Mesh& mesh,const mesh_inputs:
     }
     const auto prefix=3*range.count;
     if (mesh.low>prefix) std::memcpy(storage+4*prefix,native+4*prefix,(mesh.low-prefix)*16);
-    if (mesh.high_count) std::memcpy(storage+4*mesh.low,native+4*mesh.high_first,mesh.high_count*16);
+    if (mesh.high_count) std::memcpy(storage+4*mesh.low,source.high,mesh.high_count*16);
     Skin_Draw draw{std::move(mesh),program,worker};
     if (tape.Store("DrawMesh",std::move(draw))) {
         ++stats.recorded;
@@ -806,24 +810,31 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
 
     auto& tape=*frames::capturing;
     const auto* shared=Shared_Pins(tape,input);
-    submission::Draw bindings;
-    bindings.Begin();
-    bindings.external=shared!=nullptr;
+    submission::Frame_Bindings bindings;
+    // Pin private resources before borrowing any cache spans, including
+    // cache hits. Cached setters only report binding transitions here.
+    bindings.external=true;
+    if (!shared) {
+        bindings.indices=static_cast<IDirect3DIndexBuffer9*>(geometry.Indices);
+        bindings.stream=static_cast<IDirect3DVertexBuffer9*>(geometry.Vertices_Buffer);
+        bindings.declaration=declaration;
+    }
+    // A lazy declaration or resource acquisition may have disturbed
+    // the original dirty bounds. No cache operation has been consumed yet.
+    if (frames::capturing!=&tape || !tape.Last_Reservation(storage,bytes+count*sizeof(*table)) ||
+        low!=*Device_Cache_Field<unsigned,0x18>() || first!=*High_Constant_Begin() ||
+        end!=*High_Constant_End()) return false;
+    if (shared && tape.sky_geometry.get()==input->page) ++tape.result.sky_bindings;
+    else if (shared) ++tape.result.asset_bindings;
     {
         struct Scope {
-            explicit Scope(submission::Draw& out) { submission::recording=&out; }
-            ~Scope() { submission::recording=nullptr; }
+            explicit Scope(submission::Frame_Bindings& out) { submission::frame=&out; }
+            ~Scope() { submission::frame=nullptr; }
         } scope(bindings);
         leaf::Set_Cached_Indices_LY(geometry.Indices);
         leaf::Set_Stream_Source_MS(0,geometry.Vertices_Buffer,0,geometry.Stride);
         leaf::Flush_Vertex_Shader_Constants();
     }
-    if (!shared) {
-        if (!bindings.change_indices) bindings.indices=static_cast<IDirect3DIndexBuffer9*>(geometry.Indices);
-        if (!bindings.change_stream) bindings.stream=static_cast<IDirect3DVertexBuffer9*>(geometry.Vertices_Buffer);
-        bindings.declaration=declaration;
-    } else if (tape.sky_geometry.get()==input->page) ++tape.result.sky_bindings;
-    else ++tape.result.asset_bindings;
     frames::Mesh mesh{{std::move(bindings.indices),std::move(bindings.stream),std::move(bindings.declaration)},
         shared,bindings.change_indices,bindings.change_stream,false,shared && tape.sky_geometry.get()==input->page,geometry.Stride,{geometry.Vertices,geometry.Primitives},
         geometry.Levels,level,static_cast<unsigned>(count),low,table,
@@ -833,7 +844,7 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
         ++tape.result.tick_bindings;
     }
     if (!pose && input && input->palette.paid &&
-        Record_Skin(tape,mesh,*input,bindings.constants,reinterpret_cast<float*>(storage))) {
+        Record_Skin(tape,mesh,*input,bindings,reinterpret_cast<float*>(storage))) {
         result=S_OK;
         return true;
     }
@@ -853,10 +864,9 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
             else independent=true;
         }
     }
-    auto copy_ranges=[&] {
-        if (low) std::memcpy(storage,bindings.constants,16*low);
-        if (high) std::memcpy(storage+16*low,bindings.constants+4*first,16*high);
-    };
+    // Copy the exact physical spans once. Even overlapping low/high
+    // uploads stay distinct. Restore a provisional packed skin on miss.
+    auto copy_ranges=[&] { bindings.Pack(storage,low,high); };
     if (independent) {
         copy_ranges();
         const auto& state=Transforms();
@@ -873,7 +883,7 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
             return true;
         }
     }
-    if (pose && check && check->Compact(tape,mesh,*pose,before,bindings.constants)) {
+    if (pose && check && check->Compact(tape,mesh,*pose,before,bindings)) {
         result=S_OK;
         return true;
     }
@@ -963,7 +973,7 @@ static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferre
     auto& stats=engine::graphics::Statistics_Field<Draw_Stats_TJ,16>()[*engine::graphics::Statistics_Field<std::int32_t,0>()];
     stats.Vertices=static_cast<float>(self->Vertices)+stats.Vertices; stats.Calls+=1.0f;
     if (auto* tape=frames::capturing; tape && tape->sky_pass &&
-        (snapshot || !pinned || submission::active || submission::recording))
+        (snapshot || !pinned || submission::active || submission::Recording()))
         mesh_world::Sky_Pass::Reject_Mesh(*tape);
     if(snapshot) {
         if(!self->Snapshot) {
@@ -1005,7 +1015,7 @@ static std::uintptr_t Draw_Level(void* object,std::uint8_t snapshot,bool deferre
     }
     // Only Draw_Mesh_Render_Task discards the HRESULT. The ordinary
     // Draw_Mesh_Level API and HD/snapshot paths stay synchronous.
-    if (frames::Recording() && !submission::active && !submission::recording) {
+    if (frames::Recording() && !submission::active && !submission::Recording()) {
         HRESULT status;
         if (Capture_Mesh(*self,level,status,pose,input,check)) return static_cast<std::uint32_t>(status);
         // Unusual level tables and shader ranges retain their ordered

@@ -22,6 +22,8 @@ def main():
                         help='Validate a stock withdrawal and show a display that admitted the next tick')
     parser.add_argument('--require-compiler', action='store_true',
                         help='Require a compiled pose return during the next tick on a verified display')
+    parser.add_argument('--require-objects', action='store_true',
+                        help='Require verified object channels in a closed pass and a return inside N+1')
     args = parser.parse_args()
     require(re.fullmatch('[a-z0-9_]{8}', args.profile), 'Invalid profile')
     if args.restored_from is not None:
@@ -71,6 +73,10 @@ def main():
         asset_coverage(paid)
         proof = coverage(paid)
     print(proof)
+    if args.require_objects:
+        objects = proof.get('objects', {})
+        require(objects.get('either_inside') and objects.get('phase') and objects.get('lights'),
+                'Missing verified object channels, lighting, closed phase or overlap')
     if args.require_compiler:
         require(proof.get('compiler', {}).get('either_inside'), 'No checked compiled draw during N+1')
     draw = proof['admissions']['example'] if campaign else proof['example']
@@ -152,6 +158,18 @@ def main():
                        f"compiled draws at +{us(left):.1f} and +{us(right):.1f} \u03bcs. "
                        f"{inside} distinct timestamps fell within the next simulation tick. "
                        "The orange marker is selected independently.</p>")
+    if 'objects' in proof:
+        obj = receipt('endpoint objects')
+        detail += (f"<p>Graphics rebuilt all observed object channels for {obj['complete']} draws, "
+                   f"including {obj['phase']} in closed passes. These draws used {obj['matrices']} matrices, "
+                   f"{obj['eyes']} eye positions and {obj['lights']} light directions. "
+                   f"The upload combined {obj['dynamic']} computed and {obj['retained']} original float lanes. "
+                   f"{obj['unsupported']} draws were ineligible and {obj['unresolved']} had no exact layout.</p>")
+        if obj['complete']:
+            left, right = obj['first'], obj['last']
+            bars.append(f'<path d="M{x(left)},53 V63 M{x(right)},53 V63" stroke="#a6f6d6" stroke-width="4"/>')
+            detail += (f"<p>Green marks show the first and last complete object returns "
+                       f"at +{us(left):.1f} and +{us(right):.1f} microseconds.</p>")
     if 'Fork overlay serial=' in game:
         from overlay_frames import check_display
         hud = receipt('overlay')

@@ -11,13 +11,32 @@
 namespace engine::graphics::submission {
 // The owner resolves materials and updates the legacy caches. A draw holds
 // only COM references and copied values. No task survives its callback.
-struct Draw {
+struct Bindings {
     Microsoft::WRL::ComPtr<IDirect3DIndexBuffer9> indices;
     Microsoft::WRL::ComPtr<IDirect3DVertexBuffer9> stream;
     Microsoft::WRL::ComPtr<IDirect3DVertexDeclaration9> declaration;
-    bool change_indices, change_stream;
+    bool change_indices=false,change_stream=false;
     bool external=false; // A full-scene command already owns its bindings.
-    unsigned stride, vertices, triangles;
+    unsigned stride;
+};
+
+// ACT-only views of the two physical cache writes. The native flush
+// resets dirty ranges but leaves these values intact. No further cache
+// calls or resource acquisitions may intervene before copying into the
+// tape, even on the fallback after a failed skin or compact allocation.
+struct Frame_Bindings : Bindings {
+    const float *low=nullptr,*high=nullptr;
+    void Upload(unsigned first,const float* data,unsigned) noexcept {
+        (first ? high : low)=data;
+    }
+    void Pack(std::byte* destination,unsigned prefix,unsigned suffix) const noexcept {
+        if (prefix) std::memcpy(destination,low,16*prefix);
+        if (suffix) std::memcpy(destination+16*prefix,high,16*suffix);
+    }
+};
+
+struct Draw : Bindings {
+    unsigned vertices, triangles;
     unsigned low, high_first, high_count;
     float constants[255*4];
 
@@ -62,6 +81,14 @@ enum class Mode { Off, Inline, Worker };
 inline thread_local Mode mode=Mode::Off;
 inline thread_local Metrics metrics;
 inline thread_local Draw* recording=nullptr;
+inline thread_local Frame_Bindings* frame=nullptr;
+inline Bindings* Recording() noexcept { return frame ? static_cast<Bindings*>(frame) : recording; }
+inline bool Capture_Upload(unsigned first,const float* data,unsigned count) noexcept {
+    if (frame) frame->Upload(first,data,count);
+    else if (recording) recording->Upload(first,data,count);
+    else return false;
+    return true;
+}
 inline thread_local bool has_next=false;
 
 // A shader which requires immediate device state on every item cannot

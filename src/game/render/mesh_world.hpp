@@ -32,7 +32,7 @@ struct Capture {
     unsigned applications=0,world_flushes=0;
     int technique=-1;
     const sky_world::Upload* fixed=nullptr;
-    bool observe=false,grouped=false;
+    bool observe=false,grouped=false,clean_commit=false;
     // ACT verification receipt. Never copied into a snapshot.
     const sky_facing::Recipe* facing=nullptr;
     mutable const Draw* placed=nullptr;
@@ -398,13 +398,6 @@ struct Snapshot {
             }
             if (std::memcmp(mesh.constants+4*b.offset,data,4*b.lanes)) return false;
         }
-        if (packed!=mesh.constants)
-            std::memcpy(packed,mesh.constants,16*(mesh.low+mesh.high_count));
-        for (unsigned i=0;i<5;++i) {
-            if (!(semantics&(1u<<i))) continue;
-            const auto& b=layout.slots[i];
-            std::memcpy(packed+4*b.offset,output_values[i],4*b.lanes);
-        }
         if (!original) {
             layout.payload=mesh.constants;
             layout.low=mesh.low;
@@ -412,6 +405,21 @@ struct Snapshot {
             layout.high=mesh.high_count;
             layout.mask=semantics;
             if (!layout.Compile()) return false;
+        }
+        // Populate every dynamic lane from the pose and vector inputs.
+        // Only the gaps come from the ABI, including the fourth lane of a
+        // float3 register. The translated case just proved identical slots.
+        const auto& plan=original ? *channels : layout;
+        if (packed!=mesh.constants) {
+            for (unsigned i=0;i<plan.gap_count;++i) {
+                const auto gap=plan.gaps[i];
+                std::memcpy(packed+gap.start,mesh.constants+gap.start,4*gap.length);
+            }
+        }
+        for (unsigned i=0;i<5;++i) {
+            if (!(semantics&(1u<<i))) continue;
+            const auto& b=layout.slots[i];
+            std::memcpy(packed+4*b.offset,output_values[i],4*b.lanes);
         }
         if (changed) *changed=different;
         return true;

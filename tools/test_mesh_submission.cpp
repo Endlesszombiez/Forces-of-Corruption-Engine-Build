@@ -304,7 +304,38 @@ void Test_Device() {
     DestroyWindow(window);
 }
 
+static void Test_Frame_Bindings() {
+    static_assert(sizeof(Frame_Bindings)<128);
+    std::array<float,1020> cache;
+    std::array<float,2044> packed;
+    assert(!Recording() && !Capture_Upload(0,nullptr,0));
+    for (unsigned low:{0u,1u,72u,73u,254u,255u}) for (unsigned first:{72u,111u,254u,255u}) {
+        const unsigned high=255-first;
+        for (unsigned i=0;i<cache.size();++i) cache[i]=float(i+10);
+        packed.fill(-2.f);
+        Frame_Bindings full;
+        frame=&full;
+        assert(Recording()==&full);
+        if (low) assert(Capture_Upload(0,cache.data(),low));
+        assert(Capture_Upload(first,cache.data()+4*first,high));
+        frame=nullptr;
+        full.Pack(reinterpret_cast<std::byte*>(packed.data()),low,high);
+        cache.fill(-1.f);
+        for (unsigned i=0;i<packed.size();++i)
+            assert(packed[i]==(i<4*low ? float(i+10) :
+                i<4*(low+high) ? float(4*first+i-4*low+10) : -2.f));
+    }
+    Draw queued;
+    queued.Begin();
+    recording=&queued;
+    assert(Recording()==&queued && Capture_Upload(73,cache.data()+292,1));
+    recording=nullptr;
+    cache.fill(20.f);
+    assert(queued.high_first==73 && queued.high_count==1 && queued.constants[292]==-1.f);
+}
+
 int main(int argc,char** argv) {
+    Test_Frame_Bindings();
     if (argc==2 && !std::strcmp(argv[1],"WINDOWED")) {
         char background[2]{};
         assert(GetEnvironmentVariableA("EAW_DEV_BACKGROUND",background,2)==1 && background[0]=='1');

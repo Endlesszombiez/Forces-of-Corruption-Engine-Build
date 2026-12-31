@@ -197,6 +197,11 @@ public:
         long long sky_first=0,sky_last=0,sky_begin=0,sky_end=0;
         unsigned view_meshes=0,view_poses=0,view_moved=0;
         struct Fresh {
+            struct Objects {
+                unsigned complete=0,phase=0,matrices=0,affine=0,eyes=0,lights=0,triples=0;
+                unsigned dynamic=0,retained=0,unsupported=0,unresolved=0;
+                long long first=0,last=0;
+            } objects;
             unsigned planned=0,compiled=0,submitted=0,layout=0,identity=0,capacity=0;
             long long begin=0,end=0,first=0,last=0;
         } fresh;

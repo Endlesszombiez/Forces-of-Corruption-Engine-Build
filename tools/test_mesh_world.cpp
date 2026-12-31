@@ -901,6 +901,123 @@ struct Sky_Device {
     }
 };
 
+std::shared_ptr<gfx::mesh_inputs::Pins> Begin_Endpoint(Tape& tape,Sky_Pin& vb,Sky_Pin& ib) {
+    CHECK(tape.Init(8192));
+    tape.serial=73;
+    tape.frame=42;
+    tape.generation=3;
+    tape.controls=_mm_getcsr();
+    tape.revision=gfx::frames::resource_revision;
+    tape.paid_sequence=7;
+    tape.endpoint_only=tape.endpoint_open=true;
+    auto pins=std::make_shared<gfx::mesh_inputs::Pins>();
+    pins->stream=reinterpret_cast<IDirect3DVertexBuffer9*>(&vb);
+    pins->indices=reinterpret_cast<IDirect3DIndexBuffer9*>(&ib);
+    tape.tick_geometry=pins;
+    tape.tick_material=std::make_shared<unsigned>(6);
+    gfx::frames::capturing=&tape;
+    CHECK(tape.Push("BeginScene",[](IDirect3DDevice9*) noexcept { return S_OK; }));
+    CHECK(tape.Endpoint_Assets());
+    mw::Endpoint_Pass::Begin(tape);
+    CHECK(tape.endpoint_pass);
+    return pins;
+}
+
+// A stock object upload splits the light from the low registers. Its
+// fourth lane belongs to the material, even when all dynamic inputs match.
+void Fresh_Objects() {
+    using Pass=mw::Endpoint_Pass;
+    enum Fault { Normal, OutsidePhase, StaleLight, AliasedLight, RepeatedLight, Unclean, Lost };
+    for (auto fault:{Normal,OutsidePhase,StaleLight,AliasedLight,RepeatedLight,Unclean,Lost}) {
+        Sky_Pin vb,ib;
+        auto packet=std::make_unique<Tape>();
+        auto& tape=*packet;
+        auto pins=Begin_Endpoint(tape,vb,ib);
+        const bool phase=fault!=OutsidePhase;
+        const auto id=(1ull<<63)|25;
+        Mesh native{};
+        native.shared=pins.get();
+        native.paid=true;
+        native.low=8;
+        native.high_first=247;
+        native.high_count=4;
+        float expected[48];
+        {
+            gfx::rigid::Pose pair{};
+            pair.id=id;
+            pair.current={{1,0,0,6,0,1,0,8,0,0,1,10}};
+            auto rows=pair.current;
+            mw::Capture capture(&pair,pair,&rows,1.f);
+            capture.grouped=true;
+            capture.clean_commit=fault!=Unclean;
+            capture.applications=1;
+            capture.technique=1;
+            capture.semantics=mw::World|mw::Clip|mw::Eye|mw::Light;
+            capture.inputs={{13,19,31,1},{13,17,23,1},3};
+            float view[16],projection[16],world[16],wv[16],clip[16];
+            engine::math::Matrix_Translation(view,-8,3,6);
+            engine::math::Matrix_Perspective_Fov_RH(projection,1.1f,1.65f,1,1000);
+            engine::math::Matrix_Translation(world,6,8,10);
+            engine::math::Matrix_Multiply(wv,world,view);
+            engine::math::Matrix_Multiply(clip,wv,projection);
+            engine::math::Matrix_Transpose(expected,clip);
+            std::memcpy(expected+16,rows.row,48);
+            expected[28]=7; expected[29]=11; expected[30]=21; expected[31]=1;
+            const float length=std::sqrt(7.f*7+9.f*9+13.f*13+1);
+            expected[32]=7/length; expected[33]=9/length; expected[34]=13/length;
+            expected[35]=371.f;
+            for (unsigned i=36;i<48;++i) expected[i]=53.f;
+            if (fault==StaleLight) ++expected[32];
+            // The only match for this direction aliases the first affine row.
+            if (fault==AliasedLight) capture.inputs={{13,19,31,1},{1,0,0,0},3};
+            if (fault==RepeatedLight) std::memcpy(expected+36,expected+32,12);
+            auto* bytes=static_cast<std::byte*>(tape.Space(sizeof expected));
+            CHECK(bytes);
+            std::memcpy(bytes,expected,sizeof expected);
+            native.constants=reinterpret_cast<const float*>(bytes);
+            auto mesh=native;
+            Tape::Phase scope(phase ? &tape : nullptr,1);
+            CHECK(Pass::Record(tape,mesh,capture,&rows,view,projection,bytes,sizeof expected));
+            if (phase) CHECK(scope.Close());
+            pair={}; rows={}; capture.inputs={}; capture.semantics=0;
+            std::memset(view,0,sizeof view);
+            std::memset(projection,0,sizeof projection);
+        }
+        Pass::Seal(tape);
+        tape.Close_Endpoint(tape.serial);
+        CHECK(tape.Push("EndScene",[](IDirect3DDevice9*) noexcept { return S_OK; }));
+        gfx::frames::capturing=nullptr;
+        pins.reset();
+        CHECK(!tape.malformed && tape.meshes==1 && !tape.result.fresh.compiled);
+        Sky_Device device(nullptr,nullptr);
+        device.draw[0]={&native,true};
+        if (fault==Lost) device.draw[0].status=D3DERR_DEVICELOST;
+        tape.device=reinterpret_cast<IDirect3DDevice9*>(&device);
+        auto playback=tape.Commands();
+        std::thread worker([playback]() mutable { playback.Execute(); });
+        worker.join();
+        const auto& r=tape.result;
+        const auto& f=r.fresh;
+        const auto& o=f.objects;
+        const unsigned complete=fault==Normal || fault==OutsidePhase;
+        CHECK(device.next==1 && device.draw[0].calls==4 && device.draw[0].binds==2);
+        CHECK(!std::memcmp(native.constants,expected,sizeof expected));
+        CHECK(f.planned==1 && f.compiled==1 && !f.layout && !f.identity && !f.capacity);
+        CHECK(f.submitted==unsigned(fault!=Lost) && r.pose_endpoints==f.submitted && r.samples==f.submitted);
+        CHECK(r.errors==unsigned(fault==Lost) && (!r.errors || r.lost==D3DERR_DEVICELOST));
+        if (r.samples) CHECK(tape.endpoint_ids[0]==id && tape.paid_endpoints[0]==(phase ? 2u : 1u));
+        CHECK(o.complete==complete && o.phase==unsigned(fault==Normal));
+        CHECK(o.matrices==2*complete && o.affine==complete && o.eyes==complete);
+        CHECK(o.lights==complete && o.triples==complete && o.dynamic==35*complete && o.retained==13*complete);
+        CHECK(o.unresolved==unsigned(fault==StaleLight || fault==AliasedLight || fault==RepeatedLight));
+        CHECK(o.unsupported==unsigned(fault==Unclean));
+        if (complete) CHECK(o.first>=f.end && o.last==o.first && o.last<=r.end);
+        else CHECK(!o.first && !o.last);
+        tape.Clear();
+        CHECK(vb.refs==1 && ib.refs==1);
+    }
+}
+
 // A fresh endpoint owns both complete register spans until retirement.
 // An ambiguous first mesh must not disable compilation of its neighbor.
 void Fresh_Endpoints() {
@@ -913,24 +1030,7 @@ void Fresh_Endpoints() {
         Sky_Pin vb,ib;
         auto packet=std::make_unique<Tape>();
         auto& tape=*packet;
-        CHECK(tape.Init(8192));
-        tape.serial=73;
-        tape.frame=42;
-        tape.generation=3;
-        tape.controls=_mm_getcsr();
-        tape.revision=gfx::frames::resource_revision;
-        tape.paid_sequence=7;
-        tape.endpoint_only=tape.endpoint_open=true;
-        auto pins=std::make_shared<gfx::mesh_inputs::Pins>();
-        pins->stream=reinterpret_cast<IDirect3DVertexBuffer9*>(&vb);
-        pins->indices=reinterpret_cast<IDirect3DIndexBuffer9*>(&ib);
-        tape.tick_geometry=pins;
-        tape.tick_material=std::make_shared<unsigned>(6);
-        gfx::frames::capturing=&tape;
-        CHECK(tape.Push("BeginScene",[](IDirect3DDevice9*) noexcept { return S_OK; }));
-        CHECK(tape.Endpoint_Assets());
-        Pass::Begin(tape);
-        CHECK(tape.endpoint_pass);
+        auto pins=Begin_Endpoint(tape,vb,ib);
         const auto id=(1ull<<63)|5;
         float expected[2][48];
         Mesh native[2]{};
@@ -1022,6 +1122,7 @@ void Fresh_Endpoints() {
         CHECK(vb.refs==1 && ib.refs==1);
         CHECK(!tape.endpoint_pass && !tape.result.fresh.planned);
     }
+    Fresh_Objects();
     gfx::frames::share_assets=old_share;
     gfx::frames::independent_registers=old_independent;
 }

@@ -112,7 +112,8 @@ void Observe_Object_Vector(void* effect,void* handle,mesh_world::Capture& captur
     // A translated pass has new eye and light values. Capture them from
     // this binding, never inherit them from the compact source template.
     if (!tape || capture.serial!=tape->serial ||
-        !(tape->offer || (tape->view_open && tape->view_source &&
+        !(tape->offer || (capture.grouped && tape->endpoint_pass && tape->Endpoint_Assets()) ||
+          (tape->view_open && tape->view_source &&
              ((capture.grouped && tape->view_source->result.mapped_draws) ||
               (frames::independent_registers && tape->tick_geometry))))) return;
     Effect_Parameter_Description desc{};
@@ -331,7 +332,8 @@ static HRESULT Apply_Bindings(void* owner,void* context_a,void* context_b,materi
         capture->semantics|=mesh_world::Fixed_Pose;
     struct Reset{void* Owner;~Reset(){Field<void*>(Owner,0x1d8)=nullptr;Field<void*>(Owner,0x1e0)=nullptr;}}reset{owner};
     const auto technique=Field<int>(owner,0x90);
-    if (auto* capture=mesh_world::active; capture && capture->task==context_b && (capture->endpoints.id>>60)==9) {
+    if (auto* capture=mesh_world::active; capture && capture->task==context_b &&
+        ((capture->endpoints.id>>60)==9 || (capture->grouped && frames::capturing && frames::capturing->endpoint_pass))) {
         ++capture->applications;
         capture->technique=technique;
         capture->world_flushes+=!technique && Transforms().Dirty[1];
