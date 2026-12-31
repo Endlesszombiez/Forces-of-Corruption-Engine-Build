@@ -13,7 +13,7 @@ INPUTS = schema('sky inputs', 'serial frozen lights reads skipped pinned shared 
 GEOMETRY = schema('sky geometry', 'sync serial generation bound submitted first last')
 POSE = schema('sky draws', 'sync serial generation count')
 FIXED = schema('sky fixed', 'sync serial generation count')
-PROGRAM = schema('sky program', 'sync serial generation planned compiled status')
+PROGRAM = schema('sky program', 'sync serial generation planned compiled status begin finish')
 STATUS = ('', 'open', 'ready', 'incomplete', 'capacity', 'identity', 'pose', 'layout')
 FACING = schema('sky facing', 'sync serial generation projected relative fallback')
 ROUTES = schema('sky routes', 'serial issued retired accepted tasks dirty missing changed unmatched overflow')
@@ -35,6 +35,23 @@ def check_geometry(frame, inputs, row):
             and (row['bound'] > 1 or row['first'] == row['last']), f'Invalid sky timestamps {n}')
 
 
+def check_program(frame, geometry, row):
+    status = row['status']
+    require(0 < status < len(STATUS) and row['serial'] == frame['serial']
+            and row['sync'] == frame['sync'] and row['generation'] == frame['generation']
+            and row['planned'] <= 32 and (not row['planned'] or geometry and row['planned'] <= geometry['submitted']),
+            'Invalid sky program identity or count')
+    if not row['begin']:
+        require(STATUS[status] == 'capacity' and not (row['planned'] or row['compiled'] or row['finish']),
+                'Missing sky preparation interval')
+    else:
+        require(frame['start'] <= row['begin'] <= row['finish'] <= frame['end']
+                and (not geometry or row['finish'] <= geometry['first']), 'Late sky preparation')
+    require((STATUS[status] == 'ready' and 0 < row['compiled'] == row['planned'])
+            or (STATUS[status] != 'ready' and not row['compiled']), 'Incomplete sky program')
+    return STATUS[status]
+
+
 def validate(log):
     before, ready, after = log.partition('Skirmish battle ready:')
     # The first post-ready view may use the last pre-ready tick.
@@ -50,7 +67,7 @@ def validate(log):
     require(overlap.accepted(report) and report['exact_matches'] == report['presented'],
             'Incomplete sky replay timeline')
     totals = Counter()
-    pending, ticks, times = {}, {}, []
+    pending, ticks, times, plans = {}, {}, [], []
     presented = False
     for line in log.splitlines():
         if line.startswith('Fork sky page'):
@@ -116,15 +133,13 @@ def validate(log):
             facing = pending.get('facing')
             program = pending.get('program')
             if program:
-                status = program['status']
-                require(0 < status < len(STATUS) and program['sync'] == f['sync']
-                        and program['generation'] == f['generation'] and program['planned'] <= 32
-                        and (not program['planned'] or g and program['planned'] <= g['submitted']),
-                        'Invalid sky program identity or count')
+                status = check_program(f, g, program)
+                if status == 'ready':
+                    plans.append(((f['sync'] + 1) & 0xffffffff, program['begin'], program['finish']))
                 fixed_count = fixed['count'] if fixed else 0
                 direct = p['count'] if p else 0
                 oriented = facing['projected'] + facing['relative'] if facing else 0
-                if STATUS[status] == 'ready':
+                if status == 'ready':
                     count = program['compiled']
                     require(g and 0 < count == program['planned']
                             and count + fixed_count == g['submitted'] == direct + oriented,
@@ -132,7 +147,7 @@ def validate(log):
                 else:
                     require(not program['compiled'] and direct == fixed_count and not oriented,
                             'Rejected sky program reported programmable pose draws')
-                totals['program_' + STATUS[status]] += 1
+                totals['program_' + status] += 1
                 totals['compiled'] += program['compiled']
             elif g:
                 totals['without_program'] += 1
@@ -175,4 +190,13 @@ def validate(log):
         start, end = ticks[sync & 0xffffffff]
         if start < row['first'] < end or start < row['last'] < end:
             totals['inside'] += 1
+    for sync, begin, finish in plans:
+        totals['preparation_ns'] += finish - begin
+        if sync in ticks:
+            start, end = ticks[sync]
+            duration = max(0, min(end, finish) - max(start, begin))
+            totals['preparation_overlaps'] += int(duration > 0)
+            totals['preparation_overlap_ns'] += duration
+        else:
+            totals['without_next_interval'] += 1
     return dict(totals)

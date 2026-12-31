@@ -2269,3 +2269,5 @@ python -B tools/test_battle_distribution.py "$game" "$orders" --count 72 --worke
 * Added a standalone threaded execution test that exercises PrepareSky and ordered uploads through a stub device ABI with both successful and failed first/second high-span uploads. The second descriptor can invalidate both entries before any draw. Test covers reused tape and abandoned collection. This is pending native validation along with the changes above.
 
 * Extended tools/test_frame_channel.cpp to track both sky page weak references after dropping the tick publication, while graphics is stalled, after CPU join, during three-slot saturation, after single-slot reclamation, on failed GPU marker and retry. Native execution pending alongside 22686f5. Hold still active.
+
+* PASS build/20261231T1413-sky-offline.log 232 Python tests. Added timestamps around graphics preparation only. Validate identity and interval ordering before the first shared draw, count time intersecting tick N+1 and expose it on endpoint_timeline.py. Reject partial compiled receipts. Older logs remain readable without inferring new coverage. No native claims, foreground lane still reserved.

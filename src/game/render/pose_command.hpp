@@ -142,7 +142,9 @@ struct Sky_Pass {
         const Sky_Pass* plan;
         HRESULT operator()(Tape::Playback& out,IDirect3DDevice9*) const noexcept {
             out.result.sky_planned=plan->used;
+            out.result.sky_begin=frames::Stamp();
             out.result.sky_status=plan->Check(out);
+            out.result.sky_end=frames::Stamp();
             return S_OK;
         }
     };

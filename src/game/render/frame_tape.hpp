@@ -182,7 +182,7 @@ public:
         unsigned sky_bindings=0,sky_submitted=0,sky_fixed=0;
         unsigned sky_planned=0,sky_compiled=0,sky_status=0;
         unsigned sky_projected=0,sky_relative=0,sky_fallback=0;
-        long long sky_first=0,sky_last=0;
+        long long sky_first=0,sky_last=0,sky_begin=0,sky_end=0;
         unsigned view_meshes=0,view_poses=0,view_moved=0;
         unsigned pose_draws=0,pose_endpoints=0;
         unsigned deferred_sources=0,cached_sources=0,source_draws=0;

@@ -142,13 +142,26 @@ def main():
                        f"{hud['submitted']} upload batches and submitted {hud['rendered']} HUD draws. "
                        f"Native batches on this display totaled {hud['cold'] + hud['capacity'] + hud['unsafe']}.</p>")
     if 'Fork sky geometry sync=' in game:
-        from sky_frames import check_geometry, validate as check_sky
+        from sky_frames import check_geometry, check_program, validate as check_sky
         if not args.campaign:
             print('Sky coverage', check_sky(log))
         if re.search(r'^Fork sky geometry sync=\d+ serial=' + str(serial) + r' ', game, re.M):
             sky = receipt('sky geometry')
             tasks = receipt('sky inputs')
             check_geometry(frame, tasks, sky)
+            if re.search(r'^Fork sky program sync=\d+ serial=' + str(serial) + r' ', game, re.M):
+                program = receipt('sky program')
+                status = check_program(frame, sky, program)
+                if status == 'ready':
+                    a, b = program['begin'], program['finish']
+                    during = max(0, min(b, end) - max(a, start))
+                    bars.append(f'<path d="M{x(a)},48 H{x(b)}" stroke="#813fc0" stroke-width="5"/>')
+                    detail += (f"<p>The purple line marks graphics preparing {program['compiled']} sky transforms "
+                               f"from +{us(a):.1f} to +{us(b):.1f} μs. That work overlapped the next simulation "
+                               f"tick by {during/1000:.1f} μs. Material callbacks still ran on the owner.</p>")
+                else:
+                    detail += (f"<p>The sky used the original shader uploads for this display. "
+                               f"The recorded fallback reason was {status}.</p>")
             left, right = sky['first'], sky['last']
             bars.append(f'<path d="M{x(left)},58 V76 M{x(right)},58 V76" stroke="#ffd781" stroke-width="3"/>')
             inside = sum(start < at < end for at in {left, right})

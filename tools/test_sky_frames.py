@@ -68,13 +68,20 @@ class SkyFrames(unittest.TestCase):
                 validate(log.replace(extra, bad))
 
     def test_whole_program(self):
-        line = 'Fork sky program sync=123 serial=1 generation=4 planned=5 compiled=5 status=2\n'
+        line = 'Fork sky program sync=123 serial=1 generation=4 planned=5 compiled=5 status=2 begin=270 finish=310\n'
         fixed = 'Fork sky fixed sync=123 serial=1 generation=4 count=1\n'
         facing = 'Fork sky facing sync=123 serial=1 generation=4 projected=1 relative=1 fallback=0\n'
         log = CATALOGUE + display().replace('count=2', 'count=4').replace(
             'Fork replay', line + fixed + facing + 'Fork replay') + tick()
         totals = validate(log)
         self.assertEqual((totals['program_ready'], totals['compiled']), (1, 5))
+        early = validate(log.replace(tick(), tick(start=290)))
+        self.assertEqual((early['preparation_ns'], early['preparation_overlaps'], early['preparation_overlap_ns']),
+                         (40, 1, 20))
+        for bad in [line.replace('finish=310', 'finish=341'), line.replace('begin=270', 'begin=180'),
+                    line.replace('begin=270', 'begin=311'), line.replace('begin=270', 'begin=0')]:
+            with self.assertRaises(RuntimeError):
+                validate(log.replace(line, bad))
         native = validate(log.replace('compiled=5 status=2', 'compiled=0 status=7').replace(
             'count=4', 'count=1').replace(facing, ''))
         self.assertEqual((native['program_layout'], native['compiled']), (1, 0))
