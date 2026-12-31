@@ -242,6 +242,15 @@ namespace {
 struct Commit_Check {
     programs::Program writes[2];
     unsigned index=0;
+    // Validate the producing arena before touching an earlier command.
+    // The draw itself carries no backreference to the owner or its results.
+    const frames::Tape* owner=frames::capturing;
+    const unsigned long long serial=owner ? owner->serial : 0;
+    const unsigned long long generation=owner ? owner->generation : 0;
+    bool Current(const frames::Tape* tape) const noexcept {
+        return tape && tape==owner && tape==frames::capturing &&
+            tape->serial==serial && tape->generation==generation;
+    }
     const mesh_world::Draw* last=nullptr;
     mesh_world::Register_Map previous{};
     bool interior=false,compacted=false;
@@ -258,7 +267,8 @@ struct Commit_Check {
     void Close(const mesh_world::Capture& capture,bool inherited,bool clean) noexcept {
         const auto* old=std::exchange(last,nullptr);
         const auto* draw=capture.placed;
-        if (!draw || !draw->pose || !clean || !writes[index].Valid()) {
+        if (!Current(frames::capturing) || capture.serial!=serial || !draw || !draw->pose ||
+            !clean || !writes[index].Valid()) {
             ++stats.invalid;
             return;
         }
@@ -295,13 +305,13 @@ struct Commit_Check {
 
 bool Commit_Check::Compact(frames::Tape& tape,frames::Mesh& mesh,const mesh_world::Capture& capture,
                            std::size_t before,const float* native) {
-    if (!interior || !last || !tape.offer || tape.source || tape.view_source ||
+    if (!interior || !last || !Current(&tape) || !tape.offer || tape.source || tape.view_source ||
         capture.serial!=tape.serial || !capture.endpoints.id || mesh.count ||
         ((_mm_getcsr()^tape.controls)&~63u)) return false;
     const auto& base=*last->pose;
     const auto& state=Transforms();
     const unsigned bytes=16*(mesh.low+mesh.high_count);
-    if (base.result!=&tape.result || base.semantics!=capture.semantics ||
+    if (base.semantics!=capture.semantics ||
         mesh.low!=last->mesh.low || mesh.high_first!=last->mesh.high_first ||
         mesh.high_count!=last->mesh.high_count || !tape.Last_Reservation(mesh.constants,bytes) ||
         std::memcmp(state.World_Rows,capture.sampled,sizeof base.sampled) ||

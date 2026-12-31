@@ -44,11 +44,12 @@ struct Device {
     }
 };
 
-void Check_Draw(mw::Draw& draw,bool rebuilt,HRESULT hr=S_OK) {
-    auto& stats=*draw.pose->result;
+void Check_Draw(mw::Draw& draw,bool rebuilt,HRESULT hr=S_OK,Tape::Result* output=nullptr) {
+    Tape::Result fresh{};
+    auto& stats=output ? *output : fresh;
     stats={};
     Device device{&draw.mesh,rebuilt,0,hr};
-    CHECK(draw.Submit(&device)==hr);
+    CHECK(draw.Submit(&device,stats)==hr);
     CHECK(device.calls==4);
     CHECK(!stats.retimed_worlds);
     CHECK(stats.world_rejected==unsigned(!rebuilt));
@@ -68,7 +69,6 @@ void Worker_Layout() {
         tape.tick_geometry=std::make_shared<unsigned>(6);
         tape.Start_World(.25f);
         mw::Snapshot pose{};
-        pose.result=&tape.result;
         pose.endpoints.id=3;
         pose.endpoints.previous={{1,0,0,2,0,1,0,4,0,0,1,6}};
         pose.endpoints.current={{1,0,0,6,0,1,0,8,0,0,1,10}};
@@ -104,7 +104,7 @@ void Worker_Layout() {
         CHECK(pose.rigid_layout && !pose.rigid_layout->valid && !pose.output.registers && s.planned==1);
         CHECK(!s.Complete() && !std::memcmp(data+32,matrices[2],64));
         Device device{&mesh,i==0 || i==5,0,i==5 ? HRESULT(D3DERR_DEVICELOST) : HRESULT(S_OK)};
-        CHECK(draw.Submit(&device)==device.status && device.calls==4);
+        CHECK(draw.Submit(&device,tape.result)==device.status && device.calls==4);
         CHECK(pose.rigid_layout->valid==(i==0) && s.exact==unsigned(i==0));
         CHECK(s.fallback==unsigned(i==1 || i==2) && s.Complete()==(i!=5));
         CHECK(!std::memcmp(data+32,matrices[2],64));
@@ -114,9 +114,7 @@ void Worker_Layout() {
 }
 
 void Cases() {
-    Tape::Result result{};
     mw::Snapshot pose{};
-    pose.result=&result;
     pose.endpoints.id=(1ull<<63)|3;
     pose.endpoints.previous={{1,0,0,2,0,1,0,4,0,0,1,6}};
     pose.endpoints.current={{1,0,0,6,0,1,0,8,0,0,1,10}};
@@ -207,7 +205,6 @@ struct Sample_Device {
 void Retime_Cases() {
     Tape::Result source{};
     mw::Snapshot pose{};
-    pose.result=&source;
     pose.endpoints.id=(1ull<<63)|3;
     pose.endpoints.previous={{1,0,0,2,0,1,0,4,0,0,1,6}};
     pose.endpoints.current={{1,0,0,6,0,1,0,8,0,0,1,10}};
@@ -235,18 +232,19 @@ void Retime_Cases() {
     mesh.high_count=4;
     unsigned patches=3;
     auto run=[&](float fraction,const float* expected,HRESULT hr=S_OK,HRESULT restore=S_OK) {
+        const auto prior=source.world_draws;
         float original[48];
         std::memcpy(original,packed,sizeof original);
         Tape::Result target{};
         gfx::frames::sample_result=&target;
         gfx::frames::sample_alpha=fraction;
         Sample_Device device{mesh,expected,hr,restore};
-        const auto result=draw.Submit(&device);
+        const auto result=draw.Submit(&device,target);
         gfx::frames::sample_alpha=-1;
         gfx::frames::sample_result=nullptr;
         CHECK(result==(FAILED(restore) ? restore : hr));
         CHECK(!std::memcmp(original,packed,sizeof original));
-        CHECK(!source.world_draws && !source.retimed_worlds && !source.world_rejected);
+        CHECK(source.world_draws==prior && !source.retimed_worlds && !source.world_rejected);
         CHECK(!target.world_rejected && target.world_draws==unsigned(SUCCEEDED(result)));
         CHECK(target.tick_worlds==target.world_draws);
         CHECK(target.retimed_worlds==unsigned(expected!=packed && SUCCEEDED(result)));
@@ -325,21 +323,20 @@ void Retime_Cases() {
             gfx::frames::capturing=nullptr;
             tape.offer=false;
             Sample_Device gpu{cmd->mesh,expected,S_OK,S_OK};
-            CHECK(cmd->Submit(&gpu)==S_OK && !std::memcmp(data,expected,sizeof expected));
+            CHECK(cmd->Submit(&gpu,tape.result)==S_OK && !std::memcmp(data,expected,sizeof expected));
             CHECK(tape.result.object_draws==unsigned(!variant));
             if (!variant) {
                 Tape::Result target{};
                 gfx::frames::sample_result=&target;
                 gfx::frames::sample_alpha=.75f;
                 Sample_Device second{cmd->mesh,later,S_OK,S_OK};
-                CHECK(cmd->Submit(&second)==S_OK && target.retimed_worlds==1);
+                CHECK(cmd->Submit(&second,target)==S_OK && target.retimed_worlds==1);
                 second.Verify(expected);
                 gfx::frames::sample_result=nullptr;
                 gfx::frames::sample_alpha=-1.f;
             }
         }
-        Check_Draw(draw,true);
-        source={}; // Drop the first submission's receipts before testing stats isolation.
+        Check_Draw(draw,true,S_OK,&source);
         run(.75f,later);
         run(.75f,later,E_FAIL);
         packed[28]+=1; // stale object-space eye
@@ -609,7 +606,7 @@ void Source_Cases() {
         const auto controls=_mm_getcsr();
         _mm_setcsr(controls^_MM_ROUND_DOWN);
         Sample_Device first{draw->mesh,expected,S_OK,S_OK};
-        CHECK(draw->Submit(&first)==S_OK);
+        CHECK(draw->Submit(&first,tape.result)==S_OK);
         CHECK((_mm_getcsr()&~63u)==((controls^_MM_ROUND_DOWN)&~63u));
         _mm_setcsr(controls);
         CHECK(tape.result.source_draws==1 && tape.result.tick_worlds==1);
@@ -618,7 +615,7 @@ void Source_Cases() {
         gfx::frames::sample_result=&destination;
         gfx::frames::sample_alpha=1.f;
         Sample_Device second{draw->mesh,next,S_OK,S_OK};
-        CHECK(draw->Submit(&second)==S_OK);
+        CHECK(draw->Submit(&second,destination)==S_OK);
         gfx::frames::sample_result=nullptr;
         gfx::frames::sample_alpha=-1.f;
         second.Verify(expected);
@@ -717,7 +714,7 @@ void Compact_Cases() {
             gfx::mesh_inputs::Pins pins{};
             if (transpose) command->mesh.shared=&pins;
             command->mesh.paid=start!=0;
-            CHECK(command->Submit(&out)==S_OK && out.calls==4);
+            CHECK(command->Submit(&out,tape.result)==S_OK && out.calls==4);
             CHECK(tape.result.derived_worlds==1 && tape.result.pose_draws==1 &&
                   tape.result.pose_endpoints==unsigned(alpha==1));
             tape.Note_Draw(S_OK);
@@ -725,7 +722,7 @@ void Compact_Cases() {
             CHECK(tape.endpoint_ids[0]==(alpha==1 ? command->id : 0) && !tape.endpoint_ids[1]);
             CHECK(tape.paid_endpoints[0]==(alpha==1 && transpose && start!=0) && !tape.paid_endpoints[1]);
             Device failed{&original,true,0,E_FAIL};
-            CHECK(command->Submit(&failed)==E_FAIL && tape.result.pose_draws==1);
+            CHECK(command->Submit(&failed,tape.result)==E_FAIL && tape.result.pose_draws==1);
             CHECK(!tape.result.paid_endpoint);
             tape.Clear();
             CHECK(!tape.pose_camera && !tape.result.pose_draws);

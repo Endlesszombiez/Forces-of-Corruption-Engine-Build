@@ -125,7 +125,6 @@ struct Mapped_Draw {
     // and fresh inputs. It cannot inherit a neighboring mesh's bindings.
     struct Independent {
         const Pose_Camera* camera;
-        frames::Tape::Result* result;
         Object_Inputs inputs;
         unsigned light_w;
         bool ready=false;
@@ -138,7 +137,6 @@ struct Mapped_Draw {
             pose={};
             pose.semantics=World|Clip|Eye|Light;
             pose.inputs=own->inputs;
-            pose.result=own->result;
             std::memcpy(pose.view,own->camera->view,64);
             std::memcpy(pose.projection,own->camera->projection,64);
         } else {
@@ -164,7 +162,7 @@ struct Mapped_Draw {
         if (!pair.Interpolate(alpha,pose.sampled)) return false;
         return Registers(pose,packed);
     }
-    template<class Device> HRESULT Submit(Device* device) const noexcept {
+    template<class Device> HRESULT Submit(Device* device,frames::Tape::Result& stats) const noexcept {
         if (!Ready()) return D3DERR_INVALIDCALL;
         alignas(16) float packed[4*255];
         Snapshot pose;
@@ -174,16 +172,15 @@ struct Mapped_Draw {
             // on failure. The original template may describe another pose.
             auto view=mesh;
             view.constants=packed;
-            auto& sample=*frames::sample_result;
-            const auto before=sample.retimed_worlds;
-            const auto hr=Draw::Execute(device,view,&pose);
+            const auto before=stats.retimed_worlds;
+            const auto hr=Draw::Execute(device,view,&pose,stats);
             if (SUCCEEDED(hr)) {
-                ++sample.mapped_samples;
-                sample.mapped_retimed+=sample.retimed_worlds!=before;
+                ++stats.mapped_samples;
+                stats.mapped_retimed+=stats.retimed_worlds!=before;
             }
             return hr;
         }
-        return Submit_Original(device,packed,*pose.result);
+        return Submit_Original(device,packed,stats);
     }
     template<class Device> HRESULT Submit_Original(Device* device,const float* packed,
                                                   frames::Tape::Result& stats) const noexcept {
@@ -197,6 +194,8 @@ struct Mapped_Draw {
         }
         return hr;
     }
-    HRESULT operator()(IDirect3DDevice9* device) const noexcept { return Submit(device); }
+    HRESULT operator()(frames::Tape::Playback& out,IDirect3DDevice9* device) const noexcept {
+        return Submit(device,out.result);
+    }
 };
 }

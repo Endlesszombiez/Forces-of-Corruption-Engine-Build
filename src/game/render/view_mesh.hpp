@@ -464,8 +464,8 @@ struct Independent_Source {
     float* packed;
     bool attempted=false;
 
-    bool Compile(float* scratch) noexcept {
-        auto& result=state.result->source_resolution;
+    bool Compile(float* scratch,frames::Tape::Result& stats) noexcept {
+        auto& result=stats.source_resolution;
         Snapshot pose;
         if (!draw.Base(pose) || !draw.pair.Interpolate(draw.alpha,pose.sampled) ||
             std::memcmp(&pose.sampled,&expected,sizeof expected)) {
@@ -501,25 +501,27 @@ struct Independent_Source {
         }
         return true;
     }
-    template<class Device> HRESULT Submit(Device* device) noexcept {
+    template<class Device> HRESULT Submit(Device* device,frames::Tape::Result& stats) noexcept {
         if (frames::sample_result)
-            return state.ready ? draw.Submit(device) : D3DERR_INVALIDCALL;
+            return state.ready ? draw.Submit(device,stats) : D3DERR_INVALIDCALL;
         if (std::exchange(attempted,true)) return D3DERR_INVALIDCALL;
         alignas(16) float scratch[4*255];
-        if (!Compile(scratch)) {
+        if (!Compile(scratch,stats)) {
             // Native effect state has already run. Issue exactly the copied
             // upload in place. The unsealed source vetoes whole-scene reuse.
-            ++state.result->world_rejected;
+            ++stats.world_rejected;
             return draw.mesh.Submit(device,native);
         }
-        const auto hr=draw.Submit_Original(device,scratch,*state.result);
+        const auto hr=draw.Submit_Original(device,scratch,stats);
         if (SUCCEEDED(hr)) {
-            state.result->source_resolution.packed+=16*(draw.mesh.low+draw.mesh.high_count-9);
+            stats.source_resolution.packed+=16*(draw.mesh.low+draw.mesh.high_count-9);
             state.ready=true;
         }
         return hr;
     }
-    HRESULT operator()(IDirect3DDevice9* device) noexcept { return Submit(device); }
+    HRESULT operator()(frames::Tape::Playback& out,IDirect3DDevice9* device) noexcept {
+        return Submit(device,out.result);
+    }
 };
 
 inline Independent_Source* Record_Independent(frames::Tape& tape,const frames::Mesh& mesh,
@@ -552,7 +554,7 @@ inline Independent_Source* Record_Independent(frames::Tape& tape,const frames::M
     auto* packed=camera ? static_cast<float*>(tape.Space(bytes-144)) : nullptr;
     if (packed) {
         Independent_Source cmd{{mesh,nullptr,{},pair,capture.alpha,capture.observe},
-                               {camera,&tape.result,capture.inputs,0},{},storage,packed};
+                               {camera,capture.inputs,0},{},storage,packed};
         cmd.draw.mesh.table=nullptr;
         cmd.draw.mesh.constants=packed;
         std::memcpy(&cmd.expected,rows,sizeof cmd.expected);

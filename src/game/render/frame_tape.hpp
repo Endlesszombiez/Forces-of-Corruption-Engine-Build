@@ -778,9 +778,6 @@ inline Tape::Sample_Scope::~Sample_Scope() {
     sample_result=output;
     sample_alpha=alpha;
 }
-inline Tape::Result& Results(Tape::Result& original) noexcept {
-    return sample_result ? *sample_result : original;
-}
 inline Tape::Slice Tape::Freeze(bool whole) const noexcept {
     const auto& range=whole ? body.range : world;
     if (source || view_source || endpoint_only || !range.before || !range.through || !range.draws ||

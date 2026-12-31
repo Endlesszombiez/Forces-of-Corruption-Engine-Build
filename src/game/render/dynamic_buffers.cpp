@@ -82,6 +82,25 @@ HRESULT Map_Upload(Buffer* buffer,UINT offset,UINT bytes,DWORD flags,void** outp
     return buffer->Lock(offset,bytes,output,flags);
 }
 
+// Recorded uploads always report to the active display. An exhausted
+// arena executes inline after draining the prefix, outside any display.
+template<class Buffer>
+struct Upload_Command {
+    Microsoft::WRL::ComPtr<Buffer> buffer;
+    UINT offset,bytes;
+    DWORD flags;
+    effects::Batch batch;
+    const void* frozen;
+    std::unique_ptr<std::byte[]> adopted;
+    bool shared=false;
+    HRESULT Run(frames::Tape::Result* stats) const noexcept {
+        return frames::view_upload::Replay(buffer.Get(),offset,bytes,flags,
+            adopted ? adopted.get() : frozen,batch,stats,shared);
+    }
+    HRESULT operator()(frames::Tape::Playback& out,IDirect3DDevice9*) const noexcept { return Run(&out.result); }
+    HRESULT operator()(IDirect3DDevice9*) const noexcept { return Run(nullptr); }
+};
+
 template<class Command>
 HRESULT Record_Upload(const char* method,const void* frozen,unsigned bytes,effects::Batch batch,
                       unsigned styles,Command&& command) noexcept {
@@ -152,10 +171,7 @@ HRESULT End_Upload(Buffer* buffer,const char* method,const void* released=nullpt
     const auto styles=staged ? staged->used : 0u;
     if (auto* tape=frames::capturing; tape && tape->view_open) {
         auto share=[&](const void* frozen,effects::Batch batch) noexcept {
-            return tape->Push(method,[resource=Microsoft::WRL::ComPtr<Buffer>(buffer),frozen,
-                    offset,bytes,flags,batch,result=&tape->result](IDirect3DDevice9*) noexcept -> HRESULT {
-                return frames::view_upload::Replay(resource.Get(),offset,bytes,flags,frozen,batch,result,true);
-            });
+            return tape->Push(method,Upload_Command<Buffer>{buffer,offset,bytes,flags,batch,frozen,{},true});
         };
         if (frames::view_upload::Index::Share(*tape,data,bytes,staged,share))
             return frames::Check_Submission(S_OK);
@@ -167,11 +183,8 @@ HRESULT End_Upload(Buffer* buffer,const char* method,const void* released=nullpt
     if(transfer && count && bytes>=65536 && frames::Recording() && frames::capturing->Admit_Upload(bytes)){
         if(auto* storage=frames::Reserve(metadata)){
             const auto batch=staged->Freeze(storage);
-            auto* result=&frames::capturing->result;
-            return Record_Upload(method,data,bytes,batch,styles,[resource=Microsoft::WRL::ComPtr<Buffer>(buffer),
-                    owned=std::move(scratch),offset,bytes,flags,batch,result](IDirect3DDevice9*) noexcept -> HRESULT {
-                return frames::view_upload::Replay(resource.Get(),offset,bytes,flags,owned.get(),batch,result);
-            });
+            return Record_Upload(method,data,bytes,batch,styles,
+                Upload_Command<Buffer>{buffer,offset,bytes,flags,batch,nullptr,std::move(scratch)});
         }
     }
     if(frames::Recording()){
@@ -179,13 +192,10 @@ HRESULT End_Upload(Buffer* buffer,const char* method,const void* released=nullpt
             const auto batch=staged ? staged->Freeze(storage) : effects::Batch{};
             auto* frozen=static_cast<std::byte*>(storage)+metadata;
             std::memcpy(frozen,data,bytes);
-            auto* result=&frames::capturing->result;
             // Record either owns the range or executes inline before the
             // arena is recycled. Only the native buffer survives the fill.
-            return Record_Upload(method,frozen,bytes,batch,styles,[resource=Microsoft::WRL::ComPtr<Buffer>(buffer),
-                    frozen,offset,bytes,flags,batch,result](IDirect3DDevice9*) noexcept -> HRESULT {
-                return frames::view_upload::Replay(resource.Get(),offset,bytes,flags,frozen,batch,result);
-            });
+            return Record_Upload(method,frozen,bytes,batch,styles,
+                Upload_Command<Buffer>{buffer,offset,bytes,flags,batch,frozen,{}});
         }
     }
     // A barrier or a full arena disarmed capture after the CPU lock.

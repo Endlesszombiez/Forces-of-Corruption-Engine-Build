@@ -129,8 +129,8 @@ static void Check_Sealed_Playback() {
     src->serial=40;
     dst->serial=41;
     auto ok=[](IDirect3DDevice9*) noexcept { return S_OK; };
-    auto draw=[result=&src->result](IDirect3DDevice9*) noexcept {
-        auto& stats=Results(*result);
+    auto draw=[](Tape::Playback& out,IDirect3DDevice9*) noexcept {
+        auto& stats=out.result;
         if (sample_result) {
             assert(sample_alpha==(stats.quads==1 ? .75f : -1.f));
             float rows[12]{};
@@ -210,9 +210,9 @@ static void Check_Resample() {
     auto child=std::make_unique<Tape>();
     assert(child->Init(4096));
     child->controls=_mm_getcsr();
-    assert(child->Push("Nested",[&](IDirect3DDevice9*) noexcept -> HRESULT {
+    assert(child->Push("Nested",[](Tape::Playback& out,IDirect3DDevice9*) noexcept -> HRESULT {
         assert(!sampling && !sample_result && sample_alpha<0);
-        ++Results(child->result).world_draws;
+        ++out.result.world_draws;
         return S_OK;
     }));
     a.controls=b.controls=_mm_getcsr();
@@ -221,14 +221,14 @@ static void Check_Resample() {
     auto unrelated=[&](IDirect3DDevice9*) noexcept { ++owner_calls; return S_OK; };
     assert(a.Push("BeginScene",unrelated));
     a.Start_World(.25f);
-    assert(a.Push("DrawMesh",[&](IDirect3DDevice9*) noexcept -> HRESULT {
+    assert(a.Push("DrawMesh",[&](Tape::Playback& out,IDirect3DDevice9*) noexcept -> HRESULT {
         ++calls;
         if (sample_alpha==.75f) {
             child->Execute();
             assert(child->result.world_draws==1 && sample_alpha==.75f);
             assert(sampling && &sampling->result==&b.result && sample_result==&b.result);
         }
-        ++Results(a.result).world_draws;
+        ++out.result.world_draws;
         return sample_alpha==1 ? D3DERR_DEVICELOST : S_OK;
     }));
     a.Close_World();
@@ -271,8 +271,8 @@ static void Check_Body() {
     unsigned writes=0;
     auto cache=[&](IDirect3DDevice9*) noexcept { ++writes; return S_OK; };
     auto ok=[](IDirect3DDevice9*) noexcept { return S_OK; };
-    auto draw=[&](IDirect3DDevice9*) noexcept {
-        auto& stats=Results(a.result);
+    auto draw=[](Tape::Playback& out,IDirect3DDevice9*) noexcept {
+        auto& stats=out.result;
         const bool retimed=sample_result && stats.quads==1;
         assert(sample_alpha==(retimed ? .6f : -1.f));
         ++stats.quads;

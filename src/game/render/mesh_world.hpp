@@ -80,7 +80,6 @@ struct Snapshot {
     bool observe=false;
     Object_Inputs inputs;
     float view[16],projection[16];
-    frames::Tape::Result* result;
 
     struct Binding {
         unsigned offset; // Packed float4 index, not the device register.
@@ -518,13 +517,13 @@ struct Draw {
     frames::Mesh mesh;
     const Snapshot* pose;
 
-    template<class Device> static HRESULT Execute(Device* device,const frames::Mesh& mesh,const Snapshot* pose) noexcept {
+    template<class Device> static HRESULT Execute(Device* device,const frames::Mesh& mesh,const Snapshot* pose,
+                                                   frames::Tape::Result& stats) noexcept {
         if (!pose) return mesh.Submit(device);
         if (pose->output.registers && !frames::sample_result) {
             if (!pose->Materialize()) return D3DERR_INVALIDCALL;
             const auto hr=mesh.Submit(device);
             if (SUCCEEDED(hr)) {
-                auto& stats=*pose->result;
                 ++stats.source_draws;
                 stats.object_draws+=pose->output.payload!=nullptr;
                 Record_World_Draw(stats,pose->endpoints.id);
@@ -542,7 +541,6 @@ struct Draw {
             rebuilt=sampled && !std::memcmp(&rows,&pose->sampled,sizeof rows) &&
                 pose->Resolve(mesh,rows,pose->view,pose->inputs,*compile,scratch);
         } else rebuilt=pose->Rebuild(mesh,scratch,frames::sample_alpha,changes);
-        auto& stats=frames::Results(*pose->result);
         if (!rebuilt) ++stats.world_rejected;
         auto hr=mesh.Submit(device,rebuilt ? scratch : nullptr);
         const auto at=changes.count && pose->observe && SUCCEEDED(hr) ? frames::Stamp() : 0;
@@ -570,8 +568,12 @@ struct Draw {
         }
         return hr;
     }
-    template<class Device> HRESULT Submit(Device* device) const noexcept { return Execute(device,mesh,pose); }
-    HRESULT operator()(IDirect3DDevice9* device) const noexcept { return Submit(device); }
+    template<class Device> HRESULT Submit(Device* device,frames::Tape::Result& stats) const noexcept {
+        return Execute(device,mesh,pose,stats);
+    }
+    HRESULT operator()(frames::Tape::Playback& out,IDirect3DDevice9* device) const noexcept {
+        return Submit(device,out.result);
+    }
 };
 // The pointer fits the existing command alignment gap on the x64 target.
 static_assert(sizeof(Draw)==((sizeof(frames::Mesh)+15u)&~std::size_t(15)));
@@ -651,7 +653,6 @@ inline bool Record(frames::Mesh& mesh,const Capture& capture,const void* rows,
             pose->observe=capture.observe;
             std::memcpy(pose->view,view,sizeof pose->view);
             std::memcpy(pose->projection,projection,sizeof pose->projection);
-            pose->result=&tape->result;
             if (tape->offer && (!storage || mesh.low>255 || mesh.high_count>255-mesh.low || mesh.count>256 ||
                 !tape->Last_Reservation(storage,16*(mesh.low+mesh.high_count)+mesh.count*sizeof(*mesh.table)) ||
                 (mesh.count && mesh.table!=reinterpret_cast<const frames::Mesh::Level*>(storage+4*(mesh.low+mesh.high_count)))))

@@ -120,7 +120,7 @@ HRESULT Replay(Buffer* buffer,UINT offset,UINT bytes,DWORD flags,const void* sou
     const auto unlocked=buffer->Unlock();
     if (!target) return D3DERR_INVALIDCALL;
     if (result && SUCCEEDED(unlocked)) {
-        auto& stats=Results(*result);
+        auto& stats=*result;
         stats.quads+=expanded.quads;
         stats.interpolated+=expanded.moved;
         stats.billboards+=expanded.billboards;

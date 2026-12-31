@@ -237,7 +237,6 @@ void Slots(const mw::Draw& draw,bool fixed) {
     src->tick_geometry=std::make_shared<int>(1);
     src->tick_material=std::make_shared<int>(2);
     auto source=*draw.pose;
-    source.result=&src->result;
     auto channels=*source.channels;
     source.channels=&channels;
     const auto begin=[](IDirect3DDevice9*) noexcept {return S_OK;};
@@ -458,7 +457,6 @@ void Run(unsigned mask,bool transpose,unsigned lanes,Fault fault=Fault::None) {
     tape->offer=true;
     tape->controls=_mm_getcsr();
     mw::Snapshot pose{};
-    pose.result=&tape->result;
     pose.endpoints.id=(1ull<<63)|9;
     pose.endpoints.previous={{1,0,0,2,0,1,0,4,0,0,1,6}};
     pose.endpoints.current={{1,0,0,6,0,1,0,8,0,0,1,10}};
@@ -513,12 +511,12 @@ void Run(unsigned mask,bool transpose,unsigned lanes,Fault fault=Fault::None) {
         CHECK(!pose.channels->valid && tape->result.channels.planned==1);
         CHECK(!std::memcmp(storage,expected.data(),sizeof expected));
         Device failed{expected,D3DERR_DEVICELOST};
-        CHECK(mw::Draw::Execute(&failed,mesh,&pose)==D3DERR_DEVICELOST);
+        CHECK(mw::Draw::Execute(&failed,mesh,&pose,tape->result)==D3DERR_DEVICELOST);
         CHECK(!pose.channels->valid && !tape->result.channels.Complete());
         CHECK(!std::memcmp(storage,expected.data(),sizeof expected));
     }
     Device device{expected};
-    CHECK(mw::Draw::Execute(&device,mesh,&pose)==S_OK && device.draws==1);
+    CHECK(mw::Draw::Execute(&device,mesh,&pose,tape->result)==S_OK && device.draws==1);
     CHECK(bool(pose.channels && pose.channels->valid)==valid);
     CHECK(!std::memcmp(storage,expected.data(),sizeof expected));
     const auto& stats=tape->result.channels;
@@ -538,7 +536,7 @@ void Run(unsigned mask,bool transpose,unsigned lanes,Fault fault=Fault::None) {
             gfx::frames::sample_alpha=alpha;
             gfx::frames::sample_result=&sample;
             Device repeat{later,status};
-            const auto hr=mw::Draw::Execute(&repeat,mesh,&pose);
+            const auto hr=mw::Draw::Execute(&repeat,mesh,&pose,sample);
             gfx::frames::sample_result=nullptr;
             gfx::frames::sample_alpha=-1.f;
             CHECK(hr==status && repeat.draws==1 && repeat.restores>0);

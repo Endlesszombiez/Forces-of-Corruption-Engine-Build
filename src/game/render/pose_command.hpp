@@ -27,7 +27,6 @@ struct Pose_Draw {
     rigid::Matrix current;
     const rigid::Matrix* previous;
     const Pose_Camera* camera;
-    frames::Tape::Result* result;
     float alpha;
     unsigned offset,matrix;
     bool transpose;
@@ -46,12 +45,11 @@ struct Pose_Draw {
         if (total>offset+4) std::memcpy(at+16,mesh.constants+4*offset,16*(total-offset-4));
         return true;
     }
-    template<class Device> HRESULT Submit(Device* device) const noexcept {
+    template<class Device> HRESULT Submit(Device* device,frames::Tape::Result& stats) const noexcept {
         alignas(16) float upload[4*255];
         if (!Expand(upload)) return D3DERR_INVALIDCALL;
         const auto status=mesh.Submit(device,upload);
         if (SUCCEEDED(status)) {
-            auto& stats=frames::Results(*result);
             Record_World_Draw(stats,id);
             ++stats.pose_draws;
             if (alpha==1.f) {
@@ -62,7 +60,9 @@ struct Pose_Draw {
         }
         return status;
     }
-    HRESULT operator()(IDirect3DDevice9* device) const noexcept { return Submit(device); }
+    HRESULT operator()(frames::Tape::Playback& out,IDirect3DDevice9* device) const noexcept {
+        return Submit(device,out.result);
+    }
 };
 
 // The reservation is still private. Store() first acquires its complete
@@ -115,7 +115,7 @@ inline Pose_Draw* Record_Pose(frames::Tape& tape,frames::Mesh& mesh,const Captur
         mesh.table=mesh.count ? reinterpret_cast<const frames::Mesh::Level*>(storage+bytes-64) : nullptr;
         if (bytes==64) mesh.constants=nullptr;
         Pose_Draw draw{std::move(mesh),capture.endpoints.id,capture.endpoints.current,previous,
-                       camera,&tape.result,capture.alpha,binding.offset,unsigned(i),binding.transpose};
+                       camera,capture.alpha,binding.offset,unsigned(i),binding.transpose};
         if (auto* placed=tape.Store("DrawMesh",std::move(draw))) return placed;
         mesh=std::move(draw.mesh);
         mesh.constants=reinterpret_cast<const float*>(storage);

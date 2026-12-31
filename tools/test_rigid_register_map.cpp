@@ -270,12 +270,13 @@ void Mapped(const Snapshot& base,const Mesh& mesh,const Register_Map& map,
     CHECK(draw.Build(built,packed) && !std::memcmp(source,packed,sizeof packed));
     CHECK(built.endpoints.id==draw.pair.id && built.endpoints.previous==draw.pair.previous &&
           built.endpoints.current==draw.pair.current && built.sampled==expected.sampled);
-    CHECK(built.alpha==draw.alpha && built.observe && built.result==base.result);
+    CHECK(built.alpha==draw.alpha && built.observe);
     CHECK(!built.output.payload && !built.output.registers);
     Device first{source,S_OK};
-    CHECK(draw.Submit(&first)==S_OK && first.draws==1 && first.uploads==2);
-    CHECK(base.result->mapped_draws==1 && base.result->source_draws==1 &&
-          base.result->tick_worlds==1 && base.result->object_draws==1);
+    gfx::frames::Tape::Result stats{};
+    CHECK(draw.Submit(&first,stats)==S_OK && first.draws==1 && first.uploads==2);
+    CHECK(stats.mapped_draws==1 && stats.source_draws==1 &&
+          stats.tick_worlds==1 && stats.object_draws==1);
 
     // A later sample restores this command's source, even when the draw
     // fails. Restoring the first object's filled template would be wrong.
@@ -288,7 +289,7 @@ void Mapped(const Snapshot& base,const Mesh& mesh,const Register_Map& map,
         gfx::frames::Tape::Result target{};
         gfx::frames::sample_result=&target;
         gfx::frames::sample_alpha=.75f;
-        CHECK(draw.Submit(&device)==hr);
+        CHECK(draw.Submit(&device,target)==hr);
         gfx::frames::sample_result=nullptr;
         gfx::frames::sample_alpha=-1.f;
         CHECK(device.draws==1 && device.uploads==6 && !std::memcmp(device.values,source,sizeof source));
@@ -299,12 +300,12 @@ void Mapped(const Snapshot& base,const Mesh& mesh,const Register_Map& map,
     Translated(draw,transpose,1.f);
     Device untouched{source,S_OK};
     draw.alpha=1;
-    CHECK(!draw.Build(built,packed) && draw.Submit(&untouched)==D3DERR_INVALIDCALL);
+    CHECK(!draw.Build(built,packed) && draw.Submit(&untouched,stats)==D3DERR_INVALIDCALL);
     draw.alpha=.5f;
     draw.map={};
-    CHECK(!draw.Build(built,packed) && draw.Submit(&untouched)==D3DERR_INVALIDCALL);
-    CHECK(!untouched.uploads && !untouched.draws && base.result->mapped_draws==1 &&
-          base.result->world_draws==1 && !std::memcmp(mesh.constants,original,sizeof original));
+    CHECK(!draw.Build(built,packed) && draw.Submit(&untouched,stats)==D3DERR_INVALIDCALL);
+    CHECK(!untouched.uploads && !untouched.draws && stats.mapped_draws==1 &&
+          stats.world_draws==1 && !std::memcmp(mesh.constants,original,sizeof original));
 }
 
 void Independent(const Snapshot& pose,const Mesh& layout,const Upload& original,bool transpose) {
@@ -383,9 +384,9 @@ void Independent(const Snapshot& pose,const Mesh& layout,const Upload& original,
         input={}; mesh={}; capture.inputs={}; capture.alpha=0; pins.reset();
         CHECK(!lifetime.expired());
         Device first{native,status};
-        CHECK(source->Submit(&first)==status && first.draws==1 && first.uploads==2);
+        CHECK(source->Submit(&first,tape.result)==status && first.draws==1 && first.uploads==2);
         Device retry{native,S_OK};
-        CHECK(source->Submit(&retry)==D3DERR_INVALIDCALL && !retry.draws && !retry.uploads);
+        CHECK(source->Submit(&retry,tape.result)==D3DERR_INVALIDCALL && !retry.draws && !retry.uploads);
         CHECK(!std::memcmp(storage,native,sizeof native) && resolution.native==sizeof native);
         const unsigned ready=unsigned(mismatch==exact && SUCCEEDED(status));
         CHECK(stats.independent_draws==ready && stats.mapped_draws==ready &&
@@ -403,7 +404,7 @@ void Independent(const Snapshot& pose,const Mesh& layout,const Upload& original,
                 gfx::frames::sample_result=&sample;
                 gfx::frames::sample_alpha=.75f;
                 Device untouched{native,S_OK};
-                CHECK(FAILED(source->Submit(&untouched)));
+                CHECK(FAILED(source->Submit(&untouched,sample)));
                 gfx::frames::sample_result=nullptr;
                 gfx::frames::sample_alpha=-1.f;
                 CHECK(!untouched.uploads && !untouched.draws && !sample.mapped_samples && !find());
@@ -424,7 +425,7 @@ void Independent(const Snapshot& pose,const Mesh& layout,const Upload& original,
                 gfx::frames::sample_result=&sample;
                 gfx::frames::sample_alpha=.75f;
                 Device device{later,hr};
-                CHECK(source->Submit(&device)==hr);
+                CHECK(source->Submit(&device,sample)==hr);
                 gfx::frames::sample_result=nullptr;
                 gfx::frames::sample_alpha=-1.f;
                 CHECK(device.draws==1 && device.uploads==6 && !std::memcmp(device.values,original,sizeof original));
@@ -531,7 +532,6 @@ void Cases(unsigned lanes,bool transpose) {
     mesh.constants=storage;
     mesh.low=4; mesh.high_first=248; mesh.high_count=7;
     gfx::frames::Tape tape;
-    pose.result=&tape.result;
     tape.offer=true;
     tape.controls=_mm_getcsr();
     mw::Capture capture(&mesh,pose.endpoints,&pose.sampled,pose.alpha);
