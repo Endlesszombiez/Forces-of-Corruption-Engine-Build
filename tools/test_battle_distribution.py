@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -16,6 +17,115 @@ from test_story_rewards import click, close_fixture, fixture_window
 from test_vulkan import checked_package, require, stage_install
 
 WORKSHOP = '1125571106'
+SEARCH_WORK_TIMED = ('spatial', 'reachtest')
+SEARCH_WORK_COUNTS = ('candidates_seen', 'clean_chain', 'dirty_chain', 'inverse_hits', 'inverse_misses')
+SEARCH_WORK_KEYS = SEARCH_WORK_TIMED + SEARCH_WORK_COUNTS
+SEARCH_WORK_REQUIRED_KEYS = ('reaches',) + SEARCH_WORK_KEYS
+SEARCH_WORK_FIELDS = tuple(field for key in SEARCH_WORK_REQUIRED_KEYS for field in (key, f'{key}_calls'))
+SEARCH_AIM_MODES = ('search', 'search-verify')
+ARC_VERIFY_AIM_MODES = ('verify', 'search-verify')
+
+
+def arc_checkpoint(raw):
+    require('Fork firing arcs mismatch' not in raw, 'Firing arc classification mismatch')
+    arcs = re.findall(r'Fork firing arcs classified=(\d+) exact=(\d+) reused=(\d+) mismatch=0', raw)
+    require(arcs and int(arcs[-1][0]), 'No firing arc classifications checked')
+    return dict(zip(('classified', 'exact', 'reused'), map(int, arcs[-1])))
+
+
+def search_work_coverage(raw, start, stop, *, require_reuse=False):
+    require(isinstance(start, int) and isinstance(stop, int) and not isinstance(start, bool)
+            and not isinstance(stop, bool) and 0 <= start <= stop, 'Invalid work profile window')
+    require('Fork search inverse mismatch' not in raw, 'Search-scoped inverse reuse mismatch')
+    rows = []
+    seen = set()
+    for line in re.findall(r'^Fork work [^\r\n]*', raw, re.M):
+        tokens = line.split()
+        require(len(tokens) >= 3 and tokens[0] == 'Fork' and tokens[1] == 'work',
+                f'Malformed work profile line: {line}')
+        sync_match = re.fullmatch(r'sync=([0-9]+)', tokens[2])
+        require(sync_match, f'Malformed work profile sync in: {line}')
+        sync = int(sync_match[1])
+        if not start <= sync <= stop:
+            continue
+        require(sync not in seen, f'Duplicate work profile tick {sync}')
+        seen.add(sync)
+        row = {}
+        for token in tokens[2:]:
+            match = re.fullmatch(r'([A-Za-z_][A-Za-z0-9_]*)=([0-9]+)', token)
+            require(match, f'Invalid work profile field {token!r} at tick {sync}')
+            key, raw_value = match.groups()
+            require(key not in row, f'Duplicate work profile field {key} at tick {sync}')
+            value = int(raw_value)
+            require(value >= 0, f'Negative work profile field {key} at tick {sync}')
+            row[key] = value
+        missing = [field for field in SEARCH_WORK_FIELDS if field not in row]
+        require(not missing, f'Missing work profile fields {missing} at tick {sync}')
+        require('aim_digest' in row and row['aim_digest'] < 2**64, f'Invalid aim digest at tick {sync}')
+        require(row['clean_chain_calls'] + row['dirty_chain_calls'] <= row['reaches_calls'],
+                f'More source chains than reachability queries at tick {sync}')
+        for key in ('reaches',) + SEARCH_WORK_COUNTS:
+            require(row[key] == 0, f'Unexpected duration for count-only {key} at tick {sync}')
+        for timed in SEARCH_WORK_TIMED:
+            require(not row[timed] or row[f'{timed}_calls'],
+                    f'Nonzero timed work without calls for {timed} at tick {sync}')
+        require(row['reachtest_calls'] <= row['candidates_seen_calls'],
+                f'reachtest_calls exceeds candidates_seen_calls at tick {sync}')
+        require(row['reachtest_calls'] <= row['reaches_calls'],
+                f'reachtest_calls exceeds reaches_calls at tick {sync}')
+        rows.append(row)
+    require([row['sync'] for row in rows] == list(range(start, stop + 1)),
+            f'Incomplete or unordered work profile coverage for {start}..{stop}')
+    totals = {field: sum(row[field] for row in rows) for field in SEARCH_WORK_FIELDS}
+    mean_per_tick = {field: totals[field] / len(rows) for field in SEARCH_WORK_FIELDS}
+    inverse_lookups = totals['inverse_hits_calls'] + totals['inverse_misses_calls']
+    inverse_hit_rate = totals['inverse_hits_calls'] / inverse_lookups if inverse_lookups else 0.0
+    spatial_ms = totals['spatial'] / 1e6
+    reachtest_ms = totals['reachtest'] / 1e6
+    # Include call counts so empty or missing decision streams cannot match a populated one.
+    trace = hashlib.sha256()
+    for row in rows:
+        for field in ('sync', 'aim_digest', 'spatial_calls', 'candidates_seen_calls', 'reachtest_calls', 'reaches_calls'):
+            trace.update(row[field].to_bytes(8, 'little'))
+    reachtest_per_candidate = (totals['reachtest_calls'] / totals['candidates_seen_calls']
+                               if totals['candidates_seen_calls'] else 0.0)
+    reachtest_of_reaches = (totals['reachtest_calls'] / totals['reaches_calls']
+                            if totals['reaches_calls'] else 0.0)
+    finite_values = list(mean_per_tick.values()) + [
+        inverse_hit_rate, spatial_ms, reachtest_ms,
+        reachtest_per_candidate, reachtest_of_reaches,
+    ]
+    require(all(math.isfinite(value) for value in finite_values),
+            f'Non-finite work profile stats for {start}..{stop}')
+    if require_reuse:
+        require(totals['spatial_calls'] > 0 and totals['candidates_seen_calls'] > 0
+                and totals['reachtest_calls'] > 0 and totals['reaches_calls'] > 0,
+                f'No target search reachability work in {start}..{stop}')
+        require(totals['inverse_hits_calls'] > 0 and totals['inverse_misses_calls'] > 0
+                and 0.0 < inverse_hit_rate < 1.0,
+                f'No meaningful search-scoped inverse reuse in {start}..{stop}')
+    return dict(
+        ticks=len(rows),
+        first=start,
+        last=stop,
+        totals=totals,
+        mean_per_tick=mean_per_tick,
+        inverse_lookups=inverse_lookups,
+        inverse_hit_rate=inverse_hit_rate,
+        spatial_ms=spatial_ms,
+        reachtest_ms=reachtest_ms,
+        decision_sha256=trace.hexdigest(),
+        reachtest_per_candidate=reachtest_per_candidate,
+        reachtest_of_reaches=reachtest_of_reaches,
+    )
+
+
+def search_work_windows(raw, aim, stop, start=500):
+    require_reuse = aim in SEARCH_AIM_MODES
+    windows = {'measured': search_work_coverage(raw, start, stop, require_reuse=require_reuse)}
+    if stop >= 1250 and start <= 1100:
+        windows['peak'] = search_work_coverage(raw, 1100, 1250, require_reuse=require_reuse)
+    return windows
 
 
 def digest(path):
@@ -358,6 +468,8 @@ def play(exe, folder, args, workers, warm):
     if args.behaviors:
         require(args.work_profile, 'Use --work-profile with --behaviors')
         env['EAW_FORK_BEHAVIORS'] = '1'
+    if args.aim in SEARCH_AIM_MODES:
+        require(args.work_profile, 'Use --work-profile with --aim search or search-verify')
     if args.work_profile:
         env['EAW_FORK_WORK_PROFILE'] = '1'
     if args.population:
@@ -567,12 +679,18 @@ def play(exe, folder, args, workers, warm):
     if args.behaviors:
         require('Fork behavior sync=' in raw and not re.search(r'Fork behavior sync=\d+ missed=', raw),
                 'Incomplete behavior profile')
+    search_work = None
     if args.work_profile:
         draw = stats.get('inclusive_draw_ns_and_calls', {})
         require(draw.get('samples') and draw.get('scene_calls', {}).get('peak'), 'Missing active scene costs')
         work = stats.get('inclusive_work_ns_and_calls', {})
         require(work.get('samples') == args.stop - 499 and work.get('goals_calls', {}).get('peak'),
                 'Missing simulation or AI service samples')
+        require(all(field in work and math.isfinite(work[field]['mean']) for field in SEARCH_WORK_FIELDS),
+                'Missing or non-finite search work profile fields')
+        search_work = search_work_windows(raw, args.aim, args.stop, 500)
+        stats['search_work'] = search_work['measured']
+        print('Search work', stats['search_work'], flush=True)
         if args.bindings:
             require(work.get('reused_calls', {}).get('peak'), 'No binding reuse')
             if args.bindings in ('literal', 'verify', 'index', 'verify-index'):
@@ -604,10 +722,8 @@ def play(exe, folder, args, workers, warm):
         if args.effect_frames:
             require(stats.get('effect_history', {}).get('matched') and stats['frame_replay']['interpolated_quads'],
                     'No consumer effect motion in measured interval')
-    if args.aim == 'verify':
-        arcs = re.findall(r'Fork firing arcs classified=(\d+) exact=(\d+) reused=(\d+) mismatch=0', raw)
-        require(arcs and int(arcs[-1][0]), 'No firing arc classifications checked')
-        stats['arc_checkpoint'] = dict(zip(('classified', 'exact', 'reused'), map(int, arcs[-1])))
+    if args.aim in ARC_VERIFY_AIM_MODES:
+        stats['arc_checkpoint'] = arc_checkpoint(raw)
     if args.particle_stream:
         counts = stats.get('particle_stream', {})
         require(counts.get('survivors'), 'Particle stream did not engage')
@@ -620,6 +736,13 @@ def play(exe, folder, args, workers, warm):
             stats['peak']['utilization'] = battle_utilization.summarize(counters.rows, 1100, 1250)
         if args.cpu:
             stats['peak']['cpu'] = summarize(cpu_rows, 1100, 1250)
+        if search_work and 'peak' in search_work:
+            peak_work = stats['peak'].get('inclusive_work_ns_and_calls', {})
+            require(all(field in peak_work and math.isfinite(peak_work[field]['mean'])
+                        for field in SEARCH_WORK_FIELDS),
+                    'Missing or non-finite peak search work profile fields')
+            stats['peak']['search_work'] = search_work['peak']
+            print('Peak search work', stats['peak']['search_work'], flush=True)
     require(stats['steps_ms']['total']['n'] == args.stop - 499 and stats['failed'] == 0,
             'Incomplete simulation or unsuccessful presentation')
     if args.motion_probe:
@@ -666,7 +789,7 @@ def play(exe, folder, args, workers, warm):
     return cache, stats.get('impacts')
 
 
-def main():
+def build_parser():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('game', type=Path, help='Steam game root containing corruption and GameData')
     parser.add_argument('orders', type=Path, help='Private verbose log containing Instant Action production orders')
@@ -725,7 +848,8 @@ def main():
     parser.add_argument('--draw-clock', action='store_true')
     parser.add_argument('--draw-carry', action='store_true')
     parser.add_argument('--catch-up', action='store_true')
-    parser.add_argument('--aim', choices=('0', '1', 'verify', 'arc'), help='Prepare weapon geometry per target')
+    parser.add_argument('--aim', choices=('0', '1', 'verify', 'arc', 'search', 'search-verify'),
+                        help='Prepare weapon geometry per target')
     parser.add_argument('--threat-cells', choices=('0', '1', 'verify'), help='Share ordered cell membership during player updates')
     parser.add_argument('--collision-walk', choices=('0', '1'), help='Use predecoded collision walks for hot meshes')
     parser.add_argument('--particle-slots', choices=('0', '1', 'verify'), help='Index occupied particle slots')
@@ -737,7 +861,14 @@ def main():
     parser.add_argument('--motion-probe', action='store_true',
                         help='Diagnostic rigid motion only, requires normal speed and pixel checks')
     parser.add_argument('--timeout', type=int, default=240)
-    args = parser.parse_args()
+    return parser
+
+
+def parse_args(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.aim in SEARCH_AIM_MODES and not args.work_profile:
+        parser.error('--aim search and search-verify require --work-profile')
     if args.debt_repeat and not (args.publication_clock and args.cap > 30 and args.probe == 'regions'):
         parser.error('--debt-repeat needs --publication-clock, --probe regions and a cap above 30')
     if args.closed_bounds and (not args.snapshot_scene or args.require_prefix):
@@ -755,6 +886,11 @@ def main():
         parser.error('--pose-batch requires --scene-reuse and --pose-bank')
     if args.transform_reduction and not args.scene_reuse:
         parser.error('--transform-reduction requires --scene-reuse')
+    return args
+
+
+def main():
+    args = parse_args()
     require(not args.laser_frames or args.rigid_frames, "Laser geometry requires rigid frames")
     require(not args.effect_frames or args.rigid_frames, 'Effect frames require rigid frames')
     require(not args.rigid_frames or (args.fixed_step and not args.motion_probe and

@@ -1,4 +1,5 @@
 #include "game/leaf/leaf_zh/leaf_api_zh.hpp"
+#include "game/simulation/work_profile.hpp"
 #include "game/events/ev_a/set_unit_ability_mode_event.hpp"
 #include "game/application/content_title.hpp"
 #include "game/application/development_session.hpp"
@@ -758,7 +759,12 @@ void Initialize_Game_Object_ZM(void* self,std::uint8_t loading,std::uint8_t refr
                 }
             }
         }
-        if(!gameobject::Sync_Inspection())GameObjectClass_Refresh_Model_YW(self);
+        using Profile=engine::simulation::Work_Profile;
+        if(!gameobject::Sync_Inspection()) {
+            const Profile::Sample model;
+            GameObjectClass_Refresh_Model_YW(self);
+            model.Finish(Profile::InitModel);
+        }
         if(o->Unknown2A0) {
             Set_Object_Position_Pair(self,reinterpret_cast<const float*>(&o->Unknown84));
             if(static_cast<ObjectTypeInit_ZM*>(o->Type)->HasText) {
@@ -773,6 +779,7 @@ void Initialize_Game_Object_ZM(void* self,std::uint8_t loading,std::uint8_t refr
         if(o->Flags3A1&1)Update_Object_Transform_XK(self,0);
         if(!loading || refresh) {
             type=static_cast<ObjectTypeInit_ZM*>(o->Type);
+            const Profile::Sample behaviors;
             Attach_Named_Behaviors_PQ(self,&type->Common,loading);
             void* game=static_cast<Mode_ZM*>(o->Mode)->Game;
             // signature from call site 0x140398ddd: rcx mode only, eax mode kind, slot 28.
@@ -781,8 +788,13 @@ void Initialize_Game_Object_ZM(void* self,std::uint8_t loading,std::uint8_t refr
             BehaviorList_ZM* names=kind==0?&type->Land:kind==1?&type->Strategic:kind==2?&type->Space:nullptr;
             if(static_cast<std::int8_t>(o->Unknown288>>8)<names->Count)Resize_Small_Vector_PN(&o->Unknown278,names->Count);
             Attach_Named_Behaviors_PQ(self,names,loading);
+            behaviors.Finish(Profile::InitBehaviors);
             type=static_cast<ObjectTypeInit_ZM*>(o->Type);
-            if(type->Script.Size && type->Script.c_str())Attach_Object_Lua_Script_ZM(self,type->Script.c_str(),0);
+            if(type->Script.Size && type->Script.c_str()) {
+                const Profile::Sample script;
+                Attach_Object_Lua_Script_ZM(self,type->Script.c_str(),0);
+                script.Finish(Profile::InitScript);
+            }
             if(o->OwnerIndex==Current_Pointer_Field_4C(::players::Primary_Field<void>()) && *player_profile::Field<std::uint8_t>(&PlayerProfileClass::AbilitiesDefaultToAutofire)) {
                 type=static_cast<ObjectTypeInit_ZM*>(o->Type);
                 for(std::uint32_t i=0;i<static_cast<std::uint64_t>(type->AbilityEnd-type->AbilityBegin);++i) {

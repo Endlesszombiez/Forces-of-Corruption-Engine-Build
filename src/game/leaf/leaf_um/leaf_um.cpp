@@ -1648,8 +1648,8 @@ Aim_Mode Aim_Setting() {
         if (engine::development::Background()) {
             const auto value = engine::development::Environment("EAW_FORK_AIM");
             if (value == "0") return Aim_Mode::Serial;
-            if (value == "verify") return Aim_Mode::Verify;
-            if (value == "arc") return Aim_Mode::Arc;
+            if (value == "verify" || value == "search-verify") return Aim_Mode::Verify;
+            if (value == "arc" || value == "search") return Aim_Mode::Arc;
         }
         return Aim_Mode::Prepared;
     }();
@@ -1659,8 +1659,24 @@ using Aim_Model = engine::graphics::Hierarchy_Model;
 inline bool Clean_Root(const Aim_Model* model) {
     return model && !model->Parent && !(model->Flags[0] & 0x20);
 }
+// Diagnostic only. Sample before the first source matrix copy, which can
+// refresh the entire chain. Unknown parent dispatch or excessive depth is
+// conservatively counted with dirty chains. Never call a virtual here.
+bool Clean_Source_Chain(Aim_Model* model) {
+    auto** native = *reinterpret_cast<void***>(model);
+    const auto base = engine::graphics::Base_Renderable_Table()[15];
+    engine::graphics::Renderable* node = model;
+    for (unsigned depth=0; node && depth<16; ++depth) {
+        auto** table = *reinterpret_cast<void***>(node);
+        if (table == native) {
+            if (node->Flags[0] & 0x20) return false;
+        } else if (table[15] != base) return false;
+        node = node->Parent;
+    }
+    return !node;
+}
 template<Aim_Mode Mode>
-float* Reachable_Point(void* self, float* output, void* target, std::uint8_t* found) {
+float* Reachable_Point(void* self, float* output, void* target, std::uint8_t* found, Search_Aim* search=nullptr) {
     auto* source = static_cast<Aim_Source_UM*>(self);
     auto* object = static_cast<Aim_Object_UM*>(target);
     *found = 0;
@@ -1713,15 +1729,24 @@ float* Reachable_Point(void* self, float* output, void* target, std::uint8_t* fo
     Aim_Angles angles;
     angles.Classify=Mode==Aim_Mode::Arc || Mode==Aim_Mode::Verify;
     angles.Verify=Mode==Aim_Mode::Verify;
+    angles.Search=search;
+    using Profile=engine::simulation::Work_Profile;
+    bool sample_chain=Profile::Enabled();
     auto resolve = [&](float* position) -> Aim_Model* {
         auto* model = static_cast<Aim_Model*>(Resolve_Model_Hierarchy_TC(self));
         Aim_Matrix_UM first, second;
-        if (!model || !alHModel_Copy_Matrix_NF(model, source->First_Bone, &first)) return nullptr;
+        if (!model) return nullptr;
+        const bool clean=sample_chain && Clean_Source_Chain(model);
+        if (!alHModel_Copy_Matrix_NF(model, source->First_Bone, &first)) return nullptr;
         if (source->Second_Bone < 0) {
             for (int k = 0; k < 3; ++k) position[k] = first.Elements[k][3];
         } else {
             if (!alHModel_Copy_Matrix_NF(model, source->Second_Bone, &second)) return nullptr;
             for (int k = 0; k < 3; ++k) position[k] = (second.Elements[k][3] + first.Elements[k][3]) * 0.5f;
+        }
+        if (sample_chain) {
+            Profile::Hit(clean ? Profile::CleanChain : Profile::DirtyChain);
+            sample_chain=false;
         }
         return model;
     };
@@ -1768,7 +1793,8 @@ float* Reachable_Point(void* self, float* output, void* target, std::uint8_t* fo
         return value;
     };
     auto within = [&](const float* point) {
-        if (!prepare || !Clean_Root(prepared)) return Within_Attachment_Angles_UC(self, point);
+        if (!prepare || !Clean_Root(prepared))
+            return search ? Test_Search_Angles(self, point, *search) : Within_Attachment_Angles_UC(self, point);
         const bool result = Test_Attachment_Angles(self, point, angles);
         if constexpr (Mode == Aim_Mode::Verify) {
             // Recheck inverse reuse independently from the arc classification.
@@ -1821,6 +1847,11 @@ float* Reachable_Point(void* self, float* output, void* target, std::uint8_t* fo
     if (reach >= separation && within(point)) return save(point, 1);
     return save(fallback, 0);
 }
+}
+float* Find_Search_Target_Point(void* self, float* output, void* target, std::uint8_t* found, Search_Aim& search) {
+    engine::simulation::Work_Profile::Hit(engine::simulation::Work_Profile::Reaches);
+    return search.Verify ? Reachable_Point<Aim_Mode::Verify>(self, output, target, found, &search)
+                         : Reachable_Point<Aim_Mode::Arc>(self, output, target, found, &search);
 }
 float* Find_Reachable_Target_Point_UM(void* self, float* output, void* target, std::uint8_t* found) {
     engine::simulation::Work_Profile::Hit(engine::simulation::Work_Profile::Reaches);

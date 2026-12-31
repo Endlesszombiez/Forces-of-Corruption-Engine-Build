@@ -1,4 +1,8 @@
 #include "game/application/space_restore_trace.hpp"
+#include "game/application/development_session.hpp"
+#include "game/gameobject/aim_query.hpp"
+#include "game/simulation/work_profile.hpp"
+#include <bit>
 #include "game/modes/terrain_grid.hpp"
 #include "game/lua/script/game_interfaces.hpp"
 #include "game/ai/perception_selectors.hpp"
@@ -1185,15 +1189,27 @@ static_assert(offsetof(Nearby_Query_WI,First)==8);
 namespace leaf {
 void* Choose_Nearby_Target_WI(void* self,void* object,float* best) {
     if(*best==1.0f || !object) return nullptr; // Constants 0x140899780=1, 0x140899788=-1.
+    static const auto mode=[] {
+        if(!engine::development::Background()) return 0;
+        const auto value=engine::development::Environment("EAW_FORK_AIM");
+        return value=="search" ? 1 : value=="search-verify" ? 2 : 0;
+    }();
+    // Nested searches own separate scopes. Nothing outlives this call.
+    Search_Aim aim(mode==2);
     auto* search=static_cast<Nearby_Search_WI*>(self);
     auto* query=static_cast<Nearby_Query_WI*>(Get_Record56_SD(search->Owner->Spatial,static_cast<Nearby_Object_WI*>(object)->QueryIndex));
     float radius=Modified_Object_Value_RH(self)*1.1f; // 0x140819b38
     float bounds[6];
     for(int i=0;i<3;++i) { float lo=search->Owner->Position[i]-radius,hi=search->Owner->Position[i]+radius; bounds[i]=(lo+hi)*0.5f; bounds[i+3]=std::fabs(hi-lo)*0.5f; }
-    Query_Spatial_Bounds_VW(query,bounds);
+    using Profile=engine::simulation::Work_Profile;
+    {
+        Profile::Span spatial(Profile::Spatial);
+        Query_Spatial_Bounds_VW(query,bounds);
+    }
     Nearby_Object_WI* selected=nullptr;
     for(auto* node=query->First;node;) {
         if(!node->Embedded) continue; // Original null-embedded path does not advance.
+        Profile::Hit(Profile::CandidatesSeen);
         auto* candidate=reinterpret_cast<Nearby_Object_WI*>(static_cast<std::uint8_t*>(node->Embedded)-0x28);
         if(engine::application::space_trace::active) {
             using namespace engine::application::space_trace;
@@ -1209,7 +1225,8 @@ void* Choose_Nearby_Target_WI(void* self,void* object,float* best) {
             if((search->Owner->Clash==1 || candidate->Clash==1) && !GameObject_Shares_Hero_Clash_OT(search->Owner,candidate)) return false;
             if(Is_In_2b0_C8_List(candidate)) return false;
             if(Check_Mode_Grid_Points_PC(*engine::modes::Manager_Field<void*,0x38>(),search->Owner->Player,candidate,1)==1) return false;
-            if(search->Config->CheckAngles==1 && !Within_Attachment_Angles_UC(self,candidate->Position)) return false;
+            if(search->Config->CheckAngles==1 && !(mode ? Test_Search_Angles(self,candidate->Position,aim)
+                                                      : Within_Attachment_Angles_UC(self,candidate->Position))) return false;
             if(candidate->Type->Targetable!=1 || leaf::Object_Category_Mask_Check_X(search->Config,candidate)) return false;
             void* type=GameObject_Get_Effective_Type_OV(candidate);
             float score=1.0f;
@@ -1223,14 +1240,28 @@ void* Choose_Nearby_Target_WI(void* self,void* object,float* best) {
             }
             if(score==-1.0f) return false;
             float output[4]; std::uint8_t found=0;
-            Find_Reachable_Target_Point_UM(self,output,candidate,&found);
+            {
+                Profile::Span reach(Profile::ReachTest);
+                if(mode) Find_Search_Target_Point(self,output,candidate,&found,aim);
+                else Find_Reachable_Target_Point_UM(self,output,candidate,&found);
+            }
+            if(Profile::Enabled()) {
+                Profile::Decision(engine::application::space_trace::Id(candidate));
+                Profile::Decision(found);
+                if(found) for(int i=0;i<3;++i) Profile::Decision(std::bit_cast<unsigned>(output[i]));
+            }
             if(found==1 && (score<*best || *best==-1.0f) && !(candidate->Flags1&0x10)) {
                 *best=score; selected=candidate; return score==1.0f;
             }
             return false;
         };
-        if(consider()) return selected;
+        if(consider()) break;
         node=node->Next;
+    }
+    if(Profile::Enabled()) {
+        Profile::Decision(engine::application::space_trace::Id(search->Owner));
+        Profile::Decision(engine::application::space_trace::Id(selected));
+        Profile::Decision(std::bit_cast<unsigned>(*best));
     }
     return selected;
 }

@@ -1,4 +1,5 @@
 #include "game/leaf/leaf_wa/leaf_api_wa.hpp"
+#include "game/simulation/work_profile.hpp"
 #include <emmintrin.h>
 #include "game/ui/modal_state.hpp"
 #include "game/lua/cleanup.hpp"
@@ -412,13 +413,15 @@ LuaTable* LuaSpawnUnitCommandClass_Function_Call(LuaUserVar* self, LuaScriptClas
         Script_Error_VR(script, "LuaSpawnUnitCommandClass -- Invalid position parameter.");
         return nullptr;
     }
+    using Profile=engine::simulation::Work_Profile;
+    const Profile::Sample total;
     DynamicVectorClass<GameObjectClass*> spawned;
     engine::modes::Install_Vector_Table(&spawned,engine::modes::Vector_Kind::Object_Pointers);
     spawned.Vector = nullptr;
     spawned.ActiveCount = 0;
     spawned.VectorMax = 0;
     spawned.IsAllocated = -1;
-    return engine::lua::With_Cleanup(&spawned,+[](void* raw) noexcept{foundation::free_dynamic_vector_storage(raw);},[&]()->LuaTable* {
+    auto* result=engine::lua::With_Cleanup(&spawned,+[](void* raw) noexcept{foundation::free_dynamic_vector_storage(raw);},[&]()->LuaTable* {
     float origin[3] = {};
     float rotation[4];
     Direction_To_Euler_BV(rotation, position, origin);
@@ -426,6 +429,7 @@ LuaTable* LuaSpawnUnitCommandClass_Function_Call(LuaUserVar* self, LuaScriptClas
     if (Current_Mode() == game::SubGameModeType::Space) {
         single = leaf_c::Bit_Test_Table(static_cast<leaf_c::BitTableOwner*>(Wrapped_Value(type)), 0x5d, -1);
     }
+    const Profile::Sample create;
     if (single) {
         void* owner = Wrapped_Value(player);
         void* object_type = Wrapped_Value(type);
@@ -442,6 +446,7 @@ LuaTable* LuaSpawnUnitCommandClass_Function_Call(LuaUserVar* self, LuaScriptClas
         leaf::Create_Type_Members_ZI(Object_Manager(), object_type, position, rotation,
             Player_Id(owner), nullptr, &spawned, true, false, false);
     }
+    create.Finish(Profile::SpawnCreate);
     LuaTable* inner=Alloc_Lua_Table();inner->AddRef();
     return engine::lua::With_Reference(inner,[&]()->LuaTable* {
         for(int i=0;i<spawned.ActiveCount;++i){
@@ -456,6 +461,8 @@ LuaTable* LuaSpawnUnitCommandClass_Function_Call(LuaUserVar* self, LuaScriptClas
         return Return_Variable(self,inner);
     });
     });
+    total.Finish(Profile::LuaSpawn);
+    return result;
 }
 REIMPL_REPLACE(0x1406a1f90, LuaSpawnUnitCommandClass_Function_Call);
 

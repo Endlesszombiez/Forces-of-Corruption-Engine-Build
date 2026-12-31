@@ -1,4 +1,5 @@
 #include "game/application/development_session.hpp"
+#include "game/simulation/work_profile.hpp"
 #include "game/ability/slice_return.hpp"
 #include "game/gameobject/go_a/go_a.hpp"
 #include "game/leaf/leaf_ov/leaf_api_ov.hpp"
@@ -1715,6 +1716,8 @@ void* Create_Object_ZI(void* input, void* requested, I ownerIndex, const void* l
     auto* registry=static_cast<Registry_ZI*>(input);
     auto* type=static_cast<Type_ZI*>(requested);
     if(!type) return nullptr;
+    using Profile=engine::simulation::Work_Profile;
+    const Profile::Sample construct;
     void* memory=game_stl::Game_New(0x8a0);
     struct Prefix {void* Memory;bool Complete;};Prefix prefix{memory,false};
     auto* object=engine::lua::With_Cleanup(&prefix,+[](void* raw) noexcept {
@@ -1723,6 +1726,7 @@ void* Create_Object_ZI(void* input, void* requested, I ownerIndex, const void* l
         auto* result=memory?static_cast<Object_ZI*>(Construct_Placed_Game_Object_ZM(memory,registry,type,ownerIndex,static_cast<const float*>(location),static_cast<const float*>(orientation),initialize,dead)):nullptr;
         prefix.Complete=true;return result;
     });
+    construct.Finish(Profile::Construct);
     void* member=object?object->ReferenceMember:nullptr;
     auto add=[&](RefList_ZI* list,bool retain=true) {
         if(Attach_Intrusive_Membership_BP(list,member,1)==1 && retain) Retain_ZI(object);

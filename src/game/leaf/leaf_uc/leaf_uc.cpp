@@ -1,6 +1,7 @@
 #include "game/gameobject/aim_query.hpp"
 #include "game/gameobject/firing_arc.hpp"
 #include "game/application/development_session.hpp"
+#include "game/simulation/work_profile.hpp"
 #include <cstdlib>
 #include "game/production/saved_queue.hpp"
 #include "game/modes/perception_grid_lists.hpp"
@@ -641,11 +642,19 @@ bool Within_Attachment_Angles_UC(void* self,const float* point) {
     static const auto mode=[] {
         if (!engine::development::Background()) return 0;
         const auto value=engine::development::Environment("EAW_FORK_AIM");
-        return value=="arc" ? 1 : value=="verify" ? 2 : 0;
+        // Callers outside a nearby search only get the arc classification.
+        return value=="arc" || value=="search" ? 1 : value=="verify" || value=="search-verify" ? 2 : 0;
     }();
     Aim_Angles once;
     once.Classify=mode!=0;
     once.Verify=mode==2;
+    return Test_Attachment_Angles(self, point, once);
+}
+bool Test_Search_Angles(void* self, const float* point, Search_Aim& search) {
+    Aim_Angles once;
+    once.Classify=true;
+    once.Verify=search.Verify;
+    once.Search=&search;
     return Test_Attachment_Angles(self, point, once);
 }
 bool Test_Attachment_Angles(void* self, const float* point, Aim_Angles& angles_cache) {
@@ -668,7 +677,17 @@ bool Test_Attachment_Angles(void* self, const float* point, Aim_Angles& angles_c
         }
         // Preserve every lazy pose/parent callback. Reuse only the inverse
         // of the exact 12 floats returned by the most recent call.
-        if (config->Bone && angles_cache.Classify && angles_cache.Bone_Ready &&
+        if (angles_cache.Search) {
+            using Profile=engine::simulation::Work_Profile;
+            const auto result=angles_cache.Search->Resolve(matrix,angles_cache.Inverse,Invert_Uniform_Scale_Transform_BW);
+            if (result==Search_Aim::Result::Mismatch) {
+                std::fprintf(stderr,"Fork search inverse mismatch=1\n");
+                std::fflush(stderr);
+                std::abort();
+            }
+            reused=result==Search_Aim::Result::Hit;
+            Profile::Hit(reused ? Profile::InverseHits : Profile::InverseMisses);
+        } else if (config->Bone && angles_cache.Classify && angles_cache.Bone_Ready &&
             !std::memcmp(matrix,angles_cache.Bone_Matrix,sizeof matrix)) {
             reused=true;
         } else {

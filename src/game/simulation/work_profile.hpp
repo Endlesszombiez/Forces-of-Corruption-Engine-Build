@@ -12,12 +12,15 @@ public:
     enum Kind : unsigned {
         Perception, Goals, Planning, Execution, Learning, Templates,
         Generate, Select, Paths, Store, Scripts, Opens, Reads, Sources, Candidates, Evaluate, Lookup, Reused, Literal, Indexed, Projectile, Registry, Collision, Formations,
-        Hardpoints, Searches, Animations, Attachments, Transforms, Reaches, Count
+        Hardpoints, Searches, Animations, Attachments, Transforms, Reaches,
+        Spatial, ReachTest, CandidatesSeen, CleanChain, DirtyChain, InverseHits, InverseMisses,
+        LuaSpawn, SpawnCreate, Construct, InitModel, InitBehaviors, InitScript, Count
     };
 private:
     inline static thread_local Work_Profile* active=nullptr;
     Work_Profile* previous=active;
     unsigned tick;
+    unsigned long long decisions=14695981039346656037ull;
     struct Total { long long ns=0; unsigned calls=0; };
     Total totals[Count]{};
 public:
@@ -71,9 +74,22 @@ public:
             count=0;
         }
     };
+    static bool Enabled() noexcept { return active != nullptr; }
+    // Ordered digest of evidence from existing target tests. No addresses.
+    static void Decision(unsigned value) noexcept {
+        if (active) active->decisions=(active->decisions^value)*1099511628211ull;
+    }
     static void Hit(Kind kind) noexcept {
         if (active) ++active->totals[kind].calls;
     }
+    // Lua errors may abandon native frames. These samples keep no active
+    // scope or nontrivial destructor. Count only calls that return normally.
+    struct Sample {
+        Clock::time_point start=active ? Clock::now() : Clock::time_point{};
+        void Finish(Kind kind) const noexcept {
+            if (active) Add(kind,Clock::now()-start);
+        }
+    };
     class Span {
         Kind kind;
         Clock::time_point start;
@@ -88,9 +104,11 @@ public:
         if (!previous) Token::Report(tick);
         constexpr const char* names[]={"perception","goals","planning","execution","learning","templates",
             "generate","select","paths","store","scripts","opens","reads","sources","candidates","evaluate","lookup","reused","literal","indexed","projectile","registry","collision","formations",
-            "hardpoints","searches","animations","attachments","transforms","reaches"};
+            "hardpoints","searches","animations","attachments","transforms","reaches",
+            "spatial","reachtest","candidates_seen","clean_chain","dirty_chain","inverse_hits","inverse_misses",
+            "lua_spawn","spawn_create","construct","init_model","init_behaviors","init_script"};
         static_assert(sizeof names/sizeof *names==Count);
-        char line[3072];
+        char line[4096];
         int pos=std::snprintf(line,sizeof line,"Fork work sync=%u",tick);
         for (unsigned i=0;i<Count;++i) {
             const int n=std::snprintf(line+pos,sizeof line-pos," %s=%lld %s_calls=%u",
@@ -98,7 +116,7 @@ public:
             if (n<0 || n>=sizeof line-pos) return;
             pos+=n;
         }
-        std::fprintf(stderr,"%s\n",line);
+        std::fprintf(stderr,"%s aim_digest=%llu\n",line,decisions);
     }
 };
 }

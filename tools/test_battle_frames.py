@@ -404,6 +404,121 @@ class BattleFrames(unittest.TestCase):
         with self.assertRaises(ValueError):
             analyze(present(1, 2, 50, 1) + present(2, 1, 60, 2), 1, 2)
 
+    def test_aim_cli_and_arc_checkpoint(self):
+        import io
+        from contextlib import redirect_stderr
+        from test_battle_distribution import arc_checkpoint, parse_args
+
+        for mode in ('0', '1', 'verify', 'arc'):
+            args = parse_args(['game', 'orders', '--aim', mode])
+            self.assertEqual(args.aim, mode)
+            self.assertFalse(args.work_profile)
+        for mode in ('search', 'search-verify'):
+            args = parse_args(['game', 'orders', '--aim', mode, '--work-profile'])
+            self.assertEqual(args.aim, mode)
+            self.assertTrue(args.work_profile)
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parse_args(['game', 'orders', '--aim', mode])
+
+        arcs = ('Fork firing arcs classified=8 exact=2 reused=3 mismatch=0\n'
+                'Fork firing arcs classified=16 exact=4 reused=9 mismatch=0\n')
+        self.assertEqual(arc_checkpoint(arcs), dict(classified=16, exact=4, reused=9))
+        for bad in ('', 'Fork firing arcs classified=0 exact=4 reused=0 mismatch=0\n',
+                    arcs + 'Fork firing arcs mismatch=1\n'):
+            with self.assertRaises(RuntimeError):
+                arc_checkpoint(bad)
+
+    def test_search_work_profile_coverage(self):
+        import math
+        from test_battle_distribution import search_work_coverage, search_work_windows
+
+        def work_row(sync, **overrides):
+            fields = dict(
+                goals=100, goals_calls=1,
+                reaches=0, reaches_calls=5, aim_digest=124,
+                spatial=300, spatial_calls=2,
+                reachtest=500, reachtest_calls=4,
+                candidates_seen=0, candidates_seen_calls=6,
+                clean_chain=0, clean_chain_calls=0,
+                dirty_chain=0, dirty_chain_calls=0,
+                inverse_hits=0, inverse_hits_calls=3,
+                inverse_misses=0, inverse_misses_calls=1,
+            )
+            fields.update(overrides)
+            body = ' '.join(f'{k}={v}' for k, v in fields.items())
+            return f'Fork work sync={sync} {body}\n'
+
+        # Zero pose chains are permitted; ticks outside 500..502 are excluded from totals.
+        outside = work_row(499, inverse_hits_calls=99) + work_row(503, inverse_hits_calls=88)
+        rows = work_row(500) + work_row(501, clean_chain_calls=2, dirty_chain_calls=0) + work_row(502)
+        summary = search_work_coverage(outside + rows, 500, 502, require_reuse=True)
+        self.assertEqual((summary['ticks'], summary['first'], summary['last']), (3, 500, 502))
+        self.assertEqual(summary['totals']['spatial'], 900)
+        self.assertEqual(summary['totals']['reachtest_calls'], 12)
+        self.assertEqual(summary['totals']['candidates_seen_calls'], 18)
+        self.assertEqual(summary['totals']['clean_chain_calls'], 2)
+        self.assertEqual(summary['totals']['dirty_chain_calls'], 0)
+        self.assertEqual((summary['totals']['inverse_hits_calls'], summary['totals']['inverse_misses_calls']), (9, 3))
+        self.assertEqual(summary['inverse_lookups'], 12)
+        altered = search_work_coverage(rows.replace('aim_digest=124', 'aim_digest=125', 1), 500, 502)
+        self.assertNotEqual(summary['decision_sha256'], altered['decision_sha256'])
+        retimed = search_work_coverage(rows.replace('spatial=300', 'spatial=301'), 500, 502)
+        self.assertEqual(summary['decision_sha256'], retimed['decision_sha256'])
+        self.assertAlmostEqual(summary['inverse_hit_rate'], 0.75)
+        self.assertTrue(all(math.isfinite(v) for v in summary['mean_per_tick'].values()))
+
+        # Non-search work-profile control allows zero inverse reuse while keeping strict validation.
+        baseline = ''.join(work_row(t, spatial=0, spatial_calls=0, reachtest=0, reachtest_calls=0,
+                                    candidates_seen_calls=0, reaches=0, reaches_calls=0,
+                                    inverse_hits_calls=0, inverse_misses_calls=0) for t in range(500, 503))
+        base_summary = search_work_coverage(baseline, 500, 502, require_reuse=False)
+        self.assertEqual(base_summary['inverse_lookups'], 0)
+        self.assertEqual(base_summary['inverse_hit_rate'], 0.0)
+        with self.assertRaises(RuntimeError):
+            search_work_coverage(outside + baseline, 500, 502, require_reuse=True)
+
+        # Window helper reports 500..stop and 1100..1250 only when available.
+        short = search_work_windows(rows, 'search', 502, 500)
+        self.assertEqual(set(short), {'measured'})
+        full_log = ''.join(
+            work_row(t, inverse_hits_calls=5 if 1100 <= t <= 1250 else 2,
+                     inverse_misses_calls=2 if 1100 <= t <= 1250 else 1)
+            for t in range(500, 1251)
+        )
+        full = search_work_windows(full_log, 'search-verify', 1250, 500)
+        self.assertEqual(set(full), {'measured', 'peak'})
+        self.assertEqual(full['measured']['ticks'], 751)
+        self.assertEqual(full['peak']['ticks'], 151)
+        self.assertEqual(full['peak']['totals']['inverse_hits_calls'], 151 * 5)
+        self.assertEqual(full['measured']['totals']['inverse_hits_calls'], 600 * 2 + 151 * 5)
+
+        # Strict rejection checks for coverage, parsing, bounds, reuse, and mismatch marker.
+        for bad in (
+            work_row(500) + work_row(502),
+            rows + work_row(501),
+            work_row(501) + work_row(500) + work_row(502),
+            rows.replace('spatial=300 ', '', 1),
+            rows.replace('inverse_hits_calls=3 ', '', 1),
+            rows.replace('dirty_chain_calls=0 ', '', 1),
+            rows.replace('reaches_calls=5 ', '', 1),
+            rows.replace('aim_digest=124 ', '', 1),
+            rows.replace('clean_chain_calls=0', 'clean_chain_calls=6', 1),
+            rows.replace('reaches=0', 'reaches=1', 1),
+            rows.replace('inverse_hits_calls=3', 'inverse_hits_calls=-1', 1),
+            rows.replace('spatial=300', 'spatial=3.5', 1),
+            rows.replace('spatial=300', 'spatial=nan', 1),
+            rows.replace('reachtest_calls=4', 'reachtest_calls=abc', 1),
+            rows.replace('spatial=300', 'spatial=300 spatial=300', 1),
+            rows.replace('spatial_calls=2', 'spatial_calls=0', 1),
+            rows.replace('reachtest_calls=4', 'reachtest_calls=7', 1),
+            rows.replace('reachtest_calls=4', 'reachtest_calls=6', 1),
+            rows + 'Fork search inverse mismatch sync=499\n',
+            ''.join(work_row(t, inverse_hits_calls=0) for t in range(500, 503)),
+            ''.join(work_row(t, inverse_misses_calls=0) for t in range(500, 503)),
+        ):
+            with self.assertRaises(RuntimeError):
+                search_work_coverage(bad, 500, 502, require_reuse=True)
+
 
 if __name__ == '__main__':
     unittest.main()
