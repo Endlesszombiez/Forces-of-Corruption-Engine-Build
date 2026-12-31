@@ -194,6 +194,16 @@ public:
             if (scoped && (!prepared || !direct)) tick_transforms::Revoke(k.matrix);
             const auto* value=direct ? exact : !valid ? nullptr :
                 scoped ? tick_transforms::journal->evaluated->Find(k) : tick_transforms::Evaluated(k);
+            if (sky_layer && !direct) {
+                static thread_local unsigned samples=0;
+                if (samples<24 || !(tick%512)) {
+                    if (samples<24) ++samples;
+                    std::fprintf(stderr,"Fork sky unresolved sync=%u root=%llu ordinal=%u bone=%d scoped=%u valid=%u prepared=%u exact=%u evaluated=%u flags=%u\n",
+                        tick,static_cast<unsigned long long>(k.root),scoped ? tick_transforms::binding->Ordinal() : ~0u,
+                        k.bone,unsigned(scoped),unsigned(valid),unsigned(!!prepared),unsigned(!!exact),unsigned(!!value),
+                        unsigned(renderable->Flags[1]));
+                }
+            }
             if (!value && !exact) ++absent;
             else if (!value || std::memcmp(value->current,&now,sizeof now)) ++revised;
             else {

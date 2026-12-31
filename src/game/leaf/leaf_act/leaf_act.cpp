@@ -1207,6 +1207,11 @@ struct Sky_Observer_ACT {
         assets.Begin(visibility::ticks.prior_sky,
                      {reinterpret_cast<std::uintptr_t>(layer),rigid::epoch,Membership_Revision(layer),
                       motion::Scene_Birth(scene.Transform)},frame);
+        // Sample only numeric attachment provenance. No model name,
+        // pointer or callback crosses the publication boundary.
+        static thread_local unsigned samples=0;
+        const bool trace=samples<3 || !(frame%512);
+        if (samples<3) ++samples;
         for (unsigned i=0;i<list.Count;++i) {
             const auto* object=items[i];
             if (!tick_transforms::Sky_Key(object->Transform,layer)) { ++skipped; continue; }
@@ -1216,6 +1221,23 @@ struct Sky_Observer_ACT {
             if (!tick_attachments::Known(object)) { ++unknown; continue; }
             const auto& model=*static_cast<const Hierarchy_Model*>(object);
             assets.Observe(model);
+            if (trace) {
+                const auto* s=model.Skeleton;
+                const auto n=tick_attachments::Count(model.Children);
+                const auto flags=s ? tick_attachments::Count(s->Flags) : 0;
+                for (unsigned j=0;j<n && j<32;++j) {
+                    const auto& link=model.Children.First[j];
+                    const auto* child=link.Object;
+                    if (!child) continue;
+                    std::fprintf(stderr,"Fork sky link sync=%u root=%llu ordinal=%u bone=%d flags=%u bones=%d mode=%u clips=%u animation=%u dirty=%u relative=%u child=%u attached=%u callback=%u\n",
+                        frame,static_cast<unsigned long long>(root),j,link.Bone,
+                        unsigned(link.Bone)<flags ? unsigned(s->Flags.First[link.Bone]) : 256u,
+                        s ? s->Count : 0,model.Mode,unsigned(!!model.ClipA)+2u*!!model.ClipB,
+                        unsigned(s && s->Animation),unsigned(!!(model.Flags[0]&0x20)),unsigned(model.Flags[1]),
+                        unsigned(child->Flags[1]),unsigned(child->Parent==&model),
+                        !model.Before_Render ? 0u : model.Before_Render==&leaf::Update_Render_Color_Callback_VV ? 1u : 2u);
+                }
+            }
             if (model.Flags[0]&0x20) {
                 ++dirty;
                 // Model capture interns a clip and child keys. Optional
