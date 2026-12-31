@@ -163,6 +163,13 @@ def main():
                                f"tick by {during/1000:.1f} μs. Material callbacks still ran on the owner.</p>")
                     if program.get('streams'):
                         stream = receipt('sky sorted')
+                        if program['streams'] == 2:
+                            fetch = receipt('sky fetch')
+                            detail += (f"<p>Graphics completed {fetch['completed']} ordered uploads. "
+                                       f"{fetch['dynamic']} draws used checked dynamic vertex ranges, "
+                                       f"including {fetch['quads']} with fixed quad indices and "
+                                       f"{fetch['indexed']} with uploaded indices. "
+                                       f"{fetch['screen']} used the static screen strip.</p>")
                         if stream['submitted']:
                             left, right = stream['first'], stream['last']
                             hits = sum(start < at < end for at in {left, right})

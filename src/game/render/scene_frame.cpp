@@ -568,11 +568,17 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  const auto sky_epoch=rigid::epoch;
  const auto sky_sequence=sky ? visibility::ticks.sequence : 0;
  const auto sky_camera=sky ? scene.Camera : nullptr;
+ const auto managed=[]() noexcept {
+  const auto& r=Postprocess().Resources;
+  return frames::sky_fetch::Managed{r.Indices,r.Vertices,r.Declaration};
+ };
+ const auto sky_resources=sky ? managed() : frames::sky_fetch::Managed{};
  const auto current_sky=[&]() noexcept {
   return sky && sky==frames::capturing && sky->serial==sky_serial && rigid::active==&poses &&
       rigid::epoch==sky_epoch && rigid::tick==light_tick && poses.Sky_Layer() &&
       sky_birth==motion::Scene_Birth(scene.Transform) && sky_revision==Membership_Revision(p) &&
-      visibility::ticks.sequence==sky_sequence && sky_camera && scene.Camera==sky_camera;
+      visibility::ticks.sequence==sky_sequence && sky_camera && scene.Camera==sky_camera &&
+      managed()==sky_resources;
  };
  if (sky && members.Submit && !members.Debug_Camera && !scene.Terrain && !(flags&6) &&
      !sky->sky_geometry && !sky->sky_material && !sky->offer && !sky->source && !sky->view_source &&
@@ -726,8 +732,10 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
         layers.sky.scene!=expected ? "identity" : "state");
    const bool sealed=mesh_inputs::Seal_Sky(inputs,materials,context,sky_serial,
        attached ? layers.sky.geometry : nullptr,attached ? layers.sky.routes.get() : nullptr);
-   if (sealed && attached && frames::capturing==sky && sky->serial==sky_serial)
+   if (sealed && attached && frames::capturing==sky && sky->serial==sky_serial) {
     sky_program.Begin(*sky);
+    if (sky->sky_uploads) sky->sky_uploads->managed=sky_resources;
+   }
    return sealed;
   };
   const char* miss=!current_sky() ? "scene" :

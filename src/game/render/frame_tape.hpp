@@ -15,6 +15,7 @@
 
 namespace engine::graphics::mesh_world { struct Draw; struct Sky_Pass; }
 namespace engine::graphics::frames {
+namespace sky_fetch { struct Catalogue; }
 inline long long Stamp() noexcept {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -184,6 +185,7 @@ public:
         unsigned sky_planned=0,sky_compiled=0,sky_status=0;
         struct Sky_Sorted {
             unsigned runs=0,ops=0,draws=0,issued=0,submitted=0;
+            unsigned uploads=0,completed=0,dynamic=0,screen=0,quads=0,indexed=0,fetch_error=0;
             long long first=0,last=0;
             bool ready=false;
         } sky_sorted;
@@ -342,6 +344,7 @@ public:
     // Recorder-only state. Unknown vertex state never proves fixed function.
     const void* sky_transform=nullptr;
     mesh_world::Sky_Pass* sky_pass=nullptr;
+    sky_fetch::Catalogue* sky_uploads=nullptr;
     bool sky_collecting=false,sky_claimed=false;
     bool fixed_vertex=false;
     std::shared_ptr<const void> section_plan;
@@ -548,6 +551,7 @@ public:
         sky_material.reset();
         sky_transform=nullptr;
         sky_pass=nullptr;
+        sky_uploads=nullptr;
         sky_collecting=sky_claimed=false;
         fixed_vertex=false;
         tick_geometry.reset();

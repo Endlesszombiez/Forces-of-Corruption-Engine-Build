@@ -6,6 +6,7 @@
 #include "game/render/overlay_snapshot.hpp"
 #include "game/render/frame_handoff.hpp"
 #include "game/render/frame_upload.hpp"
+#include "game/render/sky_fetch.hpp"
 #include "game/render/quad_snapshot.hpp"
 #include "game/render/render_statistics.hpp"
 #include "game/render/device.hpp"
@@ -393,6 +394,96 @@ void Check_Overlay(Hud kind) {
     assert(target.refs==1);
 }
 
+enum class Sky { Complete, Fallback, LockVB, UnlockIB, NullIB, Short, Reordered };
+void Check_Sky(Sky kind) {
+    namespace fetch=frames::sky_fetch;
+    Buffer v;
+    Index_Buffer i;
+    Dynamic_Vertex_Buffer vb{};
+    Dynamic_Index_Buffer ib{};
+    vb.Buffer=&v;
+    vb.Format=0x142;
+    vb.Discard=1;
+    ib.Buffer=&i;
+    ib.Position=8;
+    vb.Capacity=ib.Capacity=65535;
+    constexpr std::uint16_t indices[]={1,2,3,3,4,1};
+    v.expected_length=96;
+    i.expected_length=sizeof indices;
+    i.expected_flags=D3DLOCK_NOOVERWRITE;
+    i.expected_offset=16;
+    if (kind==Sky::LockVB) v.lock_status=D3DERR_DEVICELOST;
+    if (kind==Sky::UnlockIB) i.unlock_status=D3DERR_DEVICELOST;
+    i.null_map=kind==Sky::NullIB;
+    auto tape=std::make_unique<frames::Tape>();
+    assert(tape->Init(4096));
+    tape->controls=_mm_getcsr();
+    tape->serial=42;
+    tape->generation=9;
+    fetch::Catalogue page;
+    tape->sky_uploads=&page;
+    frames::capturing=tape.get();
+    auto* vp=Lock_Dynamic_Vertex_24(&vb,4);
+    auto* ip=Lock_Dynamic_Index_Buffer(&ib,6);
+    assert(vp && ip && frames::Has_Open_Uploads());
+    std::memset(vp,0x65,96);
+    std::memcpy(ip,indices,sizeof indices);
+    const auto old_v=reinterpret_cast<std::uintptr_t>(vp),old_i=reinterpret_cast<std::uintptr_t>(ip);
+    assert(Unlock_Dynamic_Vertex_Buffer(&vb)==S_OK && page.count==1 && frames::Has_Open_Uploads());
+    assert(tape->Push("BetweenUploads",[](frames::Tape::Playback& out,IDirect3DDevice9*) noexcept {
+        const auto& r=out.result.sky_sorted;
+        assert(r.completed==unsigned(r.ready));
+        return S_OK;
+    }));
+    assert(Unlock_Dynamic_Index_Buffer(&ib)==S_OK && page.count==2 && !frames::Has_Open_Uploads());
+    tape->sky_uploads=nullptr;
+    frames::capturing=nullptr;
+    assert(!page.invalid && !tape->adopted && tape->count==3);
+    assert(page.writes[0].order==1 && page.writes[0].discard && !page.writes[0].index);
+    assert(page.writes[1].order==3 && !page.writes[1].discard && page.writes[1].index);
+    // Direct mappings die at unlock. Only the command-owned copies survive.
+    const auto* frozen_v=page.Find(1,&v,false,0,96);
+    const auto* frozen_i=page.Find(2,&i,true,16,sizeof indices);
+    assert(frozen_v && frozen_i && !page.Find(1,&i,true,16,sizeof indices));
+    assert(reinterpret_cast<std::uintptr_t>(frozen_v)!=old_v && reinterpret_cast<std::uintptr_t>(frozen_i)!=old_i);
+    assert(!std::memcmp(frozen_i,indices,sizeof indices));
+    for (unsigned j=0;j<96;++j) assert(frozen_v[j]==std::byte{0x65});
+    vb={};
+    ib={};
+    assert(v.refs==2 && i.refs==2 && !v.locks && !i.locks);
+    auto& receipt=tape->result.sky_sorted;
+    auto packet=tape->Commands();
+    std::thread consumer([&] {
+        fetch::Cursor cursor{page};
+        cursor.stream=&v;
+        cursor.indices=&i;
+        cursor.format=0x142;
+        cursor.stride=24;
+        fetch::Draw draw{D3DPT_TRIANGLELIST,-1,1,4,8,2,0,true};
+        assert(cursor.Check(draw,4)==fetch::Cursor::None && draw.uploads==2 && cursor.indexed==1);
+        receipt.ready=kind!=Sky::Fallback;
+        receipt.uploads=kind==Sky::Short ? 1 : draw.uploads;
+        if (kind==Sky::Reordered) packet.head=packet.head->next->next;
+        packet.Execute();
+    });
+    consumer.join();
+    assert(tape->result.thread && tape->result.thread!=v.owner && v.refs==2 && i.refs==2);
+    const bool vertex=kind!=Sky::Reordered && kind!=Sky::LockVB;
+    const bool index=vertex && kind!=Sky::Short;
+    const bool success=kind==Sky::Complete || kind==Sky::Fallback;
+    assert(v.locks==unsigned(kind!=Sky::Reordered) && v.unlocks==unsigned(vertex));
+    assert(i.locks==unsigned(index) && i.unlocks==unsigned(index));
+    if (vertex) assert(!std::memcmp(v.pixels.data(),frozen_v,96));
+    if (success) assert(!std::memcmp(i.pixels.data()+16,indices,sizeof indices));
+    assert(receipt.completed==(kind==Sky::Complete ? 2u : !success && vertex ? 1u : 0u));
+    assert(tape->result.errors==unsigned(!success));
+    if (kind==Sky::LockVB || kind==Sky::UnlockIB)
+        assert(tape->result.lost==D3DERR_DEVICELOST && tape->result.failure==D3DERR_DEVICELOST);
+    else if (!success) assert(tape->result.failure==D3DERR_INVALIDCALL);
+    tape->Clear();
+    assert(v.refs==1 && i.refs==1 && !receipt.completed && !receipt.ready);
+}
+
 enum class Case { Direct, Wide, Cancel, Incomplete, Changed, MissingRelease, Batch };
 void Check(Case kind,bool detached=false,bool interrupt=false) {
     Buffer target;
@@ -486,6 +577,9 @@ void Check(Case kind,bool detached=false,bool interrupt=false) {
 }
 }
 int main() {
+    for(auto kind:{Sky::Complete,Sky::Fallback,Sky::LockVB,Sky::UnlockIB,Sky::NullIB,Sky::Short,Sky::Reordered})
+        Check_Sky(kind);
+    std::puts("Frozen sky VB and IB, successful prefixes, rejection, legacy playback and retirement passed");
     Check_Chunks();
     Check_Fan();
     std::puts("Variable fan topology, fractional perimeter, adjacent quad and index restart passed");

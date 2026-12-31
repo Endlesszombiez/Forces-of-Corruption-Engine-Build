@@ -1,5 +1,7 @@
 #include "primitive_buffers.hpp"
 #include "frame_upload.hpp"
+#include "frame_tape.hpp"
+#include "sky_fetch.hpp"
 #include "game/foundation/array_storage.hpp"
 #include "game/foundation/memory.hpp"
 #include "core/hook.hpp"
@@ -98,6 +100,8 @@ template<class Pool> HRESULT Unlock(Pool* pool,bool abort=false,bool batch=false
     // Unlock invalidates the CPU mapping, including any staged scratch.
     // The command's range metadata remains available to the draw pass.
     const auto* released=std::exchange(pool->Locked,nullptr);
+    if (auto* tape=frames::capturing; tape && tape->sky_uploads && (abort || pool->Cursor!=pool->Count))
+        tape->sky_uploads->invalid=true;
     if(abort && frames::Discard_Upload(pool->Buffers.First[pool->Current]->Buffer))return S_OK;
     if constexpr(std::is_same_v<Pool,Primitive_Index_Pool>)return Unlock_Dynamic_Index_Buffer(pool->Buffers.First[pool->Current]);
     else if(batch && !abort && pool->Count==pool->Cursor)

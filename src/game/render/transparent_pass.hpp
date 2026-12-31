@@ -1,5 +1,6 @@
 #pragma once
 #include "frame_tape.hpp"
+#include "sky_fetch.hpp"
 #include <bit>
 
 namespace engine::graphics::frames {
@@ -238,24 +239,56 @@ class Transparent_Pass {
     struct Sky_Run : Run {
         Sky_Run* prior_run;
         const Op** code=nullptr;
-        unsigned count=0;
+        sky_fetch::Draw* draws=nullptr;
+        unsigned count=0,draw_count=0,position=0,meshes=0;
         Sky_Run(const std::byte* begin,unsigned phase,bool optimize,Sky_Run* previous) noexcept :
             Run(begin,phase,optimize),prior_run(previous) { run=Execute_Sky; }
 
-        bool Compile(unsigned& draws) const noexcept {
+        bool Compile(sky_fetch::Cursor& cursor,unsigned& seen) const noexcept {
             if (!code || !count || inherited || prior || !Sky_Phase(phase)) return false;
+            cursor.Begin(meshes);
             State state;
-            unsigned n=0;
+            unsigned n=0,j=0;
             for (unsigned at=0;at<size;) {
                 if (size-at<sizeof(Op) || n==count) return false;
                 const auto* op=reinterpret_cast<const Op*>(data+at);
                 at+=sizeof(Op);
                 if (op->kind==Kind::Reference || op->Extra()>size-at) return false;
+                const auto* args=reinterpret_cast<const UINT*>(data+at);
+                using C=sky_fetch::Cursor;
+                switch (op->kind) {
+                case Kind::Frequency:
+                    if (op->a || op->values.b!=1) cursor.error=C::Binding;
+                    break;
+                case Kind::Stream:
+                    if (op->a) cursor.error=C::Binding;
+                    else {
+                        cursor.stream=op->pin;
+                        cursor.offset=args[0];
+                        cursor.stride=args[1];
+                    }
+                    break;
+                case Kind::Indices: cursor.indices=op->pin; break;
+                case Kind::Fvf: cursor.format=op->a; cursor.layout=nullptr; break;
+                case Kind::Declaration: cursor.layout=op->pin; cursor.format=0; break;
+                case Kind::Primitive: case Kind::Indexed: {
+                    if (!draws || j>=draw_count) return false;
+                    auto& draw=draws[j++];
+                    const auto type=D3DPRIMITIVETYPE(op->a);
+                    if (op->kind==Kind::Indexed)
+                        draw={type,std::bit_cast<INT>(op->values.b),op->values.c,args[0],args[1],args[2],0,true};
+                    else draw={type,0,0,0,op->values.b,op->values.c,0,false};
+                    cursor.error=cursor.Check(draw,position+n);
+                    ++seen;
+                    break;
+                }
+                default: break;
+                }
+                if (cursor.error) return false;
                 code[n++]=resolve && state.Reuse(*op,data+at) ? nullptr : op;
-                draws+=op->Draws();
                 at+=op->Extra();
             }
-            return n==count;
+            return n==count && j==draw_count;
         }
         static HRESULT Execute_Sky(Tape::Playback& out,Command* command,IDirect3DDevice9* device) noexcept {
             auto& r=out.result;
@@ -267,12 +300,14 @@ class Transparent_Pass {
             const auto& stream=*static_cast<const Sky_Run*>(command);
             ++r.pass_runs;
             r.pass_bytes+=unsigned(sizeof(Sky_Run))+stream.size;
+            unsigned j=0;
             for (unsigned i=0;i<stream.count;++i) {
                 ++r.pass_ops;
                 const auto* op=stream.code[i];
                 if (!op) { ++r.pass_reused; continue; }
                 if (op->Draws() && !r.first) r.first=Stamp();
-                const auto hr=op->Apply(device,reinterpret_cast<const std::byte*>(op+1));
+                const auto hr=op->Draws() ? stream.draws[j++].Submit(device,receipt.completed)
+                                          : op->Apply(device,reinterpret_cast<const std::byte*>(op+1));
                 if (op->Draws()) {
                     out.Note_Draw(hr);
                     ++r.pass_draws;
@@ -299,7 +334,13 @@ class Transparent_Pass {
     static bool Append(Op op,const void* payload=nullptr,unsigned bytes=0) noexcept {
         auto* p=current;
         auto* t=capturing;
-        if (!p || !t || t!=p->tape || t->serial!=p->serial) return false;
+        const bool local=p && t && t==p->tape && t->serial==p->serial;
+        // An untyped bind between two runs would leave the cursor stale.
+        // A reservation failure in the sky pass itself rejects at Seal.
+        if (t && t->sky_uploads && (!local || !Sky_Phase(p->phase)) &&
+            (op.kind==Kind::Stream || op.kind==Kind::Indices || op.kind==Kind::Frequency ||
+             op.kind==Kind::Fvf || op.kind==Kind::Declaration)) t->sky_uploads->invalid=true;
+        if (!local) return false;
         auto* run=static_cast<Run*>(t->transparent);
         if (run && !t->Last_Reservation(run->data,run->size)) run=nullptr;
         const bool sky=t->sky_pass && Sky_Phase(p->phase);
@@ -358,6 +399,9 @@ class Transparent_Pass {
         if (!run) {
             if (sky) {
                 run=::new(cursor) Sky_Run(cursor+header,p->phase,p->phase!=sky_layer && resolve_states,static_cast<Sky_Run*>(t->sky_sorted));
+                auto* typed=static_cast<Sky_Run*>(run);
+                typed->position=t->count+1;
+                typed->meshes=t->meshes;
                 t->sky_sorted=run;
             } else run=::new(cursor) Run(cursor+header,p->phase,p->phase && p->phase!=hud && resolve_states);
             run->sorted_state=!p->phase;
@@ -375,7 +419,11 @@ class Transparent_Pass {
         auto* record=::new(cursor) Op(op);
         if (bytes) std::memcpy(cursor+sizeof(Op),payload,bytes);
         run->size+=total;
-        if (sky) ++static_cast<Sky_Run*>(run)->count;
+        if (sky) {
+            auto* typed=static_cast<Sky_Run*>(run);
+            ++typed->count;
+            typed->draw_count+=op.Draws();
+        }
         ++t->count;
         if (publish) publish->entries[slot]=record;
         if (p->phase==hud) ++t->result.overlay.recorded;
@@ -407,32 +455,54 @@ public:
     // register patches. Keep the encoded commands for a whole-group
     // fallback. No previous display or particle task is consulted here.
     class Sky {
-        Sky_Run* tail=nullptr;
+        Sky_Run* first=nullptr;
         unsigned draws=0,ops=0,runs=0;
     public:
+        sky_fetch::Catalogue uploads;
         bool Seal(Tape& tape,unsigned expected_ops,unsigned expected_draws) noexcept {
-            tail=static_cast<Sky_Run*>(std::exchange(tape.sky_sorted,nullptr));
-            draws=expected_draws;
-            if (expected_ops>2048 || draws>expected_ops) return false;
-            for (auto* run=tail;run;run=run->prior_run) {
+            auto* tail=static_cast<Sky_Run*>(std::exchange(tape.sky_sorted,nullptr));
+            if (expected_ops>2048 || expected_draws>expected_ops) return false;
+            // This private index must follow physical playback order.
+            // The tape's execution and destruction links never change.
+            while (tail) {
+                auto* run=tail;
+                tail=run->prior_run;
                 if (++runs>128 || !run->count || run->count>expected_ops-ops) return false;
                 ops+=run->count;
+                draws+=run->draw_count;
+                run->prior_run=first;
+                first=run;
             }
-            if (ops!=expected_ops) return false;
+            if (ops!=expected_ops || draws!=expected_draws) return false;
             if (!ops) return true;
             auto** cursor=tape.Optional<const Op*>(ops);
-            if (!cursor) return false;
-            for (auto* run=tail;run;run=run->prior_run) {
+            auto* output=draws ? tape.Optional<sky_fetch::Draw>(draws) : nullptr;
+            if (!cursor || (draws && !output)) return false;
+            for (auto* run=first;run;run=run->prior_run) {
                 run->code=cursor;
                 cursor+=run->count;
+                if (run->draw_count) {
+                    run->draws=output;
+                    output+=run->draw_count;
+                }
             }
             return true;
         }
         bool Compile(Tape::Result::Sky_Sorted& receipt) const noexcept {
             unsigned seen=0;
-            for (auto* run=tail;run;run=run->prior_run)
-                if (!run->Compile(seen)) return false;
+            sky_fetch::Cursor cursor{uploads};
+            if (uploads.invalid) { receipt.fetch_error=sky_fetch::Cursor::Uploads; return false; }
+            for (auto* run=first;run;run=run->prior_run)
+                if (!run->Compile(cursor,seen)) {
+                    receipt.fetch_error=cursor.error;
+                    return false;
+                }
             if (seen!=draws) return false;
+            receipt.uploads=uploads.count;
+            receipt.dynamic=cursor.dynamic;
+            receipt.screen=cursor.screen;
+            receipt.quads=cursor.quads;
+            receipt.indexed=cursor.indexed;
             receipt.runs=runs;
             receipt.ops=ops;
             receipt.draws=draws;

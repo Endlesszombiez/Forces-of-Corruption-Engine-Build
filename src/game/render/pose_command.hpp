@@ -9,7 +9,8 @@ struct Sky_Fixed_Draw {
     frames::Mesh mesh;
     rigid::Id id;
     template<class Device> HRESULT Submit(Device* device,frames::Tape::Result& stats) const noexcept {
-        const auto hr=mesh.Submit(device);
+        const auto hr=stats.sky_sorted.ready && !frames::Tape::Playback::In_Range()
+            ? mesh.Submit_View(device,mesh.constants,true,true) : mesh.Submit(device);
         if (SUCCEEDED(hr)) {
             Record_World_Draw(stats,id);
             ++stats.sky_fixed;
@@ -61,7 +62,7 @@ struct Pose_Camera {
 struct Sky_Pass {
     using Tape=frames::Tape;
     static constexpr unsigned limit=32;
-    enum Status : unsigned { Open=1, Ready, Incomplete, Capacity, Identity, Pose, Layout, Untyped, Nested };
+    enum Status : unsigned { Open=1, Ready, Incomplete, Capacity, Identity, Pose, Layout, Untyped, Nested, Fetch };
     struct Patch {
         float matrix[16];
         unsigned offset;
@@ -108,7 +109,9 @@ struct Sky_Pass {
             if (pos) std::memcpy(upload,mesh.constants,pos*sizeof(float));
             std::memcpy(upload+pos,output->matrix,64);
             if (end>pos+16) std::memcpy(upload+pos+16,mesh.constants+pos+16,(end-pos-16)*sizeof(float));
-            const auto hr=mesh.Submit(device,upload);
+            // Cache hits on ACT cannot stand in for the first binding
+            // on graphics, including after a primitive or a fixed mesh.
+            const auto hr=mesh.Submit_View(device,upload,true,true);
             if (SUCCEEDED(hr)) {
                 ++stats.sky_compiled;
                 ++stats.pose_draws;
@@ -140,17 +143,32 @@ struct Sky_Pass {
             const auto result=entries[i]->Compile();
             if (result!=Ready) return result;
         }
-        return sorted.Compile(out.result.sky_sorted) ? Ready : Layout;
+        if (!sorted.Compile(out.result.sky_sorted))
+            return out.result.sky_sorted.fetch_error ? Fetch : Layout;
+        return Ready;
     }
     struct Prepare {
         const Sky_Pass* plan;
-        HRESULT operator()(Tape::Playback& out,IDirect3DDevice9*) const noexcept {
+        HRESULT operator()(Tape::Playback& out,IDirect3DDevice9* device) const noexcept {
             out.result.sky_sorted={};
             out.result.sky_planned=plan->used;
             out.result.sky_begin=frames::Stamp();
             out.result.sky_status=plan->Check(out);
+            // State blocks may restore an external stream frequency. Inspect
+            // actual state here on graphics, before any program draw runs.
+            auto& stream=out.result.sky_sorted;
+            HRESULT hr=S_OK;
+            if (stream.ready && stream.draws) {
+                UINT frequency=0;
+                hr=device ? device->GetStreamSourceFreq(0,&frequency) : D3DERR_INVALIDCALL;
+                if (FAILED(hr) || frequency!=1) {
+                    stream={};
+                    stream.fetch_error=frames::sky_fetch::Cursor::Binding;
+                    out.result.sky_status=Fetch;
+                }
+            }
             out.result.sky_end=frames::Stamp();
-            return S_OK;
+            return hr==D3DERR_DEVICELOST || hr==D3DERR_DEVICENOTRESET ? hr : S_OK;
         }
     };
     static void Begin(Tape& tape) noexcept {
@@ -176,6 +194,7 @@ struct Sky_Pass {
         plan->before=tape.packed;
         plan->legacy=tape.legacy_meshes;
         tape.sky_pass=plan;
+        tape.sky_uploads=&plan->sorted.uploads;
     }
     static void Reject_Mesh(Tape& tape) noexcept {
         if (tape.sky_pass && tape.sky_pass->status==Open) tape.sky_pass->status=Incomplete;
@@ -187,6 +206,7 @@ struct Sky_Pass {
     }
     static void Seal(Tape& tape,bool complete=true) noexcept {
         tape.sky_collecting=false;
+        tape.sky_uploads=nullptr;
         auto* plan=std::exchange(tape.sky_pass,nullptr);
         if (!plan || plan->status!=Open) return;
         if (!complete || tape.generation!=plan->generation || tape.frame!=plan->frame ||

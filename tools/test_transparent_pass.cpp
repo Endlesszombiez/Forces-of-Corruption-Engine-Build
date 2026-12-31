@@ -32,10 +32,12 @@ struct Texture {
 
 constexpr float constants[]{1,2,3,4,5,6,7,8};
 constexpr DWORD fvf=D3DFVF_XYZ|D3DFVF_DIFFUSE;
+constexpr DWORD sky_fvf=fvf|D3DFVF_TEX1;
 struct Device {
     void** vptr=slots;
     void* slots[119]{};
-    Texture texture;
+    Texture texture,vertices;
+    IDirect3DVertexBuffer9* Buffer() { return reinterpret_cast<IDirect3DVertexBuffer9*>(&vertices); }
     IDirect3DBaseTexture9* bound=nullptr;
     unsigned n=0,draws=0,fail=0;
     bool fail_state=false;
@@ -89,8 +91,12 @@ struct Device {
         CHECK(!d->depth && d->bound==d->texture.Ptr());
         return d->Draw('I');
     }
+    static HRESULT STDMETHODCALLTYPE Stream(Device* d,UINT slot,IDirect3DVertexBuffer9* data,UINT offset,UINT stride) {
+        CHECK(!slot && data==d->Buffer() && d->vertices.refs==2 && !offset && stride==24);
+        return S_OK;
+    }
     static HRESULT STDMETHODCALLTYPE Fvf(Device* d,DWORD format) {
-        CHECK(format==fvf);
+        CHECK(format==(d->vertices.refs==2 ? sky_fvf : fvf));
         d->Mark('F');
         return d->fail_state ? E_INVALIDARG : S_OK;
     }
@@ -114,6 +120,7 @@ struct Device {
         slots[82]=reinterpret_cast<void*>(&Indexed);
         slots[89]=reinterpret_cast<void*>(&Fvf);
         slots[94]=reinterpret_cast<void*>(&Vertex);
+        slots[100]=reinterpret_cast<void*>(&Stream);
         slots[109]=reinterpret_cast<void*>(&Pixel);
     }
 };
@@ -172,6 +179,87 @@ void RecordWorld(Tape& tape,Device& d) {
     CHECK(d.texture.refs>=2 && !d.n);
 }
 
+void SkyRanges() {
+    using namespace sky_fetch;
+    std::byte vb[24*8]{},screen[32]{};
+    std::uint16_t ib[]{0,2,3,4,4,5,2};
+    unsigned quad=0,layout=0;
+    Catalogue page;
+    page.managed={&quad,screen,&layout};
+    CHECK(page.Add(vb,vb,2,0,96,D3DLOCK_DISCARD,false)==1);
+    CHECK(page.Add(ib,ib,4,0,sizeof ib,D3DLOCK_DISCARD,true)==2);
+    CHECK(page.Add(vb,vb+120,6,120,72,D3DLOCK_NOOVERWRITE,false)==3);
+    CHECK(page.Add(vb,vb,8,48,48,D3DLOCK_DISCARD,false)==4);
+    CHECK(!page.Find(0,vb,false,0,1) && !page.Find(1,vb,true,0,1));
+    CHECK(page.Find(3,vb,false,12,84)==vb+12 && page.Find(3,vb,false,120,72)==vb+120);
+    CHECK(!page.Find(3,vb,false,95,26) && !page.Find(3,vb,false,96,1));
+    CHECK(!page.Find(4,vb,false,0,1) && !page.Find(4,vb,false,120,1));
+    CHECK(page.Find(4,vb,false,48,48)==vb && !page.Find(5,vb,false,48,1));
+    Draw call{D3DPT_TRIANGLELIST,-2,2,4,1,2,0,true};
+    auto indexed=[&]() {
+        Cursor c{page};
+        c.stream=vb;
+        c.indices=ib;
+        c.stride=24;
+        c.format=sky_fvf;
+        return c;
+    };
+    auto c=indexed();
+    CHECK(c.Check(call,1)==Cursor::VertexRange);
+    CHECK(c.Check(call,3)==Cursor::IndexRange);
+    CHECK(c.Check(call,5)==Cursor::None && c.dynamic==1 && c.indexed==1 && call.uploads==2);
+    CHECK(call.Submit(nullptr,1)==D3DERR_INVALIDCALL && call.Submit(nullptr,3)==D3DERR_INVALIDCALL);
+    CHECK(c.Check(call,6)==Cursor::Uploads);
+    CHECK(c.Check(call,5)==Cursor::Uploads);
+    c.Begin(1);
+    CHECK(c.Check(call,7)==Cursor::Binding);
+    CHECK(indexed().Check(call,9)==Cursor::VertexRange);
+    auto other=call;
+    other.start=0;
+    CHECK(indexed().Check(other,5)==Cursor::IndexValue);
+    other=call;
+    other.start=2;
+    CHECK(indexed().Check(other,5)==Cursor::IndexRange);
+    other=call;
+    other.base=-3;
+    CHECK(indexed().Check(other,5)==Cursor::VertexRange);
+    other=call;
+    other.count=UINT32_MAX;
+    CHECK(indexed().Check(other,5)==Cursor::Topology);
+    auto offset=indexed();
+    offset.offset=UINT32_MAX-23;
+    offset.stride=UINT32_MAX;
+    CHECK(offset.Check(call,5)==Cursor::Layout);
+    offset.stride=24;
+    CHECK(offset.Check(call,7)==Cursor::VertexRange);
+    auto static_ib=indexed();
+    static_ib.indices=&quad;
+    CHECK(static_ib.Check(call,5)==Cursor::IndexRange);
+    other={D3DPT_TRIANGLELIST,0,0,4,0,2,0,true};
+    CHECK(static_ib.Check(other,7)==Cursor::None && static_ib.quads==1 && !static_ib.indexed);
+    Cursor post{page};
+    post.stream=screen;
+    post.stride=8;
+    other={D3DPT_TRIANGLESTRIP,0,0,0,0,2,0,false};
+    CHECK(post.Check(other,1)==Cursor::Layout);
+    post.layout=&layout;
+    CHECK(post.Check(other,3)==Cursor::None && post.screen==1 && !post.dynamic);
+    other.start=1;
+    CHECK(post.Check(other,5)==Cursor::Layout);
+    for (unsigned fault=0;fault<7;++fault) {
+        auto invalid=page;
+        const auto order=fault==0 ? 7u : 9u;
+        const auto start=fault==1 ? 95u : fault==2 ? UINT32_MAX : 96u;
+        const auto flags=fault==3 ? 0u : D3DLOCK_NOOVERWRITE;
+        const void* buffer=fault==4 ? static_cast<void*>(screen) : vb;
+        CHECK(!invalid.Add(buffer,fault==5 ? nullptr : vb,order,start,24,flags,fault==6));
+        CHECK(invalid.invalid && !invalid.Find(4,vb,false,48,48));
+    }
+    Catalogue full;
+    for (unsigned n=1;n<=Catalogue::limit;++n) CHECK(full.Add(vb,vb,n,0,96,D3DLOCK_DISCARD,false)==n);
+    CHECK(!full.Add(vb,vb,Catalogue::limit+1,0,96,D3DLOCK_DISCARD,false) && full.invalid);
+}
+
 void SkyStream() {
     Pass::enabled=Pass::resolve_states=true;
     for (unsigned fault=0;fault<5;++fault) {
@@ -180,22 +268,33 @@ void SkyStream() {
         Begin(*packet,d);
         engine::graphics::mesh_world::Sky_Pass plan{};
         packet->sky_pass=&plan;
+        auto& sorted=plan.sorted;
+        const unsigned bytes=(fault==1 ? 4u : 5u)*24;
+        auto* data=static_cast<unsigned char*>(packet->Space(bytes));
+        CHECK(data);
+        std::memset(data,31,bytes);
+        CHECK(sorted.uploads.Add(d.Buffer(),data,packet->count+1,0,bytes,D3DLOCK_DISCARD,false)==1);
+        CHECK(packet->Push("Upload",[data,bytes](Tape::Playback& out,IDirect3DDevice9*) noexcept {
+            CHECK(*data==31 && data[bytes-1]==31);
+            if (out.result.sky_sorted.ready) ++out.result.sky_sorted.completed;
+            return S_OK;
+        }));
         {
             Pass layer(Pass::Sky_Layer{true});
-            CHECK(Pass::Fvf(fvf) && Pass::Fvf(fvf));
+            CHECK(Pass::Stream(0,d.Buffer(),0,24));
+            CHECK(Pass::Fvf(sky_fvf) && Pass::Fvf(sky_fvf));
             Pass pass(8);
             CHECK(Pass::Render(D3DRS_ZWRITEENABLE,1));
             CHECK(Pass::Texture(2,d.texture.Ptr()));
-            CHECK(Pass::Fvf(fvf) && Pass::Fvf(fvf));
+            CHECK(Pass::Fvf(sky_fvf) && Pass::Fvf(sky_fvf));
             CHECK(Pass::Draw(D3DPT_TRIANGLESTRIP,1,2));
             CHECK(packet->Push("Cut",[&d](IDirect3DDevice9*) noexcept { d.Mark('C');return S_OK; }));
-            CHECK(Pass::Fvf(fvf));
+            CHECK(Pass::Fvf(sky_fvf));
             CHECK(Pass::Texture(2,d.texture.Ptr()));
             CHECK(Pass::Draw(D3DPT_TRIANGLESTRIP,1,2));
         }
         packet->sky_pass=nullptr;
-        Pass::Sky sorted;
-        CHECK(sorted.Seal(*packet,10,fault==1 ? 1 : 2));
+        CHECK(sorted.Seal(*packet,11,2));
         End(*packet,d);
         CHECK(d.texture.refs==3);
         if (fault!=2) CHECK(sorted.Compile(packet->result.sky_sorted)==(fault!=1));
@@ -208,9 +307,12 @@ void SkyStream() {
         CHECK(bool(r.errors)==(fault>=3) && r.pass_reused==(fault==3 ? 0u : 1u));
         CHECK(r.sky_sorted.submitted==(fault==0 ? 2u : fault==4 ? 1u : 0u));
         CHECK(r.sky_sorted.runs==(fault==1 || fault==2 ? 0u : 3u));
-        CHECK(d.texture.refs==3);
+        CHECK(r.sky_sorted.fetch_error==(fault==1 ? sky_fetch::Cursor::VertexRange : 0u));
+        CHECK(r.sky_sorted.uploads==(fault==1 || fault==2 ? 0u : 1u));
+        CHECK(r.sky_sorted.completed==r.sky_sorted.uploads && r.sky_sorted.dynamic==2*r.sky_sorted.uploads);
+        CHECK(d.texture.refs==3 && d.vertices.refs==2);
         packet->Clear();
-        CHECK(d.texture.refs==1);
+        CHECK(d.texture.refs==1 && d.vertices.refs==1);
     }
 }
 
@@ -493,6 +595,7 @@ void Admission() {
 
 int main() {
     Admission();
+    SkyRanges();
     SkyStream();
     OverlayReplay();
     OrderedReplay();

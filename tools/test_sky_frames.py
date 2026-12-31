@@ -90,6 +90,22 @@ class SkyFrames(unittest.TestCase):
             'tick_worlds=4', 'tick_worlds=6').replace(
             'Fork replay', line + row + 'Fork replay') + tick()
         self.assertEqual(validate(log)['stream_draws'], 2)
+        self.assertNotIn('fetch_frames', validate(log))
+        record = ('Fork sky fetch sync=123 serial=1 generation=4 uploads=2 completed=2 dynamic=2 '
+                  'screen=0 quads=1 indexed=1 error=0\n')
+        current = log.replace('streams=1', 'streams=2').replace(row, record + row)
+        totals = validate(current)
+        self.assertEqual([totals['fetch_' + k] for k in ('frames', 'completed', 'dynamic', 'indexed')], [1, 2, 2, 1])
+        for bad in ['', record * 2, record.replace('sync=123', 'sync=124'), record.replace('generation=4', 'generation=5'),
+                    record.replace('serial=1', 'serial=0'), record.replace('completed=2', 'completed=1'),
+                    record.replace('uploads=2 completed=2', 'uploads=1 completed=1'),
+                    record.replace('uploads=2 completed=2', 'uploads=33 completed=33'),
+                    record.replace('screen=0', 'screen=1'), record.replace('error=0', 'error=1'),
+                    record.replace('indexed=1', 'indexed=2')]:
+            with self.assertRaises(RuntimeError):
+                validate(current.replace(record, bad))
+        with self.assertRaises(RuntimeError):
+            validate(current.replace('streams=2', 'streams=1'))
         for bad in ['', row + row, row.replace('issued=3', 'issued=2'), row.replace('generation=4', 'generation=5'),
                     row.replace('first=345', 'first=309'), row.replace('submitted=2', 'submitted=1'),
                     row.replace('ops=20', 'ops=2049'), row.replace('sync=123', 'sync=124')]:
@@ -118,6 +134,17 @@ class SkyFrames(unittest.TestCase):
         native = validate(log.replace('compiled=5 status=2', 'compiled=0 status=7').replace(
             'count=4', 'count=1').replace(facing, ''))
         self.assertEqual((native['program_layout'], native['compiled']), (1, 0))
+        record = ('Fork sky fetch sync=123 serial=1 generation=4 uploads=0 completed=0 dynamic=0 '
+                  'screen=0 quads=0 indexed=0 error=4\n')
+        failed = log.replace('compiled=5 status=2', 'compiled=0 status=10').replace('count=4', 'count=1').replace(
+            facing, record).replace('finish=310', 'finish=310 streams=2')
+        totals = validate(failed)
+        self.assertEqual(totals['fetch_error_vertex_range'], 1)
+        self.assertNotIn('fetch_frames', totals)
+        for bad in ['', record.replace('error=4', 'error=0'), record.replace('error=4', 'error=8'),
+                    record.replace('dynamic=0', 'dynamic=1')]:
+            with self.assertRaises(RuntimeError):
+                validate(failed.replace(record, bad))
         with self.assertRaises(RuntimeError):
             validate(log.replace('compiled=5 status=2', 'compiled=0 status=7'))
         for bad in [line + line, line.replace('compiled=5', 'compiled=4'), line.replace('status=2', 'status=8'),

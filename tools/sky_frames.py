@@ -14,9 +14,11 @@ GEOMETRY = schema('sky geometry', 'sync serial generation bound submitted first 
 POSE = schema('sky draws', 'sync serial generation count')
 FIXED = schema('sky fixed', 'sync serial generation count')
 PROGRAM = schema('sky program', 'sync serial generation planned compiled status begin finish')
-PROGRAM = re.compile(PROGRAM.pattern + r'(?: streams=1)?')
+PROGRAM = re.compile(PROGRAM.pattern + r'(?: streams=[12])?')
 SORTED = schema('sky sorted', 'sync serial generation runs ops draws issued submitted first last')
-STATUS = ('', 'open', 'ready', 'incomplete', 'capacity', 'identity', 'pose', 'layout', 'untyped', 'nested')
+STATUS = ('', 'open', 'ready', 'incomplete', 'capacity', 'identity', 'pose', 'layout', 'untyped', 'nested', 'fetch')
+FETCH = schema('sky fetch', 'sync serial generation uploads completed dynamic screen quads indexed error')
+ERRORS = ('', 'uploads', 'binding', 'topology', 'vertex_range', 'index_range', 'index_value', 'layout')
 FACING = schema('sky facing', 'sync serial generation projected relative fallback')
 ROUTES = schema('sky routes', 'serial issued retired accepted tasks dirty missing changed unmatched overflow')
 MATERIALS = schema('sky materials', 'serial bound unique shared values direct misses applied clean refreshed '
@@ -81,14 +83,14 @@ def validate(log):
                     and row['entries'] <= row['parts'] <= 512, 'Invalid ' + line)
             pages[row['sync']] = row
         elif line.startswith(('Fork sky inputs', 'Fork sky geometry', 'Fork sky draws', 'Fork sky fixed', 'Fork sky facing',
-                               'Fork sky lease', 'Fork sky routes', 'Fork sky materials', 'Fork sky program', 'Fork sky sorted')):
+                               'Fork sky lease', 'Fork sky routes', 'Fork sky materials', 'Fork sky program', 'Fork sky sorted', 'Fork sky fetch')):
             kind = line.split()[2]
             pattern = dict(inputs=INPUTS, geometry=GEOMETRY, draws=POSE, fixed=FIXED, facing=FACING, lease=LEASE,
-                           routes=ROUTES, materials=MATERIALS, program=PROGRAM, sorted=SORTED).get(kind)
+                           routes=ROUTES, materials=MATERIALS, program=PROGRAM, sorted=SORTED, fetch=FETCH).get(kind)
             require(pattern and pattern.fullmatch(line) and kind not in pending, 'Malformed or duplicate ' + line)
             if not pending and kind in ('inputs', 'lease'):
                 presented = False
-            require(presented == (kind in ('geometry', 'draws', 'fixed', 'facing', 'program', 'sorted')), 'Misplaced ' + line)
+            require(presented == (kind in ('geometry', 'draws', 'fixed', 'facing', 'program', 'sorted', 'fetch')), 'Misplaced ' + line)
             pending[kind] = fields(line)
         elif line.startswith('Fork scene miss ') and line.endswith(' reason=resource_write'):
             write = fields(line)
@@ -147,8 +149,30 @@ def validate(log):
             program = pending.get('program')
             stream = pending.get('sorted')
             require(not stream or program and program.get('streams'), 'Orphan sky stream')
+            fetch = pending.get('fetch')
+            require(not fetch or program and program.get('streams') == 2, 'Orphan sky fetch')
             if program:
                 status = check_program(f, g, program)
+                require(status != 'fetch' or fetch, 'Unexplained sky fetch rejection')
+                if program.get('streams') == 2:
+                    require(bool(fetch) == (status in ('ready', 'fetch')), 'Missing or unexpected sky fetch')
+                if fetch:
+                    require(fetch['sync'] == f['sync'] and fetch['generation'] == f['generation'],
+                            'Wrong sky fetch identity')
+                    if status == 'fetch':
+                        require(0 < fetch['error'] < len(ERRORS) and not any(
+                            fetch[k] for k in ('uploads', 'completed', 'dynamic', 'screen', 'quads', 'indexed')),
+                            'Invalid rejected sky fetch')
+                        totals['fetch_error_' + ERRORS[fetch['error']]] += 1
+                    else:
+                        require(stream and not fetch['error'] and fetch['uploads'] == fetch['completed'] <= 32
+                                and fetch['dynamic'] + fetch['screen'] == stream['submitted']
+                                and fetch['quads'] + fetch['indexed'] <= fetch['dynamic']
+                                and bool(fetch['dynamic']) + bool(fetch['indexed']) <= fetch['uploads'],
+                                'Incomplete sky fetch')
+                        totals['fetch_frames'] += 1
+                        for key in ('completed', 'dynamic', 'screen', 'quads', 'indexed'):
+                            totals['fetch_' + key] += fetch[key]
                 if program.get('streams'):
                     require(bool(stream) == (status == 'ready'), 'Missing or rejected sky stream')
                     if stream:

@@ -3,6 +3,7 @@
 #include "overlay_snapshot.hpp"
 #include "frame_handoff.hpp"
 #include "frame_upload.hpp"
+#include "sky_fetch.hpp"
 #include "view_upload.hpp"
 #include "upload_sequence.hpp"
 #include <cstring>
@@ -95,11 +96,19 @@ struct Upload_Command {
     const void* frozen;
     std::unique_ptr<std::byte[]> adopted;
     bool shared=false;
+    unsigned sky_ordinal=0;
     HRESULT Run(frames::Tape::Result* stats) const noexcept {
         return frames::view_upload::Replay(buffer.Get(),offset,bytes,flags,
             adopted ? adopted.get() : frozen,batch,stats,shared);
     }
-    HRESULT operator()(frames::Tape::Playback& out,IDirect3DDevice9*) const noexcept { return Run(&out.result); }
+    HRESULT operator()(frames::Tape::Playback& out,IDirect3DDevice9*) const noexcept {
+        auto& stream=out.result.sky_sorted;
+        if (!sky_ordinal || !stream.ready || frames::Tape::Playback::In_Range()) return Run(&out.result);
+        if (sky_ordinal!=stream.completed+1 || sky_ordinal>stream.uploads) return D3DERR_INVALIDCALL;
+        const auto hr=Run(&out.result);
+        if (SUCCEEDED(hr)) ++stream.completed;
+        return hr;
+    }
     HRESULT operator()(IDirect3DDevice9*) const noexcept { return Run(nullptr); }
 };
 
@@ -107,6 +116,14 @@ template<class Command>
 HRESULT Record_Upload(const char* method,const void* frozen,unsigned bytes,effects::Batch batch,
                       unsigned styles,Command&& command) noexcept {
     auto* tape=frames::capturing;
+    // A failed reservation drains an unsealed prefix. Only a completed
+    // program can ever consult this entry or credit its successful unlock.
+    if (tape && tape->sky_uploads) {
+        constexpr bool index=std::is_same_v<Command,Upload_Command<IDirect3DIndexBuffer9>>;
+        static_assert(index || std::is_same_v<Command,Upload_Command<IDirect3DVertexBuffer9>>);
+        command.sky_ordinal=tape->sky_uploads->Add(command.buffer.Get(),frozen,tape->count+1,
+            command.offset,bytes,command.flags,index);
+    }
     const auto hr=frames::Record(method,std::forward<Command>(command));
     if (!tape || frames::capturing!=tape) ++frames::body_revision;
     // Record can flush and execute inline. In that case an adopted payload
@@ -172,6 +189,7 @@ HRESULT End_Upload(Buffer* buffer,const char* method,const void* released=nullpt
     std::unique_ptr<std::byte[]> scratch(data);
     const auto styles=staged ? staged->used : 0u;
     if (auto* tape=frames::capturing; tape && tape->view_open) {
+        if (tape->sky_uploads) tape->sky_uploads->invalid=true;
         auto share=[&](const void* frozen,effects::Batch batch) noexcept {
             return tape->Push(method,Upload_Command<Buffer>{buffer,offset,bytes,flags,batch,frozen,{},true});
         };
@@ -308,6 +326,8 @@ struct Stream_Upload {
     }
 };
 void Track_Body(frames::Tape& tape,const void* buffer,unsigned offset,unsigned bytes,DWORD& flags) noexcept {
+    // Overlay expansion writes directly on graphics, outside Record_Upload.
+    if (tape.sky_uploads) tape.sky_uploads->invalid=true;
     if (!tape.body.open) return;
     using Action=frames::Upload_Sequence::Action;
     const auto action=body_uploads.Commit(tape.serial,buffer,offset,bytes,flags==D3DLOCK_DISCARD);
