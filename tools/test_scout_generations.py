@@ -156,6 +156,17 @@ class ScoutGenerations(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 tactical_snapshots(bad)
 
+    def test_sky_generation(self):
+        from scout_generations import tactical_snapshots
+        from test_endpoint_assets import VALID
+        end = transition('mode_pop', 'after', 5, 2)
+        report = LOAD + VALID + end
+        pin = 'Fork sky materials serial=1 bound=1\n'
+        for bad in [pin + report, report + pin, LOAD + pin + VALID + end,
+                    LOAD + 'Fork sky program sync=123 serial=1 generation=3 planned=0\n' + VALID + end]:
+            with self.assertRaises(RuntimeError):
+                tactical_snapshots(bad)
+
     def test_display_admission(self):
         from scout_generations import tactical_snapshots
         from test_endpoint_assets import VALID, DRAW

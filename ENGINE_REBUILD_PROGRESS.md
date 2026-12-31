@@ -2271,3 +2271,8 @@ python -B tools/test_battle_distribution.py "$game" "$orders" --count 72 --worke
 * Extended tools/test_frame_channel.cpp to track both sky page weak references after dropping the tick publication, while graphics is stalled, after CPU join, during three-slot saturation, after single-slot reclamation, on failed GPU marker and retry. Native execution pending alongside 22686f5. Hold still active.
 
 * PASS build/20261231T1413-sky-offline.log 232 Python tests. Added timestamps around graphics preparation only. Validate identity and interval ordering before the first shared draw, count time intersecting tick N+1 and expose it on endpoint_timeline.py. Reject partial compiled receipts. Older logs remain readable without inferring new coverage. No native claims, foreground lane still reserved.
+
+### Campaign rendering boundaries | offline only
+
+* Added tactical generation checks for sky publications, task retirement, materials and graphics program receipts in scout_generations.tactical_snapshots and tactical_restore. For a native restore include the bootstrap display in sky lifetime checks only. Continue excluding it from all admission evidence. The campaign timeline now checks the complete battle segment through the same verifier.
+* PASS build/20261231T1415-sky-offline.log 233 Python tests. Rechecked actual hijekkf_, 0tehmxfy and rollback l9p03qz9 (254, 246 and 247 shared sky displays) plus ks5kms8z (2156 shared, 30 resource misses and 602 displays without sky inputs). Each rejected an out-of-mode prefix and suffix and a corrupt geometry generation field in memory. These are retained logs on previous builds. Native validation of 154909b still pending the foreground handoff.

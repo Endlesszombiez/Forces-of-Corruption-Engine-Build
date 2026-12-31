@@ -143,7 +143,9 @@ def main():
                        f"Native batches on this display totaled {hud['cold'] + hud['capacity'] + hud['unsafe']}.</p>")
     if 'Fork sky geometry sync=' in game:
         from sky_frames import check_geometry, check_program, validate as check_sky
-        if not args.campaign:
+        if args.restored_from:
+            print('Sky coverage including bootstrap', restore['sky'])
+        elif not args.campaign:
             print('Sky coverage', check_sky(log))
         if re.search(r'^Fork sky geometry sync=\d+ serial=' + str(serial) + r' ', game, re.M):
             sky = receipt('sky geometry')

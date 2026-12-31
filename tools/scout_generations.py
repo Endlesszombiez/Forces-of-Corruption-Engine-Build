@@ -266,6 +266,26 @@ def display_admissions(report: str, *, galaxy=False) -> dict:
     return dict(admitted=len(admitted), matched=matched, closed=closed, example=example)
 
 
+def _sky_generation(lines, begin, end, generation):
+    """Sky data can precede the restore callback but never the native load."""
+    from test_vulkan import require
+    found = False
+    for i, line in enumerate(lines):
+        if not line.startswith(('Fork sky page ', 'Fork sky inputs ', 'Fork sky lease ', 'Fork sky materials ',
+                                'Fork sky routes ', 'Fork sky program ', 'Fork sky geometry ', 'Fork sky fixed ',
+                                'Fork sky draws ', 'Fork sky facing ')):
+            continue
+        require(begin < i < end, 'Sky publication outside tactical mode')
+        if line.startswith(('Fork sky program ', 'Fork sky geometry ', 'Fork sky fixed ',
+                            'Fork sky draws ', 'Fork sky facing ')):
+            require(f' generation={generation} ' in line + ' ', 'Wrong sky generation')
+        found |= line.startswith(('Fork sky geometry ', 'Fork sky materials ', 'Fork sky program '))
+    if found:
+        from sky_frames import validate
+        return validate('\n'.join(lines[begin + 1:end]))
+    return None
+
+
 def tactical_snapshots(report: str, *, require_admission=False) -> dict:
     """Join endpoint receipts only inside the verified battle generation."""
     from endpoint_assets import coverage
@@ -285,6 +305,9 @@ def tactical_snapshots(report: str, *, require_admission=False) -> dict:
     battle = '\n'.join(lines[begin+1:end])
     movies = movie_transitions(battle)
     proof = dict(coverage(battle), movie_transitions=movies)
+    sky = _sky_generation(lines, begin, end, generation)
+    if sky is not None:
+        proof['sky'] = sky
     if require_admission:
         proof['admissions'] = display_admissions(battle)
     return proof
@@ -585,6 +608,11 @@ def tactical_restore(report: str) -> dict:
     require(summary['retired'] == {generation: len(replays)}, 'Unmatched restored retirement')
     summary['after_load'] = summary.pop('battle_presented')
     summary['snapshots'] = coverage(battle)
+    sky = _sky_generation(lines, loaded, close[0], generation)
+    if sky is not None:
+        # Includes the first restored display for lifetime checks only.
+        # Only post-bootstrap admissions can witness simulation overlap.
+        summary['sky'] = sky
     summary['admissions'] = display_admissions(battle)
     require(summary['admissions']['example']['present_id'] in
             {int(pid) for pid, i in replays.items() if i < done}, 'No in-battle restored admission')
