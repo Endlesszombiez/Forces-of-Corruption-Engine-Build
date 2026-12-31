@@ -226,6 +226,24 @@ void Submitted_Bounds() {
     assert(collect.Cut(prefix) && prefix.low[0]==6 && prefix.high[0]==10);
     Sample::Submit(&owner,distant,extent);
     assert(!collect.Cut(prefix));
+    {
+        Sample closed(&owner);
+        Limits batch;
+        assert(!closed.Close(batch) && !closed.Cut(batch,true));
+        Sample::Submit(&owner,center,extent);
+        assert(closed.Cut(batch,true) && !closed.Cut(batch,true));
+        Sample::Submit(&owner,distant,extent);
+        assert(closed.Close(batch) && batch.low[0]==98 && batch.high[1]==101);
+        assert(!closed.Close(batch));
+    }
+    {
+        Sample cancelled(&owner);
+        Limits batch;
+        Sample::Submit(&owner,center,extent);
+        assert(cancelled.Cut(batch,true) && !cancelled.Close(batch));
+        Sample::Submit(&owner,distant,extent);
+        assert(!cancelled.Close(batch));
+    }
     Limits final_box=prefix;
     float late[]={6,12,-4};
     final_box.Add(late,extent);
@@ -636,6 +654,16 @@ int main() {
             return true;
         };
         assert(bind_shadow(a) && !bind_shadow(b) && !bind_shadow(Frustum(40)));
+        assert(job->tick.Pin(*paid,ticks.sequence));
+        std::thread closed([&] {
+            job->view.thread=GetCurrentThreadId();
+            job->tick.Prepare(camera,false);
+            job->view.end=frames::Stamp();
+        });
+        closed.join();
+        assert(bind_shadow(a) && !bind_shadow(Frustum(.01f)));
+        assert(job->tick.Pin(*paid,ticks.sequence));
+        job->tick.Prepare(camera);
         ticks.verify=false;
         assert(!bind_shadow(Frustum(.01f)));
         ticks.verify=true;

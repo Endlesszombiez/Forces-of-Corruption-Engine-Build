@@ -344,6 +344,8 @@ def play(exe, folder, args, workers, warm):
         env['EAW_FORK_FRAME_REPLAY'] = args.frame_replay
     if args.scene_reuse:
         env.update(EAW_FORK_SCENE_REUSE='1', EAW_FORK_TICK_CULL='verify')
+        if args.closed_bounds:
+            env['EAW_FORK_CLOSED_BOUNDS'] = '1'
         if args.publication_clock:
             env['EAW_FORK_PUBLICATION_CLOCK'] = '1'
         if args.snapshot_scene:
@@ -488,7 +490,7 @@ def play(exe, folder, args, workers, warm):
     if args.snapshot_scene:
         from endpoint_assets import fixed_camera
         stats['snapshot_scene'] = fixed_camera(raw, 500, args.stop, args.snapshot_scene == 'verify',
-                                               require_prefix=args.require_prefix)
+                                               require_prefix=args.require_prefix, require_closed=args.closed_bounds)
         print('Fixed-camera scene', stats['snapshot_scene'], flush=True)
     if args.pose_batch:
         stats['pose_batch'] = pose_batch(raw, args.pose_batch, args.pose_bank, 500, args.stop)
@@ -655,6 +657,8 @@ def main():
     parser.add_argument('--pose-batch', choices=('worker', 'inline'),
                         help='Check owned static skeleton batches or their synchronous control')
     parser.add_argument('--transparent-pass', choices=TRANSPARENT_MODES)
+    parser.add_argument('--closed-bounds', action='store_true',
+                        help='Require an exact fit overlapping the complete native bounds traversal')
     parser.add_argument('--publication-clock', action='store_true',
                         help='Sample the paid visual interval at predicted graphics handoff during backlog')
     parser.add_argument('--require-prefix', action='store_true',
@@ -700,6 +704,8 @@ def main():
                         help='Diagnostic rigid motion only, requires normal speed and pixel checks')
     parser.add_argument('--timeout', type=int, default=240)
     args = parser.parse_args()
+    if args.closed_bounds and (not args.snapshot_scene or args.require_prefix):
+        parser.error('--closed-bounds needs --snapshot-scene and is separate from --require-prefix')
     if args.publication_clock and not args.snapshot_scene:
         parser.error('--publication-clock requires --snapshot-scene')
     if args.require_prefix and not args.snapshot_scene:
@@ -745,7 +751,7 @@ def main():
                 async_depth=args.async_depth, shader_packets=args.shader_packets, mesh_submit=args.mesh_submit,
                 frame_replay=args.frame_replay, scene_reuse=args.scene_reuse, transform_reduction=args.transform_reduction,
                 pose_batch=args.pose_batch, transparent_pass=args.transparent_pass, snapshot_scene=args.snapshot_scene,
-                require_prefix=args.require_prefix, publication_clock=args.publication_clock,
+                require_prefix=args.require_prefix, publication_clock=args.publication_clock, closed_bounds=args.closed_bounds,
                 catch_up=args.catch_up, draw_carry=args.draw_carry, pose_bank=args.pose_bank, authored_mips=args.authored_mips, rays=args.rays, projection=args.projection, population=args.population, bindings=args.bindings, work_profile=args.work_profile, behaviors=args.behaviors, threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
                 aim=args.aim, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
                 placement_region=args.placement_region, particle_slots=args.particle_slots, particle_stream=args.particle_stream,

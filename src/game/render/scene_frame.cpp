@@ -147,7 +147,8 @@ struct Shadow_Sample {
  const visibility::View_Request* orders=nullptr;
  const visibility::Shadow_Request* sun=nullptr;
  unsigned long long sequence=0;
- bool verify=false,primary=false,deferred=false;
+ bool verify=false,primary=false,deferred=false,closed=false;
+ long long cut=0;
  unsigned suffix=0;
  ~Shadow_Sample() {
   // A late job retains the pin until recycling or shutdown.
@@ -180,6 +181,8 @@ struct Shadow_Sample {
    // or carry a borrowed packet across the cut.
    if (!prefix && paid->trees[0].accepted>=512) {
     deferred=true;
+    static const bool finish=development::Environment("EAW_FORK_CLOSED_BOUNDS")=="1";
+    closed=finish;
     return;
    }
   } else {
@@ -192,6 +195,7 @@ struct Shadow_Sample {
   if (!pool) pool.reset(new(std::nothrow) visibility::Shadow_Queue);
   auto* job=pool ? lease.Acquire(*pool) : nullptr;
   if (!job) return Miss("capacity");
+  job->closed=closed;
   auto& view=job->view;
   view.snapshot.reset();
   job->tick.sequence=0;
@@ -242,13 +246,15 @@ struct Shadow_Sample {
       "lighting" : nullptr;
   if (miss) { Miss(miss); return native(); }
   const bool refit=std::memcmp(&bounds,fit.bounds,sizeof fit.bounds)!=0;
-  if (suffix) std::fprintf(stderr,"Fork bounds prefix serial=%llu remaining=%u exact=%u\n",
+  if (closed) std::fprintf(stderr,"Fork bounds closed serial=%llu remaining=%u cut=%lld queued=%lld exact=%u\n",
+                           serial,suffix,cut,request.queued,unsigned(!refit));
+  else if (suffix) std::fprintf(stderr,"Fork bounds prefix serial=%llu remaining=%u exact=%u\n",
                           serial,suffix,unsigned(!refit));
   if (refit) {
    // Do not install a predicted camera or workspace if the scene changed.
    // The light traversal can still use individually certified decisions.
    const auto actual=native();
-   if (!primary || !visibility::ticks.verify || !fit.fits || !actual) {
+   if (!primary || closed || !visibility::ticks.verify || !fit.fits || !actual) {
     Miss("bounds");
     return actual;
    }
@@ -669,7 +675,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
        rigid::epoch,sample.key.membership,sample.key.birth);
    if (sample.key.translated_track) visibility_scope.source_order=sample.observed;
    shadow_bounds::Collection queued(prediction.deferred ? &context : nullptr);
-   auto publish=[&](unsigned left) {
+   auto publish=[&](unsigned left,bool finish=false) {
     const auto* tape=frames::capturing;
     if (!prediction.deferred || !tape || tape!=sample.collection || tape->serial!=prediction.serial ||
         tape->source || tape->view_source || !scene.Camera || !members.Fit_Camera || scene.Terrain ||
@@ -677,20 +683,34 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
         sample.key.generation!=rigid::epoch || sample.key.membership!=Membership_Revision(p) ||
         sample.key.birth!=motion::Scene_Birth(scene.Transform)) return;
     Renderable_Bounds prefix{};
-    if (!shadow_hint.Matches(sample.key) || !queued.Cut(observed)) return;
-    observed.Predict(shadow_hint.missing).Write(prefix.Center,prefix.Extent);
+    if (!shadow_hint.Matches(sample.key)) return;
+    if (finish) {
+     if (!prediction.closed || !prediction.cut || !prediction.suffix || !queued.Close(observed)) return;
+     observed.Write(prefix.Center,prefix.Extent);
+    } else {
+     if (!queued.Cut(observed,prediction.closed)) return;
+     prediction.suffix=left;
+     if (prediction.closed) {
+      prediction.cut=frames::Stamp();
+      return;
+     }
+     observed.Predict(shadow_hint.missing).Write(prefix.Center,prefix.Extent);
+    }
     prediction.deferred=false;
-    prediction.suffix=left;
     prediction.Start(tape,sample.key,fitted,direction,&prefix);
    };
    if (prediction.deferred) visibility_scope.prefix.Attach(publish);
    Slot<void(*)(void*,void*)>(p,8)(p,&context);
    if (sample.draining_endpoint && sample.collection==frames::capturing)
     sample.rebound=visibility_scope.Rebound(*sample.collection,sample.paid_sequence);
+   // Both callback chains have returned. Fit the submitted numeric
+   // union concurrently with ACT collecting the final native task bounds.
+   // No job spans a callback or receives a task pointer on this path.
+   if (prediction.closed) publish(0,true);
    if (scene.Camera) {
     const auto final_limits=Queued_Limits(&context);
     final_limits.Write(bounds.Center,bounds.Extent);
-    if (prediction.suffix) missing=final_limits.Missing(observed);
+    if (prediction.suffix && !prediction.closed) missing=final_limits.Missing(observed);
    }
   }
   if (lost_camera()) return;

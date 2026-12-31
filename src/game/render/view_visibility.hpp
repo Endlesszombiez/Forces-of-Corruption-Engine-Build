@@ -522,7 +522,7 @@ struct Tick_Shadow {
         sequence=id;
         return true;
     }
-    void Prepare(const Camera_Geometry& camera) noexcept {
+    void Prepare(const Camera_Geometry& camera,bool moving=true) noexcept {
         for (unsigned i=0;i<2;++i) {
             auto& t=trees[i];
             auto& buffers=scratch[i];
@@ -534,7 +534,7 @@ struct Tick_Shadow {
             // hidden from this light, even on a partial ACT rebind.
             for (unsigned j=0;j<t.size;++j) t.nodes[j].state=0;
             std::memcpy(&t.view,i ? camera.FullFrustum : camera.Frustum,sizeof t.view);
-            t.Classify(true);
+            t.Classify(moving);
         }
     }
 };
@@ -543,6 +543,7 @@ struct Shadow_Request {
     Shadow_Fit fit;
     View_Request view;
     long long started;
+    bool closed=false;
     void Prepare() noexcept {
         started=frames::Stamp();
         fit.Prepare();
@@ -552,7 +553,9 @@ struct Shadow_Request {
             view.start=frames::Stamp();
             view.thread=GetCurrentThreadId();
             view.controls=_mm_getcsr();
-            if (fit.fits) tick.Prepare(view.camera);
+            // A closed task batch targets one exact view. There is no
+            // translation envelope to compute or reuse on a missed fit.
+            if (fit.fits) tick.Prepare(view.camera,!closed);
             view.end=frames::Stamp();
         }
     }

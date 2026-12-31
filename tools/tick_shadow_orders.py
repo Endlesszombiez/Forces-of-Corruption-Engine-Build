@@ -16,16 +16,18 @@ ORDER = schema('sun order', 'sequence serial tree visible thread bound checked r
 FALLBACK = re.compile(r'Fork sun fallback serial=[0-9]+ reason=[a-z]+(?:_[a-z]+)*')
 MISS = re.compile(r'Fork sun miss serial=[0-9]+ tree=[01] reason=[a-z]+(?:_[a-z]+)*')
 PREFIX = schema('bounds prefix', 'serial remaining exact')
+CLOSED = schema('bounds closed', 'serial remaining cut queued exact')
 AFTER_FIT = {'membership', 'dispatch'}
 
 
-def validate(gameplay, verify=True, *, require_prefix=False):
+def validate(gameplay, verify=True, *, require_prefix=False, require_closed=False):
     """Only a successful, unpinned display can prove a visible two-tree overlap."""
     fits, orders, misses, fallbacks = ({} for _ in range(4))
     frames, displays, leases, lists = ({} for _ in range(4))
-    refits, prefixes = {}, {}
+    refits, prefixes, closed = {}, {}, {}
     patterns = (
         ('Fork bounds prefix', PREFIX, prefixes),
+        ('Fork bounds closed', CLOSED, closed),
         ('Fork sun refit', REFIT, refits),
         ('Fork sun fit', FIT, fits), ('Fork sun order', ORDER, orders),
         ('Fork sun fallback', FALLBACK, fallbacks), ('Fork sun miss', MISS, misses),
@@ -59,9 +61,22 @@ def validate(gameplay, verify=True, *, require_prefix=False):
                 row['display'], pending = pending, None
             break
         else:
-            require(not line.startswith(('Fork sun ', 'Fork bounds prefix')), 'Unexpected ' + line)
+            require(not line.startswith(('Fork sun ', 'Fork bounds ')), 'Unexpected ' + line)
 
     require(fits.keys().isdisjoint(refits), 'Primary fit and refit on the same display')
+    require(prefixes.keys().isdisjoint(closed), 'Duplicate shadow strategy')
+    for n, batch in closed.items():
+        eye, fit, miss = lists.get((n, 0)), fits.get(n), fallbacks.get(n)
+        require(eye and eye['checked'] == 1 and not eye['source'] and eye['line'] < batch['line']
+                and eye['visible'] <= eye['entries'] <= 16384
+                and 0 < batch['remaining'] == eye['visible'] // 8
+                and 0 < eye['end'] <= batch['cut'] <= batch['queued']
+                and n not in refits and n in frames and frames[n]['sync'] == eye['sync']
+                and batch['queued'] <= frames[n]['queued']
+                and ((batch['exact'] == 1 and fit and fit['queued'] == batch['queued']
+                      and batch['line'] < fit['line'])
+                     or (batch['exact'] == 0 and not fit and miss and miss['reason'] == 'bounds'
+                         and batch['line'] < miss['line'])), f'Invalid closed shadow batch {n}')
     exact = len(fits)
     fits.update(refits)
     for n, prefix in prefixes.items():
@@ -80,6 +95,9 @@ def validate(gameplay, verify=True, *, require_prefix=False):
                      refits=len(refits), repaired_pairs=0, repaired_overlap=0, repaired_visible=0,
                      visible=0, overlapping=0, overlap_ns=0, queue_ns=0, work_ns=0,
                      fit_ns=0, classify_ns=0, collect_ns=0, reused=0, branches=0, updated=0)
+    if closed:
+        totals.update(closed=len(closed), closed_exact=sum(r['exact'] for r in closed.values()),
+                      closed_overlapping=0, closed_overlap_ns=0)
     if prefixes:
         totals.update(prefixes=len(prefixes), prefix_exact=sum(r['exact'] for r in prefixes.values()),
                       prefix_overlapping=0, prefix_overlap_ns=0)
@@ -152,8 +170,12 @@ def validate(gameplay, verify=True, *, require_prefix=False):
         if visible:
             overlap = job['end'] - max(job['started'], job['collect'])
             totals.update(overlapping=int(overlap > 0), overlap_ns=max(0, overlap))
+            if n in closed and overlap > 0:
+                totals.update(closed_overlapping=1, closed_overlap_ns=overlap)
             if n in prefixes and overlap > 0:
                 totals.update(prefix_overlapping=1, prefix_overlap_ns=overlap)
+    if require_closed:
+        require(totals['closed_overlapping'], 'No presented exact shadow pair from closed submissions')
     if require_prefix:
         require(totals['prefix_overlapping'], 'No presented exact shadow pair from current collection')
     require(totals['overlapping'], 'No visible primary shadow pair overlapped ACT collection on a presented frame')

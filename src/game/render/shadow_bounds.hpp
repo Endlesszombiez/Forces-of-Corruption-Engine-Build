@@ -54,7 +54,7 @@ class Collection {
     Collection* outer=active;
     const void* context;
     Limits observed;
-    bool populated=false;
+    bool populated=false,split=false;
 public:
     explicit Collection(const void* owner) noexcept : context(owner) { active=this; }
     Collection(const Collection&)=delete;
@@ -67,10 +67,22 @@ public:
             scope->populated=true;
         }
     }
-    bool Cut(Limits& prefix) noexcept {
-        if (!context || !populated) return false;
-        context=nullptr;
+    bool Cut(Limits& prefix,bool keep_suffix=false) noexcept {
+        if (!context || split || !populated) return false;
         prefix=observed;
+        if (!keep_suffix) context=nullptr;
+        else {
+            observed={};
+            populated=false;
+            split=true;
+        }
+        return true;
+    }
+    bool Close(Limits& prefix) noexcept {
+        if (!context || !split) return false;
+        context=nullptr;
+        if (!populated) return false;
+        prefix=prefix.Predict(observed);
         return true;
     }
 };

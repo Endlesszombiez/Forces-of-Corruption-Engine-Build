@@ -78,6 +78,22 @@ class TickShadowOrders(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 validate(VALID + hidden_pair(VALID.replace(FIT + PAIR, bad)))
 
+    def test_closed_submission(self):
+        batch = 'Fork bounds closed serial=2 remaining=3 cut=89 queued=101 exact=1\n'
+        eye = EYE.replace('entries=6 visible=1', 'entries=48 visible=25')
+        log = VALID.replace(EYE, eye + batch)
+        self.assertEqual(validate(log, require_closed=True)['closed_overlapping'], 1)
+        miss = log.replace('exact=1', 'exact=0').replace(FIT + PAIR, fallback('bounds'))
+        self.assertEqual(validate(VALID + hidden_pair(miss))['closed_exact'], 0)
+        with self.assertRaises(RuntimeError):
+            validate(log, require_prefix=True)
+        for bad in (VALID, VALID + hidden_pair(log), log + batch, miss, log.replace('cut=89', 'cut=102'),
+                    log.replace('cut=89', 'cut=35'), log.replace('remaining=3', 'remaining=4'),
+                    log.replace('exact=1', 'exact=0'), log.replace('queued=101', 'queued=99', 1),
+                    log.replace('serial=2 remaining', 'serial=3 remaining')):
+            with self.assertRaises(RuntimeError):
+                validate(bad, require_closed=True)
+
     def test_current_collection(self):
         prefix = 'Fork bounds prefix serial=2 remaining=3 exact=1\n'
         eye = EYE.replace('entries=6 visible=1', 'entries=48 visible=25')
