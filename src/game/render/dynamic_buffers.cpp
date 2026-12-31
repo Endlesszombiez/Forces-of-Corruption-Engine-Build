@@ -1,4 +1,6 @@
 #include "dynamic_buffers.hpp"
+#include "primitive_buffers.hpp"
+#include "overlay_snapshot.hpp"
 #include "frame_handoff.hpp"
 #include "frame_upload.hpp"
 #include "view_upload.hpp"
@@ -234,6 +236,164 @@ struct Shared_Owner {
     ~Shared_Owner(){if(Value)Destroy_Dynamic_Vertex_Buffer(Value);}
 };
 Shared_Owner& Shared(){static Shared_Owner owner;return owner;}
+}
+namespace overlay {
+namespace {
+struct Upload {
+    Microsoft::WRL::ComPtr<IDirect3DVertexBuffer9> buffer;
+    const Input* inputs;
+    unsigned count,offset;
+    DWORD flags;
+    HRESULT operator()(frames::Tape::Playback& out,IDirect3DDevice9*) const noexcept {
+        void* mapped=nullptr;
+        const auto status=buffer->Lock(offset,count*96,&mapped,flags);
+        if (FAILED(status)) return status;
+        if (mapped) Expand(inputs,count,mapped);
+        const auto unlocked=buffer->Unlock();
+        if (!mapped) return D3DERR_INVALIDCALL;
+        if (SUCCEEDED(unlocked)) {
+            ++out.result.overlay.submitted;
+            out.result.overlay.quads+=count;
+        }
+        return unlocked;
+    }
+};
+}
+
+namespace {
+struct Stream_Upload {
+    Microsoft::WRL::ComPtr<IDirect3DVertexBuffer9> vertices;
+    Microsoft::WRL::ComPtr<IDirect3DIndexBuffer9> indices;
+    const Tile* tiles;
+    unsigned count,vo,io;
+    DWORD vf,inf;
+    template<bool vertex,class Buffer>
+    HRESULT Fill(Buffer* buffer,unsigned offset,DWORD flags) const noexcept {
+        constexpr unsigned bytes=vertex ? 96 : 12;
+        void* target=nullptr;
+        const auto hr=buffer->Lock(offset,count*bytes,&target,flags);
+        if (FAILED(hr)) return hr;
+        if (target) for (unsigned i=0;i<count;++i) {
+            auto* dest=static_cast<std::byte*>(target)+i*bytes;
+            if constexpr (vertex) tiles[i].Vertices(dest);
+            else tiles[i].Indices(dest);
+        }
+        const auto done=buffer->Unlock();
+        return target ? done : D3DERR_INVALIDCALL;
+    }
+    HRESULT operator()(frames::Tape::Playback& out,IDirect3DDevice9*) const noexcept {
+        const auto first=Fill<true>(vertices.Get(),vo,vf);
+        if (FAILED(first)) return first;
+        const auto second=Fill<false>(indices.Get(),io,inf);
+        if (SUCCEEDED(second)) {
+            ++out.result.overlay.submitted;
+            out.result.overlay.quads+=count;
+        }
+        return second;
+    }
+};
+void Track_Body(frames::Tape& tape,const void* buffer,unsigned offset,unsigned bytes,DWORD& flags) noexcept {
+    if (!tape.body.open) return;
+    using Action=frames::Upload_Sequence::Action;
+    const auto action=body_uploads.Commit(tape.serial,buffer,offset,bytes,flags==D3DLOCK_DISCARD);
+    if (action==Action::Reject) {
+        if (!tape.body.veto) tape.body.veto="upload_order";
+    } else {
+        if (action==Action::Discard) flags=D3DLOCK_DISCARD;
+        ++tape.body.uploads;
+    }
+}
+}
+
+bool Publish_Stream(Dynamic_Vertex_Buffer& vb,Dynamic_Index_Buffer& ib,const Tile* tiles,unsigned count) noexcept {
+    auto* tape=frames::capturing;
+    if (!tape) return false;
+    auto& stats=tape->result.overlay;
+    ++stats.offered;
+    if (!vb.Buffer || !ib.Buffer) { ++stats.cold; return false; }
+    if (!tiles || !count || vb.Pending || ib.Pending || vb.Capacity!=65535 || ib.Capacity!=65535 ||
+        vb.Position<0 || ib.Position<0 || frames::Has_Open_Uploads() ||
+        tape->offer || tape->view_open || tape->endpoint_open) {
+        ++stats.unsafe;
+        return false;
+    }
+    const unsigned v=vb.Discard ? 0 : vb.Position,i=ib.Discard ? 0 : ib.Position;
+    if (count>10922 || v+count*4>=65535 || i+count*6>=65535) { ++stats.capacity; return false; }
+    unsigned groups=0;
+    for (unsigned j=0;j<count;++j) {
+        if (!tiles[j].local) ++groups;
+        else if (!j || tiles[j].local!=tiles[j-1].local+1) { ++stats.unsafe; return false; }
+    }
+    const auto before=tape->used;
+    auto* frozen=static_cast<Tile*>(tape->Space(sizeof(Tile)*count));
+    auto* cmd=frozen ? tape->Store("OverlayStream",Stream_Upload{vb.Buffer,ib.Buffer,frozen,count,v*24,i*2,
+        DWORD(vb.Discard ? D3DLOCK_DISCARD : D3DLOCK_NOOVERWRITE),
+        DWORD(ib.Discard ? D3DLOCK_DISCARD : D3DLOCK_NOOVERWRITE)}) : nullptr;
+    if (!cmd) { tape->used=before; ++stats.capacity; return false; }
+    std::memcpy(frozen,tiles,sizeof(Tile)*count);
+    Track_Body(*tape,vb.Buffer,cmd->vo,count*96,cmd->vf);
+    Track_Body(*tape,ib.Buffer,cmd->io,count*12,cmd->inf);
+    tape->uploaded=true;
+    vb.Position=int(v+4*count);
+    ib.Position=int(i+6*count);
+    vb.Discard=ib.Discard=0;
+    auto& totals=Statistics();
+    auto* values=totals.Samples[totals.Index].Values;
+    values[0]+=float(4*count);
+    values[3]+=1.f;
+    values[4]+=1.f;
+    ++stats.planned;
+    stats.groups+=groups;
+    return true;
+}
+
+// Reserve one contiguous append across texture and blend changes. Never
+// move an existing group across a buffer boundary, rename mid-stream or
+// advance a native cursor unless the complete command is already pinned.
+bool Publish(Primitive_Vertex_Pool* pool,const Input* inputs,unsigned count) noexcept {
+    auto* tape=frames::capturing;
+    if (!tape) return false;
+    auto& stats=tape->result.overlay;
+    ++stats.offered;
+    if (!pool || !pool->Buffers.First || pool->Current<0 ||
+        pool->Current>=pool->Buffers.Last-pool->Buffers.First) {
+        ++stats.cold;
+        return false;
+    }
+    auto* state=pool->Buffers.First[pool->Current];
+    if (!state || !state->Buffer) { ++stats.cold; return false; }
+    if (!inputs || !count || count>16383 || pool->Locked || pool->Offset<0 ||
+        state->Pending<0 || state->Capacity!=65535 || frames::Has_Open_Uploads() ||
+        tape->offer || tape->view_open || tape->endpoint_open ||
+        (state->Discard ? pool->Offset!=0 : std::int64_t(state->Position)+state->Pending!=pool->Offset)) {
+        ++stats.unsafe;
+        return false;
+    }
+    const int vertices=int(count*4);
+    if (pool->Offset>=state->Capacity-vertices) { ++stats.capacity; return false; }
+    const auto before=tape->used;
+    auto* frozen=static_cast<Input*>(tape->Space(sizeof(Input)*count));
+    const auto offset=unsigned(pool->Offset)*24;
+    const DWORD flags=state->Discard ? D3DLOCK_DISCARD : D3DLOCK_NOOVERWRITE;
+    auto* command=frozen ? tape->Store("OverlayUpload",Upload{state->Buffer,frozen,count,offset,flags}) : nullptr;
+    if (!command) {
+        tape->used=before;
+        ++stats.capacity;
+        return false;
+    }
+    std::memcpy(frozen,inputs,sizeof(Input)*count);
+    tape->uploaded=true;
+    Track_Body(*tape,state->Buffer,offset,count*96,command->flags);
+    state->Position=pool->Offset;
+    state->Pending=vertices;
+    state->Discard=0;
+    pool->Count=pool->Cursor=vertices;
+    pool->End=pool->Offset+=vertices;
+    auto& totals=Statistics();
+    totals.Samples[totals.Index].Values[3]+=1.f;
+    ++stats.planned;
+    return true;
+}
 }
 bool frames::Discard_Upload(const void* buffer) noexcept {
     if(!buffer)return false;

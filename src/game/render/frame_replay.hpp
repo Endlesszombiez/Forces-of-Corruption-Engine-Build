@@ -690,6 +690,9 @@ void Complete(const char* reason) noexcept {
     const auto generation=t.generation;
     const auto source=t.sampled_serial;
     const auto packed=t.packed;
+    // Whole-body repeats borrow the original command plan. The successful
+    // uploads, applications and draw stamps must come from this display.
+    const auto overlay_plan=whole ? t.source->result.overlay : r.overlay;
     q.available=nullptr;
     const auto present_id=frame_metrics::Current_Id();
     unsigned inside=0,endpoint_inside=0,authoritative=0;
@@ -900,6 +903,12 @@ void Complete(const char* reason) noexcept {
         sync,serial,r.clip_draws);
     if (r.attachment_draws) std::fprintf(stderr,"Fork attachment draws sync=%u serial=%llu count=%u\n",
         sync,serial,r.attachment_draws);
+    const auto& hud=r.overlay;
+    if (overlay_plan.offered || hud.submitted) std::fprintf(stderr,
+        "Fork overlay serial=%llu generation=%llu offered=%u planned=%u submitted=%u quads=%u groups=%u cold=%u capacity=%u unsafe=%u runs=%u recorded=%u applied=%u draws=%u rendered=%u fallback=%u first=%lld last=%lld\n",
+        serial,generation,overlay_plan.offered,overlay_plan.planned,hud.submitted,hud.quads,overlay_plan.groups,
+        overlay_plan.cold,overlay_plan.capacity,overlay_plan.unsafe,hud.runs,overlay_plan.recorded,hud.applied,
+        overlay_plan.draws,hud.rendered,overlay_plan.fallback,hud.first,hud.last);
     std::fprintf(stderr,"Fork replay sync=%u serial=%llu mode=%s draws=%u commands=%u bytes=%zu queued=%lld start=%lld first_draw=%lld last_draw=%lld end=%lld wait=%lld status=%ld errors=%u producer=%u consumer=%u inside=%u sample=%lld cpu=%llu generation=%llu baseline=%lld present_id=%u quads=%u moved=%u meshes=%u other_meshes=%u adopted=%zu billboards=%u worlds=%u rejected_worlds=%u tick_worlds=%u optional=%zu derived_worlds=%u\n",
         sync,serial,q.worker ? "worker" : "inline",draws,commands,bytes,queued,r.start,r.first,r.final,r.end,
         waited,static_cast<long>(status),r.errors,producer,r.thread,inside,sample,r.cycles,generation,baseline,present_id,r.quads,r.interpolated,meshes,legacy_meshes,adopted,r.billboards,r.world_draws,r.world_rejected,r.tick_worlds,optional_used,r.derived_worlds);

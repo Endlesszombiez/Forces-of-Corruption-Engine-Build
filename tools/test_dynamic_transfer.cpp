@@ -2,6 +2,8 @@
 // Link src/game/render/dynamic_buffers.cpp. Only the native output buffer,
 // statistics and unused engine services are simulated.
 #include "game/render/dynamic_buffers.hpp"
+#include "game/render/primitive_buffers.hpp"
+#include "game/render/overlay_snapshot.hpp"
 #include "game/render/frame_handoff.hpp"
 #include "game/render/frame_upload.hpp"
 #include "game/render/quad_snapshot.hpp"
@@ -48,10 +50,14 @@ IDirect3DDevice9* Native_Device() noexcept {
 namespace {
 using namespace engine::graphics;
 constexpr unsigned quads=768, vertices=4*quads, bytes=quads*sizeof(effects::Quad);
-struct Buffer final : IDirect3DVertexBuffer9 {
+template<class Interface,class Description,D3DRESOURCETYPE Type>
+struct Mock_Buffer final : Interface {
     const DWORD owner=GetCurrentThreadId();
     ULONG refs=1;
     unsigned locks=0,unlocks=0;
+    UINT expected_offset=0,expected_length=bytes;
+    DWORD expected_flags=D3DLOCK_DISCARD;
+    HRESULT lock_status=S_OK,unlock_status=S_OK;
     std::vector<std::byte> pixels=std::vector<std::byte>(bytes);
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID,void**) override { return E_NOINTERFACE; }
     ULONG STDMETHODCALLTYPE AddRef() override { assert(owner==GetCurrentThreadId());return ++refs; }
@@ -63,18 +69,228 @@ struct Buffer final : IDirect3DVertexBuffer9 {
     DWORD STDMETHODCALLTYPE SetPriority(DWORD) override { return 0; }
     DWORD STDMETHODCALLTYPE GetPriority() override { return 0; }
     void STDMETHODCALLTYPE PreLoad() override {}
-    D3DRESOURCETYPE STDMETHODCALLTYPE GetType() override { return D3DRTYPE_VERTEXBUFFER; }
-    HRESULT STDMETHODCALLTYPE GetDesc(D3DVERTEXBUFFER_DESC*) override { return E_NOTIMPL; }
+    D3DRESOURCETYPE STDMETHODCALLTYPE GetType() override { return Type; }
+    HRESULT STDMETHODCALLTYPE GetDesc(Description*) override { return E_NOTIMPL; }
     HRESULT STDMETHODCALLTYPE Lock(UINT offset,UINT length,void** out,DWORD flags) override {
         assert((GetCurrentThreadId()==owner)==frames::capacity);
         assert(!frames::capacity || (frames::continued==1 && frames::flushed==1));
-        assert(!offset && length==bytes && flags==D3DLOCK_DISCARD);
+        assert(offset==expected_offset && length==expected_length && flags==expected_flags);
+        assert(offset+length<=pixels.size());
         assert(!locks++ && refs==2);
-        *out=pixels.data();
+        if (FAILED(lock_status)) return lock_status;
+        *out=pixels.data()+offset;
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE Unlock() override { assert(locks && !unlocks++);return S_OK; }
+    HRESULT STDMETHODCALLTYPE Unlock() override { assert(locks && !unlocks++);return unlock_status; }
 };
+
+using Buffer=Mock_Buffer<IDirect3DVertexBuffer9,D3DVERTEXBUFFER_DESC,D3DRTYPE_VERTEXBUFFER>;
+using Index_Buffer=Mock_Buffer<IDirect3DIndexBuffer9,D3DINDEXBUFFER_DESC,D3DRTYPE_INDEXBUFFER>;
+
+enum class Stream { Discard, Append, First, Gap, PendingVB, PendingIB, LimitVB, LimitIB,
+                    Capacity, LockVB, LockIB, UnlockIB };
+void Check_Stream(Stream kind) {
+    // Two groups of two and one. Exercise negative pixel snapping, alpha
+    // clamp, RGB modulation and the unmodified 0xffffffff sentinel.
+    overlay::Tile tiles[]={
+        {-.125f,.75f,-0.f,4,2,.25f,.5f,.75f,1,.5f,127,200,0x12,0x34,0x56,1,0,0},
+        {3,2,.25f,2,1,0,.125f,.5f,.25f,1.5f,128,64,255,127,2,0,1,1},
+        {0,-1,1,4,4,1,1,0,0,1,~0u,0x34,0x56,0x78,0x9a,0,1,0}
+    };
+    constexpr effects::Vertex expected[]={
+        {{-1.5f,.5f,0},0x7f123456,.25f,.5f}, {{.5f,.5f,0},0x7f123456,.75f,.5f},
+        {{-1.5f,-.5f,0},0x7f123456,.25f,1}, {{.5f,-.5f,0},0x7f123456,.75f,1},
+        {{1.5f,2.75f,.25f},0x40803f01,0,.125f}, {{4.5f,2.75f,.25f},0x40803f01,.5f,.125f},
+        {{1.5f,1.25f,.25f},0x40803f01,0,.25f}, {{4.5f,1.25f,.25f},0x40803f01,.5f,.25f},
+        {{-2,1,1},0x3456789a,1,1}, {{2,1,1},0x3456789a,0,1},
+        {{-2,-3,1},0x3456789a,1,0}, {{2,-3,1},0x3456789a,0,0}
+    };
+    constexpr std::uint16_t indices[]={0,1,2,1,2,3,4,5,6,5,6,7,0,1,2,1,2,3};
+    Buffer vertices_out;
+    Index_Buffer indices_out;
+    Dynamic_Vertex_Buffer vb{};
+    Dynamic_Index_Buffer ib{};
+    vb.Buffer=&vertices_out;
+    vb.Format=0x142;
+    ib.Buffer=&indices_out;
+    vb.Capacity=ib.Capacity=65535;
+    vb.Position=kind==Stream::LimitVB ? 65535-12 : 8;
+    ib.Position=kind==Stream::LimitIB ? 65535-18 : 24;
+    if (kind==Stream::First) tiles[0].local=1;
+    if (kind==Stream::Gap) tiles[1].local=2;
+    if (kind==Stream::PendingVB) vb.Pending=4;
+    if (kind==Stream::PendingIB) ib.Pending=6;
+    if (kind==Stream::LockVB) vertices_out.lock_status=D3DERR_DEVICELOST;
+    if (kind==Stream::LockIB) indices_out.lock_status=D3DERR_DEVICELOST;
+    if (kind==Stream::UnlockIB) indices_out.unlock_status=D3DERR_DEVICELOST;
+    vertices_out.expected_length=sizeof expected;
+    indices_out.expected_length=sizeof indices;
+    const bool discard=kind==Stream::Discard;
+    if (discard) vb.Discard=ib.Discard=1;
+    else {
+        vertices_out.expected_offset=vb.Position*24;
+        indices_out.expected_offset=ib.Position*2;
+        vertices_out.expected_flags=indices_out.expected_flags=D3DLOCK_NOOVERWRITE;
+    }
+    const auto prior_vb=vb;
+    const auto prior_ib=ib;
+    auto tape=std::make_unique<frames::Tape>();
+    assert(tape->Init(4096));
+    if (kind==Stream::Capacity) assert(tape->Space(4096-((sizeof tiles+15u)&~15u)));
+    const auto used=tape->used;
+    tape->controls=_mm_getcsr();
+    tape->serial=9;
+    tape->generation=4;
+    frames::capturing=tape.get();
+    const auto accepted=overlay::Publish_Stream(vb,ib,tiles,3);
+    assert(frames::capturing==tape.get() && !frames::Has_Open_Uploads());
+    frames::capturing=nullptr;
+    const auto& receipt=tape->result.overlay;
+    assert(receipt.offered==1 && !receipt.submitted && !receipt.quads);
+    assert(!vertices_out.locks && !indices_out.locks);
+    const bool unsafe=kind==Stream::First || kind==Stream::Gap || kind==Stream::PendingVB || kind==Stream::PendingIB;
+    const bool capacity=kind==Stream::LimitVB || kind==Stream::LimitIB || kind==Stream::Capacity;
+    assert(!receipt.cold && receipt.unsafe==unsigned(unsafe) && receipt.capacity==unsigned(capacity));
+    if (unsafe || capacity) {
+        assert(!accepted && !receipt.planned && !receipt.groups && tape->used==used && !tape->count);
+        assert(vertices_out.refs==1 && indices_out.refs==1);
+        assert(!std::memcmp(&prior_vb,&vb,sizeof vb) && !std::memcmp(&prior_ib,&ib,sizeof ib));
+        return;
+    }
+    assert(accepted && receipt.planned==1 && receipt.groups==2);
+    assert(vertices_out.refs==2 && indices_out.refs==2);
+    assert(vb.Position==(discard ? 12 : 20) && !vb.Pending && !vb.Discard);
+    assert(ib.Position==(discard ? 18 : 42) && !ib.Pending && !ib.Discard);
+    vb={};
+    ib={};
+    std::memset(tiles,0,sizeof tiles);
+    auto packet=tape->Commands();
+    std::thread consumer([&]{ packet.Execute(); });
+    consumer.join();
+    assert(tape->result.thread && tape->result.thread!=vertices_out.owner);
+    assert(vertices_out.refs==2 && indices_out.refs==2);
+    // Every successful lock needs an unlock, even if its partner failed.
+    assert(vertices_out.locks==vertices_out.unlocks+unsigned(kind==Stream::LockVB));
+    assert(indices_out.locks==indices_out.unlocks+unsigned(kind==Stream::LockIB));
+    if (kind==Stream::LockVB || kind==Stream::LockIB || kind==Stream::UnlockIB) {
+        assert(kind!=Stream::UnlockIB || indices_out.unlocks==1);
+        assert(tape->result.errors==1 && tape->result.lost==D3DERR_DEVICELOST);
+        assert(!receipt.submitted && !receipt.quads);
+    } else {
+        assert(!tape->result.errors && receipt.submitted==1 && receipt.quads==3);
+        assert(vertices_out.locks==1 && indices_out.locks==1);
+        assert(!std::memcmp(vertices_out.pixels.data()+vertices_out.expected_offset,expected,sizeof expected));
+        assert(!std::memcmp(indices_out.pixels.data()+indices_out.expected_offset,indices,sizeof indices));
+    }
+    tape->Clear();
+    assert(vertices_out.refs==1 && indices_out.refs==1);
+}
+
+enum class Hud { Discard, Append, Cold, Locked, Mismatch, Boundary, Capacity, Command, Lost };
+void Check_Overlay(Hud kind) {
+    // Use skewed corners and independently derived ARGB words. The native
+    // additive path truncates each channel before scaling by opacity.
+    overlay::Input inputs[2]{};
+    for (auto& input:inputs) {
+        constexpr float xy[]={.125f,.875f,.75f,1.f,.625f,.25f,0.f,.125f};
+        constexpr float upper[]={1.f,.5f,.1f,1.f},lower[]={.25f,1.f,.1f,.5f};
+        std::memcpy(input.xy,xy,sizeof xy);
+        std::memcpy(input.upper,upper,sizeof upper);
+        std::memcpy(input.lower,lower,sizeof lower);
+        input.left=.25f;
+        input.right=.75f;
+        input.top=.125f;
+        input.bottom=.625f;
+    }
+    inputs[0].opacity=.5f;
+    inputs[1].opacity=.75f;
+    inputs[1].additive=1;
+    constexpr effects::Vertex expected[]={
+        {{.125f,.125f,0},0x3f3fff19,.25f,.625f}, {{.75f,0,0},0x3f3fff19,.75f,.625f},
+        {{.625f,.75f,0},0x7fff7f19,.75f,.125f}, {{0,.875f,0},0x7fff7f19,.25f,.125f},
+        {{.125f,.125f,0},0x5f2fbf12,.25f,.625f}, {{.75f,0,0},0x5f2fbf12,.75f,.625f},
+        {{.625f,.75f,0},0xbfbf5f12,.75f,.125f}, {{0,.875f,0},0xbfbf5f12,.25f,.125f}
+    };
+    Buffer target;
+    const int offset=kind==Hud::Boundary ? 65535-8 : kind==Hud::Append || kind==Hud::Mismatch ? 12 : 0;
+    target.expected_offset=offset*24;
+    target.expected_length=sizeof expected;
+    if (offset) target.expected_flags=D3DLOCK_NOOVERWRITE;
+    if (kind==Hud::Lost) target.unlock_status=D3DERR_DEVICELOST;
+    Dynamic_Vertex_Buffer stream{};
+    stream.Format=0x142;
+    stream.Capacity=65535;
+    stream.Buffer=&target;
+    stream.Discard=!offset;
+    stream.Position=offset ? 4 : 0;
+    stream.Pending=offset-stream.Position;
+    if (kind==Hud::Mismatch) ++stream.Pending;
+    Primitive_Vertex_Pool pool{};
+    Dynamic_Vertex_Buffer* slot=&stream;
+    if (kind!=Hud::Cold) pool.Buffers={&slot,&slot+1,&slot+1};
+    pool.Format=stream.Format;
+    pool.Offset=pool.End=pool.Count=pool.Cursor=offset;
+    if (kind==Hud::Locked) pool.Locked=inputs;
+    const auto original=pool;
+    const auto initial=stream;
+    auto tape=std::make_unique<frames::Tape>();
+    assert(tape->Init(4096));
+    if (kind==Hud::Capacity) assert(tape->Space(4096));
+    // Leave just enough room to freeze both inputs. Failing to reserve
+    // the command must rewind the arena and release the temporary pin.
+    if (kind==Hud::Command) assert(tape->Space(4096-sizeof inputs));
+    const auto used=tape->used;
+    tape->controls=_mm_getcsr();
+    tape->serial=8;
+    tape->generation=4;
+    frames::capturing=tape.get();
+    const bool accepted=overlay::Publish(&pool,inputs,2);
+    assert(frames::capturing==tape.get() && !frames::Has_Open_Uploads());
+    frames::capturing=nullptr;
+    const auto& receipt=tape->result.overlay;
+    assert(receipt.offered==1 && !target.locks && !receipt.submitted && !receipt.quads);
+    const bool cold=kind==Hud::Cold;
+    const bool capacity=kind==Hud::Capacity || kind==Hud::Command || kind==Hud::Boundary;
+    const bool unsafe=kind==Hud::Locked || kind==Hud::Mismatch;
+    assert(receipt.cold==unsigned(cold) && receipt.capacity==unsigned(capacity) && receipt.unsafe==unsigned(unsafe));
+    if (cold || capacity || unsafe) {
+        assert(!accepted && !receipt.planned && !tape->count && tape->used==used && target.refs==1);
+        assert(!std::memcmp(&pool,&original,sizeof pool) && !std::memcmp(&stream,&initial,sizeof stream));
+        return;
+    }
+    assert(accepted && receipt.planned==1 && target.refs==2);
+    assert(!pool.Locked && pool.Offset==offset+8 && pool.End==pool.Offset && pool.Count==8 && pool.Cursor==8);
+    assert(stream.Position==offset && stream.Pending==8 && !stream.Discard);
+    // Neither the input allocation nor the pool survives publication.
+    std::memset(inputs,0,sizeof inputs);
+    pool={};
+    stream={};
+    slot=nullptr;
+    // Replay the append with a second display's receipts.
+    auto sink=std::make_unique<frames::Tape>();
+    auto packet=tape->Commands();
+    auto redirected=sink->Commands();
+    redirected.head=packet.head;
+    redirected.serial=packet.serial;
+    redirected.generation=packet.generation;
+    redirected.controls=packet.controls;
+    const bool redirect=kind==Hud::Append;
+    std::thread consumer([&]{ (redirect ? redirected : packet).Execute(); });
+    consumer.join();
+    const auto& result=redirect ? sink->result : tape->result;
+    assert(result.thread && result.thread!=target.owner);
+    if (redirect) assert(!receipt.submitted && !receipt.quads && !tape->result.thread);
+    assert(target.locks==1 && target.unlocks==1 && target.refs==2);
+    assert(!std::memcmp(target.pixels.data()+target.expected_offset,expected,sizeof expected));
+    if (kind==Hud::Lost) {
+        assert(tape->result.errors==1 && tape->result.lost==D3DERR_DEVICELOST);
+        assert(!receipt.submitted && !receipt.quads);
+    } else {
+        assert(!result.errors && result.overlay.submitted==1 && result.overlay.quads==2);
+    }
+    tape->Clear();
+    assert(target.refs==1);
+}
 
 enum class Case { Direct, Wide, Cancel, Incomplete, Changed, MissingRelease, Batch };
 void Check(Case kind,bool detached=false,bool interrupt=false) {
@@ -176,4 +392,13 @@ int main() {
     Check(Case::Batch,false,true);
     Check(Case::MissingRelease,false,true);
     std::puts("Dynamic buffer direct, abort, invalidated, copied, adopted, redirected and capacity uploads passed");
+    for(auto kind:{Hud::Discard,Hud::Append,Hud::Cold,Hud::Locked,Hud::Mismatch,Hud::Boundary,
+                   Hud::Capacity,Hud::Command,Hud::Lost})
+        Check_Overlay(kind);
+    std::puts("HUD discard, redirected append, cold, unsafe, boundary, capacity and device-loss uploads passed");
+    for(auto kind:{Stream::Discard,Stream::Append,Stream::First,Stream::Gap,Stream::PendingVB,
+                   Stream::PendingIB,Stream::LimitVB,Stream::LimitIB,Stream::Capacity,Stream::LockVB,
+                   Stream::LockIB,Stream::UnlockIB})
+        Check_Stream(kind);
+    std::puts("Tactical HUD tile geometry, local groups, paired streams, rejection and failure cleanup passed");
 }

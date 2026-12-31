@@ -8,6 +8,8 @@ namespace engine::graphics::frames {
 // Resource references retire with the tape, even the tail after a fault.
 // State is deliberately continuous across draws, including cleanup writes.
 class Transparent_Pass {
+    // Distinct from numbered world passes and sorted state dictionaries.
+    static constexpr unsigned hud=~0u;
     enum class Kind : DWORD {
         Reference,Render,Sampler,Stage,Fvf,Frequency,Primitive,Indexed,
         VertexF,PixelF,VertexI,PixelI,VertexB,PixelB,Material,Transform,Light,LightEnable,
@@ -159,7 +161,9 @@ class Transparent_Pass {
             const auto& run=*static_cast<Run*>(command);
             auto& r=out.result;
             State state;
-            if (run.phase) {
+            const bool overlay=run.phase==hud;
+            if (overlay) ++r.overlay.runs;
+            else if (run.phase) {
                 ++r.pass_runs;
                 r.pass_bytes+=unsigned(sizeof(Run))+run.size;
             }
@@ -186,7 +190,7 @@ class Transparent_Pass {
                 }
                 // Transparent runs never have a pinned prefix.
                 const auto* payload=run.data+at;
-                ++r.pass_ops;
+                if (!overlay) ++r.pass_ops;
                 if (run.resolve && state.Reuse(op,payload)) {
                     ++r.pass_reused;
                     at+=op.Extra();
@@ -196,10 +200,19 @@ class Transparent_Pass {
                 const auto hr=op.Apply(device,payload);
                 if (op.Draws()) {
                     out.Note_Draw(hr);
-                    ++r.pass_draws;
-                    r.heat_draws+=run.phase==11;
+                    if (overlay) {
+                        if (SUCCEEDED(hr)) {
+                            ++r.overlay.rendered;
+                            r.overlay.last=r.final;
+                            if (!r.overlay.first) r.overlay.first=r.final;
+                        }
+                    } else {
+                        ++r.pass_draws;
+                        r.heat_draws+=run.phase==11;
+                    }
                 }
                 if (FAILED(hr)) return hr;
+                if (overlay) ++r.overlay.applied;
                 at+=op.Extra();
             }
             return S_OK;
@@ -271,12 +284,13 @@ class Transparent_Pass {
         // A full arena falls through to the normal closure and barrier.
         auto* cursor=static_cast<std::byte*>(t->Space((prior ? 0 : total)+(run ? 0 : sizeof(Run))));
         if (!cursor) {
-            if (p->phase) ++t->packed.capacity;
+            if (p->phase==hud) ++t->result.overlay.fallback;
+            else if (p->phase) ++t->packed.capacity;
             else ++t->packed.state_fallback;
             return false;
         }
         if (!run) {
-            run=::new(cursor) Run(cursor+sizeof(Run),p->phase,p->phase && resolve_states);
+            run=::new(cursor) Run(cursor+sizeof(Run),p->phase,p->phase && p->phase!=hud && resolve_states);
             run->sorted_state=!p->phase;
             t->Append_Command(run);
             t->transparent=run;
@@ -294,11 +308,13 @@ class Transparent_Pass {
         run->size+=total;
         ++t->count;
         if (publish) publish->entries[slot]=record;
-        if (p->phase) ++t->packed.ops;
+        if (p->phase==hud) ++t->result.overlay.recorded;
+        else if (p->phase) ++t->packed.ops;
         else ++t->packed.states;
         if (op.Draws()) {
             ++t->draws;
-            ++t->packed.draws;
+            if (p->phase==hud) ++t->result.overlay.draws;
+            else ++t->packed.draws;
             if (t->begins!=t->ends+1) t->malformed=true;
         }
         if (op.Resource() && op.pin) op.pin->AddRef();
@@ -315,6 +331,16 @@ class Transparent_Pass {
     }
 public:
     static inline thread_local bool enabled=false,resolve_states=false;
+    struct Overlay { bool published; };
+    static bool Can_Publish_Overlay() noexcept {
+        return !current && enabled && independent_registers && capturing;
+    }
+    explicit Transparent_Pass(Overlay layer) noexcept : phase(hud) {
+        if (layer.published && Can_Publish_Overlay()) {
+            tape->transparent=nullptr;
+            current=this;
+        }
+    }
     struct Sorted {};
     explicit Transparent_Pass(Sorted) noexcept : phase(0) {
         const bool active=tape && independent_registers && tape->tick_geometry && tape->tick_material &&

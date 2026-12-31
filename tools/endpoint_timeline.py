@@ -101,6 +101,18 @@ def main():
         bars.append(f'<text x="14" y="{y+21}">{label}</text>'
                     f'<rect x="{x(begin)}" y="{y}" width="{x(finish)-x(begin)}" height="30" fill="{color}"/>'
                     f'<text x="14" y="{y+44}">{us(begin):.1f} to {us(finish):.1f} μs</text>')
+    if 'Fork overlay serial=' in game:
+        from overlay_frames import check_display
+        hud = receipt('overlay')
+        check_display(hud, frame)
+        if hud['rendered']:
+            t = hud['last']
+            bars.append(f'<circle cx="{x(t)}" cy="67" r="5" fill="#fff" stroke="#172944" stroke-width="2"/>')
+            when = "during" if start < t < end else "outside"
+            detail += (f"<p>The white dot marks the last packed HUD draw at +{us(t):.1f} μs, "
+                       f"{when} the next tick. Graphics expanded {hud['quads']} quads across "
+                       f"{hud['submitted']} upload batches and submitted {hud['rendered']} HUD draws. "
+                       f"{hud['cold'] + hud['capacity'] + hud['unsafe']} batches stayed on the native path.</p>")
     marker = x(draw['at'])
     html = f"""<!DOCTYPE html><html lang="en"><meta charset="utf-8">
 <title>{location} | Simulation and graphics</title>
@@ -122,7 +134,7 @@ and applied {material['applied']} matched material lists. The material count cov
 {detail}\n<p>Queue delay was {us(frame['start']):.1f} μs. The producer waited {frame['wait']/1000:.1f} μs.
 Present {pid} succeeded at +{us(present['at']):.1f} μs. Vulkan reported success for frame {queue['frame']}.</p>
 <p>These intervals measure CPU work. They include intervening state calls and do not measure GPU completion,
-scanout or individual pixel visibility. Scene callbacks, HUD preparation and presentation still run on the owner.</p>
+scanout or individual pixel visibility. Scene callbacks, HUD layout and presentation still run on the owner.</p>
 <footer>{args.build} · {root.name} · {origin} ns · device generation {frame['generation']}
 <br>StarWarsG.exe SHA-256 {sha}</footer></html>
 """

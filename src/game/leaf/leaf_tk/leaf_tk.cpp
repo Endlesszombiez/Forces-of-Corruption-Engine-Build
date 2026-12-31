@@ -24,6 +24,13 @@
 #include "game/render/terrain_tasks.hpp"
 #include "game/render/effect_bindings.hpp"
 #include "game/render/primitive_buffers.hpp"
+#include "game/render/overlay_snapshot.hpp"
+#include "game/render/transparent_pass.hpp"
+#include "game/render/draw_scope.hpp"
+#include "game/render/stream_drawing.hpp"
+#include "game/render/render_statistics.hpp"
+#include "game/render/render_features.hpp"
+#include "game/render/shader_quality.hpp"
 #include "game/render/dynamic_buffers.hpp"
 #include "game/localization/database.hpp"
 #include "game/timing/clock.hpp"
@@ -1062,7 +1069,15 @@ static_assert(offsetof(DrawOwnerTK,ScaleX)==0x1000);
 static_assert(offsetof(DrawOwnerTK,ScaleY)==0x1004);
 static_assert(offsetof(DrawOwnerTK,CachedWidth)==0x1008);
 static_assert(offsetof(DrawOwnerTK,CachedHeight)==0x100c);
-struct DrawQuadTK { std::uint8_t Pad[0x2c]; std::int32_t Percent; };
+struct DrawQuadTK {
+ std::uint8_t Pad[8];
+ float X,Y,Z,Width,Height,U0,V0,U1,V1;
+ std::int32_t Percent;
+ float Scale;
+ std::uint32_t Alpha;
+ std::uint8_t A,R,G,B,Reserved[12],PixelSnap;
+};
+static_assert(offsetof(DrawQuadTK,Alpha)==0x34 && offsetof(DrawQuadTK,PixelSnap)==0x48);
 static_assert(offsetof(DrawQuadTK,Percent)==0x2c);
 struct DrawSpriteTK {
  std::uint64_t Pad; float Position[3],Width,Height,Left,Top,Right,Bottom,Unused,Scale;
@@ -1116,6 +1131,8 @@ void Draw_Quad_Array_TK(void* self,DrawResourceTK* resource,DrawArrayTK& array,s
    if(percent!=100) {
     if(percent<0) { percent=0; quad->Percent=percent; }
     else if(percent>100) { percent=100; quad->Percent=percent; }
+    // Values clamped up to a full quad use Build_Quad_KY below.
+    if(percent==100) continue;
     const auto extra=6-static_cast<std::int32_t>(static_cast<float>(percent)/(100.0f/8.0f));
     verticesCount+=extra; indicesCount+=extra*3;
    }
@@ -1137,6 +1154,111 @@ void Draw_Quad_Array_TK(void* self,DrawResourceTK* resource,DrawArrayTK& array,s
  leaf::Bump_Slot_B_Then_Tail_14017fc70(0,mode,1,0);
  Clear_Draw_Array_TK(array);
 }
+// ACT keeps wrappers and array ownership. Only the Tile array is copied
+// into a device packet. Slice the two direct streams per draw instead of
+// exposing the combined Pending range to a native mode callback.
+class Bar_Batch_TK {
+ using Tile=engine::graphics::overlay::Tile;
+ struct Group {
+  DrawResourceTK* resource;
+  unsigned mode,count;
+  DrawArrayTK* clear;
+ };
+ static constexpr unsigned limit=512;
+ struct Scratch { Tile tiles[limit]; Group groups[limit]; };
+ std::unique_ptr<Scratch> scratch;
+ unsigned used=0,groups=0;
+
+ void Add(DrawResourceTK* resource,unsigned mode,unsigned count,DrawArrayTK* clear) {
+  if(count>limit-used) Flush();
+  scratch->groups[groups++]={resource,mode,count,clear};
+ }
+public:
+ Bar_Batch_TK() {
+  if(engine::graphics::frames::Transparent_Pass::Can_Publish_Overlay())
+   scratch.reset(new(std::nothrow) Scratch);
+ }
+ void Flush() {
+  using namespace engine::graphics;
+  if(!used) return;
+  auto& vb=*Primitive_Vertex_24();
+  auto& ib=*Primitive_Indices();
+  auto vertices=vb;
+  auto indices=ib;
+  if(vertices.Discard) vertices.Position=0;
+  if(indices.Discard) indices.Position=0;
+  const bool published=frames::Transparent_Pass::Can_Publish_Overlay() &&
+      overlay::Publish_Stream(vb,ib,scratch->tiles,used);
+  frames::Transparent_Pass scope(frames::Transparent_Pass::Overlay{published});
+  unsigned first=0;
+  for(unsigned j=0;j<groups;++j) {
+   const auto& group=scratch->groups[j];
+   const int nv=int(4*group.count),ni=int(6*group.count);
+   if(!published) {
+    // An unsupported range, ring wrap or arena miss uses the existing
+    // lock and consumption contract with exactly the same frozen inputs.
+    void* v=nullptr;void* i=nullptr;
+    leaf::Add_Int_To_Current_Float_Then_Forward_KY_Entry(nv,&v,ni,&i);
+    for(unsigned k=0;k<group.count;++k) {
+     scratch->tiles[first+k].Vertices(static_cast<std::byte*>(v)+96*k);
+     scratch->tiles[first+k].Indices(static_cast<std::byte*>(i)+12*k);
+    }
+   }
+   ::Set_Slot_Object_Flags(0,group.resource->Texture,0,0);
+   if(published) {
+    auto& statistics=Statistics();
+    statistics.Samples[statistics.Index].Values[1]+=1.f;
+    const auto quality=group.mode==8 && Render_Features().Stencil ? Shader_Quality() : 0;
+    detail::Primitive_Draw_Scope effect(group.mode,1,0,quality);
+    vertices.Pending=nv;
+    indices.Pending=ni;
+    Draw_Indexed_Stream_Range(vertices,0,indices,1);
+    effect.Finish(effect.Status);
+   } else leaf::Bump_Slot_B_Then_Tail_14017fc70(0,group.mode,1,0);
+   first+=group.count;
+   if(group.clear) Clear_Draw_Array_TK(*group.clear);
+  }
+  used=groups=0;
+ }
+ void Array(void* self,DrawResourceTK* resource,DrawArrayTK& array,unsigned mode,bool radial,std::uint8_t modulate) {
+  if(!array.Count) return;
+  bool supported=scratch && unsigned(array.Count)<=limit;
+  if(supported && radial) for(int i=0;i<array.Count;++i)
+   if(static_cast<DrawQuadTK*>(array.Data[i])->Percent!=100) { supported=false; break; }
+  if(!supported) {
+   Flush();
+   if(scratch && engine::graphics::frames::capturing) {
+    auto& stats=engine::graphics::frames::capturing->result.overlay;
+    ++stats.offered;
+    if(unsigned(array.Count)>limit) ++stats.capacity;
+    else ++stats.unsafe;
+   }
+   Draw_Quad_Array_TK(self,resource,array,mode,radial,modulate);
+   return;
+  }
+  Add(resource,mode,unsigned(array.Count),&array);
+  for(int i=0;i<array.Count;++i) {
+   const auto& q=*static_cast<DrawQuadTK*>(array.Data[i]);
+   scratch->tiles[used++]={q.X,q.Y,q.Z,q.Width,q.Height,q.U0,q.V0,q.U1,q.V1,q.Scale,q.Alpha,
+                           q.A,q.R,q.G,q.B,q.PixelSnap,modulate,std::uint16_t(i)};
+  }
+ }
+ void Icon(void* self,const float* pos,const float* size,void* resource,const float* uv0,
+           const float* uv1,unsigned mode,const float* color) {
+  if(!scratch) {
+   leaf::Draw_Centered_Quad_KY(self,pos,size,resource,uv0,uv1,mode,color);
+   return;
+  }
+  Add(static_cast<DrawResourceTK*>(resource),mode,1,nullptr);
+  auto byte=[](float value){return std::uint8_t(_mm_cvtt_ss2si(_mm_set_ss(value*255.f)));};
+  scratch->tiles[used++]={pos[0],pos[1],pos[2],size[0],size[1],uv0[0],uv0[1],uv1[0],uv1[1],1,~0u,
+                          byte(color[3]),byte(color[0]),byte(color[1]),byte(color[2]),0,0,0};
+ }
+ void Finish_Icons(DrawArrayTK& array) {
+  if(groups && !scratch->groups[groups-1].clear) scratch->groups[groups-1].clear=&array;
+  else Clear_Draw_Array_TK(array);
+ }
+};
 float Texture_Width_TK(DrawOwnerTK* owner,DrawTextureTK* sprite) {
  if(static_cast<float>(leaf::Read_First_Of_Zeroed_Pair())!=owner->CachedWidth) {
   const float width=owner->Width; owner->ScaleX=width/static_cast<float>(leaf::Read_First_Of_Zeroed_Pair());
@@ -1157,12 +1279,13 @@ void Render_Queued_Layers_TK(void* self,std::int32_t first,std::int32_t last) {
  if(resource) reinterpret_cast<void(*)(void*)>(resource->VTable[0])(resource);
  Apply_Camera_Range_TD(owner->Camera->Camera);
  std::uint32_t matrix[12]; std::memcpy(matrix,engine::math::Identity_Affine_Data<0>(),sizeof(matrix)); Set_Matrix_And_Enable_SQ(matrix);
+ Bar_Batch_TK batch;
  for(std::int64_t layerIndex=first;layerIndex<=static_cast<std::int64_t>(last);++layerIndex) {
   auto& layer=owner->Layers[layerIndex];
-  Draw_Quad_Array_TK(self,resource,layer.Normal,0,false,0);
-  Draw_Quad_Array_TK(self,resource,layer.Radial,2,true,0);
-  Draw_Quad_Array_TK(self,resource,layer.Modulated,1,true,1);
-  Draw_Quad_Array_TK(self,resource,layer.Overlay,3,false,0);
+  batch.Array(self,resource,layer.Normal,0,false,0);
+  batch.Array(self,resource,layer.Radial,2,true,0);
+  batch.Array(self,resource,layer.Modulated,1,true,1);
+  batch.Array(self,resource,layer.Overlay,3,false,0);
   if(layer.Sprites.Count) {
    for(std::int32_t i=0;i<layer.Sprites.Count;++i) {
     auto* sprite=static_cast<DrawSpriteTK*>(layer.Sprites.Data[i]);
@@ -1170,11 +1293,11 @@ void Render_Queued_Layers_TK(void* self,std::int32_t first,std::int32_t last) {
      float color[4]; Color_From_Bytes(color,sprite->Red,sprite->Green,sprite->Blue,sprite->Alpha);
      const float uv0[2]={sprite->Left,sprite->Top},uv1[2]={sprite->Right,sprite->Bottom};
      const float size[2]={sprite->Width*sprite->Scale,sprite->Height*sprite->Scale};
-     Draw_Centered_Quad_KY(self,sprite->Position,size,sprite->Texture,uv0,uv1,0,color);
+     batch.Icon(self,sprite->Position,size,sprite->Texture,uv0,uv1,0,color);
 
     }
    }
-   Clear_Draw_Array_TK(layer.Sprites);
+   batch.Finish_Icons(layer.Sprites);
   }
   if(layer.Textures.Count) {
    for(std::int32_t i=0;i<layer.Textures.Count;++i) {
@@ -1198,17 +1321,18 @@ void Render_Queued_Layers_TK(void* self,std::int32_t first,std::int32_t last) {
     }
     float color[4]; Copy_Float4(color,sprite->Color);
     if(sprite->Alpha<256) engine::graphics::Set_Color_Alpha(color,static_cast<std::uint8_t>(sprite->Alpha));
-    Draw_Centered_Quad_KY(self,sprite->Position,size,sprite->Texture->Base,sprite->UV0,sprite->UV1,sprite->Mode,color);
+    batch.Icon(self,sprite->Position,size,sprite->Texture->Base,sprite->UV0,sprite->UV1,sprite->Mode,color);
     if(sprite->Texture->Overlay) {
      float white[4]; engine::graphics::Color_Constructor<float*(*)(float*,std::int32_t,std::int32_t,std::int32_t,std::int32_t)>(white,255,255,255,255);
-     Draw_Centered_Quad_KY(self,sprite->Position,size,sprite->Texture->Overlay,sprite->UV0,sprite->UV1,1,white);
+     batch.Icon(self,sprite->Position,size,sprite->Texture->Overlay,sprite->UV0,sprite->UV1,1,white);
 
     }
 
    }
-   Clear_Draw_Array_TK(layer.Textures);
+   batch.Finish_Icons(layer.Textures);
   }
  }
+ batch.Flush();
  if(resource) reinterpret_cast<void(*)(void*)>(resource->VTable[1])(resource);
 }
 REIMPL_REPLACE(0x1402ffcb0,leaf::Render_Queued_Layers_TK);

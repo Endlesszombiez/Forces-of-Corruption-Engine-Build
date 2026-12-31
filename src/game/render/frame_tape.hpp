@@ -162,6 +162,12 @@ public:
         unsigned pass_runs=0,pass_ops=0,pass_bytes=0,pass_draws=0,heat_draws=0,pass_reused=0;
         HRESULT failure=S_OK,lost=S_OK;
         unsigned long long cycles=0;
+        struct Overlay {
+            unsigned offered=0,planned=0,submitted=0,quads=0,groups=0;
+            unsigned cold=0,capacity=0,unsafe=0,runs=0,recorded=0,applied=0;
+            unsigned draws=0,rendered=0,fallback=0;
+            long long first=0,last=0;
+        } overlay;
         unsigned samples=0,quads=0,interpolated=0,billboards=0;
         unsigned retimed_worlds=0,retimed_quads=0;
         unsigned shared_uploads=0,shared_bytes=0,shared_quads=0;

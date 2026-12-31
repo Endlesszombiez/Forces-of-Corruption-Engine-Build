@@ -1305,6 +1305,10 @@ def battle(exe, build, digest, mod, kind, *, bounty=False, vulkan=True, dxvk_rep
                   'groups/tasks/recorded/inherited/cuts', [sum(col) for col in list(zip(*observed))[1:]], flush=True)
         if transparent_pass:
             print('Transparent passes', transparent_coverage(gameplay, transparent_pass), flush=True)
+            if (independent_registers and frame_replay == 'worker' and match_skirmish
+                    and shadow_frames == 'verify' and not body_frames):
+                from overlay_frames import validate as validate_overlay
+                print('Worker overlay', validate_overlay(gameplay), flush=True)
         if verify_visibility:
             checked = re.findall(r'Fork visibility sync=(\d+) source=0 serial=(\d+) tree=([01]) entries=(\d+) '
                                  r'visible=(\d+) worker=(\d+) start=(\d+) end=(\d+) checked=1', gameplay)

@@ -171,6 +171,37 @@ void RecordWorld(Tape& tape,Device& d) {
     CHECK(d.texture.refs>=2 && !d.n);
 }
 
+void OverlayReplay() {
+    Device d;
+    auto packet=std::make_unique<Tape>();
+    Begin(*packet,d);
+    Pass::enabled=Pass::resolve_states=true;
+    independent_registers=true;
+    CHECK(Pass::Can_Publish_Overlay());
+    {
+        Pass layer(Pass::Overlay{true});
+        CHECK(!Pass::Can_Publish_Overlay());
+        CHECK(Pass::Render(D3DRS_ZWRITEENABLE,1));
+        CHECK(Pass::Texture(2,d.texture.Ptr()));
+        CHECK(Pass::Fvf(fvf) && Pass::Fvf(fvf));
+        CHECK(Pass::Draw(D3DPT_TRIANGLESTRIP,1,2));
+        CHECK(packet->Push("Boundary", [&d](IDirect3DDevice9*) noexcept { d.Mark('N'); return S_OK; }));
+        CHECK(Pass::Draw(D3DPT_TRIANGLESTRIP,1,2));
+    }
+    CHECK(!Pass::Texture(2,nullptr));
+    End(*packet,d);
+    independent_registers=Pass::resolve_states=false;
+    CHECK(!packet->packed.ops && !packet->packed.draws && packet->draws==2 && d.texture.refs==2);
+    packet->Execute();
+    const auto& r=packet->result;
+    const auto& hud=r.overlay;
+    CHECK(!std::strcmp(d.order,"BTFFDNDE") && !r.pass_draws && !r.pass_ops && !r.errors);
+    CHECK(hud.runs==2 && hud.applied==6 && hud.recorded==6 && hud.draws==2 && hud.rendered==2);
+    CHECK(r.samples==2 && hud.first==packet->completed[0] && hud.last==packet->completed[1]);
+    packet->Clear();
+    CHECK(d.texture.refs==1 && !hud.runs && !hud.applied);
+}
+
 void OrderedReplay() {
     Device d;
     auto source=std::make_unique<Tape>();
@@ -419,6 +450,7 @@ void Admission() {
 
 int main() {
     Admission();
+    OverlayReplay();
     OrderedReplay();
     StateAndCuts();
     Failure();

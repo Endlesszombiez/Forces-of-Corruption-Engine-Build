@@ -3,6 +3,8 @@
 #include "draw_text.hpp"
 #include "game/text/text_record.hpp"
 #include "primitive_buffers.hpp"
+#include "overlay_snapshot.hpp"
+#include "transparent_pass.hpp"
 #include "stream_drawing.hpp"
 #include "render_thread.hpp"
 #include "device.hpp"
@@ -28,32 +30,36 @@ void Require(HRESULT result){if(FAILED(result))throw std::runtime_error("Queued 
 void Reserve(unsigned count){auto& q=Queued_Draw_Primitives();if(static_cast<std::uint64_t>(q.Count())+count>static_cast<unsigned>(q.VectorMax)){const auto cap=static_cast<unsigned>(q.VectorMax);foundation::resize_trivial_vector(q.Storage(),(std::max)(cap+(std::max)(cap/10,10u),static_cast<unsigned>(q.Count())+count),false,true);}}
 void Consume(int count)noexcept{if(!count)return;auto& q=Queued_Draw_Primitives();std::move(q.Vector+count,q.Vector+q.Count(),q.Vector);q.ActiveCount-=count;}
 template<class Fn> Fn Slot(void* self,unsigned index){return reinterpret_cast<Fn>((*static_cast<void***>(self))[index]);}
-struct Vertex{float X,Y,Z;std::uint32_t Color;float U,V;};
-static_assert(sizeof(Vertex)==24);
-struct Quad{Vertex Vertices[4];TextureClass* Texture;unsigned Blend;int End;};
+struct Quad{TextureClass* Texture;unsigned Blend;int End;};
 struct Prepared {
  std::unique_ptr<Quad,decltype(&foundation::Deallocate)> Quads{nullptr,foundation::Deallocate};int Count=0,SourceCount=0;
+ overlay::Input* Inputs=nullptr;
  Prepared(){text::Prepare_Text_Record_Owners();auto& q=Queued_Draw_Primitives();SourceCount=q.Count();if(!SourceCount)return;
-  Quads.reset(static_cast<Quad*>(foundation::Allocate(static_cast<std::size_t>(SourceCount)*sizeof(Quad))));
-  auto byte=[](float value){return static_cast<std::uint8_t>(_mm_cvtt_ss2si(_mm_set_ss(value)));};
+  Quads.reset(static_cast<Quad*>(foundation::Allocate(static_cast<std::size_t>(SourceCount)*(sizeof(Quad)+sizeof(overlay::Input)))));
+  Inputs=reinterpret_cast<overlay::Input*>(Quads.get()+SourceCount);
   for(int i=0;i<SourceCount;++i){auto* p=q[i];if(Empty_Draw_Text(p) || !Draw_Primitive_Has_Color(p))continue;auto& quad=Quads.get()[Count++];quad.Blend=p->Blend;if(quad.Blend>=14)throw std::out_of_range("Primitive blend mode");quad.Texture=Slot<TextureClass*(*)(void*)>(p,18)(p);quad.End=i+1;
-   std::uint8_t top[4],bottom[4];for(int c=0;c<4;++c){top[c]=byte(Slot<const float*(*)(void*)>(p,6)(p)[c]*255);bottom[c]=byte(Slot<const float*(*)(void*)>(p,7)(p)[c]*255);}
-   if(p->Blend==1)for(int c=0;c<3;++c){top[c]=byte(top[c]*p->Opacity);bottom[c]=byte(bottom[c]*p->Opacity);}top[3]=byte(top[3]*p->Opacity);bottom[3]=byte(bottom[3]*p->Opacity);
-   auto pack=[](const std::uint8_t* c){return (std::uint32_t(c[3])<<24)|(std::uint32_t(c[0])<<16)|(std::uint32_t(c[1])<<8)|c[2];};
-   float l,r,t,b;Slot<void(*)(void*,float*,float*,float*,float*)>(p,19)(p,&l,&r,&t,&b);float xy[8]{};
+   auto& input=Inputs[Count-1];
+   for(int c=0;c<4;++c){
+    input.upper[c]=Slot<const float*(*)(void*)>(p,6)(p)[c];
+    input.lower[c]=Slot<const float*(*)(void*)>(p,7)(p)[c];
+   }
+   input.opacity=p->Opacity;
+   input.additive=p->Blend==1;
+   Slot<void(*)(void*,float*,float*,float*,float*)>(p,19)(p,&input.left,&input.right,&input.top,&input.bottom);
+   auto& xy=input.xy;
+   std::fill_n(xy,8,0.f);
    if(p->Rectangle){float x0,x1,y0,y1;Slot<void(*)(void*,float*,float*,float*,float*)>(p,20)(p,&x0,&x1,&y0,&y1);xy[0]=x0;xy[1]=y1;xy[2]=x1;xy[3]=y1;xy[4]=x1;xy[5]=y0;xy[6]=x0;xy[7]=y0;}
    else Slot<void(*)(void*,float*)>(p,21)(p,xy);
-   quad.Vertices[0]={xy[0],1-xy[1],0,pack(bottom),l,b};quad.Vertices[1]={xy[2],1-xy[3],0,pack(bottom),r,b};quad.Vertices[2]={xy[4],1-xy[5],0,pack(top),r,t};quad.Vertices[3]={xy[6],1-xy[7],0,pack(top),l,t};
   }
  }
 };
 constexpr int max_quads=16383;
-void Upload(const Quad* quads,int count,int* buffer,unsigned* first){
+void Upload(const overlay::Input* quads,int count,int* buffer,unsigned* first){
  if(count<=0 || count>max_quads)throw std::length_error("Queued primitive batch exceeds ring capacity");
  Lock_Primitive_Vertex_24(count*4,buffer);if(*buffer<0)throw std::runtime_error("Cannot lock queued primitive vertices");
  struct Unlock{bool Active=true;~Unlock(){if(Active)Finish_Aborted_Reservation();}} unlock;
  void* output=nullptr;int offset=-1;Advance_Primitive_Vertex_24(count*4,&output,&offset);if(!output || offset<0)throw std::runtime_error("Cannot advance queued primitive vertices");
- auto* vertices=static_cast<Vertex*>(output);for(int i=0;i<count;++i)std::copy_n(quads[i].Vertices,4,vertices+i*4);
+ overlay::Expand(quads,count,output);
  const auto result=Unlock_Primitive_Vertex_24();unlock.Active=false;Require(result);*first=static_cast<unsigned>(offset);
 }
 void Draw(const Quad& quad,int count,int buffer,unsigned first,int quality,bool* submitted=nullptr){
@@ -77,10 +83,26 @@ std::int32_t Count_Queued_Primitives(int* first,int* second){Renderer();text::Pr
 std::int32_t Write_Queued_Primitive_Vertices(int count,int* next){
  if(!legacy_locked){if(!count)return 0;throw std::logic_error("Queued vertex reservation missing");}
  if(!Is_Render_Thread())throw std::logic_error("Queued vertex write requires renderer thread");
- try{Renderer();if(count<=0)throw std::length_error("Queued vertex count changed");Prepared p;if(count!=p.Count || count>max_quads)throw std::length_error("Queued vertex count changed");void* output=nullptr;Advance_Primitive_Vertex_24(count*4,&output,next);if(!output || *next<0)throw std::runtime_error("Queued vertex range missing");auto* vertices=static_cast<Vertex*>(output);for(int i=0;i<count;++i)std::copy_n(p.Quads.get()[i].Vertices,4,vertices+i*4);}catch(...){Finish_Aborted_Reservation();legacy_locked=false;throw;}const auto result=Unlock_Primitive_Vertex_24();legacy_locked=false;Require(result);return result;}
+ try{Renderer();if(count<=0)throw std::length_error("Queued vertex count changed");Prepared p;if(count!=p.Count || count>max_quads)throw std::length_error("Queued vertex count changed");void* output=nullptr;Advance_Primitive_Vertex_24(count*4,&output,next);if(!output || *next<0)throw std::runtime_error("Queued vertex range missing");overlay::Expand(p.Inputs,count,output);}catch(...){Finish_Aborted_Reservation();legacy_locked=false;throw;}const auto result=Unlock_Primitive_Vertex_24();legacy_locked=false;Require(result);return result;}
 void Draw_Queued_Primitive_Batches(int buffer,unsigned first,int quality){Renderer();Prepared p;for(int i=0;i<p.Count;){const auto end=Batch_End(p,i);Draw(p.Quads.get()[i],end-i,buffer,first+i*4,quality);i=end;}}
 void Flush_Draw_Queue(int quality){if(!Queued_Draw_Primitives().Count())return;Renderer();if(legacy_locked)throw std::logic_error("Queued vertex reservation still active");if(flushing)throw std::logic_error("Recursive draw queue flush");struct Scope{Scope(){flushing=true;}~Scope(){flushing=false;}} scope;
- Prepared p;int consumed=0;for(int i=0;i<p.Count;){const auto end=Batch_End(p,i);int buffer=-1;unsigned first=0;Upload(p.Quads.get()+i,end-i,&buffer,&first);const auto upto=p.Quads.get()[end-1].End;bool submitted=false;
+ Prepared p;
+ // All callbacks have returned. One contiguous reservation covers this
+ // layer, while native effect, texture and consumption order stay on ACT.
+ auto* pool=Primitive_Vertex_Buffers_24();
+ const bool published=p.Count && frames::Transparent_Pass::Can_Publish_Overlay() &&
+     overlay::Publish(pool,p.Inputs,p.Count);
+ const int stream=published ? pool->Current : -1;
+ const unsigned base=published ? unsigned(pool->Offset-p.Count*4) : 0;
+ frames::Transparent_Pass layer(frames::Transparent_Pass::Overlay{published});
+ int consumed=0;
+ for(int i=0;i<p.Count;){
+ const auto end=Batch_End(p,i);
+ int buffer=stream;
+ unsigned first=base+4*i;
+ if(!published) Upload(p.Inputs+i,end-i,&buffer,&first);
+ else if(frames::capturing) ++frames::capturing->result.overlay.groups;
+ const auto upto=p.Quads.get()[end-1].End;bool submitted=false;
  try{Draw(p.Quads.get()[i],end-i,buffer,first,quality,&submitted);}catch(...){if(submitted)Consume(upto-consumed);throw;}
  Consume(upto-consumed);consumed=upto;i=end;}
  Consume(p.SourceCount-consumed);
