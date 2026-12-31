@@ -5,16 +5,10 @@
 #include <cstdint>
 
 #include "core/hook.hpp"
+#include "billboard_math.hpp"
 
 float normalize_constraint_vector(float* vector) {
-    const float length = std::sqrt(vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]);
-    if (0.0f < length) {
-        const float inverse = 1.0f / length;
-        vector[0] = vector[0] * inverse;
-        vector[1] = vector[1] * inverse;
-        vector[2] = vector[2] * inverse;
-    }
-    return length;
+    return engine::animation::billboard::Normalize(vector);
 }
 REIMPL_REPLACE(0x140139800, normalize_constraint_vector);
 

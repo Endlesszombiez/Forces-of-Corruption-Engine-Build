@@ -30,10 +30,13 @@ struct Pose_Draw {
     float alpha;
     unsigned offset,matrix;
     bool transpose;
+    const sky_facing::Recipe* facing=nullptr;
 
     bool Expand(float* upload) const noexcept {
         rigid::Matrix target;
-        if (alpha==1.f) target=current;
+        if (facing) {
+            if (!facing->Expand(target.row)) return false;
+        } else if (alpha==1.f) target=current;
         else if (!previous || !rigid::Pose{id,*previous,current}.Interpolate(alpha,target)) return false;
         float matrices[3][16];
         Snapshot::Project(target,camera->view,camera->projection,1u<<matrix,matrices);
@@ -52,7 +55,10 @@ struct Pose_Draw {
         if (SUCCEEDED(status)) {
             Record_World_Draw(stats,id);
             ++stats.pose_draws;
-            if (alpha==1.f && (id>>60)!=9) {
+            if (facing) {
+                if (facing->kind==6) ++stats.sky_projected;
+                else ++stats.sky_relative;
+            } else if (alpha==1.f && (id>>60)!=9) {
                 ++stats.pose_endpoints;
                 stats.endpoint_id=id;
                 stats.paid_endpoint=mesh.paid && mesh.shared;
@@ -82,7 +88,12 @@ inline Pose_Draw* Record_Pose(frames::Tape& tape,frames::Mesh& mesh,const Captur
     if (bytes<64 || mesh.count>256 || reserved!=bytes+mesh.count*sizeof(*mesh.table) ||
         (mesh.count && mesh.table!=reinterpret_cast<const frames::Mesh::Level*>(storage+bytes))) return nullptr;
     rigid::Matrix target;
-    if (capture.alpha==1.f) target=capture.endpoints.current;
+    if (capture.facing) {
+        if (!mesh.sky || !mesh.shared || capture.alpha!=1.f || !capture.endpoints.facing ||
+            (capture.endpoints.id>>60)!=4 || !capture.facing->Expand(target.row) ||
+            std::memcmp(&target,&capture.endpoints.current,sizeof target)) return nullptr;
+    } else if (capture.endpoints.facing) return nullptr;
+    else if (capture.alpha==1.f) target=capture.endpoints.current;
     else if (!capture.endpoints.Interpolate(capture.alpha,target)) return nullptr;
     if (std::memcmp(rows,&target,sizeof target) || std::memcmp(capture.sampled,&target,sizeof target)) return nullptr;
     float reference[3][16];
@@ -96,7 +107,16 @@ inline Pose_Draw* Record_Pose(frames::Tape& tape,frames::Mesh& mesh,const Captur
         auto* camera=Pose_Camera::Intern(tape,view,projection);
         if (!camera) return nullptr;
         rigid::Matrix* previous=nullptr;
-        if (capture.alpha!=1.f) {
+        sky_facing::Recipe* facing=nullptr;
+        if (capture.facing) {
+            facing=tape.Optional<sky_facing::Recipe>();
+            if (!facing) {
+                tape.pose_camera=last_camera;
+                tape.optional_used=saved;
+                return nullptr;
+            }
+            *facing=*capture.facing;
+        } else if (capture.alpha!=1.f) {
             previous=tape.Optional<rigid::Matrix>();
             if (!previous) {
                 tape.pose_camera=last_camera;
@@ -114,8 +134,8 @@ inline Pose_Draw* Record_Pose(frames::Tape& tape,frames::Mesh& mesh,const Captur
         tape.used-=64;
         mesh.table=mesh.count ? reinterpret_cast<const frames::Mesh::Level*>(storage+bytes-64) : nullptr;
         if (bytes==64) mesh.constants=nullptr;
-        Pose_Draw draw{std::move(mesh),capture.endpoints.id,capture.endpoints.current,previous,
-                       camera,capture.alpha,binding.offset,unsigned(i),binding.transpose};
+        Pose_Draw draw{std::move(mesh),capture.endpoints.id,facing ? rigid::Matrix{} : capture.endpoints.current,
+                       previous,camera,capture.alpha,binding.offset,unsigned(i),binding.transpose,facing};
         if (auto* placed=tape.Store("DrawMesh",std::move(draw))) return placed;
         mesh=std::move(draw.mesh);
         mesh.constants=reinterpret_cast<const float*>(storage);

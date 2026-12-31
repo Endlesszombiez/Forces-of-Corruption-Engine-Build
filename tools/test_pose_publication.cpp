@@ -531,13 +531,77 @@ void Attachments(Scene& scene) {
         CHECK(copy_skin()==Skin::Playback);
         CHECK(!publication.Lookup(pose.s,root,&clip,.25f));
     }
+    // Two instances share both authored rig and sampled tracks. Only
+    // the sky instance copies the parent on a kind 6 or 7 billboard.
+    for (unsigned kind:{0x30u,0x38u}) {
+        const unsigned sync=kind==0x30 ? 25 : 26;
+        pose.flags[2]=static_cast<std::uint8_t>(kind|5);
+        auto& second=scene.b;
+        std::memset(second.flags,5,sizeof second.flags);
+        auto sibling=model;
+        sibling.Children={};
+        sibling.Skeleton=&second.s;
+        sibling.Transform[3]=20;
+        model.Flags[0]=sibling.Flags[0]=0x20;
+        Id id;
+        {
+            Tick tick(&scene.mode,scene.epoch,sync,sync-1,true);
+            publication.Begin(sync,false);
+            id=tick.Root(model.Transform,scene.layer);
+            publication.Capture_Model(id,model,true);
+            publication.Capture_Model(tick.Root(sibling.Transform,scene.layer),sibling,true);
+            CHECK(tick.Publish(&scene.mode,scene.epoch,sync,sync));
+            publication.Publish();
+        }
+        Render render(&scene.mode,scene.epoch,sync);
+        Playback playback{Token(reinterpret_cast<std::uintptr_t>(&clip)),Pose_Session::Generation(),
+                          std::bit_cast<unsigned>(model.FrameA)};
+        Evaluation eval(model.Transform,scene.layer,playback);
+        const auto* root=Evaluation::Select(model.Transform);
+        const auto lookup=[&] { return publication.Lookup(pose.s,root,&clip,model.FrameA); };
+        const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(3);
+        poses::Result result;
+        while (!(result=lookup())) {
+            CHECK(std::chrono::steady_clock::now()<until);
+            std::this_thread::yield();
+        }
+        CHECK(result.visibility && !result.visibility[0] && result.visibility[1]);
+        result.Commit(pose.s);
+        CHECK(Same(pose.world[1],162) && Same(pose.world[2],162) && Same(pose.palette[2],152));
+        CHECK(pose.flags[2]==(kind|5));
+        auto key=Key::Read(other.Transform,&model);
+        key.root=id;
+        key.bone=1;
+        eval.Bind(other.Transform,&model,1,pose.world[1].Row[0],0);
+        CHECK(Prepared(key,0));
+        auto active=Key::Read(child.Transform,&model);
+        active.root=id;
+        active.bone=2;
+        eval.Bind(child.Transform,&model,2,nullptr,1);
+        CHECK(!Prepared(active,1));
+        CHECK(!Pose_Binding(model,1,2,&child));
+        Bone_Matrix copy[3]{};
+        model.Flags[0]=0;
+        CHECK(publication.Copy_Palette(model,copy)==poses::Publication::Skin::Ready);
+        for (unsigned mutation:{8u,2u,128u,64u,kind}) {
+            pose.flags[2]^=static_cast<std::uint8_t>(mutation);
+            CHECK(!lookup());
+            CHECK(publication.Copy_Palette(model,copy)==poses::Publication::Skin::Changed);
+            pose.flags[2]^=static_cast<std::uint8_t>(mutation);
+        }
+        CHECK(lookup());
+        Evaluation other_eval(sibling.Transform,scene.layer,playback);
+        auto other_result=publication.Lookup(second.s,Evaluation::Select(sibling.Transform),&clip,model.FrameA);
+        CHECK(other_result && Same(other_result.world[2],24) && Same(other_result.palette[2],14));
+    }
+    pose.flags[2]=5;
     // A clean model has no outstanding evaluator or queued compute task.
     // Its immutable rows must still match the exact tick, model and playback.
     model.Flags[0]&=~0x20;
     using Skin=poses::Publication::Skin;
     Bone_Matrix saved[3]{};
     const auto copy=[&] { return publication.Copy_Palette(model,saved); };
-    for (unsigned sync=25;sync<=26;++sync) {
+    for (unsigned sync=27;sync<=28;++sync) {
         {
             Tick tick(&scene.mode,scene.epoch,sync,sync-1,true);
             publication.Begin(sync,true);
@@ -559,7 +623,7 @@ void Attachments(Scene& scene) {
         CHECK(copy()==Skin::Unpaid);
         pose.palette[1].Row[1][2]=0.f;
         CHECK(copy()==Skin::Sealed);
-        if (sync==25) publication.Revoke(&pose.s);
+        if (sync==27) publication.Revoke(&pose.s);
         else Pose_Session::Invalidate();
         CHECK(copy()==Skin::Unpaid);
         publication.Invalidate();

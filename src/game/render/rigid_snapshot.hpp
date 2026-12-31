@@ -22,9 +22,9 @@ struct Matrix {
 struct Pose {
     Id id;
     Matrix previous, current;
-    unsigned laser=0;
+    unsigned laser=0,facing=0;
     bool Fixed_Sky() const noexcept {
-        return (id>>60)==9 && !std::memcmp(&previous,&current,sizeof current);
+        return facing || ((id>>60)==9 && !std::memcmp(&previous,&current,sizeof current));
     }
     bool Interpolate(float alpha, Matrix& out) const noexcept {
         if (!(alpha >= 0 && alpha < 1)) return false;

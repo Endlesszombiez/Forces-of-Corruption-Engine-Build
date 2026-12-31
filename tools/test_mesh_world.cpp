@@ -731,6 +731,71 @@ void Compact_Cases() {
     }
 }
 
+void Sky_Commands() {
+    for (unsigned kind:{6u,7u}) {
+        Tape tape;
+        CHECK(tape.Init(4096));
+        tape.serial=27;
+        tape.controls=_mm_getcsr();
+        gfx::frames::capturing=&tape;
+        gfx::sky_facing::Recipe recipe{};
+        recipe.kind=kind;
+        recipe.axis[2]=1;
+        recipe.offset=4;
+        recipe.view[0]=recipe.view[5]=recipe.view[10]=1;
+        recipe.view[11]=8;
+        recipe.light[0]=1;
+        gfx::rigid::Pose pair{};
+        pair.id=(1ull<<62)|7;
+        pair.facing=1;
+        CHECK(recipe.Expand(pair.current.row));
+        pair.previous=pair.current;
+        auto rows=pair.current;
+        mw::Capture capture(&pair,pair,&rows,1.f);
+        capture.facing=&recipe;
+        capture.semantics=mw::Clip;
+        float view[16],projection[16],ref[3][16];
+        engine::math::Matrix_Translation(view,-8,3,6);
+        engine::math::Matrix_Perspective_Fov_RH(projection,1.1f,1.65f,1,1000);
+        mw::Snapshot::Project(rows,view,projection,mw::Clip,ref);
+        float expected[48]{};
+        std::memcpy(expected,ref[2],64);
+        auto* data=static_cast<std::byte*>(tape.Space(192));
+        std::memcpy(data,expected,192);
+        Mesh mesh{};
+        mesh.constants=reinterpret_cast<float*>(data);
+        mesh.low=6; mesh.high_first=249; mesh.high_count=6;
+        auto record=[&] { return mw::Record_Pose(tape,mesh,capture,&rows,view,projection,data,192); };
+        CHECK(!record());
+        mesh.sky=true;
+        CHECK(!record());
+        gfx::mesh_inputs::Pins pins{};
+        mesh.shared=&pins;
+        recipe.offset+=1;
+        CHECK(!record());
+        recipe.offset-=1;
+        tape.optional_used=1024*1024-128;
+        CHECK(!record() && !tape.pose_camera && tape.optional_used==1024*1024-128 && tape.used==192);
+        tape.optional_used=0;
+        auto* command=record();
+        CHECK(command && command->facing && command->facing!=&recipe && !command->previous);
+        CHECK(command->current==Matrix{} && tape.used>0);
+        pair={}; rows={}; recipe={};
+        std::memset(view,0x33,sizeof view);
+        std::memset(projection,0x33,sizeof projection);
+        gfx::frames::capturing=nullptr;
+        Mesh original{};
+        original.constants=expected; original.low=6; original.high_first=249; original.high_count=6;
+        Device out{&original,true};
+        CHECK(command->Submit(&out,tape.result)==S_OK && out.calls==4);
+        Device failed{&original,true,0,E_FAIL};
+        CHECK(command->Submit(&failed,tape.result)==E_FAIL);
+        CHECK(tape.result.derived_worlds==1 && !tape.result.pose_endpoints && !tape.result.tick_worlds);
+        CHECK(tape.result.sky_projected==unsigned(kind==6) && tape.result.sky_relative==unsigned(kind==7));
+        tape.Clear();
+    }
+}
+
 void Entire_Upload() {
     Tape tape;
     CHECK(tape.Init(1024));
@@ -797,6 +862,7 @@ int main() {
     View_Cases();
     Source_Cases();
     Compact_Cases();
+    Sky_Commands();
     Entire_Upload();
     Storage();
     std::puts("Mesh pose reconstruction, resampling, register restoration and arena fallback passed");

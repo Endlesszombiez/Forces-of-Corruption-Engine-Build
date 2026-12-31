@@ -444,6 +444,7 @@ static std::uintptr_t Render_Mesh(void* self,void* argument,std::uintptr_t pass_
     bool interpolate = false;
     rigid::Id sampled_id=0;
     rigid::Pose endpoints;
+    sky_facing::Recipe facing;
     float alpha=rigid::fraction;
     auto* geometry=frozen ? frozen->geometry : nullptr;
     if (geometry && (snapshot || frozen->mesh_key!=reinterpret_cast<std::uintptr_t>(p->Mesh) ||
@@ -461,7 +462,7 @@ static std::uintptr_t Render_Mesh(void* self,void* argument,std::uintptr_t pass_
         std::int32_t bones=0;
         if (!geometry) std::memcpy(&bones, static_cast<Mesh_Geometry*>(p->Mesh)->Skin_Indices + 0x10, 4);
         if (!bones) interpolate = rigid::active
-            ? rigid::active->Sample(p->Matrix,sampled,&sampled_id,&endpoints,frozen ? frozen->key : 0) : motion::Sample(p->Matrix,sampled);
+            ? rigid::active->Sample(p->Matrix,sampled,&sampled_id,&endpoints,frozen ? frozen->key : 0,&facing) : motion::Sample(p->Matrix,sampled);
     }
     // Static sky rows are already at their current endpoint. Use the
     // freshly sampled camera without creating a synthetic motion sample.
@@ -483,6 +484,7 @@ static std::uintptr_t Render_Mesh(void* self,void* argument,std::uintptr_t pass_
     if (owned_skin) palette.Activate(Transforms(),indices);
     else if (!geometry) Bind_Mesh_Transforms_If_Present(p->Mesh);
     mesh_world::Capture pose(sampled_id && interpolate ? self : nullptr,endpoints,sampled,alpha);
+    if (sampled_id && endpoints.facing) pose.facing=&facing;
     pose.grouped=Sealed;
     pose.observe=motion_check::active && rigid::active && rigid::active->Main_Pass();
     // Signature from call site 14015e22c: RCX renderer, RDX argument, R8 self, EAX count.
@@ -860,12 +862,13 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
         const auto& state=Transforms();
         if (mesh_world::Record_Pose(tape,mesh,*pose,state.World_Rows,state.View,state.Projection,
                                     storage,bytes+count*sizeof(*table)) ||
-            mesh_world::Record(mesh,*pose,state.World_Rows,state.View,state.Projection,
-                               reinterpret_cast<float*>(storage))) {
+            (!pose->facing && mesh_world::Record(mesh,*pose,state.World_Rows,state.View,state.Projection,
+                               reinterpret_cast<float*>(storage)))) {
             result=S_OK;
             return true;
         }
     }
+    if (pose && pose->facing) ++tape.result.sky_fallback;
     if (tape.offer && !pose) {
         mesh_world::Draw draw{std::move(mesh),nullptr};
         if (auto* stored=tape.Store("DrawMesh",std::move(draw))) {

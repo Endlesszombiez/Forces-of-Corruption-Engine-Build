@@ -52,7 +52,7 @@ struct Directory {
         unsigned rig,next;
         unsigned first=0,count=0;
         Playback playback{};
-        bool quantized=false;
+        bool quantized=false,mixed=false,sky=false;
         std::uintptr_t backing=0;
         Bone_Matrix zero{};
     };
@@ -227,8 +227,11 @@ class Publication {
         for (unsigned i=1;i<n;++i) if (s.Flags.First[i]&2) return false;
         return true;
     }
-    static bool Simple_Clip(const Skeleton& s) noexcept {
-        for (int i=0;i<s.Count;++i) if (s.Flags.First[i]&~5u) return false;
+    static bool Simple_Clip(const Skeleton& s,bool sky=false) noexcept {
+        for (int i=0;i<s.Count;++i) {
+            const unsigned kind=s.Flags.First[i]&~5u;
+            if (kind && (!sky || !i || (kind!=0x30 && kind!=0x38))) return false;
+        }
         return true;
     }
     unsigned Sample(const void* clip,bool quantized,Playback playback,unsigned n,float time) noexcept {
@@ -340,7 +343,7 @@ public:
     // Bind the paid hierarchy to numeric worker output. No raw scene
     // pointer, ABI callback or task address is sent to the pose worker.
     template<class Model>
-    void Capture_Model(Id id,const Model& model) noexcept {
+    void Capture_Model(Id id,const Model& model,bool sky=false) noexcept {
         if (!input || !id) return;
         if (model.Mode>1) { ++stats.blended; return; }
         const unsigned index=input->count;
@@ -354,7 +357,7 @@ public:
                 ++stats.format;
                 return;
             }
-            if (!s || !Supported(*s) || !Simple_Clip(*s)) { ++stats.flags; return; }
+            if (!s || !Supported(*s) || !Simple_Clip(*s,sky)) { ++stats.flags; return; }
             playback={graphics::tick_transforms::Token(reinterpret_cast<std::uintptr_t>(model.ClipA)),
                 Pose_Session::Generation(),std::bit_cast<unsigned>(model.FrameA)};
             if (!playback.clip || !std::isfinite(model.FrameA)) { ++stats.layout; return; }
@@ -363,9 +366,14 @@ public:
         }
         Capture(id,model.Skeleton,model.Transform);
         if (input->count==index) return;
+        directory->models[index].sky=sky;
         if (playback.clip) {
             directory->models[index].playback=playback;
             directory->models[index].quantized=quantized;
+            if (sky) {
+                input->Capture_Kinds(index,model.Skeleton->Flags.First);
+                directory->models[index].mixed=true;
+            }
             building->first[index]=span;
             quantized ? ++stats.quantized : ++stats.raw;
         } else if (model.ClipA || model.ClipB) { ++stats.clipped; return; }
@@ -479,7 +487,8 @@ public:
         const auto& batch=*packet->data;
         const auto* rows=batch.Palette(i);
         const auto* c=s->Constants;
-        if (!rows || !batch.Matches(m.rig,unsigned(s->Count),c->Parents.First,c->Local.First,c->Inverse_Bind.First) ||
+        if (!rows || (m.mixed && !batch.Matches_Kinds(i,unsigned(s->Count),s->Flags.First)) ||
+            !batch.Matches(m.rig,unsigned(s->Count),c->Parents.First,c->Local.First,c->Inverse_Bind.First) ||
             std::memcmp(batch.World(i),root->current,48)) return Skin::Changed;
         if (!committed && (m.playback.clip || controls!=(_mm_getcsr() & ~63u) ||
             std::memcmp(batch.World(i),s->Matrices[0].First,s->Count*sizeof(Bone_Matrix)))) return Skin::Changed;
@@ -523,13 +532,16 @@ public:
         if (!world) { ++stats.invalid; return {}; }
         if (model.skeleton!=reinterpret_cast<std::uintptr_t>(&s) ||
             model.constants!=reinterpret_cast<std::uintptr_t>(s.Constants) ||
-            controls!=(_mm_getcsr() & ~63u) || !Supported(s) || (clip && !Simple_Clip(s)) ||
+            controls!=(_mm_getcsr() & ~63u) || !Supported(s) ||
+            (clip && (model.mixed ? !batch.Matches_Kinds(i,unsigned(s.Count),s.Flags.First) : !Simple_Clip(s))) ||
             std::memcmp(world,root,sizeof(Bone_Matrix)) ||
             !batch.Matches(model.rig,unsigned(s.Count),s.Constants->Parents.First,
                            s.Constants->Local.First,s.Constants->Inverse_Bind.First)) {
             ++stats.changed;
             return {};
         }
+        if (model.sky)
+            graphics::tick_transforms::journal->facing.Complete(id,model.playback,world,unsigned(s.Count));
         // The world rows belong to the simulation's sealed rig batch.
         // Stage them before Commit writes to ABI storage and callbacks
         // can mutate the hierarchy. Only exact matching binds admit them.

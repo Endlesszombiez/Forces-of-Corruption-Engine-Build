@@ -5,6 +5,7 @@
 #include "tick_attachments.hpp"
 #include "material_frame.hpp"
 #include "tick_transforms.hpp"
+#include "sky_links.hpp"
 #include "game/anim/pose_session.hpp"
 #include "task_context.hpp"
 #include "render_features.hpp"
@@ -491,6 +492,28 @@ void Queue_Hierarchy(void* self, void* context, std::uintptr_t pass_r8, std::uin
         void* object = model->BindingsFirst[i].Object;
         const auto bone=model->BindingsFirst[i].Index;
         tick_transforms::Binding binding(context,self,model->Metadata,object,bone,i);
+        if (tick_transforms::rendering && tick_transforms::journal &&
+            tick_transforms::journal->sky==reinterpret_cast<std::uintptr_t>(model->Metadata) &&
+            tick_attachments::Known(self)) {
+            if (const auto* source=binding.Facing()) {
+                const auto& current=*static_cast<const Hierarchy_Model*>(self);
+                const auto* view=static_cast<const Context_View_ACQ*>(context)->View;
+                tick_transforms::Sky_Bones::Entry actual{};
+                if (view && !view->DisableBillboards && !(current.Flags[0]&0x20) &&
+                    sky_links::Describe(current,i,source->key.root,actual) &&
+                    actual.key==source->key && actual.parent==source->parent && actual.playback==source->playback &&
+                    actual.source.kind==source->source.kind &&
+                    !std::memcmp(&actual.source.offset,&source->source.offset,sizeof(float))) {
+                    auto& recipe=binding.facing;
+                    static_cast<sky_facing::Source&>(recipe)=source->source;
+                    std::memcpy(recipe.view,view->Transform.Values,48);
+                    const auto* light=recipe.kind==6 ? Lighting_Field<float,0x140a700e8>() :
+                                                       Lighting_Field<float,0x140a70148>();
+                    std::memcpy(recipe.light,light,12);
+                    binding.facing_root=actual.key.root;
+                }
+            }
+        }
         // BeforeRender and modifiers have completed. They can change a
         // previously evaluated attachment without making its root dirty.
         if (object && tick_transforms::rendering && tick_transforms::journal &&

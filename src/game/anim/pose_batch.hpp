@@ -50,6 +50,23 @@ struct Pose_Batch {
         return count++;
     }
 
+    // Animated sky rigs can mix ordinary tracks with bones whose base
+    // transform is their parent's world row. The rule belongs to the
+    // instance, never the shared rig constants or the sampled clip span.
+    void Capture_Kinds(unsigned index,const std::uint8_t* flags) noexcept {
+        auto& m=models[index];
+        m.mixed=true;
+        for (unsigned j=0;j<ranges[m.rig].size;++j) kinds[m.first+j]=flags[j]&0x78;
+    }
+    bool Matches_Kinds(unsigned index,unsigned n,const std::uint8_t* flags) const noexcept {
+        if (index>=count || !flags) return false;
+        const auto& m=models[index];
+        if (!m.mixed || ranges[m.rig].size!=n) return false;
+        for (unsigned j=0;j<n;++j)
+            if ((flags[j]&~5u)!=kinds[m.first+j]) return false;
+        return true;
+    }
+
     void Prepare() noexcept {
         Prepare([](unsigned) noexcept -> const Matrix* { return nullptr; });
     }
@@ -73,7 +90,8 @@ struct Pose_Batch {
 
 private:
     struct Range { unsigned first,size; };
-    struct Model { unsigned rig,first; bool ready; };
+    struct Model { unsigned rig,first; bool ready,mixed=false; };
+    std::uint8_t kinds[bone_limit];
     unsigned used=0,controls=_mm_getcsr();
     Range ranges[rig_limit];
     Model models[model_limit];
@@ -91,8 +109,11 @@ private:
         // A failed product leaves this entire model unavailable to the owner.
         for (unsigned i=1;i<range.size;++i) {
             const auto j=range.first+i;
-            if (!Packed_Product(pose[parent_data[j]],locals ? locals[i-1] : local_data[j],pose[i]) ||
-                !Packed_Product(pose[i],inverse_data[j],palette[model.first+i])) return false;
+            const auto& parent=pose[parent_data[j]];
+            const auto kind=model.mixed ? kinds[model.first+i] : 0;
+            if (locals && (kind==0x30 || kind==0x38)) pose[i]=parent;
+            else if (!Packed_Product(parent,locals ? locals[i-1] : local_data[j],pose[i])) return false;
+            if (!Packed_Product(pose[i],inverse_data[j],palette[model.first+i])) return false;
         }
         return true;
     }

@@ -5,6 +5,7 @@
 #include "game/render/view_visibility.hpp"
 #include "game/render/hierarchy_model.hpp"
 #include "game/render/tick_attachments.hpp"
+#include "game/render/sky_links.hpp"
 #include "game/leaf/leaf_vv/leaf_api_vv.hpp"
 #include "game/render/simple_scene_membership.hpp"
 #include "game/render/game_scene.hpp"
@@ -1221,6 +1222,8 @@ struct Sky_Observer_ACT {
             if (!tick_attachments::Known(object)) { ++unknown; continue; }
             const auto& model=*static_cast<const Hierarchy_Model*>(object);
             assets.Observe(model);
+            if (!model.Before_Render || model.Before_Render==&leaf::Update_Render_Color_Callback_VV)
+                sky_links::Publish(model,root);
             if (trace) {
                 const auto* s=model.Skeleton;
                 const auto n=tick_attachments::Count(model.Children);
@@ -1250,7 +1253,7 @@ struct Sky_Observer_ACT {
                     const auto* child=model.Children.First[j].Object;
                     if (child && !tick_transforms::Sky_Key(child->Transform,&model)) valid=false;
                 }
-                if (valid) engine::animation::poses::publication.Capture_Model(root,model);
+                if (valid) engine::animation::poses::publication.Capture_Model(root,model,true);
                 continue;
             }
             // The stock color callback still runs before collection. No

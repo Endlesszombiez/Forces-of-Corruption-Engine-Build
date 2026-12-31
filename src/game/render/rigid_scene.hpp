@@ -22,6 +22,7 @@ struct History {
     Entry entries[motion::slots]{};
     Id next_id=0, serial=0;
     Views views;
+    sky_facing::Recipe facing[tick_transforms::Sky_Bones::limit];
 };
 inline thread_local std::unique_ptr<History> history;
 inline thread_local Id epoch=1;
@@ -103,7 +104,8 @@ class Scene {
     unsigned observed_birth=0;
     unsigned draws=0, matched=0, owner_draws=0;
     bool sky=false;
-    unsigned sky_direct=0,fixed_sky=0;
+    unsigned sky_direct=0,sky_prepared=0,fixed_sky=0;
+    unsigned facing_count=0,facing_changed=0,facing_full=0;
     unsigned qualified=0,clean=0,lazy=0,unbound=0;
     unsigned sourced=0, derived=0, revised=0, absent=0, endpoints_used=0, tick_samples=0;
     unsigned queued_lasers=0, laser_draws=0, laser_used=0, laser_checked=0;
@@ -130,6 +132,8 @@ public:
         if (queued_lasers || laser_draws)
             std::fprintf(stderr,"Fork lasers sync=%u queued=%u draws=%u prepared=%u checked=%u fallback=%u\n",
                 tick,queued_lasers,laser_draws,laser_used,laser_checked,laser_draws-laser_used);
+        if (sky) std::fprintf(stderr,"Fork sky worker sync=%u prepared=%u oriented=%u changed=%u full=%u\n",
+                              tick,sky_prepared,facing_count,facing_changed,facing_full);
         if (sky) std::fprintf(stderr,
             "Fork sky capture sync=%u direct=%u sealed=%u invalid=%u revised=%u missing=%u derived=%u endpoints=%u interpolated=%u\n",
             tick,sky_direct,clean,unbound,revised,absent,derived,endpoints_used,tick_samples);
@@ -194,7 +198,24 @@ public:
             if (scoped && (!prepared || !direct)) tick_transforms::Revoke(k.matrix);
             const auto* value=direct ? exact : !valid ? nullptr :
                 scoped ? tick_transforms::journal->evaluated->Find(k) : tick_transforms::Evaluated(k);
-            if (sky_layer && !direct) {
+            // Keep a fresh camera-facing recipe only when its output
+            // matches the post-callback attachment byte for byte. The
+            // copied pose is a reference for ACT, never a paid endpoint.
+            if (sky_layer && valid && scoped && !value && !exact &&
+                tick_transforms::binding->facing_root==k.root && k.root &&
+                !(renderable->Flags[1]&(2u|8u))) {
+                const auto& recipe=tick_transforms::binding->facing;
+                Matrix check;
+                if (facing_count==tick_transforms::Sky_Bones::limit) ++facing_full;
+                else if (!recipe.Expand(check.row) || std::memcmp(&check,&now,sizeof now)) ++facing_changed;
+                else {
+                    h.facing[facing_count]=recipe;
+                    pose.facing=++facing_count;
+                    pose.previous=pose.current=now;
+                    pose.id=e.id|tick_transforms::animated;
+                }
+            }
+            if (sky_layer && !direct && !pose.facing) {
                 static thread_local unsigned samples=0;
                 if (samples<24 || !(tick%512)) {
                     if (samples<24) ++samples;
@@ -204,7 +225,8 @@ public:
                         unsigned(renderable->Flags[1]));
                 }
             }
-            if (!value && !exact) ++absent;
+            if (pose.facing) ++lazy;
+            else if (!value && !exact) ++absent;
             else if (!value || std::memcmp(value->current,&now,sizeof now)) ++revised;
             else {
                 pose.id=direct ? value->id : (value->id & ~tick_transforms::tag)|tick_transforms::animated;
@@ -212,9 +234,10 @@ public:
                 std::memcpy(&pose.current,value->current,sizeof now);
                 // Tag only the copied endpoint, never the attachment key.
                 // 1001 identifies a matching paid sky row on graphics.
-                if (sky_layer && scoped && direct && !prepared) {
-                    pose.id|=tick_transforms::clip_tag;
+                if (sky_layer && scoped && direct) {
+                    pose.id=(pose.id & ~tick_transforms::prepared_tag)|tick_transforms::clip_tag;
                     ++sky_direct;
+                    sky_prepared+=prepared!=nullptr;
                 }
                 if (scoped) direct ? ++clean : ++lazy;
                 if (direct) ++sourced;
@@ -342,7 +365,7 @@ public:
             {value.row[3],value.row[7],value.row[11]},0,0},published->view);
     }
     bool Sample(const void* matrix,void* out,Id* identity=nullptr,Pose* endpoints=nullptr,
-                std::uintptr_t original=0) noexcept {
+                std::uintptr_t original=0,sky_facing::Recipe* facing=nullptr) noexcept {
         if (!published || generation!=epoch || !matrix ||
             published->epoch!=epoch || published->tick!=tick) return false;
         ++draws;
@@ -363,6 +386,10 @@ public:
         if (!(published->alpha<1) || pose.Fixed_Sky()) {
             if (!endpoints || (!display_endpoint &&
                 !(pose.id & (tick_transforms::tag|tick_transforms::animated)))) return false;
+            if (pose.facing) {
+                if (!facing || pose.facing>facing_count || !Sky_Layer()) return false;
+                *facing=history->facing[pose.facing-1];
+            }
             *endpoints=pose;
             if (identity) *identity=pose.id;
             std::memcpy(out,&pose.current,sizeof(Matrix));

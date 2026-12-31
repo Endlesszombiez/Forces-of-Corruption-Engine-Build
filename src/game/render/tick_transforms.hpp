@@ -1,5 +1,6 @@
 #pragma once
 #include "motion_samples.hpp"
+#include "sky_facing.hpp"
 #include <cstdio>
 #include <chrono>
 #include "game/threading/snapshot_work.hpp"
@@ -180,7 +181,40 @@ struct Prepared_Children {
 constexpr Id prepared_tag=Id{1}<<61;
 constexpr Id clip_tag=Id{1}<<60;
 
+// Sky identity stays on ACT. Clean instances already have a paid basis.
+// For dirty instances fill the same descriptor from the completed numeric
+// pose job only after revalidating the paid root, rig, clip and track time.
+struct Sky_Bones {
+    struct Entry {
+        Key key;
+        Playback playback;
+        unsigned slot,parent;
+        sky_facing::Source source;
+        bool dirty,ready;
+    };
+    static constexpr unsigned limit=32;
+    Entry entries[limit];
+    unsigned count=0;
+    void Complete(Id root,Playback clip,const auto* world,unsigned n) noexcept {
+        for (unsigned j=0;j<count;++j) {
+            auto& e=entries[j];
+            if (!e.dirty || e.key.root!=root || e.playback!=clip ||
+                unsigned(e.key.bone)>=n || e.parent>=n) continue;
+            e.source.Base(world[e.key.bone].Row[0],world[e.parent].Row[0]);
+            e.ready=true;
+        }
+    }
+    const Entry* Find(const Key& key,unsigned slot) const noexcept {
+        for (unsigned j=0;j<count;++j) {
+            const auto& e=entries[j];
+            if (e.ready && e.key==key && e.slot==slot) return &e;
+        }
+        return nullptr;
+    }
+};
+
 struct Journal {
+    Sky_Bones facing;
     // Two outstanding packets can pin a source and a result each. The
     // newest published table and a private inline destination never wait.
     std::shared_ptr<Table> pool[6];
@@ -315,6 +349,7 @@ public:
         previous=prior.get();
         j.published.reset();
         j.sky=0;
+        j.facing.count=0;
         if (parallel) {
             packet=lease.Acquire(queue);
             if (packet) {
@@ -548,6 +583,15 @@ public:
         return binding && binding->frame==rendering && binding->context==ctx && binding->object==item;
     }
     unsigned Ordinal() const noexcept { return ordinal; }
+    sky_facing::Recipe facing;
+    Id facing_root=0;
+    const Sky_Bones::Entry* Facing() const noexcept {
+        const auto* table=frame && frame==rendering ? frame->Current() : nullptr;
+        if (!table || binding!=this || !layer || reinterpret_cast<std::uintptr_t>(layer)!=journal->sky ||
+            !journal->facing.count) return nullptr;
+        auto key=child;
+        return Qualify(key,journal->sky,*table) ? journal->facing.Find(key,ordinal) : nullptr;
+    }
     // Validate at the mesh task's actual slot-12 read, after child callbacks.
     // No model callback, key or bone array is handed to a worker.
     bool Qualify(Key& key,std::uintptr_t scene,const Table& table) const noexcept {

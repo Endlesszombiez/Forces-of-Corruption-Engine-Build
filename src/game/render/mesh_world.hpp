@@ -1,6 +1,7 @@
 #pragma once
 #include "frame_mesh.hpp"
 #include "rigid_snapshot.hpp"
+#include "sky_facing.hpp"
 #include "game/anim/matrix_math.hpp"
 #include <cmath>
 #include <cstring>
@@ -28,6 +29,7 @@ struct Capture {
     unsigned semantics=0;
     bool observe=false,grouped=false;
     // ACT verification receipt. Never copied into a snapshot.
+    const sky_facing::Recipe* facing=nullptr;
     mutable const Draw* placed=nullptr;
     mutable bool channels=false;
     Object_Inputs inputs{};

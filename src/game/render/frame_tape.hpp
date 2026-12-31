@@ -180,6 +180,7 @@ public:
         } skin;
         unsigned asset_bindings=0,asset_draws=0,tick_bindings=0,tick_draws=0;
         unsigned sky_bindings=0,sky_submitted=0;
+        unsigned sky_projected=0,sky_relative=0,sky_fallback=0;
         long long sky_first=0,sky_last=0;
         unsigned view_meshes=0,view_poses=0,view_moved=0;
         unsigned pose_draws=0,pose_endpoints=0;
