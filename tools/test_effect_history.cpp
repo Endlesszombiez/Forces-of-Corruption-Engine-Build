@@ -7,6 +7,53 @@
 #include <limits>
 using namespace engine::graphics::effects;
 
+static void Check_Filter() {
+    Packet packet;
+    assert(packet.Open(8,9));
+    // Choose IDs that share both a bucket and a tag. Only the full
+    // identity distinguishes them. A third colliding ID is absent.
+    constexpr unsigned mask=15|Packet::TagMask;
+    constexpr Id a=17;
+    auto collision=[](Id id) {
+        do {++id;} while ((Packet::Hash(id)&mask)!=(Packet::Hash(a)&mask));
+        return id;
+    };
+    const auto b=collision(a), c=collision(b);
+    assert(packet.Append(a,{{0,1,2}}));
+    assert(packet.Append(b,{{3,4,5}}));
+    assert(packet.Append(a,{{0,1,3}}));
+    assert(packet.Append(~Id{},{{7,8,9}}));
+    assert(packet.Append(b,{{3,4,5}}));
+    packet.Prepare();
+    assert(packet.mask==15 && packet.largest==~Id{});
+    assert(!packet.Find<true>(a) && !packet.Find<true>(c));
+    assert(packet.Find<true>(b)==&packet.data->At(1).point);
+    assert(packet.Find<true>(~Id{})==&packet.data->At(3).point);
+
+    // Independently scan all samples, including conflicting duplicates.
+    // Exercise reuse and shrinking of the worker-owned storage.
+    for (unsigned pass=1;pass<=24;++pass) {
+        assert(packet.Open(pass,1));
+        assert(!packet.Find<true>(a) && !packet.largest);
+        for (unsigned i=0;i<400;++i) {
+            const auto id=Id((i*127+pass)%331+1)+(Id(pass)<<40);
+            assert(packet.Append(id,{{float(id%31),float(i%3==0),5}}));
+        }
+        packet.Prepare();
+        for (unsigned k=0;k<512;++k) {
+            const Id id=(Id(pass)<<40)+k;
+            const Point* expected=nullptr;
+            for (unsigned j=0;j<packet.count;++j) {
+                const auto& row=packet.data->At(j);
+                if (row.id!=id) continue;
+                if (!expected) expected=&row.point;
+                else if (!(*expected==row.point)) {expected=nullptr;break;}
+            }
+            assert(packet.Find(id)==expected && packet.Find<true>(id)==expected);
+        }
+    }
+}
+
 static void Check_Pages() {
     // TR72 drew 141765 centers at sync 709. Use distinct full-width IDs so
     // that no truncation or deduplication can make the index fit by accident.
@@ -23,7 +70,7 @@ static void Check_Pages() {
     assert(packet.Ready() && packet.mask==Packet::Slots-1);
     for (unsigned i=1;i<=peak;++i) {
         const auto* point=packet.Find(base+i);
-        assert(point && point->xyz[0]==float(i));
+        assert(point && point->xyz[0]==float(i) && point==packet.Find<true>(base+i));
     }
     assert(!packet.Find(1) && !packet.Find(base+peak+1));
     const auto* first=packet.data->pages[0].get();
@@ -59,6 +106,9 @@ static void Check_Pages() {
 
     assert(packet.Open(8,711));
     for (unsigned i=1;i<=Packet::Limit;++i) assert(packet.Append(i,{}));
+    packet.Prepare();
+    assert(packet.Find<true>(Packet::Limit)==&packet.data->At(Packet::Limit-1).point);
+    assert(!packet.Find<true>(Packet::Limit+1));
     assert(!packet.Append(1,{}) && !packet.Append(2,{}) && packet.overflow==2);
     packet.Prepare();
     assert(!packet.Ready() && !packet.Find(1));
@@ -72,6 +122,7 @@ static void Check_Pages() {
 }
 
 int main() {
+    Check_Filter();
     Check_Pages();
     auto ids=std::make_unique<Identity>();
     int record,emitter;

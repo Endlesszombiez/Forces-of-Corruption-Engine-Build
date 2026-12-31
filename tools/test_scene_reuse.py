@@ -361,6 +361,45 @@ class SceneReuse(unittest.TestCase):
                 with self.subTest(phase=phase, trace=bad), self.assertRaises(RuntimeError):
                     verify(bad)
 
+    def test_dxvk_fleet(self):
+        from test_combat import verify_dxvk_replay
+
+        driver = "Vulkan: Found vkGetInstanceProcAddr\nVK_FORMAT_B8G8R8A8_UNORM\n"
+        target = 'Scene target: 1280x720 viewport=1280x720\n'
+        fidelity = 'Fidelity backbuffer: requested=4 actual=4 quality=0 bias=1.00\n'
+        begin = ('Fork campaign begin: name=CAMPAIGN_INSTANTACTION_EMPIREOFTHEHAND; '
+                 'native context0/adjustment1; manual=0 background=1\n')
+        acquire = 'Fork vk enqueue id=11 presenter=765 frame=17 status=0\n'
+        result = 'Fork vk result presenter=765 frame=17 status=0\n'
+        device = self.dxvk_device().replace(target, target + fidelity).replace('multisample=0', 'multisample=4')
+        report = (device + replay(7) + begin + acquire + replay(1)
+                  + 'Fork retirement generation=2 submitted=1 reclaimed=1 owner=123\n' + result)
+
+        def verify(text, **options):
+            return verify_dxvk_replay(text, driver, fleet=True, **options)
+
+        for trace in (report, target + report):
+            self.assertEqual(verify(trace), dict(replays=1, acquired=1, queued=1))
+        for option in ('campaign', 'galactic', 'campaign_cycle', 'tactical_slot'):
+            with self.subTest(option=option), self.assertRaises(RuntimeError):
+                verify(report, **{option: True})
+        with self.assertRaises(RuntimeError):
+            verify_dxvk_replay(report, driver)
+        for bad in (report.replace(begin, ''), report + begin, report.replace(begin, '') + begin,
+                    report.replace(begin, 'Skirmish battle ready: map=Geonosis\n'),
+                    report.replace('HAND;', 'HAND_EXTRA;'), report + begin.replace('HAND;', 'OTHER;'),
+                    report.replace(fidelity, ''), report + fidelity, report.replace(target, ''),
+                    report.replace('requested=4', 'requested=0'), report.replace('actual=4', 'actual=2'),
+                    report.replace('size=1280x720', 'size=1920x1080'), target.replace('viewport=1280', 'viewport=1920') + report,
+                    report.replace('windowed=1', 'windowed=0'), report.replace('multisample=4', 'multisample=0'),
+                    report.replace('flags=0x844', 'flags=0x840'), report.replace('owner=123', 'owner=789', 1),
+                    report.replace('backend=dxvk', 'backend=d3d9'), report.replace(acquire, ''),
+                    report.replace(result, ''), report.replace('present id=11 sync=123', 'present id=11 sync=124'),
+                    report.replace('status=0 at=', 'status=1 at='), report.replace('errors=0', 'errors=1'),
+                    report.replace(result, result.replace('presenter=765', 'presenter=123'))):
+            with self.subTest(trace=bad), self.assertRaises(RuntimeError):
+                verify(bad)
+
     def test_dxvk_device_and_ownership(self):
         from test_combat import verify_dxvk_replay
 

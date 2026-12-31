@@ -11,9 +11,9 @@ import subprocess
 import tempfile
 import time
 
-from analyze_battle_frames import analyze, impact_summary
+from analyze_battle_frames import INDEX_MODES, analyze, impact_summary
 from analyze_spawn_waves import DEFAULT_TICKS, PLACEMENT_MODES, analyze as spawn_waves
-from test_combat import TRANSPARENT_MODES, index_coverage, threat_coverage, laser_coverage
+from test_combat import TRANSPARENT_MODES, dxvk_failed, index_coverage, threat_coverage, laser_coverage, verify_dxvk_replay
 from test_story_rewards import click, close_fixture, fixture_window
 from test_vulkan import checked_package, require, stage_install
 
@@ -367,10 +367,42 @@ def transform_reduction(raw, policy, start, stop):
                 worker_elapsed_ns=sum(r[5] for r in rows), reasons=reasons)
 
 
+def _busy_timing(log, busy):
+    """Compare each busy source with its next paid tick, independent of receipt order."""
+    from statistics import median
+    from analyze_frame_overlap import TICK
+    ticks = {}
+    if busy:
+        for row in re.finditer(r'^Fork tick interval .*$', log, re.M):
+            match = TICK.fullmatch(row[0])
+            require(match, 'Bad tick interval for busy timing')
+            sync, begin, end = map(int, match.groups())
+            if sync - 1 in busy:
+                ticks.setdefault(sync, []).append((begin, end))
+    delays, offsets = [], []
+    missing = ambiguous = 0
+    for sync, (source, finished) in busy.items():
+        intervals = ticks.get(sync + 1)
+        if not intervals:
+            missing += 1
+        elif len(intervals) != 1:
+            ambiguous += 1
+        else:
+            begin, end = intervals[0]
+            require(source <= begin <= end and source <= finished, f'Invalid busy timing at {sync}')
+            delays.append(begin - source)
+            offsets.append(finished - begin)
+    return dict(n=len(offsets), missing_ticks=missing, ambiguous_ticks=ambiguous,
+                replay_end_after_next_start=sum(delta > 0 for delta in offsets),
+                median_queue_to_next_start_ns=median(delays) if delays else None,
+                median_replay_end_minus_next_start_ns=median(offsets) if offsets else None)
+
+
 def visual_clock(log, start, stop, *, repeats=None):
     """Link the predicted handoff to adjacent actual paid captures and receipts."""
     from analyze_frame_overlap import FRAME
     paid, queued, first = {}, {}, {}
+    replay_ends = {}
     for row in re.finditer(r'^Fork fixed step sync=(\d+) hz=30 credit=(\d+) mode=2$', log, re.M):
         sync, credit = map(int, row.groups())
         if start <= sync < stop:
@@ -385,6 +417,8 @@ def visual_clock(log, start, stop, *, repeats=None):
             require(key not in queued, 'Duplicate visual handoff')
             queued[key] = (values['mode'] == 'worker' and not int(values['errors']) and
                            not int(values['status']) and int(values['start']) >= key[1])
+            if repeats is not None:
+                replay_ends[key] = int(values['end'])
     samples = interpolated = 0
     captures = {}
     seen = set()
@@ -420,6 +454,7 @@ def visual_clock(log, start, stop, *, repeats=None):
     # Match by handoff time. A different repeat at the same sync cannot qualify.
     reasons = {}
     attempted = set()
+    busy = {}
     for row in re.finditer(r'^Fork debt repeat .*$', log, re.M):
         m = re.fullmatch(r'Fork debt repeat sync=(\d+) source=(\d+) reason=([a-z_]+) queued=(\d+)', row[0])
         require(m, 'Invalid debt repeat')
@@ -430,15 +465,38 @@ def visual_clock(log, start, stop, *, repeats=None):
         require(sync not in attempted and original and not original[1] and 0 < original[0] < 1
                 and (reason == 'submitted') == bool(target), f'Invalid repeat source {sync}')
         attempted.add(sync)
+        if reason == 'busy':
+            busy[sync] = source, replay_ends[sync, source]
         reasons[reason] = reasons.get(reason, 0) + 1
         if target:
             extra = captures.get((sync, target))
             require(extra and extra[:2] == (1., True) and source < target - extra[2],
                     f'Invalid repeat target {sync}')
             repeats[sync] = (source, target)
-    print('Debt repeat attempts', reasons, flush=True)
+    timing = _busy_timing(log, busy)
+    print('Debt repeat attempts', reasons, 'busy timing', timing, flush=True)
     require(repeats, 'No second handoff during backlog')
-    return dict(stats, repeat_attempts=reasons)
+    return dict(stats, repeat_attempts=reasons, busy_timing=timing)
+
+
+def collection_summary(raw, mode, start, stop):
+    counts = dict(children=0, slots=0, misses=0)
+    for line in raw.splitlines():
+        if not line.startswith('Fork collect '):
+            continue
+        match = re.fullmatch(r'Fork collect sync=([0-9]+) children=([0-9]+) slots=([0-9]+) misses=([0-9]+)', line)
+        if not match:
+            raise ValueError(f'Invalid child slot verification: {line}')
+        frame, children, slots, misses = map(int, match.groups())
+        if not children or misses > slots or mode != 'verify':
+            raise ValueError(f'Unexpected child slot report at {frame}')
+        if start <= frame <= stop:
+            counts['children'] += children
+            counts['slots'] += slots
+            counts['misses'] += misses
+    if mode == 'verify' and not counts['slots']:
+        raise ValueError('No checked hierarchy slots during measured interval')
+    return counts
 
 
 def play(exe, folder, args, workers, warm):
@@ -483,6 +541,8 @@ def play(exe, folder, args, workers, warm):
         env['EAW_FORK_DRAW_CLOCK'] = '1'
     if args.frame_replay:
         env['EAW_FORK_FRAME_REPLAY'] = args.frame_replay
+    if args.dxvk_replay:
+        env['EAW_FORK_DXVK_REPLAY'] = '1'
     if args.scene_reuse:
         env.update(EAW_FORK_SCENE_REUSE='1', EAW_FORK_TICK_CULL='verify')
         if args.debt_repeat:
@@ -506,7 +566,7 @@ def play(exe, folder, args, workers, warm):
                 'Catch-up needs normal local fixed steps with scheduled draws')
         env['EAW_FORK_CATCH_UP'] = '1'
     for name in ('laser_frames', 'threat_terms', 'type_index', 'aim', 'threat_cells', 'collision_walk',
-                 'placement_region', 'placement_rays', 'particle_slots', 'particle_stream'):
+                 'placement_region', 'placement_rays', 'particle_slots', 'particle_stream', 'effect_index', 'collect'):
         value = getattr(args, name, None)
         if value is not None:
             env['EAW_FORK_' + name.upper()] = value
@@ -537,6 +597,7 @@ def play(exe, folder, args, workers, warm):
     info.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     info.wShowWindow = subprocess.SW_HIDE
     log = folder / 'run.log'
+    driver_log = root / 'StarWarsG_vulkan.log'
     cpu_rows = []
     counters = None
     if args.utilization:
@@ -545,7 +606,7 @@ def play(exe, folder, args, workers, warm):
     if args.cpu:
         from battle_cpu import sample, summarize
     started = fast = done = False
-    report = ''
+    report = tail = ''
     until = time.monotonic() + args.timeout
     with log.open('wb') as output:
         proc = subprocess.Popen(command, cwd=exe.parent, env=env, startupinfo=info,
@@ -556,8 +617,17 @@ def play(exe, folder, args, workers, warm):
             with log.open(errors='replace') as reader:
                 while proc.poll() is None and time.monotonic() < until:
                     time.sleep(.25)
-                    report += reader.read()
-                    if 'UNRESOLVED' in report or 'probe failed' in report:
+                    # Scan only fresh output and the preceding partial line. A
+                    # full profiled trace can exceed 35 MiB. Fixture input and
+                    # close need only the device line retained before the click.
+                    chunk = reader.read()
+                    if not started:
+                        report += chunk
+                    recent = tail + chunk
+                    tail = recent[recent.rfind('\n') + 1:]
+                    if 'UNRESOLVED' in recent or 'probe failed' in recent:
+                        break
+                    if args.dxvk_replay and dxvk_failed(recent, driver_log):
                         break
                     verbose = next((root / 'logs').glob('verbose*'), None)
                     if not verbose:
@@ -595,6 +665,9 @@ def play(exe, folder, args, workers, warm):
                 counters.close()
                 (folder / 'utilization.json').write_text(json.dumps(counters.rows, indent=2) + '\n')
     raw = log.read_text(errors='replace')
+    if args.dxvk_replay:
+        require(driver_log.is_file() and not dxvk_failed(raw, driver_log),
+                f'DXVK replay failed or missing driver evidence in {folder}')
     backend = 'Direct3D 9' if args.d3d9 else 'Vulkan'
     require(done and started and proc.returncode == 0 and 'phase=ShutdownReturned' in raw
             and f'Graphics backend: {backend}' in raw and 'Fidelity backbuffer: requested=4 actual=4' in raw
@@ -606,7 +679,15 @@ def play(exe, folder, args, workers, warm):
     if args.cpu:
         (folder / 'cpu.json').write_text(json.dumps(cpu_rows, indent=2) + '\n')
     require('Fork placement mismatch' not in raw, 'Reinforcement placement mismatch')
-    stats = analyze(raw, 500, args.stop)
+    stats = analyze(raw, 500, args.stop, effect_index=args.effect_index)
+    if args.dxvk_replay:
+        stats['dxvk_replay'] = verify_dxvk_replay(raw, driver_log.read_text(errors='replace'), fleet=True)
+        print('Vulkan gameplay presentations', stats['dxvk_replay'], flush=True)
+    if args.collect is not None:
+        checked = collection_summary(raw, args.collect, 500, args.stop)
+        if args.collect == 'verify':
+            stats['collection_checks'] = checked
+            print('Hierarchy slot checks', checked, flush=True)
     if args.placement_rays is not None:
         stats['spawn_waves'] = spawn_waves(raw, placement_rays=args.placement_rays)
         print('Placement waves', stats['spawn_waves']['aggregate']['counts'], flush=True)
@@ -818,7 +899,7 @@ def build_parser():
     parser.add_argument('--impacts', action='store_true',
                         help='Compare ordered direct damage records through --stop. Adds logging overhead.')
     parser.add_argument('--frame-replay', choices=('inline', 'worker'),
-                        help='Replay complete frames on hidden D3D9 with normal fixed steps and scheduled draws')
+                        help='Replay complete frames with --d3d9 or --dxvk-replay at scheduled fixed steps')
     parser.add_argument('--transform-reduction', choices=('worker', 'inline'),
                         help='Verify the paid transform publisher independently of graphics replay')
     parser.add_argument('--pose-batch', choices=('worker', 'inline'),
@@ -833,7 +914,7 @@ def build_parser():
     parser.add_argument('--require-prefix', action='store_true',
                         help='Require a presented worker shadow fit from the current task collection')
     parser.add_argument('--snapshot-scene', choices=('verify', 'worker'),
-                        help='Exercise immutable tick pages and primary shadow work on fixed-camera D3D9')
+                        help='Exercise immutable tick pages and primary shadow work with a fixed camera')
     parser.add_argument('--scene-reuse', action='store_true',
                         help='Verify fixed-camera worker scene reuse with regions or measure endpoint timing only')
     parser.add_argument('--mesh-submit', choices=('inline', '1'),
@@ -855,6 +936,10 @@ def build_parser():
     parser.add_argument('--bindings', nargs='?', const='1', choices=('1', 'literal', 'verify', 'index', 'verify-index'))
     parser.add_argument('--laser-frames', choices=('1', 'verify'))
     parser.add_argument('--effect-frames', action='store_true')
+    parser.add_argument('--collect', choices=INDEX_MODES,
+                        help='Reuse validated child slots during hierarchy collection')
+    parser.add_argument('--effect-index', choices=INDEX_MODES,
+                        help='Measure effect history lookups and validate the selected index mode')
     parser.add_argument('--threat-terms', choices=('1', 'verify', 'reference', 'profile'))
     parser.add_argument('--type-index', choices=('verify', '1'))
     parser.add_argument('--draw-clock', action='store_true')
@@ -869,7 +954,10 @@ def build_parser():
     parser.add_argument('--placement-rays', choices=PLACEMENT_MODES,
                         help='Check batched reinforcement placement against the selected ray mode')
     parser.add_argument('--placement-region', choices=('0', '1'), help='Filter later placement rings to a local region')
-    parser.add_argument('--d3d9', action='store_true', help='Select Direct3D 9 with the same fidelity settings')
+    backend = parser.add_mutually_exclusive_group()
+    backend.add_argument('--d3d9', action='store_true', help='Select Direct3D 9 with the same fidelity settings')
+    backend.add_argument('--dxvk-replay', action='store_true',
+                         help='Verify Vulkan worker scene replay with 4x MSAA and driver presentation records')
     parser.add_argument('--rigid-frames', action='store_true', help='Interpolate visible rigid poses')
     parser.add_argument('--fixed-step', action='store_true', help='Use the local tactical debt clock')
     parser.add_argument('--reference-pacing', action='store_true')
@@ -882,6 +970,10 @@ def build_parser():
 def parse_args(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.collect is not None and not (args.rigid_frames and args.work_profile):
+        parser.error('--collect requires --rigid-frames and --work-profile')
+    if args.effect_index is not None and not (args.effect_frames and args.work_profile):
+        parser.error('--effect-index requires --effect-frames and --work-profile')
     if args.placement_rays is not None and (not args.work_profile or args.stop < max(DEFAULT_TICKS)):
         parser.error(f'--placement-rays requires --work-profile and --stop >= {max(DEFAULT_TICKS)}')
     if args.aim_pose and (args.aim not in ('arc', 'verify') or not args.work_profile):
@@ -896,9 +988,13 @@ def parse_args(argv=None):
         parser.error('--publication-clock requires --snapshot-scene')
     if args.require_prefix and not args.snapshot_scene:
         parser.error('--require-prefix requires --snapshot-scene')
+    if args.dxvk_replay and not (args.frame_replay == 'worker' and args.scene_reuse and args.fixed_step
+                                 and args.draw_clock and 0 not in args.workers):
+        parser.error('--dxvk-replay needs --frame-replay worker --scene-reuse --fixed-step --draw-clock and nonzero workers')
     if args.snapshot_scene and not (args.scene_reuse and args.pose_bank and args.transparent_pass == 'program'
-                                    and args.d3d9 and args.population):
-        parser.error('--snapshot-scene needs D3D9 scene reuse, pose bank, program passes and population counts')
+                                    and args.population and (args.d3d9 or (args.dxvk_replay and args.snapshot_scene == 'worker'))):
+        parser.error('--snapshot-scene needs scene reuse, pose bank, program passes, population counts '
+                     'and --d3d9 or --dxvk-replay (worker only)')
     if args.transparent_pass and not args.scene_reuse:
         parser.error('--transparent-pass requires --scene-reuse')
     if args.pose_batch and not (args.scene_reuse and args.pose_bank):
@@ -915,9 +1011,10 @@ def main():
     require(not args.rigid_frames or (args.fixed_step and not args.motion_probe and
             not args.fast and not args.reference_pacing and 0 not in args.workers),
             'Rigid frames need local normal fixed steps, workers and standard pacing')
-    require(not args.frame_replay or (args.d3d9 and args.fixed_step and args.draw_clock and
+    require(not args.frame_replay or ((args.d3d9 or args.dxvk_replay) and args.fixed_step and args.draw_clock and
             not args.fast and not args.reference_pacing and not args.mesh_submit and args.probe != 'gpu'),
-            'Frame replay requires --d3d9 --fixed-step --draw-clock, normal pacing, no mesh submission or GPU probe')
+            'Frame replay requires --d3d9 or --dxvk-replay, --fixed-step --draw-clock, normal pacing, '
+            'no mesh submission or GPU probe')
     require(not args.scene_reuse or (args.frame_replay == 'worker' and args.rigid_frames
             and args.effect_frames and args.probe in ('regions', 'time')),
             'Scene reuse needs worker replay, rigid and effect frames and regions or time probe')
@@ -937,8 +1034,10 @@ def main():
             folder = Path(tempfile.mkdtemp(dir=build, prefix=f'check-battle-{workers}-'))
             print(folder, sha, flush=True)
             (folder / 'case.json').write_text(json.dumps(dict(exe=sha, overrides=files, orders=digest(args.orders),
-                count=args.count, spawn_contract=args.spawn_contract, workers=workers, d3d9=args.d3d9, fast=args.fast, cap=args.cap, probe=args.probe,
-                warm=bool(warm), laser_frames=args.laser_frames, effect_frames=args.effect_frames, fixed_step=args.fixed_step, rigid_frames=args.rigid_frames, motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
+                count=args.count, spawn_contract=args.spawn_contract, workers=workers, d3d9=args.d3d9,
+                dxvk_replay=args.dxvk_replay, fast=args.fast, cap=args.cap, probe=args.probe,
+                warm=bool(warm), laser_frames=args.laser_frames, effect_frames=args.effect_frames, effect_index=args.effect_index, collect=args.collect,
+                fixed_step=args.fixed_step, rigid_frames=args.rigid_frames, motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
                 async_depth=args.async_depth, shader_packets=args.shader_packets, mesh_submit=args.mesh_submit,
                 frame_replay=args.frame_replay, scene_reuse=args.scene_reuse, transform_reduction=args.transform_reduction,
                 pose_batch=args.pose_batch, transparent_pass=args.transparent_pass, snapshot_scene=args.snapshot_scene,

@@ -33,10 +33,12 @@ struct Packet {
     Id epoch=0;
     unsigned tick=0,count=0,overflow=0;
     unsigned mask=0;
+    Id largest=0;
     Clock::time_point start{},end{};
     bool Open(Id generation,unsigned step) noexcept {
         if (!data) data.reset(new(std::nothrow) Storage);
         count=overflow=mask=0;
+        largest=0;
         epoch=generation;
         tick=step;
         return data!=nullptr;
@@ -56,6 +58,12 @@ struct Packet {
     static unsigned Hash(Id id) noexcept {
         return unsigned((id*0x9e3779b97f4a7c15ULL)>>32);
     }
+    // A link fits in 19 bits even at the hard limit (indices are one-based).
+    // Use the spare bits to reject occupied slots before fetching a page.
+    // A matching tag always requires a full 64-bit identity comparison.
+    static constexpr unsigned IndexMask=Slots-1, Ambiguous=0x80000000u;
+    static constexpr unsigned TagMask=~(IndexMask|Ambiguous);
+    static_assert(Limit<=IndexMask && (Limit&TagMask)==0);
     bool Ready() const noexcept {return mask!=0;}
     void Prepare() noexcept {
         start=Clock::now();
@@ -73,13 +81,15 @@ struct Packet {
         std::memset(data->indices.get(),0,size*sizeof(unsigned));
         for (unsigned i=0;i<count;++i) {
             const auto& s=data->At(i);
-            unsigned slot=Hash(s.id)&(size-1);
+            if (s.id>largest) largest=s.id;
+            const unsigned hash=Hash(s.id);
+            unsigned slot=hash&(size-1);
             for (;;) {
                 auto& link=data->indices[slot];
-                if (!link) {link=i+1;break;}
-                const auto& first=data->At((link&0x7fffffff)-1);
+                if (!link) {link=(i+1)|(hash&TagMask);break;}
+                const auto& first=data->At((link&IndexMask)-1);
                 if (first.id==s.id) {
-                    if (!(first.point==s.point)) link|=0x80000000;
+                    if (!(first.point==s.point)) link|=Ambiguous;
                     break;
                 }
                 slot=(slot+1)&(size-1);
@@ -88,12 +98,17 @@ struct Packet {
         mask=size-1;
         end=Clock::now();
     }
+    template<bool Filter=false>
     const Point* Find(Id id) const noexcept {
         if (!Ready()) return nullptr;
-        unsigned slot=Hash(id)&mask;
+        if constexpr (Filter) if (id>largest) return nullptr;
+        const unsigned hash=Hash(id);
+        unsigned slot=hash&mask;
         while (auto link=data->indices[slot]) {
-            const auto& s=data->At((link&0x7fffffff)-1);
-            if (s.id==id) return link&0x80000000 ? nullptr : &s.point;
+            if (!Filter || !((link^hash)&TagMask)) {
+                const auto& s=data->At((link&IndexMask)-1);
+                if (s.id==id) return link&Ambiguous ? nullptr : &s.point;
+            }
             slot=(slot+1)&mask;
         }
         return nullptr;

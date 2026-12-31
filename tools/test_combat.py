@@ -814,16 +814,28 @@ def dxvk_failed(report, driver_log):
 
 
 def verify_dxvk_replay(report, driver, *, campaign=False, galactic=False, campaign_cycle=False,
-                       tactical_slot=False):
+                       tactical_slot=False, fleet=False):
     """Verify the actual private device and require a single owner across the run."""
+    require(sum(map(bool, (campaign, galactic, campaign_cycle, tactical_slot, fleet))) <= 1,
+            'Select one Vulkan replay mode')
+    lines = report.splitlines()
+    target = 'Scene target: 1280x720 viewport=1280x720'
+    if fleet:
+        # Check the actual backbuffer as well as the device request.
+        # All scene diagnostics must agree with the measured resolution.
+        fidelity = [line for line in lines if line.startswith('Fidelity backbuffer:')]
+        require(len(fidelity) == 1 and fidelity[0].startswith('Fidelity backbuffer: requested=4 actual=4 ')
+                and sum(line.startswith('Development D3D CreateDevice:') for line in lines) == 1
+                and all(line == target for line in lines if line.startswith('Scene target:')),
+                'Unverified fleet backbuffer or scene dimensions')
     require('Graphics backend: Vulkan (DXVK)' in report and 'Vulkan unavailable' not in report
-            and 'Graphics backend: Direct3D 9' not in report and 'Scene target: 1280x720 viewport=1280x720' in report
+            and 'Graphics backend: Direct3D 9' not in report and target in lines
             and 'Vulkan: Found vkGetInstanceProcAddr' in driver and 'VK_FORMAT_' in driver
             and not any(x in driver for x in ('unhandled opcode:', 'err:', 'VK_ERROR_DEVICE_LOST')),
             'Unverified Vulkan swapchain, unexpected fallback or driver error')
     flags = re.findall(r'^Development D3D CreateDevice: status=0x00000000 .*? flags=0x([0-9a-fA-F]+) '
-                       r'window=\S+ size=1280x720 windowed=1 .*? multisample=0 ', report, re.M)
-    devices = [line for line in report.splitlines() if line.startswith('Fork frame device ')]
+                       rf'window=\S+ size=1280x720 windowed=1 .*? multisample={4 if fleet else 0} ', report, re.M)
+    devices = [line for line in lines if line.startswith('Fork frame device ')]
     require(len(flags) == len(devices) == 1 and int(flags[0], 16) & 0x804 == 0x804,
             'Missing multithreaded private windowed device')
     device = re.fullmatch(r'Fork frame device backend=dxvk owner=([1-9]\d*) worker=1 attached=1 mesh_worker=0',
@@ -839,15 +851,19 @@ def verify_dxvk_replay(report, driver, *, campaign=False, galactic=False, campai
     result = re.compile(r'Fork vk result presenter=([1-9][0-9]*) frame=([1-9][0-9]*) status=0')
     acquired, presented, gameplay = {}, {}, {}
     offers, results, seen = set(), set(), set()
-    require(sum(map(bool, (campaign, galactic, campaign_cycle, tactical_slot))) <= 1, 'Select one Vulkan replay mode')
     # A completed drain separates the old mode's final replay from the next
     # generation. Async queue results can still arrive across either boundary.
     withdrawal = campaign or campaign_cycle
     boundary = 'Fork generation reason=battle_load phase=after ' if withdrawal else 'Skirmish battle ready:'
+    if fleet:
+        boundary = 'Fork campaign begin:'
     phase = 1 if galactic or tactical_slot else 0
     replay_phases = set()
-    for line in report.splitlines():
+    for line in lines:
         if line.startswith(boundary):
+            if fleet:
+                require(line.startswith('Fork campaign begin: name=CAMPAIGN_INSTANTACTION_EMPIREOFTHEHAND;'),
+                        'Unexpected DXVK fleet campaign')
             require(phase == 0, 'Ambiguous DXVK gameplay boundary')
             phase = 1
         elif withdrawal and line.startswith('Fork generation reason=mode_pop phase=after '):

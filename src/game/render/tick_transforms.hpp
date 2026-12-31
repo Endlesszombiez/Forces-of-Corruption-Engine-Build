@@ -3,6 +3,7 @@
 #include "sky_facing.hpp"
 #include "scene_lights.hpp"
 #include <cstdio>
+#include <cstdlib>
 #include <chrono>
 #include "game/threading/snapshot_work.hpp"
 
@@ -540,6 +541,7 @@ class Render {
     unsigned frame;
 public:
     unsigned roots=0,changed=0,absent=0,children=0;
+    unsigned checked_children=0,checked_slots=0,checked_misses=0;
     Render(const void* owner,Id generation,unsigned sync) noexcept :
         mode(reinterpret_cast<std::uintptr_t>(owner)),epoch(generation),frame(sync) {
         rendering=owner && Current() ? this : nullptr;
@@ -550,6 +552,9 @@ public:
     Render(const Render&)=delete;
     ~Render() {
         rendering=outer;
+        if (checked_children)
+            std::fprintf(stderr,"Fork collect sync=%u children=%u slots=%u misses=%u\n",
+                frame,checked_children,checked_slots,checked_misses);
         if (roots || changed || absent)
             std::fprintf(stderr,"Fork hierarchy sync=%u roots=%u changed=%u missing=%u children=%u overflow=%u\n",
                 frame,roots,changed,absent,children,Current() ? journal->evaluated->dropped : 0u);
@@ -570,6 +575,26 @@ class Binding {
     int bone;
     const unsigned ordinal;
     Key child{};
+    // Prepared rows append within one publication. Keep only a numeric
+    // position across callbacks. Never retain a table, row or bound flag.
+    unsigned position=~0u, size=0;
+    Id publication=0;
+    bool verify=false;
+    unsigned Locate(const Prepared_Children& p,Id matrix) const noexcept {
+        if (publication!=publication_serial || matrix!=child.matrix ||
+            (position==Table::limit ? size!=p.rows.count :
+             position>=p.rows.count || p.rows.keys[position].matrix!=matrix))
+            return p.rows.Index(matrix);
+        if (verify) {
+            if (p.rows.Index(matrix)!=position) {
+                std::fprintf(stderr,"Fork collect stale child slot\n");
+                std::abort();
+            }
+            ++frame->checked_slots;
+            frame->checked_misses+=position==Table::limit;
+        }
+        return position;
+    }
 public:
     Binding(const void* ctx,const void* model,const void* scene,const void* item,int index,unsigned slot=~0u) noexcept :
         context(ctx),object(item),parent(model),layer(scene),bone(index),ordinal(slot) {
@@ -584,6 +609,51 @@ public:
         return binding && binding->frame==rendering && binding->context==ctx && binding->object==item;
     }
     unsigned Ordinal() const noexcept { return ordinal; }
+    // The binding already interned this matrix before the sky checks.
+    // Preserve the second token attempt if the required directory was full.
+    Id Matrix() const noexcept {
+        return child.matrix ? child.matrix : Token(reinterpret_cast<std::uintptr_t>(object)+0x38);
+    }
+    template<class Valid>
+    void Check_Playback(Id matrix,Playback playback,bool check,Valid valid) noexcept {
+        auto* p=journal && journal->published ? journal->prepared : nullptr;
+        if (!p) return;
+        position=p->rows.Index(matrix);
+        size=p->rows.count;
+        publication=publication_serial;
+        verify=check;
+        const bool matched=position!=Table::limit && p->bound[position] && p->playback[position]==playback;
+        if (verify) {
+            ++frame->checked_children;
+            if (Token(reinterpret_cast<std::uintptr_t>(object)+0x38)!=matrix ||
+                Matches_Playback(matrix,playback)!=matched) {
+                std::fprintf(stderr,"Fork collect playback mismatch\n");
+                std::abort();
+            }
+        }
+        if (position!=Table::limit && !(matched && valid())) p->bound[position]=false;
+        if (matrix!=child.matrix) position=~0u;
+    }
+    const Value* Prepared_Row(const Key& key) const noexcept {
+        if (position==~0u) return Prepared(key,ordinal);
+        const auto* p=journal && journal->published ? journal->prepared : nullptr;
+        if (!p) return nullptr;
+        const auto i=Locate(*p,key.matrix);
+        const auto* result=i!=Table::limit && p->bound[i] && p->ordinal[i]==ordinal && p->rows.keys[i]==key ?
+            &p->rows.values[i] : nullptr;
+        if (verify && result!=Prepared(key,ordinal)) {
+            std::fprintf(stderr,"Fork collect prepared mismatch\n");
+            std::abort();
+        }
+        return result;
+    }
+    void Revoke_Row(Id matrix) const noexcept {
+        if (position==~0u) return Revoke(matrix);
+        auto* p=journal && journal->published ? journal->prepared : nullptr;
+        if (!p) return;
+        const auto i=Locate(*p,matrix);
+        if (i!=Table::limit) p->bound[i]=false;
+    }
     sky_facing::Recipe facing;
     Id facing_root=0;
     const Sky_Bones::Entry* Facing() const noexcept {

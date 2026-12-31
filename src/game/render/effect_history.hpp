@@ -1,6 +1,7 @@
 #pragma once
 #include "effect_snapshot.hpp"
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 
 namespace engine::graphics::effects {
@@ -49,11 +50,12 @@ class Frame {
     Id version=serial;
     Packet* input=nullptr;
     const Packet* previous=nullptr;
-    unsigned tick;
+    unsigned tick, index_mode;
+    unsigned lookups=0,skipped=0,verified=0;
     unsigned draws=0,matches=0,changed=0;
     int exceptions=std::uncaught_exceptions();
 public:
-    Frame(bool enabled,Id epoch,unsigned step) noexcept : tick(step) {
+    Frame(bool enabled,Id epoch,unsigned step,unsigned mode=0) noexcept : tick(step),index_mode(mode) {
         active=nullptr;
         if (!enabled || outer) return;
         if (!stream) stream.reset(new(std::nothrow) Stream);
@@ -71,7 +73,23 @@ public:
         if (input) input->Append(token,{{position[0],position[1],position[2]}});
         if (quad) quad->identity=token;
         if (!cut && previous && token) {
-            if (const auto* p=previous->Find(token)) {
+            ++lookups;
+            const Point* p;
+            if (index_mode) {
+                skipped+=token>previous->largest;
+                p=previous->Find<true>(token);
+                // Compare the exact selected sample, including null and
+                // ambiguous results, before blending or writing any quad.
+                if (index_mode==2) {
+                    if (p!=previous->Find(token)) {
+                        std::fprintf(stderr,"Fork effect index mismatch sync=%u ordinal=%u\n",tick,draws);
+                        std::fflush(stderr);
+                        std::abort();
+                    }
+                    ++verified;
+                }
+            } else p=previous->Find(token);
+            if (p) {
                 ++matches;
                 if (quad) quad->previous=*p;
                 else changed+=p->Blend(position,alpha);
@@ -88,8 +106,8 @@ public:
         if (!draws && !previous) return;
         const auto work=previous ? std::chrono::duration_cast<std::chrono::nanoseconds>(
             previous->end-previous->start).count() : 0;
-        std::fprintf(stderr,"Fork effect history sync=%u draws=%u matched=%u changed=%u captured=%u overflow=%u submitted=%u previous=%u work=%lld\n",
-            tick,draws,matches,changed,count,dropped,unsigned(submitted),unsigned(previous!=nullptr),static_cast<long long>(work));
+        std::fprintf(stderr,"Fork effect history sync=%u draws=%u matched=%u changed=%u captured=%u overflow=%u submitted=%u previous=%u work=%lld lookups=%u skipped=%u verified=%u\n",
+            tick,draws,matches,changed,count,dropped,unsigned(submitted),unsigned(previous!=nullptr),static_cast<long long>(work),lookups,skipped,verified);
     }
 };
 inline void Reset() noexcept {

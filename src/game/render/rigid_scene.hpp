@@ -206,10 +206,10 @@ public:
             const bool valid=!scoped || tick_transforms::binding->Qualify(k,scene,*table);
             if (scoped) valid ? ++qualified : ++unbound;
             const auto* prepared=valid && scoped && !(renderable->Flags[1]&(2u|8u)) ?
-                tick_transforms::Prepared(k,tick_transforms::binding->Ordinal()) : nullptr;
+                tick_transforms::binding->Prepared_Row(k) : nullptr;
             const auto* exact=prepared ? prepared : valid ? table->Find(k) : nullptr;
             const bool direct=exact && !std::memcmp(exact->current,&now,sizeof now);
-            if (scoped && (!prepared || !direct)) tick_transforms::Revoke(k.matrix);
+            if (scoped && (!prepared || !direct)) tick_transforms::binding->Revoke_Row(k.matrix);
             const auto* value=direct ? exact : !valid ? nullptr :
                 scoped ? tick_transforms::journal->evaluated->Find(k) : tick_transforms::Evaluated(k);
             // Keep a fresh camera-facing recipe only when its output

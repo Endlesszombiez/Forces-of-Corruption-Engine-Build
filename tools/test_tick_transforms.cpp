@@ -110,7 +110,72 @@ static void Saturation() {
     directory=nullptr;
 }
 
+static void Collection_Bindings() {
+    struct Object { std::byte pad[0x38]; float transform[12]; } model{},child{},other{};
+    int mode;
+    Tick tick(&mode,4,1,0);
+    assert(tick.Publish(&mode,4,1,1));
+    Render render(&mode,4,1);
+    auto* p=journal->Output_Children();
+    assert(p);
+    Binding b(&mode,&model,nullptr,&child,2,7);
+    auto key=Key::Read(child.transform,&model);
+    key.root=32;
+    key.bone=2;
+    const Playback clip{12,4,17};
+    const auto write=[&](const Key& k) {
+        const auto* value=p->rows.Write(k,child.transform,nullptr,next_id);
+        assert(value);
+        const auto i=p->rows.Index(k.matrix);
+        p->ordinal[i]=7;
+        p->bound[i]=true;
+        p->playback[i]=clip;
+        return value;
+    };
+    unsigned calls=0;
+    auto valid=[&] { ++calls; return true; };
+    assert(b.Matrix()==key.matrix);
+    b.Check_Playback(b.Matrix(),clip,true,valid);
+    assert(!calls && !b.Prepared_Row(key) && render.checked_misses==1);
+    // A nested callback can append to a previously empty table.
+    const auto* value=write(key);
+    assert(b.Prepared_Row(key)==value);
+    b.Check_Playback(b.Matrix(),clip,true,valid);
+    assert(calls==1 && b.Prepared_Row(key)==value);
+    auto changed=key;
+    ++changed.birth;
+    assert(!b.Prepared_Row(changed));
+    p->ordinal[0]=6;
+    assert(!b.Prepared_Row(key));
+    p->ordinal[0]=7;
+    const auto second=Key::Read(other.transform,&model);
+    const auto* other_value=write(second);
+    assert(b.Prepared_Row(second)==other_value);
+    {
+        Binding nested(&mode,&model,nullptr,&child,2,7);
+        nested.Check_Playback(nested.Matrix(),clip,true,[] { return false; });
+    }
+    assert(binding==&b && !b.Prepared_Row(key));
+    p->bound[0]=true;
+    b.Check_Playback(b.Matrix(),Playback{12,4,18},true,valid);
+    assert(calls==1 && !Matches_Playback(b.Matrix(),clip));
+    // Same owner, same row count, different publication and insertion order.
+    Tick next(&mode,4,2,1);
+    assert(next.Publish(&mode,4,2,2));
+    p=journal->Output_Children();
+    assert(p);
+    write(second);
+    value=write(key);
+    assert(b.Prepared_Row(key)==value);
+    b.Revoke_Row(key.matrix);
+    assert(!Prepared(key,7) && Prepared(second,7));
+    Reset();
+    assert(!b.Prepared_Row(key));
+    b.Revoke_Row(key.matrix);
+}
+
 int main() {
+    Collection_Bindings();
     int mode;
     alignas(16) std::byte parent[128]{};
     float rows[12]={1,0,0,4,0,1,0,0,0,0,1,0};

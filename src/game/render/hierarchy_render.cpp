@@ -1,5 +1,6 @@
 #include "game/render/draw_profile.hpp"
 #include "hierarchy_model.hpp"
+#include "game/application/development_session.hpp"
 #include "mesh_batch.hpp"
 #include "renderable_mesh.hpp"
 #include "tick_attachments.hpp"
@@ -453,6 +454,11 @@ void Queue_Hierarchy(void* self, void* context, std::uintptr_t pass_r8, std::uin
     }
     const auto saved_flags = render->Flags;
     if (!(model->FlagsHigh & 1)) Set_Context_Flags(context, saved_flags & ~std::uint32_t{0x40});
+    static const auto collect=[] {
+        if (!development::Background()) return 0;
+        const auto setting=development::Environment("EAW_FORK_COLLECT");
+        return setting=="1" ? 1 : setting=="verify" ? 2 : 0;
+    }();
     const auto* mesh_table=mesh_batch::Arena::Active(context) && tick_attachments::Known(self)
         ? collision_children::mesh_table.load(std::memory_order_relaxed) : nullptr;
     float* coefficients = nullptr;
@@ -519,14 +525,16 @@ void Queue_Hierarchy(void* self, void* context, std::uintptr_t pass_r8, std::uin
         if (object && tick_transforms::rendering && tick_transforms::journal &&
             tick_transforms::journal->prepared && tick_attachments::Known(self)) {
             const auto& current=*static_cast<const Hierarchy_Model*>(self);
-            const auto child=tick_transforms::Token(reinterpret_cast<std::uintptr_t>(object)+0x38);
+            const auto child=collect ? binding.Matrix() :
+                tick_transforms::Token(reinterpret_cast<std::uintptr_t>(object)+0x38);
             tick_transforms::Playback playback{};
             if (current.Mode==1) {
                 playback={tick_transforms::Token(reinterpret_cast<std::uintptr_t>(current.ClipA)),
                     animation::Pose_Session::Generation(),std::bit_cast<unsigned>(current.FrameA)};
             }
-            if (!tick_transforms::Matches_Playback(child,playback) ||
-                !tick_attachments::Pose_Binding(current,i,bone,object))
+            const auto valid=[&] { return tick_attachments::Pose_Binding(current,i,bone,object); };
+            if (collect) binding.Check_Playback(child,playback,collect==2,valid);
+            else if (!tick_transforms::Matches_Playback(child,playback) || !valid())
                 tick_transforms::Revoke(child);
         }
         if (mesh_table && materials::Table::Read(object)==mesh_table &&

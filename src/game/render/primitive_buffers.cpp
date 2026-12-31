@@ -1,4 +1,5 @@
 #include "primitive_buffers.hpp"
+#include "draw_profile.hpp"
 #include "frame_upload.hpp"
 #include "frame_tape.hpp"
 #include "sky_fetch.hpp"
@@ -169,15 +170,21 @@ void Commit_Primitive_Buffer_Ranges(game_stl::Vector<void*>& listeners,void* arg
     struct Locks {
         bool Narrow=false,Wide=false,Indices=false,Completed=false;
         ~Locks(){
+            Draw_Profile::Span timer(Draw_Profile::Unlock);
             if(Narrow)Unlock(Primitive_Vertex_Buffers_24(),!Completed,true);
             if(Wide)Unlock(Primitive_Vertex_Buffers_36(),!Completed);
             if(Indices)Unlock(Primitive_Index_Buffers(),!Completed);
             if(!Completed)Reset_Primitive_Pools();
         }
     } locks;
-    if(count24>0){Lock_Pool(Primitive_Vertex_Buffers_24(),count24,24,&narrow,true);if(narrow<0)throw std::runtime_error("Cannot lock primitive vertex24 range");locks.Narrow=true;}
-    if(count36>0){Lock_Primitive_Vertex_36(count36,&wide);if(wide<0)throw std::runtime_error("Cannot lock primitive vertex36 range");locks.Wide=true;}
-    if(count_index>0){Lock_Primitive_Indices(count_index,&indices);if(indices<0)throw std::runtime_error("Cannot lock primitive index range");locks.Indices=true;}
+    {
+        Draw_Profile::Span timer(Draw_Profile::Lock);
+        if(count24>0){Lock_Pool(Primitive_Vertex_Buffers_24(),count24,24,&narrow,true);if(narrow<0)throw std::runtime_error("Cannot lock primitive vertex24 range");locks.Narrow=true;}
+        if(count36>0){Lock_Primitive_Vertex_36(count36,&wide);if(wide<0)throw std::runtime_error("Cannot lock primitive vertex36 range");locks.Wide=true;}
+        if(count_index>0){Lock_Primitive_Indices(count_index,&indices);if(indices<0)throw std::runtime_error("Cannot lock primitive index range");locks.Indices=true;}
+    }
+    Draw_Profile::Batch(listeners.Last-listeners.First,count24,count36,count_index);
+    Draw_Profile::Span timer(Draw_Profile::Fill);
     for(auto* p=listeners.First;p!=listeners.Last;++p){
         auto* listener=*p;
         using Fill=void(*)(void*,void*,std::int32_t,std::int32_t,std::int32_t);

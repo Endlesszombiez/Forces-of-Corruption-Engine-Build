@@ -43,7 +43,11 @@ class BattleFrames(unittest.TestCase):
         claim = 'Fork debt repeat sync=123 source=111 reason=submitted queued=211\n'
         trace = prior + paid + first + replay(1) + extra + claim + replay(2).replace('queued=111', 'queued=211')
         repeats = {}
-        self.assertEqual(visual_clock(trace, 123, 124, repeats=repeats)['repeat_attempts'], {'submitted': 1})
+        stats = visual_clock(trace, 123, 124, repeats=repeats)
+        self.assertEqual(stats['repeat_attempts'], {'submitted': 1})
+        self.assertEqual(stats['busy_timing']['n'], 0)
+        self.assertIsNone(stats['busy_timing']['median_queue_to_next_start_ns'])
+        self.assertIsNone(stats['busy_timing']['median_replay_end_minus_next_start_ns'])
         self.assertEqual(repeats, {123: (111, 211)})
         for bad in (trace + claim, trace.replace(claim, ''), trace.replace(extra, ''),
                     trace.replace('source=111', 'source=110'), trace.replace('reason=submitted', 'reason=late'),
@@ -51,6 +55,37 @@ class BattleFrames(unittest.TestCase):
                                                                            'age=3000100 lead=12000000 alpha=0.8')):
             with self.assertRaises(RuntimeError):
                 visual_clock(bad, 123, 124, repeats={})
+
+    def test_busy_timing_joins_source_and_next_tick(self):
+        from test_battle_distribution import visual_clock
+        from test_frame_overlap import replay, tick
+        # The submitted pair is still required. The busy sync has a different
+        # replay at the same sync, and another sync reuses the source timestamp.
+        log = ('Fork debt repeat sync=124 source=111 reason=busy queued=0\n'
+               'Fork debt repeat sync=123 source=111 reason=submitted queued=211\n'
+               'Fork fixed step sync=123 hz=30 credit=5000 mode=2\n'
+               'Fork fixed step sync=124 hz=30 credit=5000 mode=2\n'
+               'Fork visual capture sync=122 age=1 lead=0 alpha=1 credit=3000 elapsed=68 queued=75\n'
+               'Fork visual capture sync=123 age=32 lead=68 alpha=0.000003 credit=5000 elapsed=68 queued=111\n'
+               'Fork visual capture sync=123 age=32 lead=68 alpha=1 credit=5000 elapsed=68 queued=211\n'
+               'Fork visual capture sync=124 age=32 lead=68 alpha=0.000003 credit=5000 elapsed=68 queued=111\n')
+        source = replay(3).replace('sync=123', 'sync=124').replace('end=555', 'end=600')
+        other = replay(4).replace('sync=123', 'sync=124').replace('queued=111', 'queued=212')
+        log += source + other + replay(1) + replay(2).replace('queued=111', 'queued=211') + tick()
+        def timing(interval):
+            return visual_clock(interval + log, 123, 125, repeats={})['busy_timing']
+        for begin in (590, 600, 610):
+            self.assertEqual(timing(tick(begin, 700, 125)),
+                             dict(n=1, missing_ticks=0, ambiguous_ticks=0, replay_end_after_next_start=int(begin < 600),
+                                  median_queue_to_next_start_ns=begin - 111,
+                                  median_replay_end_minus_next_start_ns=600 - begin))
+        for interval, reason in (('', 'missing_ticks'), (tick(sync=125) * 2, 'ambiguous_ticks')):
+            stats = timing(interval)
+            self.assertEqual((stats['n'], stats[reason]), (0, 1))
+            self.assertIsNone(stats['median_replay_end_minus_next_start_ns'])
+        for bad in (log + source, log.replace(source, ''), log.replace('source=111 reason=busy', 'source=212 reason=busy')):
+            with self.assertRaises(RuntimeError):
+                visual_clock(bad, 123, 125, repeats={})
 
     def test_deferred_present_includes_next_mode(self):
         from test_frame_overlap import replay, tick
@@ -254,6 +289,117 @@ class BattleFrames(unittest.TestCase):
         with self.assertRaises(ValueError):
             analyze(a.replace('sync=20', 'sync=21') + present(1, 20, 0, 0)
                     + b + present(2, 21, 35, 0), 20, 21)
+
+    def test_draw_breakdown_on_each_display(self):
+        end = present(1, 20, 0, 0) + present(2, 20, 17, 0)
+        base = 'Fork draw work sync=20 sorted=50 sorted_calls=2 '
+        extras = ('lock=5 lock_calls=1 fill=14 fill_calls=1 unlock=0 unlock_calls=1 '
+                  'limits=0 limits_calls=0 depth_sort=11 depth_sort_calls=2 '
+                  'depth_draw=38 depth_draw_calls=2 prim_batches=1 prim_listeners=4 prim_bytes=240\n')
+        a = base + extras
+        b = a.replace('fill=14', 'fill=10').replace('prim_bytes=240', 'prim_bytes=0')
+        report = analyze(a + b + end, 20, 21)['inclusive_draw_ns_and_calls']
+        self.assertEqual(report['samples'], 2)
+        self.assertEqual(report['fill']['mean'], 12)
+        self.assertEqual(report['depth_sort_calls']['peak'], 2)
+        self.assertEqual(report['prim_bytes']['mean'], 120)
+        self.assertEqual(report['prim_listeners']['peak'], 4)
+        for token in extras.split():
+            # Reject a field missing from every row as well as a mixed schema.
+            partial = a.replace(token, '')
+            with self.subTest(token=token), self.assertRaises(ValueError):
+                analyze(partial + end, 20, 21)
+        for bad in (base + '\n', a.replace('limits=0', 'limits=2'),
+                    a.replace('prim_listeners=4', 'prim_listeners=0'),
+                    a.replace('prim_batches=1', 'prim_batches=2'),
+                    a.replace('lock_calls=1', 'lock_calls=2'),
+                    a.replace('depth_draw_calls=2', 'depth_draw_calls=1'),
+                    a.replace('sorted_calls=2', 'sorted_calls=1'),
+                    a.replace('depth_draw=38', 'depth_draw=40'),
+                    a.replace('lock=5', 'lock=5 lock=5'),
+                    a.replace('fill=14', 'fill=14.5'), a.replace('limits=0', 'limits=-1')):
+            with self.subTest(row=bad), self.assertRaises(ValueError):
+                analyze(bad + b + end, 20, 21)
+
+    def test_effect_index_modes(self):
+        end = present(1, 20, 0, 0) + present(2, 20, 17, 0)
+        old = ('Fork effect history sync=20 draws=8 matched=4 changed=1 captured=6 '
+               'overflow=0 submitted=1 previous=1 work=12500')
+        def row(lookups, skipped, verified):
+            return old + f' lookups={lookups} skipped={skipped} verified={verified}\n'
+
+        empty = row(0, 0, 0)
+        for mode, skipped, verified in [('0', 0, 0), ('1', 3, 0), ('verify', 3, 7)]:
+            log = row(7, skipped, verified) + empty + end
+            summary = analyze(log, 20, 21, effect_index=mode)['effect_history']
+            self.assertEqual(summary, analyze(log, 20, 21)['effect_history'])
+            self.assertEqual((summary['samples'], summary['lookups'], summary['skipped'], summary['verified']),
+                             (2, 7, skipped, verified))
+        verify = row(7, 3, 7)
+        for mode, rows in (
+            ('0', ''), ('0', old + '\n'), ('0', empty), ('0', row(1, 1, 0)),
+            ('0', row(1, 0, 1)), ('1', verify), ('1', row(1, 0, 0)),
+            ('verify', row(3, 0, 3)), ('verify', row(5, 1, 4) + row(1, 1, 2)),
+            ('verify', row(2, 3, 2) + verify), ('verify', verify + old + '\n'),
+            ('verify', verify.replace('skipped=3', 'skipped=3 skipped=3')),
+            ('verify', verify.replace('lookups=7', 'lookups=7.2')),
+            ('verify', verify.replace('work=12500', '')),
+            ('verify', verify + 'Fork effect index mismatch sync=1\n'),
+            ('1', empty + row(1, 1, 0).replace('sync=20', 'sync=19')),
+            (None, verify.replace('verified=7', '')), (None, verify + old + '\n'),
+        ):
+            with self.subTest(mode=mode, rows=rows), self.assertRaises(ValueError):
+                analyze(rows + end, 20, 21, effect_index=mode)
+
+    def test_fleet_worker_backend(self):
+        import io
+        from contextlib import redirect_stderr
+        from test_battle_distribution import parse_args
+        required = ['--scene-reuse', '--fixed-step', '--draw-clock']
+        base = ['game', 'orders', '--dxvk-replay', '--rigid-frames', '--effect-frames']
+        worker = ['--frame-replay', 'worker', '--workers', '4']
+        snapshot = ['--snapshot-scene', 'worker', '--pose-bank', 'packed', '--population',
+                    '--transparent-pass', 'program']
+        full = base + required + worker
+        self.assertTrue(parse_args(full + snapshot).dxvk_replay)
+        self.assertFalse(parse_args(['game', 'orders']).dxvk_replay)
+        for invalid in ([arg for arg in full if arg != flag] for flag in required):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parse_args(invalid)
+        for invalid in (full + ['--d3d9'], base + required, full[:-1] + ['0', '4'],
+                        base + required + ['--frame-replay', 'inline', '--workers', '4'],
+                        full + ['--snapshot-scene', 'verify'] + snapshot[2:]):
+            with self.subTest(args=invalid), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parse_args(invalid)
+
+    def test_collection_checks(self):
+        import io
+        from contextlib import redirect_stderr
+        from test_battle_distribution import collection_summary, parse_args
+        line = 'Fork collect sync=512 children=50 slots=40 misses=8\n'
+        self.assertEqual(collection_summary(line * 2, 'verify', 500, 520),
+                         dict(children=100, slots=80, misses=16))
+        for log, mode in [(line, '0'), (line, '1'), (line.replace('512', '521'), 'verify'),
+                          (line.replace('misses=8', 'misses=41'), 'verify'),
+                          (line + 'Fork collect stale child slot', 'verify')]:
+            with self.assertRaises(ValueError):
+                collection_summary(log, mode, 500, 520)
+        args = ['game', 'orders', '--collect', 'verify']
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            parse_args(args)
+        self.assertEqual(parse_args(args + ['--rigid-frames', '--work-profile']).collect, 'verify')
+
+    def test_effect_index_cli(self):
+        import io
+        from contextlib import redirect_stderr
+        from test_battle_distribution import parse_args
+        self.assertIsNone(parse_args(['game', 'orders']).effect_index)
+        for mode in ('0', '1', 'verify'):
+            args = ['game', 'orders', '--effect-index', mode]
+            self.assertEqual(parse_args(args + ['--effect-frames', '--work-profile']).effect_index, mode)
+            for extra in ([], ['--work-profile'], ['--effect-frames']):
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    parse_args(args + extra)
 
     def test_population(self):
         a = 'Fork population sync=20 combatants=13 projectiles=50 fighter_mask=4\n'

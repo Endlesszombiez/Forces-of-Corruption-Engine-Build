@@ -65,6 +65,7 @@ void Draw_Boxes(const game_stl::Vector<Renderable_Bounds*>& source,std::uint8_t 
 float& Scene_Debug_Camera_Height() noexcept {static float height=1500;return height;}
 void Set_Render_Context_Flags(void* p,std::uint32_t flags){auto& context=*static_cast<Render_Task_Context*>(p);context.Mask=flags;if(!(Render_Features().Distortion&0xff)||!context.Defaults.Storage[0])context.Mask&=~0x800u;}
 static shadow_bounds::Limits Queued_Limits(void* p) {
+ Draw_Profile::Span timer(Draw_Profile::Limits);
  auto& context=*static_cast<Render_Task_Context*>(p);
  shadow_bounds::Limits limits;
  for(auto& list:context.Lists)for(auto* n=list.Sentinel.Prev;n!=&list.Sentinel;n=n->Prev){

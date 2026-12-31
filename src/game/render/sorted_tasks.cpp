@@ -5,6 +5,7 @@
 #include "mesh_inputs.hpp"
 #include "material_frame.hpp"
 #include "depth_packet.hpp"
+#include "draw_profile.hpp"
 #include "opaque_dispatch.hpp"
 #include <bit>
 #include "frame_tape.hpp"
@@ -29,6 +30,7 @@
 #include "core/hook.hpp"
 #include <algorithm>
 #include <cstddef>
+#include <optional>
 namespace engine::graphics {
 namespace {
 // Scratch entries borrow tasks owned by their original context memberships.
@@ -555,6 +557,10 @@ void Scene_Depth_Work::Report(const Depth_Packet* packet, Depth_Packet::Clock::t
 }
 
 static std::uint64_t Draw_Depth_Bucket(void* self, void* list, Scene_Depth_Work* depth, unsigned pass) {
+    // Split only the queued Sorted passes. The standalone XR entry has
+    // no parent bucket timer. Replacing the span closes preparation first.
+    std::optional<Draw_Profile::Span> timer;
+    if (pass==8 || pass==11) timer.emplace(Draw_Profile::DepthSort);
     auto* camera=*static_cast<Sort_Camera_XR**>(self);
     auto* input=static_cast<Sort_List_XR*>(list);
     auto* entries=engine::graphics::Postprocess_Pending<Sort_Entry_XR*>();
@@ -582,6 +588,7 @@ static std::uint64_t Draw_Depth_Bucket(void* self, void* list, Scene_Depth_Work*
         if (pending) for (auto** it=entries->First;it!=entries->Last;++it) distance(*it);
         Sort_Descending_Objects(entries->First,entries->Last,entries->Last-entries->First,predicate);
     }
+    if (timer) timer.emplace(Draw_Profile::DepthDraw);
     // Keep slot 2, deletion and all live state reads on the producer.
     // A device barrier can submit any complete prefix immediately.
     frames::Transparent_Pass stream(pass);

@@ -278,7 +278,74 @@ def ray_summary(log, start=0, stop=2**32-1):
     return totals
 
 
-def analyze(log, start, stop):
+DRAW_SPANS = ('lock', 'fill', 'unlock', 'limits', 'depth_sort', 'depth_draw')
+PRIMITIVE_TOTALS = ('prim_batches', 'prim_listeners', 'prim_bytes')
+DRAW_BREAKDOWN = frozenset(PRIMITIVE_TOTALS + tuple(
+    key for span in DRAW_SPANS for key in (span, span + '_calls')))
+EFFECT_FIELDS = ('draws', 'matched', 'changed', 'captured', 'overflow', 'submitted', 'previous')
+INDEX_FIELDS = ('lookups', 'skipped', 'verified')
+INDEX_MODES = ('0', '1', 'verify')
+
+
+def _profile_row(line, prefix, start, stop):
+    fields = line[len(prefix):].split()
+    if not fields or not re.fullmatch(r'sync=[0-9]+', fields[0]):
+        raise ValueError(f'Invalid {prefix}sync')
+    if not start <= int(fields[0][5:]) <= stop:
+        return None
+    row = {}
+    for token in fields:
+        field = re.fullmatch(r'([A-Za-z_][A-Za-z0-9_]*)=([0-9]+)', token)
+        if not field or field[1] in row:
+            raise ValueError(f'Invalid {prefix}field {token!r}')
+        row[field[1]] = int(field[2])
+    return row
+
+
+def _check_draw(row):
+    if DRAW_BREAKDOWN.isdisjoint(row):
+        return
+    sync = row['sync']
+    if not DRAW_BREAKDOWN.issubset(row):
+        raise ValueError(f'Incomplete draw breakdown at {sync}')
+    for span in DRAW_SPANS:
+        if row[span] and not row[span + '_calls']:
+            raise ValueError(f'Nonzero {span} time without calls at {sync}')
+    batches = row['prim_batches']
+    if (not batches == row['lock_calls'] == row['fill_calls'] == row['unlock_calls']
+            or row['prim_listeners'] < batches or (not batches and (row['prim_listeners'] or row['prim_bytes']))):
+        raise ValueError(f'Invalid primitive batch counters at {sync}')
+    if (row['depth_sort_calls'] != row['depth_draw_calls']
+            or ('sorted_calls' in row and row['depth_sort_calls'] != row['sorted_calls'])
+            or ('sorted' in row and row['depth_sort'] + row['depth_draw'] > row['sorted'])):
+        raise ValueError(f'Invalid depth bucket counters at {sync}')
+
+
+def _effect_history(rows, mode):
+    indexed = mode is not None or any(key in row for row in rows for key in INDEX_FIELDS)
+    fields = EFFECT_FIELDS + (INDEX_FIELDS if indexed else ())
+    totals = dict.fromkeys(fields, 0)
+    for row in rows:
+        if not totals.keys() <= row.keys() or (indexed and 'work' not in row):
+            raise ValueError(f'Incomplete effect history at {row["sync"]}')
+        if indexed:
+            lookups = row['lookups']
+            if (row['skipped'] > lookups or row['verified'] > lookups
+                    or (mode == '0' and row['skipped'])
+                    or (mode is not None and row['verified'] != (lookups if mode == 'verify' else 0))):
+                raise ValueError(f'Invalid effect index counters at {row["sync"]}')
+        for key in fields:
+            totals[key] += row[key]
+    if mode is not None and (not totals['lookups'] or (mode != '0' and not totals['skipped'])):
+        raise ValueError('No measured effect index coverage')
+    return dict(samples=len(rows), **totals)
+
+
+def analyze(log, start, stop, *, effect_index=None):
+    if effect_index is not None and effect_index not in INDEX_MODES:
+        raise ValueError('Invalid effect index mode')
+    if 'Fork effect index mismatch' in log:
+        raise ValueError('Effect index mismatch')
     from analyze_frame_overlap import FRAME, TICK
     frames, steps, gpu = [], {}, {}
     worker = False
@@ -308,9 +375,10 @@ def analyze(log, start, stop):
                 sync, begin, end = map(int, match.groups())
                 if start < sync <= stop + 1:
                     ticks[sync] = dict(start=begin, end=end) if sync not in ticks else None
-        elif line.startswith('Fork draw work sync='):
-            row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
-            if start <= row['sync'] <= stop:
+        elif line.startswith('Fork draw work '):
+            row = _profile_row(line, 'Fork draw work ', start, stop)
+            if row is not None:
+                _check_draw(row)
                 draw_costs.append(row)
         elif line.startswith('Fork work sync='):
             row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
@@ -322,9 +390,9 @@ def analyze(log, start, stop):
             row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
             if start <= row['sync'] <= stop:
                 (populations if line.startswith('Fork population') else effects).append(row)
-        elif line.startswith('Fork effect history sync='):
-            row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
-            if start <= row['sync'] <= stop:
+        elif line.startswith('Fork effect history '):
+            row = _profile_row(line, 'Fork effect history ', start, stop)
+            if row is not None:
                 centers.append(row)
         elif line.startswith('Fork particle stream sync='):
             row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
@@ -398,10 +466,8 @@ def analyze(log, start, stop):
         report['population'] = workload(populations)
     if effects:
         report['effects'] = workload(effects)
-    if centers:
-        report['effect_history'] = dict(samples=len(centers), **{
-            key: sum(p[key] for p in centers)
-            for key in ('draws', 'matched', 'changed', 'captured', 'overflow', 'submitted', 'previous')})
+    if centers or effect_index is not None:
+        report['effect_history'] = _effect_history(centers, effect_index)
     if streams:
         report['particle_stream'] = dict(samples=len(streams), **{
             key: sum(p[key] for p in streams)
