@@ -101,6 +101,13 @@ int main() {
         return output.count;
     };
     assert(observe()==4);
+    observed.Before_Render=&observed;
+    assert(!observe());
+    Writer approved,other;
+    tick_attachments::Observe(observed,42,approved,&observed);
+    tick_attachments::Observe(observed,42,other,&root);
+    assert(approved.count==4 && !other.count);
+    observed.Before_Render=nullptr;
     flags[1]=8; assert(observe()==2); flags[1]=5;
     observed.Flags[0]=0x20; assert(!observe()); observed.Flags[0]=0;
     observed.Mode=1; assert(!observe()); observed.ClipA=&observed; assert(observe()==4);

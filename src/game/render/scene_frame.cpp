@@ -338,7 +338,7 @@ struct World_Sample {
       tape->source || tape->view_source || tape->world.before || !(rigid::fraction>=0)) return false;
   // Exclude sky layers and preview scenes. Only the populated tactical
   // layer has enough independent objects to justify a retained range.
-  if (members.Renderables.Count<16) return false;
+  if (members.Renderables.Count<16 || rigid::active->Sky_Layer()) return false;
   if (!members.Submit || members.Debug_Camera || scene.Terrain || (flags&6) || camera.Orthographic) {
    frames::Reject_World("unsupported_layer");
    return false;
@@ -519,6 +519,11 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  // Shadow fitting temporarily replaces Context. Derive its volume from
  // the visual view and restore that same view for all queued passes.
  const auto view=[&]() -> void* {return translated ? &visual : scene.Camera;};
+ // Do not infer layer ownership from scene size. Retain the exact
+ // collector across callbacks and reject nested or replaced collections.
+ auto* sky=frames::tick_assets && rigid::active==&poses && poses.Sky_Layer() ? frames::capturing : nullptr;
+ const auto sky_serial=sky ? sky->serial : 0;
+ const auto sky_revision=sky ? Membership_Revision(p) : 0;
  World_Sample sample;
  if (scene.Camera && sample.Begin(scene,members,*static_cast<Camera_Geometry*>(view()),light,flags,translated)) {
   context.QueueB[--context.QueueB_Count]=nullptr;
@@ -647,6 +652,14 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
    std::fprintf(stderr,"Fork endpoint rebound serial=%llu prior=%llu revision=%llu\n",
                 tape.serial,tick.membership,sample.key.membership);
   mesh_inputs::Seal(inputs,materials,context,tape.serial,attached ? tick.assets.batches.get() : nullptr,groups);
+ } else if (sky) {
+  const char* miss=sky!=frames::capturing || sky->serial!=sky_serial || rigid::active!=&poses ||
+      !poses.Sky_Layer() || sky_revision!=Membership_Revision(p) ? "scene" :
+      !members.Submit || members.Debug_Camera || scene.Terrain || (flags&6) ? "layer" :
+      sky->offer || sky->source || sky->view_source || sky->world.before ||
+      frames::Has_Open_Uploads() || mesh_inputs::Frame::Active() ? "collection" :
+      !mesh_inputs::Seal_Sky(inputs,context,sky_serial) ? "capacity" : nullptr;
+  if (miss) std::fprintf(stderr,"Fork sky unavailable serial=%llu reason=%s\n",sky_serial,miss);
  }
  sample.Check_Tasks(context);
  Render_Queued_Passes(&context,0xbff,quality,groups);Clear_Render_Tasks(&context);

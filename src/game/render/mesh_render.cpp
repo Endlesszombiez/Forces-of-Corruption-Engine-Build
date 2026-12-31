@@ -178,6 +178,9 @@ static_assert(offsetof(Material_Context, Entries) == 0x28);
 static_assert(offsetof(Material_Context, Index) == 0xb0);
 
 }
+bool mesh_inputs::Seal_Sky(mesh_inputs::Frame& inputs,Render_Task_Context& context,unsigned long long serial) noexcept {
+    return inputs.Seal_Sky(context,Mesh_Task_Table,serial,HD_Units_Active() ? nullptr : model::Vertex_Declaration);
+}
 void mesh_inputs::Seal(mesh_inputs::Frame& inputs,materials::Frame& materials,Render_Task_Context& context,unsigned long long serial,const mesh_batch::Index* batches,opaque::Work& groups) noexcept {
     auto trusted=[](const Mesh_Render_Task& task) noexcept {
         auto* child=static_cast<const Renderable*>(task.Base.Task);
@@ -387,7 +390,7 @@ static std::uintptr_t Render_Mesh(void* self,void* argument,std::uintptr_t pass_
     bool interpolate = false;
     rigid::Id sampled_id=0;
     rigid::Pose endpoints;
-    const float alpha=rigid::fraction;
+    float alpha=rigid::fraction;
     auto* geometry=frozen ? frozen->geometry : nullptr;
     if (geometry && (snapshot || frozen->mesh_key!=reinterpret_cast<std::uintptr_t>(p->Mesh) ||
                      (frozen->pool && frozen->skeleton!=p->Context))) {
@@ -406,6 +409,9 @@ static std::uintptr_t Render_Mesh(void* self,void* argument,std::uintptr_t pass_
         if (!bones) interpolate = rigid::active
             ? rigid::active->Sample(p->Matrix,sampled,&sampled_id,&endpoints,frozen ? frozen->key : 0) : motion::Sample(p->Matrix,sampled);
     }
+    // Static sky rows are already at their current endpoint. Use the
+    // freshly sampled camera without creating a synthetic motion sample.
+    if (interpolate && sampled_id && endpoints.Fixed_Sky()) alpha=1.f;
     const bool changed=interpolate && (!sampled_id || alpha<1);
     struct Restore_World {
         bool changed;

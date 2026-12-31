@@ -103,7 +103,7 @@ class Scene {
     unsigned observed_birth=0;
     unsigned draws=0, matched=0, owner_draws=0;
     bool sky=false;
-    unsigned sky_direct=0;
+    unsigned sky_direct=0,fixed_sky=0;
     unsigned qualified=0,clean=0,lazy=0,unbound=0;
     unsigned sourced=0, derived=0, revised=0, absent=0, endpoints_used=0, tick_samples=0;
     unsigned queued_lasers=0, laser_draws=0, laser_used=0, laser_checked=0;
@@ -214,7 +214,7 @@ public:
         // Current endpoints travel straight to the graphics tape. Do not
         // submit a fake interpolation job or count this as visual motion.
         if (fraction<1) {
-            if (pose.previous==pose.current) return;
+            if (pose.previous==pose.current && !pose.Fixed_Sky()) return;
         } else if (!(pose.id & (tick_transforms::tag|tick_transforms::animated)) &&
                    !(display_endpoint && !(pose.previous==pose.current))) return;
         if (input->count==Packet::limit) {
@@ -225,6 +225,7 @@ public:
         e.serial=h.serial;
         e.index=input->count++;
         e.frozen=pose.id;
+        fixed_sky+=pose.Fixed_Sky();
         input->data->poses[e.index]=pose;
         captured=input->count;
     }
@@ -251,6 +252,11 @@ public:
         // QP reapplies the custom clip plane to both reconstructed frusta.
         translated=!source.Orthographic && views.Translate(fraction,result);
         return translated;
+    }
+    bool Sky_Layer() const noexcept {
+        if (!scene || generation!=epoch || !tick_transforms::Published(mode_key,generation,tick)) return false;
+        const auto& j=*tick_transforms::journal;
+        return j.sky==scene && j.sky_birth==motion::Scene_Birth(reinterpret_cast<const void*>(scene+0x38));
     }
     bool Main_Pass() const noexcept {
         return published && generation==epoch &&
@@ -284,7 +290,7 @@ public:
         if (pending->laser_count || motion_check::active) pending->view=lasers::View::Copy(camera);
         if (pending->count) {
             published=pending;
-            if (!(pending->alpha<1)) return;
+            if (!(pending->alpha<1) || fixed_sky==pending->count) return;
             submitted=lease.Submit();
             if (!submitted) ++rejected;
         }
@@ -344,7 +350,7 @@ public:
         // use the same pure calculation instead of snapping to the new tick.
         const auto& pose=published->data->poses[e.index];
         if (pose.id!=e.frozen || std::memcmp(&pose.current,matrix,sizeof(Matrix))) return false;
-        if (!(published->alpha<1)) {
+        if (!(published->alpha<1) || pose.Fixed_Sky()) {
             if (!endpoints || (!display_endpoint &&
                 !(pose.id & (tick_transforms::tag|tick_transforms::animated)))) return false;
             *endpoints=pose;

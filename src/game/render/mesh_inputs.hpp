@@ -57,7 +57,7 @@ class Frame {
     unsigned runs=0,batched=0,recorded=0,retained=0,cut=0;
     unsigned singles=0,single_recorded=0;
     unsigned skin_runs=0,skin_tasks=0,skin_recorded=0,skin_held=0,skin_cut=0;
-    unsigned long long serial=0;
+    unsigned long long serial=0,sky_serial=0;
     skin_inputs::Builder builder;
     unsigned skin_reads=0,skin_misses=0,skin_sources[8]{};
     unsigned orders=0,order_misses=0;
@@ -146,11 +146,22 @@ public:
         unsigned invalid=0,state=0,registers=0,mismatch=0,compact=0,bytes=0;
     } programs;
     materials::Numeric_Run::Stats numeric;
+    // Sky tasks keep private geometry pins and ACT material callbacks.
+    // Use no main-world batch index, material proxy or shared page.
+    bool Seal_Sky(Render_Task_Context& context,const void* table,unsigned long long id,
+                  IDirect3DVertexDeclaration9*(*layout)(std::size_t) noexcept) noexcept {
+        if (!id || current || storage) return false;
+        sky_serial=id;
+        return Seal(context,table,0,nullptr,layout);
+    }
     Frame()=default;
     Frame(const Frame&)=delete;
     ~Frame() {
         if (!storage) return;
         current=outer;
+        if (sky_serial) std::fprintf(stderr,
+            "Fork sky inputs serial=%llu frozen=%u lights=%u reads=%u skipped=%u pinned=%u uses=%u bypass=%u invalid=%u disabled=%u\n",
+            sky_serial,count,lights,draws,skipped,pinned,uses,bypass,invalid,disabled);
         if (serial) std::fprintf(stderr,"Fork mesh inputs serial=%llu frozen=%u lights=%u draws=%u skipped=%u\n",
                                  serial,count,lights,draws,skipped);
         if (serial && (builder.tasks || skin_misses))
@@ -235,7 +246,7 @@ public:
         outer=current;
         current=this;
         serial=id;
-        if (layout && frames::share_assets) Acquire_Page();
+        if (!sky_serial && layout && frames::share_assets) Acquire_Page();
         unsigned phase=0;
         for (auto& list:context.Lists) {
             const auto dense=mesh_batch::Arena::Ordered(&context,phase++,mesh_batch::Arena::Use::Seal,id,batches);
@@ -381,5 +392,6 @@ public:
         return nullptr;
     }
 };
+bool Seal_Sky(Frame&,Render_Task_Context&,unsigned long long) noexcept;
 void Seal(Frame&,materials::Frame&,Render_Task_Context&,unsigned long long,const mesh_batch::Index*,opaque::Work&) noexcept;
 }

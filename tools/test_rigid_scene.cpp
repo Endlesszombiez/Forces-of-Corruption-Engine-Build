@@ -279,6 +279,30 @@ void Qualified_Children() {
     }
 }
 
+void Sky_Children() {
+    using namespace tick_transforms;
+    Fixture f;
+    f.parent->Set_Attachment_Parent(&f.layer);
+    for (unsigned n=1;n<=3;++n) {
+        f.Set(float(n),6);
+        Tick t(&f.mode,rigid::epoch,n,n-1);
+        CHECK(t.Begin_Sky(&f.layer,motion::Scene_Birth(f.layer.Transform),2));
+        const auto id=t.Root(f.parent->Transform,&f.layer);
+        t.Child(f.child->Transform,&*f.parent,id,7);
+        CHECK(t.Publish(&f.mode,rigid::epoch,n,n));
+        Render scope(&f.mode,rigid::epoch,n);
+        Binding active(f.context.get(),&*f.parent,&f.layer,&*f.child,7);
+        if (n==1) { Fixture::Display(f,n,.5f,false).Reject(); continue; }
+        {
+            Fixture::Display d(f,n,.5f,false);
+            CHECK(d.scene.Sky_Layer() && d.Expect(6).Fixed_Sky());
+        }
+        ++f.child->Transform[3];
+        Fixture::Display(f,n,1,false).Reject();
+        --f.child->Transform[3];
+    }
+}
+
 void Frozen_Tasks() {
     Fixture f;
     const auto expected=f.Seed();
@@ -324,6 +348,18 @@ void Frozen_Tasks() {
         mesh.Skin_Indices[16]=1;
         CHECK(skin.Seal(context,&mesh,1) && task.Matrix==live);
         mesh.Skin_Indices[16]=0;
+    }
+    {
+        mesh_inputs::Frame sky,nested;
+        CHECK(!sky.Seal_Sky(context,&mesh,0,nullptr));
+        CHECK(sky.Seal_Sky(context,&mesh,9,nullptr) && task.Matrix!=live);
+        CHECK(!nested.Seal_Sky(context,&mesh,10,nullptr));
+        CHECK(!mesh_inputs::Frame::Current(9) && mesh_inputs::Frame::Resolve(&task,task.Matrix));
+        sh[26]=12;
+        CHECK(static_cast<const float*>(task.Base.SelectedContext)[26]==0);
+        task.Matrix=live;
+        task.Base.Argument=&f.child->World_Bounds;
+        task.Base.SelectedContext=sh;
     }
     Fixture::Display display(f,11,1,true);
     sh[26]=9;
@@ -455,6 +491,7 @@ int main() {
     Lifetime();
     Published_Tick();
     Qualified_Children();
+    Sky_Children();
     Frozen_Tasks();
     CHECK(!rigid::active && !rigid::history && !rigid::in_world);
     std::puts("Translated endpoint admission, same-tick history and renderable lifetime passed");

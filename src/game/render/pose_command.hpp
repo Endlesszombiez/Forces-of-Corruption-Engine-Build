@@ -52,7 +52,7 @@ struct Pose_Draw {
         if (SUCCEEDED(status)) {
             Record_World_Draw(stats,id);
             ++stats.pose_draws;
-            if (alpha==1.f) {
+            if (alpha==1.f && (id>>60)!=9) {
                 ++stats.pose_endpoints;
                 stats.endpoint_id=id;
                 stats.paid_endpoint=mesh.paid && mesh.shared;

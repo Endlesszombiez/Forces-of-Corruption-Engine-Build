@@ -65,9 +65,11 @@ bool Pose_Binding(const Model& model,unsigned index,int bone,const void* object)
 // animated models with no pending update. Never run a lazy evaluator here.
 // Validate the whole chain, since a parent can be camera-facing too.
 template<class Model,class Writer>
-void Observe(const Model& model,std::uint64_t root,Writer& tick) noexcept {
+void Observe(const Model& model,std::uint64_t root,Writer& tick,
+             decltype(model.Before_Render) allowed_callback=nullptr) noexcept {
     const auto* skeleton=model.Skeleton;
-    if (!root || !skeleton || (model.Flags[0]&0x20) || model.Before_Render ||
+    if (!root || !skeleton || (model.Flags[0]&0x20) ||
+        (model.Before_Render && model.Before_Render!=allowed_callback) ||
         model.Mode>1 || (model.Mode && !model.ClipA) || skeleton->Animation ||
         !skeleton->Constants || skeleton->Count<=0 || unsigned(skeleton->Count)>bone_limit) return;
     const auto children=Count(model.Children);

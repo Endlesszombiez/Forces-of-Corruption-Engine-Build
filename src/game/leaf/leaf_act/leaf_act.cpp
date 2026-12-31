@@ -5,6 +5,7 @@
 #include "game/render/view_visibility.hpp"
 #include "game/render/hierarchy_model.hpp"
 #include "game/render/tick_attachments.hpp"
+#include "game/leaf/leaf_vv/leaf_api_vv.hpp"
 #include "game/render/simple_scene_membership.hpp"
 #include "game/render/game_scene.hpp"
 #include "game/io/verbose_log.hpp"
@@ -1167,7 +1168,7 @@ struct Local_Admission_ACT {
 // depth range on every visit. It cannot reuse the main world's source pin.
 struct Sky_Observer_ACT {
     engine::graphics::tick_transforms::Tick& tick;
-    unsigned roots=0,skipped=0;
+    unsigned roots=0,skipped=0,dirty=0,callbacks=0,unknown=0;
     void Child(const float* rows,const void* parent,std::uint64_t root,int bone) noexcept {
         if (engine::graphics::tick_transforms::Sky_Key(rows,parent)) tick.Child(rows,parent,root,bone);
         else ++skipped;
@@ -1208,8 +1209,14 @@ struct Sky_Observer_ACT {
             const auto root=tick.Root(object->Transform,layer);
             if (!root) { ++skipped; continue; }
             ++roots;
-            if (tick_attachments::Known(object))
-                tick_attachments::Observe(*static_cast<const Hierarchy_Model*>(object),root,*this);
+            if (!tick_attachments::Known(object)) { ++unknown; continue; }
+            const auto& model=*static_cast<const Hierarchy_Model*>(object);
+            if (model.Flags[0]&0x20) { ++dirty; continue; }
+            // The stock color callback still runs before collection. No
+            // child is accepted without matching its actual post-callback
+            // transform, binding, root and scene in rigid::Scene::Capture.
+            if (model.Before_Render && model.Before_Render!=&leaf::Update_Render_Color_Callback_VV) ++callbacks;
+            tick_attachments::Observe(model,root,*this,&leaf::Update_Render_Color_Callback_VV);
         }
         return skipped ? "pages" : "none";
     }
@@ -1263,8 +1270,8 @@ void Publish_Space_Visibility_ACT(Game_Mode_ACT* mode,unsigned frame,engine::gra
         Sky_Observer_ACT sky{transforms};
         const auto before=transforms.Clean_Count();
         const auto* reason=sky.Capture(mode,layer);
-        std::fprintf(stderr,"Fork sky tick sync=%u roots=%u children=%u skipped=%u reason=%s\n",
-                     frame,sky.roots,transforms.Clean_Count()-before,sky.skipped,reason);
+        std::fprintf(stderr,"Fork sky tick sync=%u roots=%u children=%u skipped=%u dirty=%u callbacks=%u unknown=%u reason=%s\n",
+                     frame,sky.roots,transforms.Clean_Count()-before,sky.skipped,sky.dirty,sky.callbacks,sky.unknown,reason);
     }
 }
 // A hover animation may outlive the entire campaign. Leave its playback
