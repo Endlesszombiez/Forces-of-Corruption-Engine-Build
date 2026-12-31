@@ -18,6 +18,34 @@ def update(sync, ms):
 
 
 class BattleFrames(unittest.TestCase):
+    def test_deferred_present_includes_next_mode(self):
+        from test_frame_overlap import replay, tick
+        first = replay(1).replace('draw=460', 'draw=310').replace('queued=111', 'queued=379')
+        first = first.replace('start=222 first_draw=333', 'start=390 first_draw=400')
+        second = present(12, 124, 10, 77)
+        report = analyze(first + tick(401, 600) + update(124, 1) + second, 123, 124)
+        self.assertNotIn('interval_work', report)
+        self.assertNotIn('render_call_ms', report)
+        times = report['worker_intervals']
+        self.assertEqual((times['measured'], times['excluded'], times['overlapping']), (1, 1, 1))
+        spans = times['elapsed_ms']
+        for k, ns in dict(capture=20, post_publication=290, present=32, queue=11, replay=165,
+                          mode_inside_display=199, replay_during_mode=154).items():
+            self.assertAlmostEqual(spans[k]['mean'] * 1e6, ns)
+        for change in ('queued=358', 'queued=391'):
+            bad = first.replace('queued=379', change) + second
+            self.assertFalse(analyze(bad, 123, 124)['worker_intervals']['measured'])
+        later = analyze(first + second + tick(800, 810), 123, 124)['worker_intervals']
+        self.assertEqual(later['without_next_interval'], 0)
+        self.assertEqual(later['elapsed_ms']['replay_during_mode']['mean'], 0)
+        for extra in (tick() * 2, tick(21, 55), ''):
+            bad = analyze(first + second + extra, 123, 124)['worker_intervals']
+            self.assertFalse(bad['overlapping'])
+            self.assertEqual(bad['without_next_interval'], 1)
+            self.assertIsNone(bad['elapsed_ms']['replay_during_mode'])
+        duplicate = first.splitlines(keepends=True)[0].replace('at=701', 'at=720')
+        self.assertEqual(analyze(first + duplicate, 123, 124)['worker_intervals']['measured'], 0)
+
     def test_transparent_program_buckets(self):
         from test_combat import transparent_coverage
         from test_frame_overlap import replay

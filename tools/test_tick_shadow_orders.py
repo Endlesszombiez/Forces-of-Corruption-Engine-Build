@@ -78,6 +78,27 @@ class TickShadowOrders(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 validate(VALID + hidden_pair(VALID.replace(FIT + PAIR, bad)))
 
+    def test_current_collection(self):
+        prefix = 'Fork bounds prefix serial=2 remaining=3 exact=1\n'
+        eye = EYE.replace('entries=6 visible=1', 'entries=48 visible=25')
+        log = VALID.replace(EYE, eye + prefix)
+        result = validate(log, require_prefix=True)
+        self.assertEqual((result['prefixes'], result['prefix_exact'], result['prefix_overlapping'],
+                          result['prefix_overlap_ns']), (1, 1, 1, 4))
+        # An unrelated successful fit cannot certify a hidden prefix.
+        for bad in (VALID, VALID + hidden_pair(log), log.replace(prefix, prefix * 2),
+                    log.replace(prefix, '').replace(FIT, FIT + prefix), log.replace(eye, ''),
+                    log.replace('remaining=3', 'remaining=4'), log.replace('remaining=3', 'remaining=0'),
+                    log.replace('exact=1', 'exact=0'), log.replace('serial=2 remaining', 'serial=3 remaining'),
+                    log.replace('end=40', 'end=102'), log.replace('exact=1', 'exact=1 unrelated=1')):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                validate(bad, require_prefix=True)
+        repaired = log.replace('sun fit', 'sun refit').replace('fits=1 checked=1', 'fits=1 checked=0')
+        with self.assertRaises(RuntimeError):
+            validate(VALID + hidden_pair(repaired))
+        proof = validate(VALID + hidden_pair(repaired.replace('exact=1', 'exact=0')))
+        self.assertEqual((proof['prefixes'], proof['prefix_exact'], proof['prefix_overlapping']), (1, 0, 0))
+
     def test_tree_misses(self):
         for tree in (0, 1):
             miss = f'Fork sun miss serial=2 tree={tree} reason=sun_generation\n'

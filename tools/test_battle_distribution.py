@@ -436,7 +436,8 @@ def play(exe, folder, args, workers, warm):
         print('Transparent passes', stats['transparent_pass'], flush=True)
     if args.snapshot_scene:
         from endpoint_assets import fixed_camera
-        stats['snapshot_scene'] = fixed_camera(raw, 500, args.stop, args.snapshot_scene == 'verify')
+        stats['snapshot_scene'] = fixed_camera(raw, 500, args.stop, args.snapshot_scene == 'verify',
+                                               require_prefix=args.require_prefix)
         print('Fixed-camera scene', stats['snapshot_scene'], flush=True)
     if args.pose_batch:
         stats['pose_batch'] = pose_batch(raw, args.pose_batch, args.pose_bank, 500, args.stop)
@@ -603,6 +604,8 @@ def main():
     parser.add_argument('--pose-batch', choices=('worker', 'inline'),
                         help='Check owned static skeleton batches or their synchronous control')
     parser.add_argument('--transparent-pass', choices=TRANSPARENT_MODES)
+    parser.add_argument('--require-prefix', action='store_true',
+                        help='Require a presented worker shadow fit from the current task collection')
     parser.add_argument('--snapshot-scene', choices=('verify', 'worker'),
                         help='Exercise immutable tick pages and primary shadow work on fixed-camera D3D9')
     parser.add_argument('--scene-reuse', action='store_true',
@@ -644,6 +647,8 @@ def main():
                         help='Diagnostic rigid motion only, requires normal speed and pixel checks')
     parser.add_argument('--timeout', type=int, default=240)
     args = parser.parse_args()
+    if args.require_prefix and not args.snapshot_scene:
+        parser.error('--require-prefix requires --snapshot-scene')
     if args.snapshot_scene and not (args.scene_reuse and args.pose_bank and args.transparent_pass == 'program'
                                     and args.d3d9 and args.population):
         parser.error('--snapshot-scene needs D3D9 scene reuse, pose bank, program passes and population counts')
@@ -685,6 +690,7 @@ def main():
                 async_depth=args.async_depth, shader_packets=args.shader_packets, mesh_submit=args.mesh_submit,
                 frame_replay=args.frame_replay, scene_reuse=args.scene_reuse, transform_reduction=args.transform_reduction,
                 pose_batch=args.pose_batch, transparent_pass=args.transparent_pass, snapshot_scene=args.snapshot_scene,
+                require_prefix=args.require_prefix,
                 catch_up=args.catch_up, draw_carry=args.draw_carry, pose_bank=args.pose_bank, authored_mips=args.authored_mips, rays=args.rays, projection=args.projection, population=args.population, bindings=args.bindings, work_profile=args.work_profile, behaviors=args.behaviors, threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
                 aim=args.aim, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
                 placement_region=args.placement_region, particle_slots=args.particle_slots, particle_stream=args.particle_stream,

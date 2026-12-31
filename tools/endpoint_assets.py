@@ -303,7 +303,7 @@ def coverage(log):
     return proof
 
 
-def fixed_camera(log, start, stop, verify=False):
+def fixed_camera(log, start, stop, verify=False, *, require_prefix=False):
     """Keep whole primary displays in [start, stop), including their next paid tick.
 
     Instant Action has no translated-camera contract. Verify publication, draw and
@@ -332,7 +332,7 @@ def fixed_camera(log, start, stop, verify=False):
             if start <= row['sync'] < stop + int(line.startswith('Fork tick interval ')):
                 kept.append(line)
             continue
-        if not (ROWS.match(line) or line.startswith('Fork sun ')):
+        if not (ROWS.match(line) or line.startswith(('Fork sun ', 'Fork bounds prefix'))):
             continue
         row = fields(line)
         require('serial' in row, 'Missing serial ' + line)
@@ -343,5 +343,5 @@ def fixed_camera(log, start, stop, verify=False):
     print('Primary endpoint evidence', proof, flush=True)
     require(proof['worker_orders'] and proof['phase_presented'], 'Missing fixed-camera phase return')
     require(proof['pending_presented'], 'No checked geometry overlap during pending removal')
-    proof['shadows'] = verify_sun(play, verify=verify)
+    proof['shadows'] = verify_sun(play, verify=verify, require_prefix=require_prefix)
     return proof

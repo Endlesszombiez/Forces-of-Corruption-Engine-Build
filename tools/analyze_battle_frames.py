@@ -1,5 +1,6 @@
 """Summarize one continuous sync interval of a hidden FoC frame probe."""
 import argparse
+from collections import Counter
 import hashlib
 import json
 import math
@@ -59,6 +60,43 @@ def tails(gaps):
         n = math.ceil(len(gaps)*fraction)
         result[key] = dict(fps=1e9/fmean(ordered[:n]), intervals=n)
     return result
+
+
+def worker_intervals(frames, replays, ticks):
+    """Separate ACQ recording from deferred replay and the next mode update.
+
+    Every time here is elapsed, not thread CPU. The replay, next mode step
+    and post-publication interval overlap. Only the three stages from ACQ
+    start to queue, queue to Present entry and Present itself partition
+    the display interval. The post-publication stage includes any readback.
+    """
+    spans = []
+    ids = Counter(f['id'] for f in frames)
+    for f in frames:
+        r = replays.get(f['id'])
+        if not r or ids[f['id']] != 1:
+            continue
+        before = f['at'] - f['present']
+        begin = before - f['draw']
+        queued = r['queued']
+        if (f['status'] or r['status'] or r['errors'] or r['sync'] != f['sync']
+                or not r['producer'] or not r['consumer'] or r['producer'] == r['consumer']
+                or not 0 < begin <= queued <= r['start'] <= r['end'] <= before <= f['at']):
+            continue
+        tick = ticks.get(r['sync'] + 1)
+        mode = overlap = None
+        if tick and queued <= tick['start'] <= tick['end']:
+            mode = max(0, min(before, tick['end']) - tick['start'])
+            overlap = max(0, min(r['end'], tick['end']) - max(r['start'], tick['start']))
+        spans.append(dict(capture=queued-begin, post_publication=before-queued, present=f['present'],
+                          queue=r['start']-queued, replay=r['end']-r['start'], wait=r['wait'],
+                          mode_inside_display=mode, replay_during_mode=overlap))
+    return dict(displays=len(frames), measured=len(spans), excluded=len(frames)-len(spans),
+                without_next_interval=sum(s['mode_inside_display'] is None for s in spans),
+                with_next_mode=sum(bool(s['mode_inside_display']) for s in spans),
+                overlapping=sum(bool(s['replay_during_mode']) for s in spans),
+                elapsed_ms={k: distribution([s[k] for s in spans if s[k] is not None])
+                            for k in spans[0]} if spans else {})
 
 
 def interval_work(frames, steps):
@@ -241,7 +279,10 @@ def ray_summary(log, start=0, stop=2**32-1):
 
 
 def analyze(log, start, stop):
+    from analyze_frame_overlap import FRAME, TICK
     frames, steps, gpu = [], {}, {}
+    worker = False
+    replays, ticks = {}, {}
     phase = pending = None
     hitches, regions = {}, {}
     poses = []
@@ -254,7 +295,20 @@ def analyze(log, start, stop):
         # The outer ACT render timer surrounds camera, particle and GUI
         # updates as well as the ACQ draw and present. Pair it only with
         # the preceding completed frame, even on repeated sync numbers.
-        if line.startswith('Fork draw work sync='):
+        if line.startswith('Fork replay sync=') and ' mode=worker ' in line:
+            row = {k: int(v) for k, v in re.findall(r'(\w+)=(-?\d+)', line)}
+            if start <= row['sync'] <= stop:
+                worker = True
+                if FRAME.fullmatch(line) and 'present_id' in row:
+                    pid = row['present_id']
+                    replays[pid] = row if pid not in replays else None
+        elif line.startswith('Fork tick interval '):
+            match = TICK.fullmatch(line)
+            if match:
+                sync, begin, end = map(int, match.groups())
+                if start < sync <= stop + 1:
+                    ticks[sync] = dict(start=begin, end=end) if sync not in ticks else None
+        elif line.startswith('Fork draw work sync='):
             row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
             if start <= row['sync'] <= stop:
                 draw_costs.append(row)
@@ -378,7 +432,11 @@ def analyze(log, start, stop):
             in_debt=sum(c['credit'] >= 1000 for c in clocks))
     for key in ('draw', 'present', 'after'):
         report[key + '_ms'] = distribution([f[key] for f in ok])
-    if all('outside_draw' in f for f in ok):
+    if worker:
+        # A deferred Present can end during the following update. Its
+        # inclusive draw field cannot be added to that update again.
+        report['worker_intervals'] = worker_intervals(frames, replays, ticks)
+    elif all('outside_draw' in f for f in ok):
         report['render_outside_draw_ms'] = distribution([f['outside_draw'] for f in ok])
         # Optimistic work budgets if the two owners could run entirely
         # independently. This is accounting, not observed threaded FPS.
@@ -410,7 +468,7 @@ def analyze(log, start, stop):
         if intervals:
             report['region_changes'].update(tails(intervals))
     if steps:
-        if not report['failed'] and all(b['id'] == a['id'] + 1 for a, b in zip(ok, ok[1:])):
+        if not worker and not report['failed'] and all(b['id'] == a['id'] + 1 for a, b in zip(ok, ok[1:])):
             work = interval_work(ok, steps)
             if work:
                 report['interval_work'] = work

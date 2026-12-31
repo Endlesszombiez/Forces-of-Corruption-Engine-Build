@@ -15,15 +15,17 @@ REFIT = schema('sun refit', 'sequence serial sync generation thread queued start
 ORDER = schema('sun order', 'sequence serial tree visible thread bound checked reused branches updated')
 FALLBACK = re.compile(r'Fork sun fallback serial=[0-9]+ reason=[a-z]+(?:_[a-z]+)*')
 MISS = re.compile(r'Fork sun miss serial=[0-9]+ tree=[01] reason=[a-z]+(?:_[a-z]+)*')
+PREFIX = schema('bounds prefix', 'serial remaining exact')
 AFTER_FIT = {'membership', 'dispatch'}
 
 
-def validate(gameplay, verify=True):
+def validate(gameplay, verify=True, *, require_prefix=False):
     """Only a successful, unpinned display can prove a visible two-tree overlap."""
     fits, orders, misses, fallbacks = ({} for _ in range(4))
     frames, displays, leases, lists = ({} for _ in range(4))
-    refits = {}
+    refits, prefixes = {}, {}
     patterns = (
+        ('Fork bounds prefix', PREFIX, prefixes),
         ('Fork sun refit', REFIT, refits),
         ('Fork sun fit', FIT, fits), ('Fork sun order', ORDER, orders),
         ('Fork sun fallback', FALLBACK, fallbacks), ('Fork sun miss', MISS, misses),
@@ -57,11 +59,20 @@ def validate(gameplay, verify=True):
                 row['display'], pending = pending, None
             break
         else:
-            require(not line.startswith('Fork sun '), 'Unexpected ' + line)
+            require(not line.startswith(('Fork sun ', 'Fork bounds prefix')), 'Unexpected ' + line)
 
     require(fits.keys().isdisjoint(refits), 'Primary fit and refit on the same display')
     exact = len(fits)
     fits.update(refits)
+    for n, prefix in prefixes.items():
+        eye, fit = lists.get((n, 0)), fits.get(n)
+        # The producer splits the checked list, after binding and before
+        # submitting the worker. The proof cannot use a later or hidden fit.
+        require(eye and fit and not eye['source'] and eye['checked'] == 1 and eye['sync'] == fit['sync']
+                and eye['line'] < prefix['line'] < fit['line'] and 0 < eye['end'] <= fit['queued']
+                and eye['visible'] <= eye['entries'] <= 16384
+                and 0 < prefix['remaining'] == eye['visible'] // 8
+                and prefix['exact'] == int(n not in refits), f'Invalid shadow prefix {n}')
     expected = {(n, i) for n, job in fits.items() if job['fits'] and n not in fallbacks for i in (0, 1)}
     require(expected == orders.keys() | misses.keys() and orders.keys().isdisjoint(misses),
             'Missing or unexpected primary shadow tree outcome')
@@ -69,6 +80,9 @@ def validate(gameplay, verify=True):
                      refits=len(refits), repaired_pairs=0, repaired_overlap=0, repaired_visible=0,
                      visible=0, overlapping=0, overlap_ns=0, queue_ns=0, work_ns=0,
                      fit_ns=0, classify_ns=0, collect_ns=0, reused=0, branches=0, updated=0)
+    if prefixes:
+        totals.update(prefixes=len(prefixes), prefix_exact=sum(r['exact'] for r in prefixes.values()),
+                      prefix_overlapping=0, prefix_overlap_ns=0)
     for n in fits.keys() | fallbacks.keys():
         frame = frames.get(n)
         present = displays.get(frame.get('present_id')) if frame else None
@@ -138,6 +152,10 @@ def validate(gameplay, verify=True):
         if visible:
             overlap = job['end'] - max(job['started'], job['collect'])
             totals.update(overlapping=int(overlap > 0), overlap_ns=max(0, overlap))
+            if n in prefixes and overlap > 0:
+                totals.update(prefix_overlapping=1, prefix_overlap_ns=overlap)
+    if require_prefix:
+        require(totals['prefix_overlapping'], 'No presented exact shadow pair from current collection')
     require(totals['overlapping'], 'No visible primary shadow pair overlapped ACT collection on a presented frame')
     return dict(totals, fallbacks=dict(Counter(r['reason'] for r in fallbacks.values())),
                 misses=dict(Counter(r['reason'] for r in misses.values())))

@@ -228,6 +228,13 @@ class EndpointAssets(unittest.TestCase):
         proof = fixed_camera(log, 123, 124, verify=True)
         self.assertEqual(proof['pending_presented'], 1)
         self.assertEqual(proof['shadows']['pairs'], 1)
+        with self.assertRaises(RuntimeError):
+            fixed_camera(log, 123, 124, verify=True, require_prefix=True)
+        prefix = 'Fork bounds prefix serial=2 remaining=3 exact=1\n'
+        eye = CHECKED.replace('entries=6 visible=1', 'entries=48 visible=25')
+        current = pending + VALID.replace(CHECKED, eye + prefix + FIT + PAIR) + extra
+        proof = fixed_camera(current, 123, 124, verify=True, require_prefix=True)
+        self.assertEqual(proof['shadows']['prefix_overlapping'], 1)
         for line in (pending, extra, FIT, PAIR, tick(), PAGE, PAID):
             with self.subTest(line=line), self.assertRaises(RuntimeError):
                 fixed_camera(log.replace(line, ''), 123, 124, verify=True)
