@@ -13,7 +13,7 @@
 #include <utility>
 #include <xmmintrin.h>
 
-namespace engine::graphics::mesh_world { struct Draw; struct Sky_Pass; }
+namespace engine::graphics::mesh_world { struct Draw; struct Sky_Pass; struct Endpoint_Pass; }
 namespace engine::graphics::frames {
 namespace sky_fetch { struct Catalogue; }
 inline long long Stamp() noexcept {
@@ -196,6 +196,10 @@ public:
         unsigned sky_projected=0,sky_relative=0,sky_fallback=0;
         long long sky_first=0,sky_last=0,sky_begin=0,sky_end=0;
         unsigned view_meshes=0,view_poses=0,view_moved=0;
+        struct Fresh {
+            unsigned planned=0,compiled=0,submitted=0,layout=0,identity=0,capacity=0;
+            long long begin=0,end=0,first=0,last=0;
+        } fresh;
         unsigned pose_draws=0,pose_endpoints=0;
         unsigned deferred_sources=0,cached_sources=0,source_draws=0;
         unsigned object_outputs=0,object_draws=0;
@@ -347,6 +351,7 @@ public:
     std::shared_ptr<const void> sky_geometry,sky_material;
     // Recorder-only state. Unknown vertex state never proves fixed function.
     const void* sky_transform=nullptr;
+    mesh_world::Endpoint_Pass* endpoint_pass=nullptr;
     mesh_world::Sky_Pass* sky_pass=nullptr;
     sky_fetch::Catalogue* sky_uploads=nullptr;
     bool sky_collecting=false,sky_claimed=false;
@@ -554,6 +559,7 @@ public:
         sky_geometry.reset();
         sky_material.reset();
         sky_transform=nullptr;
+        endpoint_pass=nullptr;
         sky_pass=nullptr;
         sky_uploads=nullptr;
         sky_collecting=sky_claimed=false;

@@ -56,6 +56,46 @@ struct Pose_Camera {
         return value;
     }
 };
+// Graphics output. Match a complete matrix within one actual upload span.
+// Never let a repeated or symmetric matrix choose an arbitrary destination.
+struct Pose_Patch {
+    float matrix[16];
+    unsigned offset;
+    bool Compile(const frames::Mesh& mesh,const rigid::Matrix& target,
+                 const Pose_Camera& camera,unsigned semantics) noexcept {
+        float projected[3][16];
+        Snapshot::Project(target,camera.view,camera.projection,semantics,projected);
+        for (int i=2;i>=0;--i) {
+            Snapshot::Binding binding{};
+            if (!(semantics&(1u<<i)) || !Snapshot::Locate(mesh,projected[i],binding) || binding.ambiguous)
+                continue;
+            for (float x:projected[i]) if (!std::isfinite(x)) return false;
+            offset=binding.offset;
+            if (binding.transpose) math::Matrix_Transpose(matrix,projected[i]);
+            else std::memcpy(matrix,projected[i],64);
+            return true;
+        }
+        return false;
+    }
+    void Expand(const frames::Mesh& mesh,float* upload) const noexcept {
+        const auto pos=offset*4;
+        const auto end=4*(mesh.low+mesh.high_count);
+        if (pos) std::memcpy(upload,mesh.constants,pos*sizeof(float));
+        std::memcpy(upload+pos,matrix,64);
+        if (end>pos+16) std::memcpy(upload+pos+16,mesh.constants+pos+16,(end-pos-16)*sizeof(float));
+    }
+};
+
+inline bool Owned_Ranges(const frames::Tape& tape,const frames::Mesh& mesh,
+                         const std::byte* storage,std::size_t reserved) noexcept {
+    if (!storage || mesh.constants!=reinterpret_cast<const float*>(storage) ||
+        !tape.Last_Reservation(storage,reserved) || mesh.low>255 || mesh.high_count>255-mesh.low ||
+        (mesh.high_count && (mesh.high_first<mesh.low || mesh.high_first>255-mesh.high_count))) return false;
+    const auto bytes=16u*(mesh.low+mesh.high_count);
+    return bytes>=64 && mesh.count<=256 && reserved==bytes+mesh.count*sizeof(*mesh.table) &&
+        (!mesh.count || mesh.table==reinterpret_cast<const frames::Mesh::Level*>(storage+bytes));
+}
+
 // One ordered graphics command verifies every programmable sky upload
 // before the first draw. Each entry retains the full native spans so an
 // interrupted seal or any mismatched row can fall back as a group. The
@@ -64,10 +104,7 @@ struct Sky_Pass {
     using Tape=frames::Tape;
     static constexpr unsigned limit=32;
     enum Status : unsigned { Open=1, Ready, Incomplete, Capacity, Identity, Pose, Layout, Untyped, Nested, Fetch };
-    struct Patch {
-        float matrix[16];
-        unsigned offset;
-    };
+    using Patch=Pose_Patch;
     struct Entry {
         static constexpr auto sky_command=Tape::Sky_Kind::Mesh;
         frames::Mesh mesh;
@@ -86,19 +123,7 @@ struct Sky_Pass {
             } else if (alpha==1.f) target=endpoints.current;
             else if (!endpoints.Interpolate(alpha,target)) return Pose;
             if (std::memcmp(&target,&sampled,sizeof target)) return Pose;
-            float projected[3][16];
-            Snapshot::Project(target,camera->view,camera->projection,semantics,projected);
-            for (int i=2;i>=0;--i) {
-                Snapshot::Binding binding{};
-                if (!(semantics&(1u<<i)) || !Snapshot::Locate(mesh,projected[i],binding) || binding.ambiguous)
-                    continue;
-                for (float x:projected[i]) if (!std::isfinite(x)) return Layout;
-                output->offset=binding.offset;
-                if (binding.transpose) math::Matrix_Transpose(output->matrix,projected[i]);
-                else std::memcpy(output->matrix,projected[i],64);
-                return Ready;
-            }
-            return Layout;
+            return output->Compile(mesh,target,*camera,semantics) ? Ready : Layout;
         }
         template<class Device> HRESULT Submit(Device* device,Tape::Result& stats) const noexcept {
             if (stats.sky_status!=Ready || Tape::Playback::In_Range()) {
@@ -106,11 +131,7 @@ struct Sky_Pass {
                 return mesh.Submit(device);
             }
             alignas(16) float upload[4*255];
-            const auto pos=output->offset*4;
-            const auto end=4*(mesh.low+mesh.high_count);
-            if (pos) std::memcpy(upload,mesh.constants,pos*sizeof(float));
-            std::memcpy(upload+pos,output->matrix,64);
-            if (end>pos+16) std::memcpy(upload+pos+16,mesh.constants+pos+16,(end-pos-16)*sizeof(float));
+            output->Expand(mesh,upload);
             // Cache hits on ACT cannot stand in for the first binding
             // on graphics, including after a primitive or a fixed mesh.
             const auto hr=mesh.Submit_View(device,upload,true,true);
@@ -247,14 +268,9 @@ struct Sky_Pass {
             tape.serial!=serial || capture.serial!=serial || tape.generation!=generation ||
             tape.frame!=frame || frames::capturing!=&tape || tape.offer || tape.source || tape.view_source ||
             tape.world.before || !storage || !capture.sampled || !rows || std::memcmp(capture.sampled,rows,48) ||
-            ((_mm_getcsr()^tape.controls)&~63u) || !tape.Last_Reservation(storage,reserved) ||
-            mesh.constants!=reinterpret_cast<const float*>(storage) || mesh.low>255 || mesh.high_count>255-mesh.low ||
-            (mesh.high_count && (mesh.high_first<mesh.low || mesh.high_first>255-mesh.high_count)) ||
+            ((_mm_getcsr()^tape.controls)&~63u) || !Owned_Ranges(tape,mesh,storage,reserved) ||
             (capture.facing ? !pose.facing || capture.alpha!=1.f || (pose.id>>60)!=4 :
                               pose.facing || (pose.id>>60)!=9)) return false;
-        const auto bytes=16u*(mesh.low+mesh.high_count);
-        if (bytes<64 || mesh.count>256 || reserved!=bytes+mesh.count*sizeof(*mesh.table) ||
-            (mesh.count && mesh.table!=reinterpret_cast<const frames::Mesh::Level*>(storage+bytes))) return false;
         const auto saved=tape.optional_used;
         auto* prior=tape.pose_camera;
         auto* camera=Pose_Camera::Intern(tape,view,projection);
@@ -300,6 +316,137 @@ public:
         owner=nullptr;
     }
     ~Sky_Collection() { Close(false); }
+};
+
+// A one-use tactical display has fresh view and effect state. ACT records
+// untouched native ranges and exact tick poses. One command prepares every
+// patch on graphics before the first phase. Neither the preparation order
+// nor a failed match can change the order of physical draws.
+struct Endpoint_Pass {
+    using Tape=frames::Tape;
+    struct Output : Pose_Patch { bool valid=false; };
+    struct Entry {
+        frames::Mesh mesh;
+        rigid::Id id;
+        rigid::Matrix current;
+        unsigned semantics;
+        const Pose_Camera* camera;
+        Output* output;
+        Entry* next=nullptr;
+
+        template<class Device> HRESULT Submit(Device* device,Tape::Playback& out) const noexcept {
+            auto& r=out.result;
+            auto& stats=r.fresh;
+            if (!output->valid || stats.identity || !stats.end || Tape::Playback::In_Range())
+                return mesh.Submit(device);
+            alignas(16) float upload[4*255];
+            output->Expand(mesh,upload);
+            // The closed pass binds its first use and resolves changes
+            // itself. Preserve ACT's flags there for conflict detection.
+            const auto hr=frames::Pass_Bindings::active ? mesh.Submit(device,upload) :
+                mesh.Submit_View(device,upload,true,true);
+            if (SUCCEEDED(hr)) {
+                stats.last=frames::Stamp();
+                if (!stats.submitted++) stats.first=stats.last;
+                Record_World_Draw(r,id);
+                ++r.pose_draws;
+                ++r.pose_endpoints;
+                r.endpoint_id=id;
+                r.paid_endpoint=true;
+            }
+            return hr;
+        }
+        HRESULT operator()(Tape::Playback& out,IDirect3DDevice9* device) const noexcept {
+            return Submit(device,out);
+        }
+    };
+    Entry *first=nullptr,*last=nullptr;
+    unsigned long long serial,generation,sequence,revision;
+    unsigned frame,controls;
+    bool sealed=false;
+
+    void Prepare_All(Tape::Playback& out) const noexcept {
+        auto& r=out.result.fresh;
+        if (!r.planned) return;
+        r.begin=frames::Stamp();
+        if (!sealed || out.serial!=serial || out.generation!=generation || out.frame!=frame ||
+            ((out.controls^controls)&~63u) || ((_mm_getcsr()^controls)&~63u) || Tape::Playback::In_Range())
+            r.identity=r.planned;
+        else {
+            for (const auto* draw=first;draw;draw=draw->next) {
+                auto& patch=*draw->output;
+                patch.valid=patch.Compile(draw->mesh,draw->current,*draw->camera,draw->semantics);
+                if (patch.valid) ++r.compiled;
+                else ++r.layout;
+            }
+        }
+        r.end=frames::Stamp();
+    }
+    struct Prepare {
+        const Endpoint_Pass* plan;
+        HRESULT operator()(Tape::Playback& out,IDirect3DDevice9*) const noexcept {
+            plan->Prepare_All(out);
+            return S_OK;
+        }
+    };
+    static void Begin(Tape& tape) noexcept {
+        if (!frames::independent_registers || frames::capturing!=&tape || tape.endpoint_pass ||
+            !tape.Endpoint_Assets() || !tape.paid_sequence || tape.begins!=1 || tape.ends) return;
+        const auto saved=tape.optional_used;
+        auto* plan=tape.Optional<Endpoint_Pass>();
+        if (!plan || !tape.Store_Primary("PrepareEndpoints",Prepare{plan})) {
+            tape.optional_used=saved;
+            ++tape.result.fresh.capacity;
+            return;
+        }
+        plan->serial=tape.serial;
+        plan->generation=tape.generation;
+        plan->sequence=tape.paid_sequence;
+        plan->revision=tape.revision;
+        plan->frame=tape.frame;
+        plan->controls=tape.controls;
+        tape.endpoint_pass=plan;
+    }
+    bool Current(const Tape& tape) const noexcept {
+        return frames::capturing==&tape && tape.Endpoint_Assets() && tape.serial==serial &&
+            tape.generation==generation && tape.frame==frame && tape.paid_sequence==sequence &&
+            tape.revision==revision && !tape.malformed && tape.begins==1 && !tape.ends &&
+            !((tape.controls^controls)&~63u) && !((_mm_getcsr()^controls)&~63u);
+    }
+    static void Seal(Tape& tape) noexcept {
+        if (auto* plan=tape.endpoint_pass) plan->sealed=plan->Current(tape);
+    }
+    static bool Record(Tape& tape,frames::Mesh& mesh,const Capture& capture,const void* rows,
+                       const void* view,const void* projection,std::byte* storage,std::size_t reserved) noexcept {
+        auto* plan=tape.endpoint_pass;
+        const auto& pose=capture.endpoints;
+        const unsigned mask=capture.semantics&Supported;
+        if (!plan || plan->sealed || !mesh.paid || !mesh.shared || mesh.sky || !mask ||
+            (pose.id>>62)!=2 || (pose.id>>60)==9 || pose.facing || capture.facing || capture.alpha!=1.f ||
+            capture.serial!=plan->serial || !plan->Current(tape) || !view || !projection ||
+            !rows || !capture.sampled || std::memcmp(rows,&pose.current,sizeof pose.current) ||
+            std::memcmp(capture.sampled,&pose.current,sizeof pose.current) ||
+            !Owned_Ranges(tape,mesh,storage,reserved)) return false;
+        const auto saved=tape.optional_used;
+        auto* prior=tape.pose_camera;
+        const auto* camera=Pose_Camera::Intern(tape,view,projection);
+        auto* output=tape.Optional<Output>();
+        if (camera && output) {
+            Entry draw{std::move(mesh),pose.id,pose.current,mask,camera,output};
+            if (auto* placed=tape.Store("DrawMesh",std::move(draw))) {
+                if (plan->last) plan->last->next=placed;
+                else plan->first=placed;
+                plan->last=placed;
+                ++tape.result.fresh.planned;
+                return true;
+            }
+            mesh=std::move(draw.mesh);
+        }
+        tape.optional_used=saved;
+        tape.pose_camera=prior;
+        ++tape.result.fresh.capacity;
+        return false;
+    }
 };
 
 struct Pose_Draw {
@@ -360,14 +507,8 @@ inline Pose_Draw* Record_Pose(frames::Tape& tape,frames::Mesh& mesh,const Captur
     const unsigned supported=capture.semantics&Supported;
     if (tape.offer || tape.source || tape.view_source || frames::capturing!=&tape ||
         capture.serial!=tape.serial || !capture.endpoints.id || !supported ||
-        mesh.low>255 || mesh.high_count>255-mesh.low ||
-        (mesh.high_count && (mesh.high_first<mesh.low || mesh.high_first>255-mesh.high_count)) ||
-        ((_mm_getcsr()^tape.controls)&~63u) || !storage ||
-        mesh.constants!=reinterpret_cast<const float*>(storage) ||
-        !tape.Last_Reservation(storage,reserved)) return nullptr;
+        ((_mm_getcsr()^tape.controls)&~63u) || !Owned_Ranges(tape,mesh,storage,reserved)) return nullptr;
     const auto bytes=16u*(mesh.low+mesh.high_count);
-    if (bytes<64 || mesh.count>256 || reserved!=bytes+mesh.count*sizeof(*mesh.table) ||
-        (mesh.count && mesh.table!=reinterpret_cast<const frames::Mesh::Level*>(storage+bytes))) return nullptr;
     rigid::Matrix target;
     if (capture.facing) {
         if (!mesh.sky || !mesh.shared || capture.alpha!=1.f || !capture.endpoints.facing ||

@@ -29,11 +29,11 @@ struct Device {
     HRESULT status=S_OK;
     unsigned binds=0;
     HRESULT SetIndices(IDirect3DIndexBuffer9* ib) {
-        CHECK(mesh->sky && rebuilt && ib==mesh->Resources().indices.Get() && !binds++);
+        CHECK((mesh->sky || (mesh->paid && mesh->shared)) && rebuilt && ib==mesh->Resources().indices.Get() && !binds++);
         return S_OK;
     }
     HRESULT SetStreamSource(UINT stream,IDirect3DVertexBuffer9* vb,UINT offset,UINT stride) {
-        CHECK(mesh->sky && rebuilt && !stream && !offset && vb==mesh->Resources().stream.Get());
+        CHECK((mesh->sky || (mesh->paid && mesh->shared)) && rebuilt && !stream && !offset && vb==mesh->Resources().stream.Get());
         CHECK(stride==mesh->stride && binds++==1);
         return S_OK;
     }
@@ -901,6 +901,131 @@ struct Sky_Device {
     }
 };
 
+// A fresh endpoint owns both complete register spans until retirement.
+// An ambiguous first mesh must not disable compilation of its neighbor.
+void Fresh_Endpoints() {
+    using Pass=mw::Endpoint_Pass;
+    const auto old_share=std::exchange(gfx::frames::share_assets,true);
+    const auto old_independent=std::exchange(gfx::frames::independent_registers,true);
+    enum Fault { Normal, Unsealed, Stale, FailedDraw };
+    for (auto fault:{Normal,Unsealed,Stale,FailedDraw}) {
+        const bool ready=fault!=Unsealed && fault!=Stale;
+        Sky_Pin vb,ib;
+        auto packet=std::make_unique<Tape>();
+        auto& tape=*packet;
+        CHECK(tape.Init(8192));
+        tape.serial=73;
+        tape.frame=42;
+        tape.generation=3;
+        tape.controls=_mm_getcsr();
+        tape.revision=gfx::frames::resource_revision;
+        tape.paid_sequence=7;
+        tape.endpoint_only=tape.endpoint_open=true;
+        auto pins=std::make_shared<gfx::mesh_inputs::Pins>();
+        pins->stream=reinterpret_cast<IDirect3DVertexBuffer9*>(&vb);
+        pins->indices=reinterpret_cast<IDirect3DIndexBuffer9*>(&ib);
+        tape.tick_geometry=pins;
+        tape.tick_material=std::make_shared<unsigned>(6);
+        gfx::frames::capturing=&tape;
+        CHECK(tape.Push("BeginScene",[](IDirect3DDevice9*) noexcept { return S_OK; }));
+        CHECK(tape.Endpoint_Assets());
+        Pass::Begin(tape);
+        CHECK(tape.endpoint_pass);
+        const auto id=(1ull<<63)|5;
+        float expected[2][48];
+        Mesh native[2]{};
+        for (unsigned j=0;j<2;++j) {
+            gfx::rigid::Pose pair{};
+            pair.id=id+j;
+            pair.current={{1,0,0,6.f+j,0,1,0,8,0,0,1,10}};
+            auto rows=pair.current;
+            mw::Capture capture(&pair,pair,&rows,1.f);
+            capture.semantics=mw::Clip;
+            float view[16],projection[16],ref[3][16];
+            engine::math::Matrix_Translation(view,-8,3,6);
+            engine::math::Matrix_Perspective_Fov_RH(projection,1.1f,1.65f,1,1000);
+            mw::Snapshot::Project(rows,view,projection,mw::Clip,ref);
+            for (auto& x:expected[j]) x=-12.f-j;
+            if (j) engine::math::Matrix_Transpose(expected[j]+8,ref[2]);
+            else {
+                std::memcpy(expected[j],ref[2],64);
+                std::memcpy(expected[j]+32,ref[2],64);
+            }
+            auto* bytes=static_cast<std::byte*>(tape.Space(192));
+            CHECK(bytes);
+            std::memcpy(bytes,expected[j],192);
+            Mesh mesh{};
+            mesh.shared=pins.get();
+            mesh.paid=true;
+            mesh.low=8;
+            mesh.high_first=247;
+            mesh.high_count=4;
+            mesh.constants=reinterpret_cast<const float*>(bytes);
+            native[j]=mesh;
+            auto record=[&] { return Pass::Record(tape,mesh,capture,&rows,view,projection,bytes,192); };
+            mesh.paid=false;
+            CHECK(!record());
+            mesh.paid=true;
+            rows.row[3]+=1;
+            CHECK(!record());
+            rows=pair.current;
+            if (!j && fault==Normal) {
+                const auto saved=std::exchange(tape.optional_used,1024u*1024u);
+                CHECK(!record() && !tape.pose_camera && !tape.meshes);
+                CHECK(tape.Last_Reservation(bytes,192) && !std::memcmp(bytes,expected[j],192));
+                tape.optional_used=saved;
+            }
+            Tape::Phase phase(j && fault==Normal ? &tape : nullptr,1);
+            CHECK(record());
+            if (j && fault==Normal) CHECK(phase.Close());
+            CHECK(!std::memcmp(bytes,expected[j],192));
+            pair={};
+            rows={};
+            std::memset(view,0,sizeof view);
+            std::memset(projection,0,sizeof projection);
+        }
+        if (fault!=Unsealed) Pass::Seal(tape);
+        tape.Close_Endpoint(tape.serial);
+        CHECK(tape.Push("EndScene",[](IDirect3DDevice9*) noexcept { return S_OK; }));
+        gfx::frames::capturing=nullptr;
+        pins.reset();
+        CHECK(vb.refs==2 && ib.refs==2);
+        CHECK(!tape.malformed && tape.meshes==2 && !tape.result.fresh.compiled);
+        Sky_Device device(nullptr,nullptr);
+        device.draw[0]={&native[0],false};
+        device.draw[1]={&native[1],ready};
+        if (fault==FailedDraw) device.draw[1].status=D3DERR_DEVICELOST;
+        tape.device=reinterpret_cast<IDirect3DDevice9*>(&device);
+        auto playback=tape.Commands();
+        if (fault==Stale) ++playback.generation;
+        std::thread worker([playback]() mutable { playback.Execute(); });
+        worker.join();
+        const auto& r=tape.result;
+        const auto& f=r.fresh;
+        CHECK(device.next==2 && device.draw[0].calls==4 && device.draw[1].calls==4);
+        for (unsigned j=0;j<2;++j) CHECK(!std::memcmp(native[j].constants,expected[j],192));
+        CHECK(!device.draw[0].binds && device.draw[1].binds==(ready ? 2u : 0u));
+        CHECK(f.planned==2 && f.capacity==unsigned(fault==Normal) && f.compiled==unsigned(ready));
+        CHECK(f.layout==unsigned(ready) && f.identity==(ready ? 0u : 2u));
+        CHECK(f.submitted==unsigned(fault==Normal) && r.pose_endpoints==f.submitted);
+        CHECK(r.pose_draws==f.submitted && r.tick_worlds==f.submitted);
+        CHECK(r.errors==unsigned(fault==FailedDraw) && (!r.errors || r.lost==D3DERR_DEVICELOST));
+        CHECK(r.samples==(fault==FailedDraw ? 1u : 2u) && !r.endpoint_id && !r.paid_endpoint);
+        CHECK(!tape.endpoint_ids[0] && !tape.paid_endpoints[0]);
+        if (r.samples==2) {
+            CHECK(tape.endpoint_ids[1]==(fault==Normal ? id+1 : 0));
+            CHECK(tape.paid_endpoints[1]==(fault==Normal ? 2u : 0u));
+            if (fault==Normal)
+                CHECK(r.phase.first_use==2 && r.phase.geometry==3 && !r.phase.conflicts && r.phase.ended==1);
+        }
+        tape.Clear();
+        CHECK(vb.refs==1 && ib.refs==1);
+        CHECK(!tape.endpoint_pass && !tape.result.fresh.planned);
+    }
+    gfx::frames::share_assets=old_share;
+    gfx::frames::independent_registers=old_independent;
+}
+
 struct Sky_Upload {
     static constexpr auto sky_command=Tape::Sky_Kind::Upload;
     const unsigned char* source;
@@ -1433,6 +1558,7 @@ int main() {
     View_Cases();
     Source_Cases();
     Compact_Cases();
+    Fresh_Endpoints();
     Sky_Commands();
     Sky_Programs();
     Fixed_Sky();

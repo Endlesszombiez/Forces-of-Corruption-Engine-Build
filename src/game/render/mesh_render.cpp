@@ -892,6 +892,8 @@ static bool Capture_Mesh(const Mesh_Geometry& geometry,int level,HRESULT& result
         auto* pass=tape.sky_pass;
         const bool recorded=tape.sky_collecting ?
             pass && pass->Record(tape,mesh,*pose,state.World_Rows,state.View,state.Projection,storage,reserved) :
+            (tape.endpoint_pass && mesh_world::Endpoint_Pass::Record(tape,mesh,*pose,state.World_Rows,
+                                                                    state.View,state.Projection,storage,reserved)) ||
             mesh_world::Record_Pose(tape,mesh,*pose,state.World_Rows,state.View,state.Projection,storage,reserved)!=nullptr;
         if (recorded) {
             result=S_OK;

@@ -821,6 +821,11 @@ void Complete(const char* reason) noexcept {
             sync,serial,view_source,source,r.order_saved,r.order_reused,r.order_changed,r.order_missed,
             packed.states,r.state_applied,r.state_borrowed,r.state_bytes,r.state_pins,packed.state_fallback);
     if (t.endpoint_only) std::fprintf(stderr,"Fork endpoint order serial=%llu groups=%u\n",serial,r.endpoint_orders);
+    if (t.endpoint_only && independent_registers) {
+        const auto& c=r.fresh;
+        std::fprintf(stderr,"Fork endpoint compiler serial=%llu planned=%u compiled=%u submitted=%u layout=%u identity=%u capacity=%u begin=%lld end=%lld first=%lld last=%lld\n",
+            serial,c.planned,c.compiled,c.submitted,c.layout,c.identity,c.capacity,c.begin,c.end,c.first,c.last);
+    }
     const auto& groups=r.opaque;
     if (groups.offered || groups.busy || groups.unsupported) std::fprintf(stderr,
         "Fork opaque groups serial=%llu thread=%u sealed=%u offered=%u attempts=%u accepted=%u groups=%u tasks=%u sorted=%u busy=%u unsupported=%u late=%u invalid=%u changed=%u capacity=%u local=%u closed=%u phase=%u skin=%u material=%u technique=%u registry=%u\n",

@@ -17,6 +17,8 @@ POSE = ('Fork pose commands sync=123 serial=2 draws=4 endpoints=3 inside=2 sourc
 DRAW = 'Fork endpoint draw serial=2 id=9223372036854775809 at=388\n'
 DISPLAY = (replay(2).rstrip() + ' quads=8 moved=0 meshes=6 other_meshes=0 adopted=0 billboards=2'
            ' worlds=4 rejected_worlds=0 tick_worlds=2 optional=0 derived_worlds=1\n')
+COMPILER = ('Fork endpoint compiler serial=2 planned=3 compiled=2 submitted=2 layout=1 identity=0 capacity=1 '
+            'begin=240 end=300 first=350 last=387\n')
 CHECKED = EYE.replace('endpoint=0', 'endpoint=1')
 VALID = (PAID + PAGE + CHECKED + evidence(2).replace(LEASE, LEASE + ENDPOINT) + MATERIAL
          + tick() + DRAW + POSE + DISPLAY)
@@ -67,6 +69,64 @@ class EndpointAssets(unittest.TestCase):
                      ('endpoint=1', 'endpoint=0'), ('visible=1', 'visible=0'),
                      ('visible=1', 'visible=7'), ('source=0', 'source=1'),
                      ('worker=789', 'worker=123'), ('end=40', 'end=112')])
+
+    def test_compiler_receipts(self):
+        self.assertNotIn('compiler', coverage(VALID))
+        proof = coverage(VALID + COMPILER)['compiler']
+        self.assertEqual(proof, dict(planned=3, compiled=2, submitted=2, layout=1, identity=0, capacity=1,
+                                     duration_ns=60, first_inside=0, last_inside=1, either_inside=1))
+        # The separate returns need not match the endpoint marker at 388.
+        both = COMPILER.replace('first=350', 'first=380')
+        stats = coverage(VALID + both)['compiler']
+        self.assertEqual([stats[k] for k in ('first_inside', 'last_inside', 'either_inside')], [1, 1, 1])
+        edge = COMPILER.replace('last=387', 'last=360')
+        self.assertEqual(coverage(VALID + edge)['compiler']['either_inside'], 0)
+        one = COMPILER.replace('compiled=2 submitted=2 layout=1', 'compiled=1 submitted=1 layout=2')
+        self.assertEqual(coverage(VALID + one.replace('first=350', 'first=387'))['compiler']['submitted'], 1)
+        with self.assertRaises(RuntimeError):
+            coverage(VALID + one)
+
+    def test_compiler_no_submissions(self):
+        empty = ('Fork endpoint compiler serial=2 planned=0 compiled=0 submitted=0 layout=0 identity=0 capacity=4 '
+                 'begin=0 end=0 first=0 last=0\n')
+        stats = coverage(VALID + empty)['compiler']
+        self.assertEqual((stats['capacity'], stats['duration_ns'], stats['either_inside']), (4, 0, 0))
+        for reason in ('identity', 'layout'):
+            missed = (empty.replace('planned=0', 'planned=3').replace(reason + '=0', reason + '=3')
+                      .replace('begin=0 end=0', 'begin=222 end=555'))
+            self.assertEqual(coverage(VALID + missed)['compiler'][reason], 3)
+        for bad in (empty.replace('begin=0', 'begin=222'), empty.replace('end=0', 'end=300'),
+                    empty.replace('first=0 last=0', 'first=380 last=400')):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                coverage(VALID + bad)
+
+    def test_invalid_compiler(self):
+        for old, new in [('serial=2', 'serial=3'), ('planned=3', 'planned=4'), ('compiled=2', 'compiled=1'),
+                         ('submitted=2', 'submitted=1'), ('layout=1 identity=0', 'layout=0 identity=1'),
+                         ('begin=240', 'begin=221'), ('begin=240', 'begin=301'), ('end=300', 'end=351'),
+                         ('begin=240 end=300', 'begin=0 end=0'), ('first=350', 'first=332'),
+                         ('first=350', 'first=388'), ('last=387', 'last=445'), ('capacity=1', 'capacity=-1'),
+                         ('planned=3 compiled=2 submitted=2 layout=1', 'planned=4 compiled=4 submitted=4 layout=0')]:
+            with self.subTest(old=old), self.assertRaises(RuntimeError):
+                coverage(VALID + COMPILER.replace(old, new))
+        for bad in (COMPILER + VALID, VALID + COMPILER * 2, VALID + COMPILER.rstrip() + ' extra=1'):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                coverage(bad)
+
+    def test_compiler_requires_every_lease_even_without_overlap_marker(self):
+        extra = (VALID.removeprefix(PAID + PAGE).replace(tick(), '').replace(DRAW, '')
+                 .replace('serial=2', 'serial=3').replace('id=12 ', 'id=13 '))
+        receipt = COMPILER.replace('serial=2', 'serial=3')
+        log = VALID + COMPILER + extra + receipt
+        proof = coverage(log)
+        self.assertEqual((proof['leases'], proof['overlaps']), (2, 1))
+        self.assertEqual((proof['compiler']['submitted'], proof['compiler']['duration_ns']), (4, 120))
+        self.assertEqual(proof['compiler']['either_inside'], 1)  # No endpoint draw for the second display.
+        for bad in (extra, extra.replace('pose commands sync=123', 'pose commands sync=122') + receipt,
+                    extra.replace('shared=4 submitted=4', 'shared=1 submitted=1') + receipt,
+                    extra.replace(POSE.replace('serial=2', 'serial=3'), '') + receipt):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                coverage(VALID + COMPILER + bad)
 
     def test_retired_membership(self):
         previous = replay(1, inside=0, sample=0).replace('at=701', 'at=105')

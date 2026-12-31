@@ -21,6 +21,8 @@ PATTERNS = {
     'removal collection': schema('removal collection', 'serial sequence pending'),
     'endpoint unavailable': UNAVAILABLE,
     'endpoint order': schema('endpoint order', 'serial groups'),
+    'endpoint compiler': schema('endpoint compiler', 'serial planned compiled submitted layout identity capacity '
+                                                     'begin end first last'),
     'endpoint phase': schema('endpoint phase', 'serial id at'),
     'opaque groups': GROUPS, 'phase blocks': BLOCK, 'owned phase': PHASE, 'sorted state': SORTED,
     'endpoint rebound': schema('endpoint rebound', 'serial prior revision'),
@@ -35,6 +37,41 @@ PATTERNS = {
 }
 # Stream just the relevant records. Avoid another splitlines copy of a long battle.
 ROWS = re.compile(r'^Fork (' + '|'.join(PATTERNS) + r'|endpoint |visibility mismatch).*$', re.M)
+
+
+def _validate_compiler(row, frame, bindings, pose, following, totals):
+    serial, planned, submitted = row['serial'], row['planned'], row['submitted']
+    begin, end, first, last = (row[k] for k in ('begin', 'end', 'first', 'last'))
+    require(planned == row['compiled'] + row['layout'] + row['identity']
+            and row['identity'] in (0, planned) and submitted == row['compiled'],
+            f'Invalid endpoint compiler counts {serial}')
+    # A capacity miss never became part of the plan. There may be no
+    # preparation command at all when every reservation failed.
+    require((frame['start'] <= begin <= end <= frame['end']) if planned else (begin == end == 0),
+            f'Invalid endpoint compiler interval {serial}')
+    if planned:
+        require(bindings and planned <= bindings['submitted'], f'Unbacked compiler plan {serial}')
+    if submitted:
+        require(bindings and pose and pose['sync'] == frame['sync']
+                and submitted <= bindings['submitted'] and submitted <= pose['endpoints']
+                <= pose['draws'] <= frame['meshes'], f'Unbacked compiler submissions {serial}')
+        # Stamped separately just before Note_Draw. Neither stamp is
+        # necessarily the endpoint draw selected by the replay audit.
+        require(max(frame['first_draw'], end) <= first <= last <= frame['last_draw']
+                and (submitted > 1 or first == last), f'Invalid compiler returns {serial}')
+    else:
+        require(first == last == 0, f'Unexpected compiler returns {serial}')
+
+    for key in ('planned', 'compiled', 'submitted', 'layout', 'identity', 'capacity'):
+        totals[key] += row[key]
+    totals['duration_ns'] += end - begin
+    if submitted and following:
+        start, stop = following['start'], following['end']
+        require(frame['queued'] <= start <= stop, f'Invalid compiler next tick {serial}')
+        first_inside, last_inside = start < first < stop, start < last < stop
+        totals['first_inside'] += first_inside
+        totals['last_inside'] += last_inside
+        totals['either_inside'] += first_inside or last_inside
 
 
 def coverage(log):
@@ -71,11 +108,16 @@ def coverage(log):
             require(key and latest and row['sequence'] and row['generation']
                     and all(row[k] == latest[k] for k in ('sequence', 'sync', 'generation'))
                     and rows['tick lease'].get(key) == row, 'Unleased endpoint ' + line)
-        elif kind in ('endpoint material', 'endpoint draw', 'endpoint rebound', 'endpoint order', 'endpoint phase'):
+        elif kind in ('endpoint material', 'endpoint draw', 'endpoint rebound', 'endpoint order', 'endpoint phase',
+                      'endpoint compiler'):
             require(key in rows['endpoint assets'], 'Orphaned endpoint receipt ' + line)
         require(key not in rows[kind], 'Duplicate endpoint evidence ' + line)
         rows[kind][key] = row
 
+    compilers = rows['endpoint compiler']
+    if compilers:
+        require(compilers.keys() == rows['endpoint assets'].keys(), 'Missing endpoint compiler')
+        totals = Counter(first_inside=0, last_inside=0, either_inside=0)
     removals = rows['removal collection']
     for n, pending in removals.items():
         lease = rows['endpoint assets'].get(n)
@@ -150,6 +192,11 @@ def coverage(log):
                     <= mesh['shared'] <= mesh['meshes'] == frame['meshes'] <= frame['draws'],
                     f'Invalid endpoint geometry {n}')
             result['exact'] += int(bool(applied['applied']))
+        pose = rows['pose commands'].get(n)
+        following = rows['tick interval'].get(sync + 1)
+        if compilers:
+            verified = checked and applied['applied'] and not frame['status'] and n in rows['endpoint draw']
+            _validate_compiler(compilers[n], frame, bindings, pose, following if verified else None, totals)
         order = rows['endpoint order'].get(n)
         groups = rows['opaque groups'].get(n)
         phase = rows['owned phase'].get(n)
@@ -177,8 +224,6 @@ def coverage(log):
         require(not marked or draw, f'Unbacked phase return {n}')
         if not draw:
             continue
-        pose = rows['pose commands'].get(n)
-        following = rows['tick interval'].get(sync + 1)
         require(bindings and pose and following and pose['sync'] == sync
                 and 0 < pose['sourced'] <= pose['inside'] <= pose['endpoints'] <= pose['draws'] <= frame['meshes']
                 and pose['inside'] <= frame['inside'] <= frame['draws']
@@ -210,7 +255,11 @@ def coverage(log):
     if rows['endpoint order']:
         require(rows['endpoint assets'].keys() == rows['endpoint order'].keys(), 'Missing endpoint order')
     require(example, 'No presented paid geometry return inside N+1 on a checked endpoint with paid material')
-    return dict(result, example=example, phase_example=phase_example, unavailable=dict(Counter(row['reason'] for row in misses.values())))
+    proof = dict(result, example=example, phase_example=phase_example,
+                 unavailable=dict(Counter(row['reason'] for row in misses.values())))
+    if compilers:
+        proof['compiler'] = dict(totals)
+    return proof
 
 
 def fixed_camera(log, start, stop, verify=False):

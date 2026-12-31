@@ -447,6 +447,17 @@ struct World_Sample {
   return false;
  }
  void Close(const Scene& scene,const Simple_Scene_Members& members) noexcept {
+  // Callbacks can invalidate the original tick lease without flushing
+  // the tape. Validate again here, before deferred scene removals drain.
+  if (!packet && collection && collection==frames::capturing && key.serial==collection->serial &&
+      collection->endpoint_open && !frames::Has_Open_Uploads()) {
+   const auto& tick=visibility::ticks;
+   if (tick.sequence==paid_sequence && key.sync==collection->frame && key.mode==rigid::mode_key &&
+       key.generation==rigid::epoch && rigid::fraction==1.f && key.count==members.Renderables.Count &&
+       key.membership==Membership_Revision(&scene) && (tick.membership==key.membership || rebound) &&
+       tick.birth==key.birth && tick.Owns(&scene,rigid::epoch,key.sync,motion::Scene_Birth(scene.Transform)))
+    mesh_world::Endpoint_Pass::Seal(*collection);
+  }
   Close_Endpoint();
   if (!packet || packet!=frames::capturing) return;
   if (packet->view_source) {
@@ -706,6 +717,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
    if (miss) std::fprintf(stderr,"Fork endpoint unavailable serial=%llu reason=%s\n",tape.serial,miss);
   }
   if (attached) tape.paid_sequence=tick.sequence;
+  if (attached && tape.endpoint_only) mesh_world::Endpoint_Pass::Begin(tape);
   if (attached && tape.endpoint_only && tick.assets.revision!=tape.revision)
    std::fprintf(stderr,"Fork movie transition serial=%llu sequence=%llu prior=%llu revision=%llu\n",
                 tape.serial,tick.sequence,tick.assets.revision,tape.revision);

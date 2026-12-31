@@ -20,6 +20,8 @@ def main():
                           help='Cross-check a tactical reload against this private native save writer')
     scenario.add_argument('--campaign', action='store_true',
                         help='Validate a stock withdrawal and show a display that admitted the next tick')
+    parser.add_argument('--require-compiler', action='store_true',
+                        help='Require a compiled pose return during the next tick on a verified display')
     args = parser.parse_args()
     require(re.fullmatch('[a-z0-9_]{8}', args.profile), 'Invalid profile')
     if args.restored_from is not None:
@@ -69,6 +71,8 @@ def main():
         asset_coverage(paid)
         proof = coverage(paid)
     print(proof)
+    if args.require_compiler:
+        require(proof.get('compiler', {}).get('either_inside'), 'No checked compiled draw during N+1')
     draw = proof['admissions']['example'] if campaign else proof['example']
     phase = proof['phase_example']
     if phase and (not campaign or phase['serial'] == draw['serial']):
@@ -129,6 +133,25 @@ def main():
         bars.append(f'<text x="14" y="{y+21}">{label}</text>'
                     f'<rect x="{x(begin)}" y="{y}" width="{x(finish)-x(begin)}" height="30" fill="{color}"/>'
                     f'<text x="14" y="{y+44}">{us(begin):.1f} to {us(finish):.1f} μs</text>')
+    if 'compiler' in proof:
+        compiler = receipt('endpoint compiler')
+        if compiler['planned']:
+            left, right = compiler['begin'], compiler['end']
+            bars.append(f'<rect x="{x(left)}" y="38" width="{max(1, x(right)-x(left))}" '
+                        'height="10" fill="#8539a0"/>')
+            detail += (f"<p>The purple strip marks graphics compiling {compiler['planned']} pose uploads "
+                       f"from +{us(left):.1f} to +{us(right):.1f} \u03bcs. "
+                       f"{compiler['layout']} used the original register layout and "
+                       f"{compiler['identity']} lacked a valid sealed batch. "
+                       f"Allocation failures totaled {compiler['capacity']}.</p>")
+        if compiler['submitted']:
+            left, right = compiler['first'], compiler['last']
+            bars.append(f'<path d="M{x(left)},80 V90 M{x(right)},80 V90" stroke="#8539a0" stroke-width="3"/>')
+            inside = sum(start < at < end for at in {left, right})
+            detail += (f"<p>The purple ticks mark the first and last of {compiler['submitted']} successful "
+                       f"compiled draws at +{us(left):.1f} and +{us(right):.1f} \u03bcs. "
+                       f"{inside} distinct timestamps fell within the next simulation tick. "
+                       "The orange marker is selected independently.</p>")
     if 'Fork overlay serial=' in game:
         from overlay_frames import check_display
         hud = receipt('overlay')
