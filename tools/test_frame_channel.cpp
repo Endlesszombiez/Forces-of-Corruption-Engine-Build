@@ -95,6 +95,74 @@ static void Test_Optional_Arena(Tape& packet,Tape& other) {
     other.Clear();
 }
 
+// Match the upload closure's ownership marker without a device or COM pin.
+struct Profile_Upload {
+    static constexpr auto sky_command=Tape::Sky_Kind::Upload;
+    std::unique_ptr<std::byte[]> adopted;
+    HRESULT operator()(IDirect3DDevice9*) const noexcept { return S_OK; }
+};
+
+static void Check_World_Commands() {
+    auto packet=std::make_unique<Tape>();
+    auto& t=*packet;
+    assert(!capturing && t.Init(4096) && !t.world_commands);
+    const auto enabled=std::exchange(Transparent_Pass::enabled,true);
+    const auto registers=std::exchange(independent_registers,true);
+    capturing=&t;
+    auto ok=[](IDirect3DDevice9*) noexcept { return S_OK; };
+    auto hud=[] {
+        Transparent_Pass pass(Transparent_Pass::Overlay{true});
+        assert(Transparent_Pass::Render(D3DRS_ZWRITEENABLE,0));
+        assert(Transparent_Pass::Draw(D3DPT_TRIANGLELIST,0,1));
+    };
+    assert(t.Push("BeginScene",ok));
+    hud();
+    assert(t.Push("DrawMesh",ok));
+    t.Start_World(.25f);
+    assert(!t.world_commands);
+    t.world_commands.emplace(t.result.overlay.recorded,t.result.overlay.draws);
+    for (auto name:{"DrawMesh","DrawPrimitive","DrawIndexedPrimitive","DrawPrimitiveUP",
+                    "DrawIndexedPrimitiveUP","DrawUnrecognized","SetTexture","LightEnable",
+                    "SetRenderTarget","SetDepthStencilSurface","Clear","ColorFill","StretchRect",
+                    "MovieUpload","OverlayStream","OverlayUpload","PrepareEndpoints","SetUnrecognized"})
+        assert(t.Push(name,ok));
+    assert(t.Push("UploadIndexBuffer",Profile_Upload{}));
+    assert(t.Push("UploadVertexBuffer",Profile_Upload{}));
+    assert(t.Admit_Upload(32));
+    assert(t.Push("UploadVertexBuffer",Profile_Upload{std::make_unique<std::byte[]>(32)}));
+    {
+        Transparent_Pass pass(8);
+        assert(Transparent_Pass::Render(D3DRS_ZWRITEENABLE,1));
+        assert(Transparent_Pass::Draw(D3DPT_TRIANGLELIST,0,1));
+    }
+    hud();
+    t.Close_World();
+    hud();
+    assert(t.Push("DrawPrimitive",ok) && t.Push("EndScene",ok));
+    const auto& w=*t.world_commands;
+    assert(t.world.count==25 && t.world.draws==8 && t.world.meshes==1 && !t.malformed);
+    assert(w.mesh==1 && w.primitive==4 && w.other_draw==1 && w.state==2);
+    assert(w.packed_draw==2 && w.packed_state==2);
+    assert(w.target==2 && w.clear==1 && w.fill==1 && w.stretch==1);
+    assert(w.vb==2 && w.ib==1 && w.external==1 && t.world_upload==32);
+    assert(w.movie==1 && w.overlay==2 && w.prepare==1 && w.unknown==1);
+
+    t.Clear();
+    assert(!t.world_commands && !t.adopted);
+    t.Start_World(.5f);
+    assert(!t.world_commands);
+    t.world_commands.emplace();
+    // A full command arena cannot commit any upload, even after admission.
+    assert(t.Space(4096) && t.Admit_Upload(32));
+    assert(!t.Push("UploadVertexBuffer",Profile_Upload{std::make_unique<std::byte[]>(32)}));
+    assert(!t.count && !t.world_commands->vb && !t.world_commands->external);
+    t.Clear();
+    assert(!t.world_commands);
+    capturing=nullptr;
+    independent_registers=registers;
+    Transparent_Pass::enabled=enabled;
+}
+
 // Give the consumer real commands with both producer headers inaccessible.
 // Only primary playback may populate the separate phase index. The
 // source arena stays pinned, as it does through a dependent GPU event.
@@ -1132,6 +1200,7 @@ int main() {
     changes.Begin(&markers[0]);
     changes.End(&markers[0],E_FAIL);
     assert(!changes.Closed() && changes.version==2);
+    Check_World_Commands();
     Check_Sealed_Playback();
     Check_Resample();
     Check_Body();

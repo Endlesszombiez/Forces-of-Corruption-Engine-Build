@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <exception>
 #include "game/application/campaign_session.hpp"
+#include "game/application/development_session.hpp"
 #include <wrl/client.h>
 
 namespace engine::graphics::frames {
@@ -431,6 +432,13 @@ bool Open_World(float alpha) noexcept {
     slot->entry=t->Store_Primary("SaveSceneEntry",Scene_Entry{});
     if (!slot->entry) { Reject_World("entry_capacity"); return false; }
     t->Start_World(alpha);
+    static const bool profile=[]() noexcept {
+        try {
+            return development::Background() && development::Environment("EAW_FORK_WORK_PROFILE")=="1" &&
+                   development::Environment("EAW_FORK_BEHAVIORS")=="1";
+        } catch (...) { return false; }
+    }();
+    if (profile) t->world_commands.emplace(t->result.overlay.recorded,t->result.overlay.draws);
     return true;
 }
 // The real device still holds the baseline until submission. Account for
@@ -736,6 +744,19 @@ void Complete(const char* reason) noexcept {
                 }
             }
         }
+    }
+    // Only a live primary owns this recording. Reused ranges do not
+    // generate new command observations, even on the same simulation tick.
+    if (t.world_commands && t.world.through && !t.offer && !slot.Dependent()) {
+        const auto& w=*t.world_commands;
+        std::fprintf(stderr,
+            "Fork world commands sync=%u serial=%llu generation=%llu commands=%u draws=%u"
+            " mesh=%u primitive=%u other_draw=%u state=%u packed_state=%u packed_draw=%u"
+            " target=%u clear=%u fill=%u stretch=%u vb=%u ib=%u movie=%u overlay=%u"
+            " prepare=%u unknown=%u external=%u external_bytes=%zu\n",
+            sync,serial,generation,t.world.count,t.world.draws,w.mesh,w.primitive,w.other_draw,w.state,
+            w.packed_state,w.packed_draw,w.target,w.clear,w.fill,w.stretch,w.vb,w.ib,w.movie,w.overlay,
+            w.prepare,w.unknown,w.external,t.world_upload);
     }
     const auto& phase=r.phase;
     if (r.blocks.compiled || r.blocks.capacity || r.sampled_phase.began) std::fprintf(stderr,

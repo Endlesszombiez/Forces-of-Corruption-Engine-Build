@@ -111,7 +111,8 @@ HRESULT Begin_Effect_Rendering(void* owner,void* context_a,void* context_b,unsig
     catch(...){return E_FAIL;}
     if(FAILED(setup))return setup;
     setup=Slot<HRESULT(*)(void*,void*)>(effect,71)(effect,Effect_Manager());if(FAILED(setup))return setup;
-    const auto override=Software_Override(owner);const auto previous=device->GetSoftwareVertexProcessing();
+    const auto override=Software_Override(owner);
+    const BOOL previous=override ? device->GetSoftwareVertexProcessing() : FALSE;
     if(override){const auto hr=device->SetSoftwareVertexProcessing(TRUE);if(FAILED(hr))return hr;}
     const auto rollback=[&](){if(override)device->SetSoftwareVertexProcessing(previous);};
     if(!*Alternate_Effect_Bindings_Storage()){

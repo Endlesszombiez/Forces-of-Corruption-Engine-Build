@@ -4,11 +4,13 @@
 #include "motion_check.hpp"
 #include "pass_bindings.hpp"
 #include "vertex_registers.hpp"
+#include "world_command_profile.hpp"
 #include <chrono>
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <type_traits>
 #include <utility>
 #include <xmmintrin.h>
@@ -262,6 +264,7 @@ public:
         float alpha=0;
         Pass_Totals packed;
     } world;
+    std::optional<World_Command_Profile> world_commands;
     // An additional presentation covers everything between BeginScene and
     // EndScene. Only the primary execution creates caches and entry states.
     struct Body {
@@ -413,6 +416,7 @@ public:
     void Start_World(float alpha) noexcept {
         transparent=nullptr;
         if (body.open) body.prefix=draws;
+        world_commands.reset();
         world={last,nullptr,draws,meshes,legacy_meshes,count,alpha};
         world.packed=packed;
         offer=true;
@@ -435,6 +439,9 @@ public:
         world.packed={packed.ops-world.packed.ops,packed.draws-world.packed.draws,
                       packed.capacity-world.packed.capacity,packed.states-world.packed.states,
                       packed.state_fallback-world.packed.state_fallback};
+        if (world_commands)
+            world_commands->Close(world.packed.ops,world.packed.draws,world.packed.states,
+                                  result.overlay.recorded,result.overlay.draws);
     }
     lasers::View scene_view{};
     unsigned long long view_identity=0,view_epoch=0;
@@ -552,6 +559,7 @@ public:
         head=last=transparent=sky_sorted=sky_before=nullptr;
         count=draws=begins=ends=meshes=legacy_meshes=0;
         world={};
+        world_commands.reset();
         body={};
         packed={};
         offer=uploaded=false;
@@ -640,6 +648,14 @@ public:
             }
         }
         Append_Command(item);
+        if (offer && world_commands) {
+            // Admit_Upload precedes fallible reservations. Count only the
+            // allocation actually owned by a committed upload closure.
+            bool external=false;
+            if constexpr (requires { F::sky_command; item->action.adopted.get(); })
+                external=F::sky_command==Sky_Kind::Upload && item->action.adopted.get()!=nullptr;
+            world_commands->Record(method,draw,mesh,external);
+        }
         if (!item->track_vertex) Phase::Unsupported(*this,method);
         return &item->action;
     }

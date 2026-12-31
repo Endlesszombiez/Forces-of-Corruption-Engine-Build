@@ -5,8 +5,13 @@
 #include "game/render/frame_mesh.hpp"
 #include "game/render/frame_consumer.hpp"
 #include "game/render/frame_state.hpp"
+#include "game/render/private_output.hpp"
 #include "game/render/rigid_snapshot.hpp"
 #include <d3dcompiler.h>
+#ifdef TEST_STATIC_DXVK
+// Link the current build's foc_vulkan.lib, foc_display.lib and their system libraries.
+namespace engine::graphics { IDirect3D9* Create_Vulkan_Api() noexcept; }
+#endif
 #include <thread>
 #pragma comment(lib,"d3dcompiler.lib")
 #include <array>
@@ -114,12 +119,19 @@ void Test(Mode run,unsigned fail) {
 // The frozen range is deliberately output-independent. It contains only a
 // typed mesh with its own geometry and a numeric translation. No captured
 // target switches, shared buffer writes, sky or HUD are redirected here.
-static void Check_Isolation(IDirect3DDevice9* device,IDirect3DSurface9* cpu,
+static void Check_Isolation(IDirect3DDevice9* device,IDirect3DDevice9* foreign,IDirect3DSurface9* cpu,
                             engine::graphics::frames::Mesh mesh,D3DMULTISAMPLE_TYPE multisample,
                             void (*check)(HRESULT)) {
     using namespace engine::graphics::frames;
     using namespace engine::graphics::frames::frame_state_detail;
     using Microsoft::WRL::ComPtr;
+    using private_output::Reason;
+    static_assert(private_output::Combine(S_OK,S_OK)==S_OK);
+    static_assert(private_output::Combine(E_FAIL,S_OK)==E_FAIL);
+    static_assert(private_output::Combine(S_OK,E_FAIL)==E_FAIL);
+    static_assert(private_output::Combine(E_FAIL,D3DERR_INVALIDCALL)==D3DERR_INVALIDCALL);
+    static_assert(private_output::Combine(D3DERR_DEVICELOST,E_FAIL)==D3DERR_DEVICELOST);
+    static_assert(private_output::Combine(E_FAIL,D3DERR_DEVICENOTRESET)==D3DERR_DEVICENOTRESET);
     Starting_State initial;
     check(initial.Acquire(device));
     struct Target {
@@ -230,18 +242,21 @@ static void Check_Isolation(IDirect3DDevice9* device,IDirect3DSurface9* cpu,
         check(target.done->Issue(D3DISSUE_END));
     };
     auto src=packet(1);
-    src->Start_World(.25f);
+    using namespace isolated_sample;
+    Isolated_World_Recorder recorder;
+    Isolated_Sample_Token token;
+    assert(Eligible(recorder.Begin(*src,.25f)));
     engine::graphics::rigid::Pose pose{1,{{1,0,0,-.5f,0,1,0,0,0,0,1,0}},{{1,0,0,1.5f,0,1,0,0,0,0,1,0}}};
     mesh.low=2;
     mesh.high_first=73;
     mesh.high_count=1;
-    assert(src->Push("DrawMesh",[mesh,pose](IDirect3DDevice9* d) noexcept {
-        engine::graphics::rigid::Matrix world;
-        if (!pose.Interpolate(sample_alpha<0 ? .25f : sample_alpha,world)) return D3DERR_INVALIDCALL;
-        const float constants[]={0,0,0,0,world.row[3],0,0,0,1,1,1,1};
-        return mesh.Submit(d,constants);
-    }));
-    src->Close_World();
+    Isolated_Mesh_Draw typed{};
+    typed.mesh=mesh;
+    typed.pose=pose;
+    typed.base_alpha=.25f;
+    for (int i=8;i<12;++i) typed.constants[i]=1;
+    assert(Eligible(recorder.Record(*src,std::move(typed))));
+    assert(Eligible(recorder.Close(*src,token)));
     submit(*src,primary);
     const auto slice=src->Freeze(false);
     assert(slice.first && slice.first==slice.last && slice.draws==1 && slice.original==.25f);
@@ -253,22 +268,321 @@ static void Check_Isolation(IDirect3DDevice9* device,IDirect3DSurface9* cpu,
     check(device->SetScissorRect(&clip));
     Starting_State saved;
     check(saved.Acquire(device));
+    // Read the restored device independently of the production verifier.
+    // The state block owns most of these values.
+    struct Native {
+        DWORD states[6]{};
+        float constants[2][4]{};
+        D3DMATRIX world{};
+        ComPtr<IDirect3DVertexBuffer9> stream;
+        UINT offset=0,stride=0;
+        ComPtr<IDirect3DIndexBuffer9> indices;
+        ComPtr<IDirect3DVertexDeclaration9> declaration;
+        ComPtr<IDirect3DVertexShader9> vertex;
+        ComPtr<IDirect3DPixelShader9> pixel;
+    };
+    auto native=[&] {
+        Native n;
+        const D3DRENDERSTATETYPE names[]={D3DRS_ZENABLE,D3DRS_ZWRITEENABLE,D3DRS_ZFUNC,
+            D3DRS_ALPHABLENDENABLE,D3DRS_CULLMODE,D3DRS_COLORWRITEENABLE};
+        for (unsigned i=0;i<6;++i) check(device->GetRenderState(names[i],&n.states[i]));
+        check(device->GetVertexShaderConstantF(1,n.constants[0],1));
+        check(device->GetVertexShaderConstantF(73,n.constants[1],1));
+        check(device->GetTransform(D3DTS_WORLD,&n.world));
+        check(device->GetStreamSource(0,&n.stream,&n.offset,&n.stride));
+        check(device->GetIndices(&n.indices));
+        check(device->GetVertexDeclaration(&n.declaration));
+        check(device->GetVertexShader(&n.vertex));
+        check(device->GetPixelShader(&n.pixel));
+        return n;
+    };
+    const auto before=native();
+    auto verify_state=[&] {
+        verify_output(saved);
+        const auto now=native();
+        assert(!std::memcmp(before.states,now.states,sizeof now.states));
+        assert(!std::memcmp(before.constants,now.constants,sizeof now.constants));
+        assert(!std::memcmp(&before.world,&now.world,sizeof now.world));
+        assert(before.stream==now.stream && before.offset==now.offset && before.stride==now.stride);
+        assert(before.indices==now.indices && before.declaration==now.declaration);
+        assert(before.vertex==now.vertex && before.pixel==now.pixel);
+    };
+
+    auto color_surface=[&](IDirect3DDevice9* owner,unsigned size,D3DFORMAT format,D3DMULTISAMPLE_TYPE rate) {
+        ComPtr<IDirect3DSurface9> out;
+        check(owner->CreateRenderTarget(size,size,format,rate,0,FALSE,&out,nullptr));
+        return out;
+    };
+    auto depth_surface=[&](IDirect3DDevice9* owner,unsigned size,D3DFORMAT format,D3DMULTISAMPLE_TYPE rate) {
+        ComPtr<IDirect3DSurface9> out;
+        check(owner->CreateDepthStencilSurface(size,size,format,rate,0,FALSE,&out,nullptr));
+        return out;
+    };
+    auto pair=[&](IDirect3DSurface9* color,IDirect3DSurface9* depth) {
+        private_output::Pair out;
+        assert(out.Adopt(device,color,depth)==Reason::Accepted);
+        return out;
+    };
+    const auto isolated=pair(secondary.color.Get(),secondary.depth.Get());
+    const auto other_rate=samples==1 ? D3DMULTISAMPLE_4_SAMPLES : D3DMULTISAMPLE_NONE;
+    const auto small_color=color_surface(device,64,D3DFMT_A8R8G8B8,multisample);
+    const auto small_depth=depth_surface(device,64,D3DFMT_D24S8,multisample);
+    const auto rate_color=color_surface(device,128,D3DFMT_A8R8G8B8,other_rate);
+    const auto rate_depth=depth_surface(device,128,D3DFMT_D24S8,other_rate);
+    unsigned adoptions=0;
+    auto deny=[&](Reason why,IDirect3DSurface9* color,IDirect3DSurface9* depth) {
+        // A failed adoption must also discard an earlier valid pair.
+        auto out=isolated;
+        assert(out.Adopt(device,color,depth)==why);
+        assert(out.Replaces(device,saved)==Reason::Incomplete);
+        ++adoptions;
+    };
+    {
+        auto* color=secondary.color.Get();
+        auto* depth=secondary.depth.Get();
+        deny(Reason::Incomplete,nullptr,depth);
+        deny(Reason::Incomplete,color,nullptr);
+        deny(Reason::Alias,color,color);
+        deny(Reason::Surface,depth,color);
+        deny(Reason::Device,color_surface(foreign,128,D3DFMT_A8R8G8B8,multisample).Get(),depth);
+        deny(Reason::Device,color,depth_surface(foreign,128,D3DFMT_D24S8,multisample).Get());
+        deny(Reason::Extent,small_color.Get(),depth);
+        deny(Reason::Extent,color,small_depth.Get());
+        deny(Reason::Samples,rate_color.Get(),depth);
+        deny(Reason::Samples,color,rate_depth.Get());
+        ComPtr<IDirect3DTexture9> texture;
+        ComPtr<IDirect3DSurface9> level,back;
+        check(device->CreateTexture(128,128,1,D3DUSAGE_RENDERTARGET,D3DFMT_A8R8G8B8,D3DPOOL_DEFAULT,&texture,nullptr));
+        check(texture->GetSurfaceLevel(0,&level));
+        deny(Reason::Container,level.Get(),depth);
+        check(device->GetBackBuffer(0,0,D3DBACKBUFFER_TYPE_MONO,&back));
+        deny(Reason::Container,back.Get(),depth);
+        assert(isolated.Replaces(foreign,saved)==Reason::Device);
+    }
+
+    // Retain every attempted packet through the fences checked below.
+    std::vector<std::unique_ptr<Tape>> retained;
+    auto execute=[&](Tape& t) {
+        assert(t.Push("EndScene",[](IDirect3DDevice9* d) noexcept { return d->EndScene(); }));
+        worker.Submit(t.Commands());
+        worker.Join_Frame();
+        assert(t.result.thread!=GetCurrentThreadId());
+    };
+    struct Attempt { private_output::Receipt receipt; HRESULT failure,lost; unsigned samples; };
     auto dst=packet(2);
     dst->source=src.get();
-    assert(dst->Push("SampleScene",[saved,slice,color=secondary.color,depth=secondary.depth]
-            (Tape::Playback& out,IDirect3DDevice9* d) noexcept {
-        HRESULT hr=d->SetRenderTarget(0,color.Get());
-        if (SUCCEEDED(hr)) hr=d->SetDepthStencilSurface(depth.Get());
-        const RECT extent{0,0,128,128};
-        if (SUCCEEDED(hr)) hr=d->SetScissorRect(&extent);
-        if (SUCCEEDED(hr)) hr=d->Clear(0,nullptr,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0xff000000,1,0);
-        if (SUCCEEDED(hr)) hr=out.Resample(slice,.75f);
-        const HRESULT restored=saved.Apply(d);
-        return FAILED(restored) ? restored : hr;
-    }));
+    Isolated_Sample_Plan plan;
+    assert(Eligible(Prepare_Isolated_Sample(*src,*dst,slice,token,.75f,plan)));
+    auto attempt=[&](Tape& source,const Tape::Slice& range,const private_output::Pair& output,
+                     const Output_State& expected,float alpha,unsigned serial) {
+        auto t=packet(2);
+        t->source=&source;
+        // Tamper with an approved plan to exercise independent worker checks.
+        Isolated_Sample_Plan candidate;
+        assert(Eligible(Prepare_Isolated_Sample(source,*t,slice,token,.75f,candidate)));
+        t->serial=serial;
+        candidate.slice=range;
+        candidate.alpha=alpha;
+        const auto* command=t->Store("SampleScene",private_output::Sample{output,expected,candidate});
+        assert(command);
+        execute(*t);
+        assert(t->result.errors==1);
+        Attempt out{command->receipt,t->result.failure,t->result.lost,t->result.samples};
+        retained.push_back(std::move(t));
+        return out;
+    };
+    // A refusal must leave both the bindings and the private pixels alone.
+    constexpr DWORD marker=0xff204060;
+    check(device->SetRenderTarget(0,secondary.color.Get()));
+    check(device->SetDepthStencilSurface(secondary.depth.Get()));
+    check(device->Clear(0,nullptr,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,marker,1,0));
+    check(saved.Apply(device));
+    verify_state();
+    unsigned refusals=0;
+    auto refuse=[&](Reason why,const private_output::Pair& output,const Output_State& expected,
+                    const Tape::Slice& range,float alpha=.75f,unsigned serial=2) {
+        const auto result=attempt(*src,range,output,expected,alpha,serial);
+        assert(result.receipt.reason==why && !result.receipt.entered);
+        assert(result.failure==D3DERR_INVALIDCALL && result.receipt.work==result.failure);
+        assert(!result.samples && result.lost==S_OK);
+        ++refusals;
+    };
+    refuse(Reason::Incomplete,{},saved,slice);
+    refuse(Reason::Alias,pair(primary.color.Get(),secondary.depth.Get()),saved,slice);
+    refuse(Reason::Alias,pair(secondary.color.Get(),primary.depth.Get()),saved,slice);
+    refuse(Reason::Alias,pair(primary.color.Get(),primary.depth.Get()),saved,slice);
+    refuse(Reason::Extent,pair(small_color.Get(),small_depth.Get()),saved,slice);
+    refuse(Reason::Samples,pair(rate_color.Get(),rate_depth.Get()),saved,slice);
+    refuse(Reason::Format,pair(color_surface(device,128,D3DFMT_X8R8G8B8,multisample).Get(),
+                               secondary.depth.Get()),saved,slice);
+    refuse(Reason::Format,pair(secondary.color.Get(),
+                               depth_surface(device,128,D3DFMT_D24X8,multisample).Get()),saved,slice);
+    Output_State stale=saved;
+    ++stale.viewport.X;
+    refuse(Reason::Baseline,isolated,stale,slice);
+    stale=saved;
+    stale.colors[0]=secondary.color;
+    refuse(Reason::Baseline,isolated,stale,slice);
+    refuse(Reason::Source,isolated,saved,slice,.25f);
+    refuse(Reason::Source,isolated,saved,slice,1.5f);
+    refuse(Reason::Source,isolated,saved,slice,.75f,3);
+    refuse(Reason::Source,isolated,saved,slice,1.f);
+    refuse(Reason::Commands,isolated,saved,{});
+    auto range=slice;
+    range.device=foreign;
+    refuse(Reason::Source,isolated,saved,range);
+    range=slice;
+    ++range.generation;
+    refuse(Reason::Source,isolated,saved,range);
+    range=slice;
+    ++range.frame;
+    refuse(Reason::Source,isolated,saved,range);
+    range=slice;
+    range.controls^=_MM_FLUSH_ZERO_MASK;
+    refuse(Reason::Source,isolated,saved,range);
+    range=slice;
+    range.serial=~0ull;
+    refuse(Reason::Source,isolated,saved,range,.75f,0);
+    range=slice;
+    range.whole=true;
+    refuse(Reason::Commands,isolated,saved,range);
+    range=slice;
+    range.draws=0;
+    refuse(Reason::Commands,isolated,saved,range);
+    range=slice;
+    range.draws=2;
+    refuse(Reason::Commands,isolated,saved,range);
+    {
+        // The same mesh behind a recorded state change is not admissible.
+        auto mixed=packet(1);
+        mixed->Start_World(.25f);
+        assert(mixed->Push("SetRenderState",[](IDirect3DDevice9*) noexcept -> HRESULT { return S_OK; }));
+        assert(mixed->Push("DrawMesh",[](IDirect3DDevice9*) noexcept -> HRESULT { return S_OK; }));
+        mixed->Close_World();
+        execute(*mixed);
+        assert(!mixed->result.errors);
+        refuse(Reason::Commands,isolated,saved,mixed->Freeze(false));
+        retained.push_back(std::move(mixed));
+    }
+    {
+        // An identically labelled, successful single draw has no typed token.
+        auto impostor=packet(1);
+        impostor->Start_World(.25f);
+        assert(impostor->Push("DrawMesh",[](IDirect3DDevice9*) noexcept {
+            assert(sample_alpha<0);
+            return S_OK;
+        }));
+        impostor->Close_World();
+        execute(*impostor);
+        assert(!impostor->result.errors && impostor->result.samples==1);
+        refuse(Reason::Commands,isolated,saved,impostor->Freeze(false));
+        retained.push_back(std::move(impostor));
+    }
+    verify_state();
+    D3DCAPS9 caps{};
+    check(device->GetDeviceCaps(&caps));
+    const bool mrt=caps.NumSimultaneousRTs>1;
+    if (mrt) {
+        const auto extra=color_surface(device,128,D3DFMT_A8R8G8B8,multisample);
+        check(device->SetRenderTarget(1,extra.Get()));
+        Output_State multiple;
+        check(multiple.Read_Output(device,saved.targets));
+        assert(multiple.colors[1]==extra);
+        refuse(Reason::Mrt,isolated,multiple,slice);
+        verify_output(multiple);
+        check(device->SetRenderTarget(1,nullptr));
+        verify_state();
+    }
+    const auto untouched=pixels(secondary.color.Get());
+    for (const auto pixel:untouched) assert(pixel==marker);
+
+    // Inject faults into the output scope itself. Do not admit an arbitrary
+    // callback into the replay range just to exercise failure restoration.
+    auto fail=[&](auto action) {
+        auto t=packet(2);
+        auto receipt=std::make_shared<private_output::Receipt>();
+        assert(t->Push("FaultOutput",[action,isolated,saved,receipt](IDirect3DDevice9* d) noexcept {
+            private_output::Scope scope(isolated,*receipt);
+            const auto hr=scope.Begin(d,saved);
+            return FAILED(hr) ? hr : scope.Finish(action(d));
+        }));
+        execute(*t);
+        assert(t->result.errors==1);
+        Attempt result{*receipt,t->result.failure,t->result.lost,t->result.samples};
+        assert(result.receipt.entered && result.receipt.restoration==S_OK);
+        assert(result.failure==result.receipt.work);
+        verify_state();
+        retained.push_back(std::move(t));
+        return result;
+    };
+    // Draw, disturb state of every kind restored by the transaction, then fail.
+    auto disturb=[mesh](IDirect3DDevice9* d) noexcept -> HRESULT {
+        const float constants[]={0,0,0,0,.5f,0,0,0,.25f,.5f,.75f,1};
+        const D3DVIEWPORT9 viewport{1,2,30,40,0,1};
+        const RECT scissor{3,4,50,60};
+        D3DMATRIX world{};
+        world._11=world._22=world._33=world._44=3;
+        HRESULT hr=mesh.Submit(d,constants);
+        if (SUCCEEDED(hr)) hr=d->SetRenderState(D3DRS_ZFUNC,D3DCMP_ALWAYS);
+        if (SUCCEEDED(hr)) hr=d->SetRenderState(D3DRS_ALPHABLENDENABLE,TRUE);
+        if (SUCCEEDED(hr)) hr=d->SetTransform(D3DTS_WORLD,&world);
+        if (SUCCEEDED(hr)) hr=d->SetStreamSource(0,nullptr,0,0);
+        if (SUCCEEDED(hr)) hr=d->SetIndices(nullptr);
+        if (SUCCEEDED(hr)) hr=d->SetPixelShader(nullptr);
+        if (SUCCEEDED(hr)) hr=d->SetViewport(&viewport);
+        if (SUCCEEDED(hr)) hr=d->SetScissorRect(&scissor);
+        // A distinct status proves that every setter above succeeded.
+        return SUCCEEDED(hr) ? E_ABORT : hr;
+    };
+    auto failed=fail(disturb);
+    assert(failed.failure==E_ABORT && failed.receipt.reason==Reason::Replay);
+    assert(!failed.samples && failed.lost==S_OK);
+    // This only injects the status. It does not simulate actual device loss.
+    failed=fail([](IDirect3DDevice9*) noexcept -> HRESULT { return D3DERR_DEVICELOST; });
+    assert(failed.failure==D3DERR_DEVICELOST && failed.lost==D3DERR_DEVICELOST);
+    assert(failed.receipt.reason==Reason::Replay);
+    // A draw callback that switches outputs reports success but cannot pass.
+    failed=fail([color=primary.color,depth=primary.depth](IDirect3DDevice9* d) noexcept -> HRESULT {
+        const HRESULT hr=d->SetRenderTarget(0,color.Get());
+        return FAILED(hr) ? hr : d->SetDepthStencilSurface(depth.Get());
+    });
+    assert(failed.failure==D3DERR_INVALIDCALL && failed.receipt.reason==Reason::Escaped);
+    failed=fail([](IDirect3DDevice9* d) noexcept -> HRESULT {
+        const D3DVIEWPORT9 viewport{1,2,30,40,0,1};
+        return d->SetViewport(&viewport);
+    });
+    assert(failed.failure==D3DERR_INVALIDCALL && failed.receipt.reason==Reason::Escaped);
+    // An early return before Finish must still restore the primary.
+    private_output::Receipt abandoned;
+    {
+        private_output::Scope scope(isolated,abandoned);
+        check(scope.Begin(device,saved));
+    }
+    assert(abandoned.entered && abandoned.work==E_ABORT && abandoned.restoration==S_OK);
+    verify_state();
+    // Detect a mismatch after native setters succeed, then repair it.
+    assert(private_output::Verify(saved,device)==S_OK);
+    assert(private_output::Restore(saved,foreign)==D3DERR_INVALIDCALL);
+    D3DMATRIX moved=saved.world;
+    moved._41+=1;
+    check(device->SetTransform(D3DTS_WORLD,&moved));
+    assert(private_output::Verify(saved,device)==D3DERR_INVALIDCALL);
+    assert(private_output::Restore(saved,device)==S_OK);
+    check(device->SetStreamSource(0,nullptr,0,0));
+    assert(private_output::Verify(saved,device)==D3DERR_INVALIDCALL);
+    assert(private_output::Restore(saved,device)==S_OK);
+    verify_state();
+    // No refused or failed sample may have reached the original output.
+    assert(pixels(primary.color.Get())==left);
+
+    // The positive case reuses the same pair after every failure above.
+    const auto* sampled=dst->Store("SampleScene",private_output::Sample{isolated,saved,plan});
+    assert(sampled);
     submit(*dst,secondary);
     assert(dst->result.thread==src->result.thread && src->result.samples==1);
-    verify_output(saved);
+    assert(sampled->receipt.reason==Reason::Accepted && sampled->receipt.entered);
+    assert(sampled->receipt.work==S_OK && sampled->receipt.restoration==S_OK);
+    verify_state();
     const D3DVIEWPORT9 full{0,0,128,128,0,1};
     check(device->SetViewport(&full));
 
@@ -308,6 +622,8 @@ static void Check_Isolation(IDirect3DDevice9* device,IDirect3DSurface9* cpu,
     verify_output(initial);
     std::printf("PASS D3D9 isolated resample %ux, 2 fenced targets, 32768 matched pixels, depth %lu/%lu/%lu\n",
                 samples,visible[0],visible[1],visible[2]);
+    std::printf("PASS D3D9 private output %ux, %u adoptions and %u samples refused, 4 output faults restored, MRT %s\n",
+                samples,adoptions,refusals,mrt ? "refused" : "not exercised");
 }
 
 // Exercise the actual D3D9 command boundary on an invisible window. Use
@@ -319,7 +635,11 @@ void Test_Device() {
     assert(window && !IsWindowVisible(window));
     {
         ComPtr<IDirect3D9> api;
+#ifdef TEST_STATIC_DXVK
+        api.Attach(engine::graphics::Create_Vulkan_Api());
+#else
         api.Attach(Direct3DCreate9(D3D_SDK_VERSION));
+#endif
         assert(api);
         D3DPRESENT_PARAMETERS pp{};
         pp.BackBufferWidth=pp.BackBufferHeight=128;
@@ -459,8 +779,20 @@ void Test_Device() {
             fixture.change_indices=fixture.change_stream=true;
             fixture.stride=sizeof(Vertex);
             fixture.base={3,1};
-            for (auto rate:{D3DMULTISAMPLE_NONE,D3DMULTISAMPLE_4_SAMPLES})
-                Check_Isolation(device.Get(),cpu.Get(),fixture,rate,check);
+            // A second hidden device owns only surfaces used to prove refusal.
+            auto other=CreateWindowExW(WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW,L"STATIC",L"",WS_POPUP,
+                                       0,0,128,128,nullptr,nullptr,GetModuleHandleW(nullptr),nullptr);
+            assert(other && !IsWindowVisible(other));
+            {
+                auto parameters=pp;
+                parameters.hDeviceWindow=other;
+                ComPtr<IDirect3DDevice9> foreign;
+                check(api->CreateDevice(0,D3DDEVTYPE_HAL,other,D3DCREATE_MULTITHREADED |
+                    D3DCREATE_HARDWARE_VERTEXPROCESSING | D3DCREATE_NOWINDOWCHANGES,&parameters,&foreign));
+                for (auto rate:{D3DMULTISAMPLE_NONE,D3DMULTISAMPLE_4_SAMPLES})
+                    Check_Isolation(device.Get(),foreign.Get(),cpu.Get(),fixture,rate,check);
+            }
+            DestroyWindow(other);
             check(device->SetVertexShader(nullptr));
             check(device->SetPixelShader(nullptr));
         }
