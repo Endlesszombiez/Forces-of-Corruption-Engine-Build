@@ -287,6 +287,7 @@ struct Shadow_Sample {
  }
 };
 struct World_Sample {
+ frames::World_Command_Observation commands;
  frames::Tape* packet=nullptr;
  // This scope may consume a paid CPU publication without offering a new
  // range for replay. Keep the two admissions independent at alpha one.
@@ -378,6 +379,15 @@ struct World_Sample {
    frames::Reject_World("unsupported_layer");
    return false;
   }
+  // Observe the live layer even when pending removals disallow reuse.
+  // Do not bind the observer to collection, publication or the world lease.
+  static const bool profile=[]() noexcept {
+   try {
+    return development::Background() && development::Environment("EAW_FORK_WORK_PROFILE")=="1" &&
+           development::Environment("EAW_FORK_BEHAVIORS")=="1";
+   } catch (...) { return false; }
+  }();
+  if (profile) commands.Begin(*tape);
   // A fresh collection still runs every callback, postprocess and deferred
   // removal. Only skipping that work requires empty queues. Do not publish
   // a replay range, pin a previous view or rename uploads on this branch.
@@ -493,6 +503,7 @@ struct World_Sample {
     mesh_world::Endpoint_Pass::Seal(*collection);
   }
   Close_Endpoint();
+  if (!packet && scene.Camera) commands.Close();
   if (!packet || packet!=frames::capturing) return;
   if (packet->view_source) {
    packet->view_open=false;
@@ -506,6 +517,7 @@ struct World_Sample {
    packet->view_epoch=key.generation;
   }
   packet->Close_World();
+  if (scene.Camera) commands.Close();
   // The unblended camera is the natural endpoint of this tick. A prediction
   // is optional. A translated draw resolves the actual planes on the frozen trees.
   if (key.translated_track && scene.Camera && !packet->rejected) {
@@ -527,6 +539,7 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
  if (auto* tape=frames::capturing) {
   mesh_world::Sky_Pass::Interrupt(*tape);
   tape->Reject_Reuse("nested_scene");
+  frames::World_Command_Observation::Interrupt(*tape);
  }
  Draw_Profile::Span timer(Draw_Profile::Scene);
  auto& scene=*static_cast<Scene*>(p);auto& members=*static_cast<Simple_Scene_Members*>(p);

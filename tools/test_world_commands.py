@@ -1,7 +1,9 @@
 """World command accounting checks using synthetic frame replay records."""
+import io
 import unittest
+from unittest.mock import patch
 
-from analyze_world_commands import analyze
+from analyze_world_commands import analyze, main
 from test_frame_overlap import replay
 
 
@@ -17,7 +19,43 @@ FRAME = (replay().rstrip() + ' quads=0 moved=0 meshes=2 other_meshes=0 adopted=5
          ' worlds=0 rejected_worlds=0 tick_worlds=0 optional=128 derived_worlds=0\n')
 
 
+SAMPLE = 'Fork resample sync=123 source=456 serial=457 present_id=467 worlds=1 quads=2 status=0 errors=0\n'
+SECOND = (replay(457).rstrip() + ' quads=2 moved=0 meshes=2 other_meshes=0 adopted=500 billboards=0'
+          ' worlds=1 rejected_worlds=0 tick_worlds=0 optional=128 derived_worlds=0\n')
+
+
 class WorldCommands(unittest.TestCase):
+    def test_successful_resample_only_counts_toward_completeness(self):
+        log = WORLD + FRAME + SAMPLE + SECOND
+        report = analyze(log, 123, 123, require_complete=True)
+        self.assertEqual((report['profiled'], report['resampled'], report['unaccounted']), (1, 1, 0))
+        self.assertEqual(report['coverage'], .5)
+        self.assertEqual(report['totals'], analyze(WORLD + FRAME, 123, 123)['totals'])
+        self.assertEqual(report['worlds_with']['target'], 1)
+        self.assertEqual(analyze(log + replay(458), 123, 123)['unaccounted'], 1)
+
+    def test_resample_needs_a_unique_matching_offer_and_replay(self):
+        first = WORLD + FRAME
+        for log in (first + SAMPLE, first + SECOND + SAMPLE, first + SAMPLE * 2 + SECOND,
+                    first + EMPTY + SAMPLE + SECOND, first + replay(458) + SAMPLE + SECOND,
+                    first + SAMPLE + SECOND.replace('generation=4', 'generation=5'),
+                    first + SAMPLE + SECOND.replace('consumer=456', 'consumer=789'),
+                    first + SAMPLE + SECOND.replace('present_id=467', 'present_id=468'),
+                    first + SAMPLE + SECOND.replace('mode=worker', 'mode=inline'),
+                    first + SAMPLE + SECOND.replace('status=0', 'status=1'),
+                    first.replace('errors=0', 'errors=1') + SAMPLE + SECOND,
+                    WORLD.rstrip() + ' offered=0\n' + FRAME + SAMPLE + SECOND):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                analyze(log, 123, 123)
+
+    def test_resample_invalid_fields_or_failed_receipt(self):
+        for old, new in [('source=456', 'source=455'), ('serial=457', 'serial=458'),
+                         ('sync=123', 'sync=124'), ('present_id=467', 'present_id=466'),
+                         ('worlds=1', 'worlds=2'), ('quads=2', 'quads=3'),
+                         ('errors=0', 'errors=1'), ('status=0', 'status=-1'), ('errors=0', '')]:
+            with self.subTest(field=old), self.assertRaises(ValueError):
+                analyze(WORLD + FRAME + SAMPLE.replace(old, new) + SECOND, 123, 123)
+
     def test_coverage_on_repeated_sync_and_new_generation(self):
         second = (WORLD + FRAME).replace('generation=4', 'generation=5').replace('sync=123', 'sync=124')
         log = (WORLD + FRAME + replay(458) + EMPTY + replay(457, mode='inline') + second
@@ -29,6 +67,34 @@ class WorldCommands(unittest.TestCase):
         self.assertEqual((counts['commands'], counts['draws'], counts['packed_draw']), (40, 12, 4))
         self.assertEqual((counts['unknown'], counts['external'], counts['external_bytes']), (2, 4, 1000))
         self.assertEqual(analyze(log, 124, 124)['profiled'], 1)
+
+    def test_offered_fresh_and_legacy_profiles(self):
+        fresh = WORLD.rstrip() + ' offered=0\n' + FRAME
+        offered = EMPTY.rstrip() + ' offered=1\n' + replay(457)
+        legacy = (WORLD + FRAME).replace('generation=4', 'generation=5')
+        self.assertEqual(analyze(fresh, 123, 123)['fresh'], 1)
+        self.assertEqual(analyze(offered, 123, 123)['offered'], 1)
+        self.assertEqual(analyze(legacy, 123, 123)['offered'], 1)
+        result = analyze(fresh + offered + legacy, 123, 123, require_complete=True)
+        self.assertEqual((result['profiled'], result['offered'], result['fresh']), (3, 2, 1))
+        self.assertEqual(result['totals']['commands'], 40)
+        self.assertNotIn('offered', result['totals'])
+        for value in ('', '-1', '2', '01', '1 offered=0'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                analyze(WORLD.rstrip() + f' offered={value}\n' + FRAME, 123, 123)
+
+    def test_require_complete_only_in_window(self):
+        log = WORLD + FRAME + replay(457).replace('sync=123', 'sync=124')
+        self.assertEqual(analyze(log, 123, 124)['coverage'], .5)
+        self.assertEqual(analyze(log, 123, 123, require_complete=True)['coverage'], 1)
+        with self.assertRaisesRegex(ValueError, 'Missing world profile.*serial=457'):
+            analyze(log, 123, 124, require_complete=True)
+        args = ['analyze_world_commands.py', 'run.log', '--start', '123', '--stop', '124', '--require-complete']
+        with patch('sys.argv', args), patch('pathlib.Path.read_text', return_value=log), \
+                patch('sys.stderr', new_callable=io.StringIO) as errors, self.assertRaises(SystemExit) as exit_code:
+            main()
+        self.assertEqual(exit_code.exception.code, 2)
+        self.assertIn('Missing world profile', errors.getvalue())
 
     def test_distinct_world_counts(self):
         for field, category in [('clear', 'surface_write'), ('fill', 'surface_write'),

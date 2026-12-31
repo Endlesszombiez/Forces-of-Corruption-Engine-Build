@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>
 #include <string_view>
 
 namespace engine::graphics::frames {
@@ -9,13 +10,31 @@ struct World_Command_Profile {
     unsigned target=0,clear=0,fill=0,stretch=0,vb=0,ib=0,movie=0,overlay=0,prepare=0,unknown=0;
     unsigned external=0;
 
-    // Packed overlay operations have their own producer counters. Snapshot
-    // both endpoints so a later HUD pass cannot change the world totals.
-    explicit World_Command_Profile(unsigned hud_ops=0,unsigned hud_draws=0) noexcept :
-        packed_state(hud_ops-hud_draws),packed_draw(hud_draws) {}
-    void Close(unsigned ops,unsigned draws,unsigned states,unsigned hud_ops,unsigned hud_draws) noexcept {
-        packed_state=states+(ops-draws)+(hud_ops-hud_draws-packed_state);
-        packed_draw=draws+(hud_draws-packed_draw);
+    unsigned long long serial,generation;
+    unsigned commands,draws;
+    std::size_t external_bytes;
+    bool recording=true,closed=false,offered=false;
+
+    // The diagnostic interval starts before any reuse decision. Snapshot
+    // logical cursors only, including overlay operations that bypass Store.
+    template<class T> explicit World_Command_Profile(const T& t) noexcept :
+        packed_state(States(t)),packed_draw(Draws(t)),serial(t.serial),generation(t.generation),
+        commands(t.count),draws(t.draws),external_bytes(t.adopted) {}
+    template<class T> static unsigned States(const T& t) noexcept {
+        return t.packed.states+(t.packed.ops-t.packed.draws)+(t.result.overlay.recorded-t.result.overlay.draws);
+    }
+    template<class T> static unsigned Draws(const T& t) noexcept { return t.packed.draws+t.result.overlay.draws; }
+    template<class T> bool Matches(const T& t) const noexcept { return serial==t.serial && generation==t.generation; }
+    template<class T> void Close(const T& t) noexcept {
+        recording=false;
+        if (t.source || t.view_source || t.offer || t.malformed || t.begins!=1 || t.ends) return;
+        packed_state=States(t)-packed_state;
+        packed_draw=Draws(t)-packed_draw;
+        commands=t.count-commands;
+        draws=t.draws-draws;
+        external_bytes=t.adopted-external_bytes;
+        offered=t.world.before && t.world.through;
+        closed=true;
     }
     void Record(const char* method,bool is_draw,bool is_mesh,bool adopted) noexcept {
         if (is_mesh) { ++mesh; return; }
@@ -33,7 +52,8 @@ struct World_Command_Profile {
         else if (name=="StretchRect") ++stretch;
         else if (name=="MovieUpload") ++movie;
         else if (name=="OverlayStream" || name=="OverlayUpload") ++overlay;
-        else if (name=="PrepareSky" || name=="PrepareEndpoints" || name=="ClassifyNextView") ++prepare;
+        else if (name=="SaveSceneEntry" || name=="PrepareSky" || name=="PrepareEndpoints" ||
+                 name=="ClassifyNextView") ++prepare;
         else if (name=="SetRenderState" || name=="SetTexture" || name=="SetSamplerState" ||
                  name=="SetTextureStageState" || name=="SetStreamSource" || name=="SetIndices" ||
                  name=="SetFVF" || name=="SetVertexDeclaration" || name=="SetStreamSourceFreq" ||

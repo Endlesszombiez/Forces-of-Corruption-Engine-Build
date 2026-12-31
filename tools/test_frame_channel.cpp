@@ -118,9 +118,13 @@ static void Check_World_Commands() {
     assert(t.Push("BeginScene",ok));
     hud();
     assert(t.Push("DrawMesh",ok));
+    t.serial=11;
+    t.generation=3;
+    World_Command_Observation offered;
+    offered.Begin(t);
+    assert(t.Push("SaveSceneEntry",ok));
     t.Start_World(.25f);
-    assert(!t.world_commands);
-    t.world_commands.emplace(t.result.overlay.recorded,t.result.overlay.draws);
+    assert(t.world_commands && t.world_commands->recording);
     for (auto name:{"DrawMesh","DrawPrimitive","DrawIndexedPrimitive","DrawPrimitiveUP",
                     "DrawIndexedPrimitiveUP","DrawUnrecognized","SetTexture","LightEnable",
                     "SetRenderTarget","SetDepthStencilSurface","Clear","ColorFill","StretchRect",
@@ -137,25 +141,98 @@ static void Check_World_Commands() {
     }
     hud();
     t.Close_World();
+    offered.Close();
     hud();
     assert(t.Push("DrawPrimitive",ok) && t.Push("EndScene",ok));
     const auto& w=*t.world_commands;
     assert(t.world.count==25 && t.world.draws==8 && t.world.meshes==1 && !t.malformed);
+    assert(w.closed && w.offered && w.commands==26 && w.draws==8 && w.external_bytes==32);
     assert(w.mesh==1 && w.primitive==4 && w.other_draw==1 && w.state==2);
     assert(w.packed_draw==2 && w.packed_state==2);
     assert(w.target==2 && w.clear==1 && w.fill==1 && w.stretch==1);
     assert(w.vb==2 && w.ib==1 && w.external==1 && t.world_upload==32);
-    assert(w.movie==1 && w.overlay==2 && w.prepare==1 && w.unknown==1);
+    assert(w.movie==1 && w.overlay==2 && w.prepare==2 && w.unknown==1);
 
     t.Clear();
     assert(!t.world_commands && !t.adopted);
-    t.Start_World(.5f);
-    assert(!t.world_commands);
-    t.world_commands.emplace();
+    auto begin=[&] {
+        t.Clear();
+        ++t.serial;
+        assert(t.Push("BeginScene",ok));
+    };
+    // A pending removal still draws a primary, without a retained interval.
+    begin();
+    hud();
+    assert(t.Admit_Upload(16));
+    World_Command_Observation fresh;
+    fresh.Begin(t);
+    hud();
+    assert(t.Push("DrawMesh",ok) && t.Admit_Upload(32));
+    assert(t.Push("UploadVertexBuffer",Profile_Upload{std::make_unique<std::byte[]>(32)}));
+    fresh.Close();
+    World_Command_Observation duplicate;
+    duplicate.Begin(t);
+    hud();
+    duplicate.Close();
+    const auto& live=*t.world_commands;
+    assert(live.closed && !live.offered && live.commands==4 && live.draws==2);
+    assert(live.mesh==1 && live.packed_draw==1 && live.packed_state==1);
+    assert(live.vb==1 && live.external==1 && live.external_bytes==32);
+    assert(!t.offer && !t.world.before && !t.world.through && !t.world.count && !t.Publishing_Assets());
+
+    for (bool view:{false,true}) {
+        begin();
+        World_Command_Observation dependent;
+        dependent.Begin(t);
+        (view ? t.view_source : t.source)=&channel.slots[0].tape;
+        dependent.Close();
+        assert(!t.world_commands->closed);
+    }
+    begin();
+    {
+        World_Command_Observation interrupted;
+        interrupted.Begin(t);
+        assert(t.Push("DrawMesh",ok));
+    }
+    assert(!t.world_commands->recording && !t.world_commands->closed);
+    begin();
+    {
+        World_Command_Observation lost;
+        lost.Begin(t);
+        capturing=nullptr;
+        lost.Close();
+        assert(!t.world_commands->closed);
+    }
+    capturing=&t;
+    begin();
+    World_Command_Observation malformed;
+    malformed.Begin(t);
+    t.malformed=true;
+    malformed.Close();
+    assert(!t.world_commands->closed);
+    begin();
+    World_Command_Observation stale;
+    stale.Begin(t);
+    begin();
+    World_Command_Observation replacement;
+    replacement.Begin(t);
+    stale.Close();
+    assert(t.world_commands->recording && !t.world_commands->closed);
+    // A nested scene invalidates the outer observation, never replaces it.
+    World_Command_Observation::Interrupt(t);
+    World_Command_Observation nested;
+    nested.Begin(t);
+    nested.Close();
+    replacement.Close();
+    assert(!t.world_commands->closed);
+
+    begin();
+    World_Command_Observation full;
+    full.Begin(t);
     // A full command arena cannot commit any upload, even after admission.
-    assert(t.Space(4096) && t.Admit_Upload(32));
+    assert(t.Space(4096-((t.used+15u)&~std::size_t(15))) && t.Admit_Upload(32));
     assert(!t.Push("UploadVertexBuffer",Profile_Upload{std::make_unique<std::byte[]>(32)}));
-    assert(!t.count && !t.world_commands->vb && !t.world_commands->external);
+    assert(t.count==1 && !t.world_commands->vb && !t.world_commands->external);
     t.Clear();
     assert(!t.world_commands);
     capturing=nullptr;

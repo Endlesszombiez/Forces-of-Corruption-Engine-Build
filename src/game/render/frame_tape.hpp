@@ -416,7 +416,6 @@ public:
     void Start_World(float alpha) noexcept {
         transparent=nullptr;
         if (body.open) body.prefix=draws;
-        world_commands.reset();
         world={last,nullptr,draws,meshes,legacy_meshes,count,alpha};
         world.packed=packed;
         offer=true;
@@ -439,9 +438,6 @@ public:
         world.packed={packed.ops-world.packed.ops,packed.draws-world.packed.draws,
                       packed.capacity-world.packed.capacity,packed.states-world.packed.states,
                       packed.state_fallback-world.packed.state_fallback};
-        if (world_commands)
-            world_commands->Close(world.packed.ops,world.packed.draws,world.packed.states,
-                                  result.overlay.recorded,result.overlay.draws);
     }
     lasers::View scene_view{};
     unsigned long long view_identity=0,view_epoch=0;
@@ -648,7 +644,7 @@ public:
             }
         }
         Append_Command(item);
-        if (offer && world_commands) {
+        if (world_commands && world_commands->recording) {
             // Admit_Upload precedes fallible reservations. Count only the
             // allocation actually owned by a committed upload closure.
             bool external=false;
@@ -1054,6 +1050,38 @@ inline HRESULT Tape::Playback::Resample(const Slice& range,float alpha) noexcept
     return hr;
 }
 inline thread_local Tape* capturing=nullptr;
+
+// One primary observation per tape. Opening a probe never cuts a typed run,
+// alters allocation policy, or grants a lease. Unwinding leaves no receipt.
+class World_Command_Observation {
+    Tape* tape=nullptr;
+    unsigned long long serial=0,generation=0;
+    World_Command_Profile* Active() const noexcept {
+        if (!tape || tape!=capturing || tape->serial!=serial || tape->generation!=generation ||
+            !tape->world_commands || !tape->world_commands->recording) return nullptr;
+        return &*tape->world_commands;
+    }
+public:
+    World_Command_Observation()=default;
+    World_Command_Observation(const World_Command_Observation&)=delete;
+    static void Interrupt(Tape& t) noexcept {
+        if (t.world_commands) t.world_commands->recording=false;
+    }
+    void Begin(Tape& t) noexcept {
+        if (&t!=capturing || !t.serial || !t.generation || t.source || t.view_source || t.world.before ||
+            t.begins!=1 || t.ends || t.world_commands) return;
+        tape=&t;
+        serial=t.serial;
+        generation=t.generation;
+        t.world_commands.emplace(t);
+    }
+    void Close() noexcept {
+        if (auto* profile=Active()) profile->Close(*tape);
+    }
+    ~World_Command_Observation() {
+        if (auto* profile=Active()) profile->recording=false;
+    }
+};
 inline const Tape::Phase_Block* Tape::Program(unsigned pass) const noexcept {
     const auto* old=View_Assets();
     if (!old || pass>=12 || (library.seen&(1u<<pass)) || !old->world.through || !tick_geometry || !tick_material ||
