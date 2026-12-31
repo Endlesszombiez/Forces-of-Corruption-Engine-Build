@@ -1,0 +1,47 @@
+"""Cross-check generation, receipt order, timing and separate fallback accounting."""
+import unittest
+
+from sky_frames import validate
+from test_frame_overlap import replay, tick
+
+
+def display(serial=1):
+    frame = replay(serial).rstrip() + (' quads=0 moved=0 meshes=8 other_meshes=0 adopted=0 billboards=0'
+                                       ' worlds=6 rejected_worlds=0 tick_worlds=4 optional=0 derived_worlds=2\n')
+    return (f'Fork sky inputs serial={serial} frozen=6 lights=6 reads=6 skipped=0 pinned=0 shared=6 uses=6 '
+            'bypass=0 invalid=0 disabled=0\n' +
+            frame.replace('Fork replay', f'Fork sky geometry sync=123 serial={serial} generation=4 bound=6 '
+                          'submitted=6 first=340 last=380\n'
+                          f'Fork sky draws sync=123 serial={serial} generation=4 count=2\nFork replay'))
+
+
+CATALOGUE = 'Fork sky page sync=123 entries=4 parts=6 skipped=0 age=0\n'
+
+
+class SkyFrames(unittest.TestCase):
+    def test_two_displays_and_boundary(self):
+        first = display()
+        second = 'Fork sky lease serial=2 reason=movie\n' + display(2)
+        totals = validate(CATALOGUE + first + tick() + second)
+        self.assertEqual([totals[k] for k in ('movie', 'frames', 'submitted', 'poses', 'inside')], [1, 2, 12, 4, 2])
+        boundary = validate(CATALOGUE + first + 'Skirmish battle ready:\n' + second + tick() + replay(3))
+        self.assertEqual(boundary['submitted'], 6)
+        self.assertEqual(boundary['missing_inputs'], 1)
+
+    def test_disjoint_and_partial(self):
+        log = CATALOGUE + display().replace('last=380', 'last=350') + tick() + display(2).replace(
+            'pinned=0 shared=6', 'pinned=2 shared=4').replace('bound=6 submitted=6', 'bound=4 submitted=4')
+        totals = validate(log)
+        self.assertEqual((totals['inside'], totals['pinned'], totals['submitted']), (1, 2, 10))
+
+    def test_corruption(self):
+        for old, new in [('entries=4', 'entries=0'), ('age=0', 'age=30'), ('shared=6', 'shared=7'),
+                         ('bound=6', 'bound=4'), ('submitted=6', 'submitted=0'), ('last=380', 'last=445'),
+                         ('first=340', 'first=332'), ('count=2', 'count=5'), ('serial=1 generation=4', 'serial=1 generation=3'),
+                         ('geometry sync=123', 'geometry sync=122'), ('uses=6', 'uses=4'),
+                         ('serial=1 frozen', 'serial=2 frozen'), ('consumer=456', 'consumer=123')]:
+            with self.subTest(field=old), self.assertRaises(RuntimeError):
+                validate((CATALOGUE + display() + tick() + display(2)).replace(old, new, 1))
+        for bad in ['', CATALOGUE + CATALOGUE, CATALOGUE + 'Fork sky lease serial=1 reason=resources\n']:
+            with self.assertRaises(RuntimeError):
+                validate(bad + display() + tick() + display(2))

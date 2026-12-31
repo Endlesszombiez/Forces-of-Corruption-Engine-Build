@@ -113,6 +113,24 @@ def main():
                        f"{when} the next tick. Graphics expanded {hud['quads']} quads across "
                        f"{hud['submitted']} upload batches and submitted {hud['rendered']} HUD draws. "
                        f"Native batches on this display totaled {hud['cold'] + hud['capacity'] + hud['unsafe']}.</p>")
+    if 'Fork sky geometry sync=' in game:
+        from sky_frames import check_geometry, validate as check_sky
+        if not args.campaign:
+            print('Sky coverage', check_sky(log))
+        if re.search(r'^Fork sky geometry sync=\d+ serial=' + str(serial) + r' ', game, re.M):
+            sky = receipt('sky geometry')
+            tasks = receipt('sky inputs')
+            check_geometry(frame, tasks, sky)
+            left, right = sky['first'], sky['last']
+            bars.append(f'<path d="M{x(left)},58 V76 M{x(right)},58 V76" stroke="#ffd781" stroke-width="3"/>')
+            inside = sum(start < at < end for at in {left, right})
+            detail += (f"<p>The gold marks show the first and last of {sky['submitted']} draws using sky geometry "
+                       f"published by simulation. They returned at +{us(left):.1f} and +{us(right):.1f} μs. "
+                       f"Of those timestamps, {inside} fell inside the next tick. "
+                       f"Another {tasks['pinned']} sky tasks used private geometry. "
+                       "Pose and lighting coverage differ.</p>")
+        else:
+            detail += "<p>No shared sky draw was verified on this display.</p>"
     marker = x(draw['at'])
     html = f"""<!DOCTYPE html><html lang="en"><meta charset="utf-8">
 <title>{location} | Simulation and graphics</title>

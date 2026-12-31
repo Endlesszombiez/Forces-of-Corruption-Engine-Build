@@ -288,6 +288,7 @@ public:
         IDirect3DDevice9* device=nullptr;
         unsigned long long generation=0,serial=0,revision=0,sequence=0;
         unsigned frame=0;
+        std::weak_ptr<const void> sky;
         bool Matches(const Tape& dest,unsigned long long paid,unsigned long long before,
                      const std::shared_ptr<void>& mesh,const std::shared_ptr<void>& values) const noexcept {
             if (!serial || serial+1!=dest.serial || !dest.serial || frame!=dest.frame ||

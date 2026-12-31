@@ -21,6 +21,7 @@ struct Asset_Scene {
 
 // The sky has its own identity and expiry. Never borrow a main scene
 // lease, even when the two scenes use the same device and camera.
+struct Paid_Assets;
 struct Sky_Assets {
     Asset_Scene scene;
     IDirect3DDevice9* device=nullptr;
@@ -31,15 +32,10 @@ struct Sky_Assets {
         return expected.layer && scene==expected && frame==sync && device && generation &&
             geometry && revision==resource_revision && display_updates.Closed();
     }
-    bool Attach(Tape& tape,const Asset_Scene& expected) const noexcept {
-        if (!share_assets || !Current(expected,tape.frame) || tape.device!=device ||
-            tape.generation!=generation || !tape.serial || tape.begins!=1 || tape.ends ||
-            tape.malformed || tape.rejected || tape.source || tape.view_source || tape.offer ||
-            tape.world.before || tape.sky_geometry || tape.tick_geometry || tape.tick_material) return false;
-        tape.sky_geometry=geometry;
-        return true;
-    }
+    bool Attach(Tape& tape,const Asset_Scene& expected,const Paid_Assets* world=nullptr,
+                unsigned long long sequence=0) const noexcept;
 };
+
 class Sky_Writer {
     Sky_Assets pending;
     std::shared_ptr<mesh_inputs::Sky_Page> page;
@@ -109,6 +105,28 @@ struct Paid_Assets {
         return true;
     }
 };
+
+inline bool Sky_Assets::Attach(Tape& tape,const Asset_Scene& expected,const Paid_Assets* world,
+                               unsigned long long sequence) const noexcept {
+    if (!share_assets || !expected.layer || scene!=expected || sync!=tape.frame ||
+        !geometry || !device || device!=tape.device || !generation || generation!=tape.generation ||
+        !display_updates.Closed() || !tape.serial || tape.begins!=1 || tape.ends ||
+        tape.malformed || tape.rejected || tape.source || tape.view_source || tape.offer ||
+        tape.world.before || tape.sky_geometry || tape.tick_geometry || tape.tick_material) return false;
+    if (revision!=resource_revision) {
+        // A single completed texture upload cannot modify the sky's index,
+        // vertex or declaration buffers. Require the exact preceding pages
+        // for BOTH scenes and the same tick, device and generation. Do not
+        // consume the receipt or change main-world reuse eligibility.
+        const auto& proof=tape.previous_movie;
+        if (!world || world->sync!=sync || world->generation!=generation || world->device!=device ||
+            world->revision!=revision || !proof.Matches(tape,sequence,revision,world->geometry,world->material) ||
+            proof.sky.owner_before(geometry) || geometry.owner_before(proof.sky) || proof.sky.lock()!=geometry)
+            return false;
+    }
+    tape.sky_geometry=geometry;
+    return true;
+}
 
 class Asset_Writer {
     Paid_Assets pending;

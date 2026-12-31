@@ -477,6 +477,14 @@ static void Check_Movie_Transition(Marker& marker) {
     assert(a.Init(4096));
     auto ok=[](IDirect3DDevice9*) noexcept { return S_OK; };
     assert(a.Push("BeginScene",ok));
+    Sky_Assets sky;
+    sky.scene={28,3,74,7};
+    sky.device=paid.device;
+    sky.generation=paid.generation;
+    sky.sync=paid.sync;
+    sky.revision=paid.revision;
+    sky.geometry=std::make_shared<mesh_inputs::Sky_Page>();
+    assert(sky.Attach(a,sky.scene));
     a.Start_World(.25f);
     assert(paid.Attach(a));
     a.paid_sequence=945;
@@ -522,6 +530,14 @@ static void Check_Movie_Transition(Marker& marker) {
     resource_revision=prior+1;
     a.Clear();
     assert(!a.paid_sequence && !a.movie_command && !a.result.movie_written);
+    assert(!sky.Attach(b,sky.scene) && !sky.Attach(b,sky.scene,&paid,944));
+    auto pins=sky.geometry;
+    sky.geometry=std::shared_ptr<const mesh_inputs::Sky_Page>(pins.get(),[](auto*){});
+    assert(!sky.Attach(b,sky.scene,&paid,945));
+    sky.geometry=pins;
+    ++resource_revision; assert(!sky.Attach(b,sky.scene,&paid,945)); --resource_revision;
+    assert(sky.Attach(b,sky.scene,&paid,945) && b.sky_geometry==pins);
+    assert(b.previous_movie.serial && !b.tick_geometry && !b.endpoint_only);
     assert(!paid.Begin_Endpoint(b,paid.scene,945));
     assert(b.Endpoint_Assets() && !b.previous_movie.serial && b.revision==prior+1 &&
         paid.revision==prior && !b.Publishing_Assets() && !b.View_Assets());

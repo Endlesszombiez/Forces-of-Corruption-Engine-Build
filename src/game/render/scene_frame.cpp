@@ -656,7 +656,13 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
   const auto seal_sky=[&] {
    const frames::Asset_Scene expected{reinterpret_cast<std::uintptr_t>(p),rigid::epoch,sky_revision,
                                      motion::Scene_Birth(scene.Transform)};
-   visibility::ticks.sky.Attach(*sky,expected);
+   const auto& layers=visibility::ticks;
+   const bool attached=layers.sky.Attach(*sky,expected,&layers.assets,layers.sequence);
+   if (!attached || layers.sky.revision!=frames::resource_revision)
+    std::fprintf(stderr,"Fork sky lease serial=%llu reason=%s\n",sky_serial,
+        attached ? "movie" : !layers.sky.geometry ? "page" :
+        layers.sky.revision!=frames::resource_revision ? "resources" :
+        layers.sky.scene!=expected ? "identity" : "state");
    return mesh_inputs::Seal_Sky(inputs,context,sky_serial);
   };
   const char* miss=sky!=frames::capturing || sky->serial!=sky_serial || rigid::active!=&poses ||
