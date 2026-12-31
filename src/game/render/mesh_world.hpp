@@ -506,6 +506,8 @@ template<class Stats> inline void Record_World_Draw(Stats& stats,rigid::Id id) n
     ++stats.world_draws;
     if (id>>63) {
         ++stats.tick_worlds;
+        if constexpr (requires { stats.sky_draws; })
+            stats.sky_draws+=(id>>60)==9;
         if constexpr (requires { stats.attachment_draws; })
             stats.attachment_draws+=(id>>60)==10;
         if constexpr (requires { stats.clip_draws; })

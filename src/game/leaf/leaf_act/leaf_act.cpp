@@ -1162,6 +1162,58 @@ struct Local_Admission_ACT {
         return nullptr;
     }
 };
+// Sky is a distinct simple scene with no RTS cull-tree requirement. Only
+// inspect memberships here. QS still applies the current view, lights and
+// depth range on every visit. It cannot reuse the main world's source pin.
+struct Sky_Observer_ACT {
+    engine::graphics::tick_transforms::Tick& tick;
+    unsigned roots=0,skipped=0;
+    void Child(const float* rows,const void* parent,std::uint64_t root,int bone) noexcept {
+        if (engine::graphics::tick_transforms::Sky_Key(rows,parent)) tick.Child(rows,parent,root,bone);
+        else ++skipped;
+    }
+    const char* Capture(const Game_Mode_ACT* mode,const void* main_layer) noexcept {
+        using namespace engine::graphics;
+        void* wrapper=nullptr;
+        std::memcpy(&wrapper,reinterpret_cast<const std::byte*>(mode)+0x320,sizeof wrapper);
+        auto* layer=Live_Simple_Layer(wrapper);
+        if (!layer || layer==main_layer) return "layer";
+        const auto& scene=*static_cast<const Scene*>(layer);
+        const auto& members=*static_cast<const Simple_Scene_Members*>(layer);
+        if (scene.Terrain || members.Debug_Camera || !members.Submit) return "state";
+        const auto& list=members.Renderables;
+        constexpr unsigned limit=128;
+        const Renderable* items[limit];
+        if (!list.Count || list.Count>limit) return "count";
+        auto* node=list.Sentinel.RingNext;
+        unsigned needed=list.Count;
+        for (unsigned i=0;i<list.Count;++i,node=node->RingNext) {
+            if (!node || node==&list.Sentinel || node->Owner!=&list ||
+                reinterpret_cast<std::uintptr_t>(node->Reserved18)<=0x10) return "membership";
+            const auto* member=static_cast<const MultiLinkedListMember*>(node->Reserved18);
+            const auto* object=static_cast<const Renderable*>(member);
+            if (object->Parent!=layer) return "parent";
+            for (unsigned j=0;j<i;++j) if (items[j]==object) return "duplicate";
+            items[i]=object;
+            if (tick_attachments::Known(object) && !(object->Flags[0]&0x20)) {
+                const auto count=tick_attachments::Count(static_cast<const Hierarchy_Model*>(object)->Children);
+                if (count<=tick_attachments::child_limit) needed+=unsigned(count);
+            }
+        }
+        if (node!=&list.Sentinel) return "membership";
+        if (!tick.Begin_Sky(layer,motion::Scene_Birth(scene.Transform),needed)) return "capacity";
+        for (unsigned i=0;i<list.Count;++i) {
+            const auto* object=items[i];
+            if (!tick_transforms::Sky_Key(object->Transform,layer)) { ++skipped; continue; }
+            const auto root=tick.Root(object->Transform,layer);
+            if (!root) { ++skipped; continue; }
+            ++roots;
+            if (tick_attachments::Known(object))
+                tick_attachments::Observe(*static_cast<const Hierarchy_Model*>(object),root,*this);
+        }
+        return skipped ? "pages" : "none";
+    }
+};
 // Same native boundaries as Load_Space_Mode_ACN and Enable_Model_Cull_Trees_UR.
 // No virtual calls during publication. Separate workers own the copied
 // rig data and numeric cull trees. Camera motion after this tick is legal.
@@ -1206,7 +1258,14 @@ void Publish_Space_Visibility_ACT(Game_Mode_ACT* mode,unsigned frame,engine::gra
     visibility::ticks.Publish(layer,rigid::epoch,frame,*a,a->Count,*b,b->Count,
                               *static_cast<const Camera_Geometry*>(scene.Camera),Membership_Revision(layer),
                               motion::Scene_Birth(scene.Transform));
-    if (frames::tick_assets) assets.Publish(visibility::ticks.assets,visibility::ticks.sequence,frame);
+    if (frames::tick_assets) {
+        assets.Publish(visibility::ticks.assets,visibility::ticks.sequence,frame);
+        Sky_Observer_ACT sky{transforms};
+        const auto before=transforms.Clean_Count();
+        const auto* reason=sky.Capture(mode,layer);
+        std::fprintf(stderr,"Fork sky tick sync=%u roots=%u children=%u skipped=%u reason=%s\n",
+                     frame,sky.roots,transforms.Clean_Count()-before,sky.skipped,reason);
+    }
 }
 // A hover animation may outlive the entire campaign. Leave its playback
 // intact until the normal score screen has accepted the result and retires

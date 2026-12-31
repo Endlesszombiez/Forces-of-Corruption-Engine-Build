@@ -68,6 +68,7 @@ static void Saturation() {
             tick.Write(inputs[i].data(),nullptr);
         }
         for (unsigned i=Table::limit;i<inputs.size();++i) tick.Write(inputs[i].data(),nullptr);
+        assert(!tick.Begin_Sky(&mode,3,1));
         // The highest one-based index must remain writable at capacity.
         const unsigned last=frame==2 ? 0 : Table::limit-1;
         tick.Write(inputs[last].data(),nullptr);
@@ -87,6 +88,9 @@ static void Saturation() {
     }
     Tick sparse(&mode,9,4,3);
     sparse.Write(inputs.back().data(),nullptr);
+    assert(!sparse.Begin_Sky(&mode,3,Table::limit));
+    assert(sparse.Begin_Sky(&mode,3,Table::limit-1));
+    assert(!sparse.Begin_Sky(&mode,4,1));
     const bool ok=sparse.Publish(&mode,9,4,4);
     assert(ok);
     const auto* table=Published(owner,9,4);
@@ -94,7 +98,16 @@ static void Saturation() {
     assert(table->Find(Key::Read(inputs.back().data(),nullptr)));
     for (unsigned i=0;i<Table::limit;++i)
         assert(!table->Find(Key::Read(inputs[i].data(),nullptr)));
+    assert(journal->sky==owner && journal->sky_birth==3);
+    Tick next(&mode,9,5,4);
+    assert(next.Publish(&mode,9,5,5) && !journal->sky);
     Reset();
+    auto pages=std::make_unique<Pages>();
+    for (auto& item:pages->page) item=~Id{};
+    directory=pages.get();
+    assert(!Sky_Key(&mode,&mode) && !pages->exhausted);
+    assert(!Token(owner) && pages->exhausted);
+    directory=nullptr;
 }
 
 int main() {

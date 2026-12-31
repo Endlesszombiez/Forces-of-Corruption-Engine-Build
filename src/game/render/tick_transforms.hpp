@@ -20,7 +20,7 @@ struct Pages {
     static constexpr unsigned bits=20, slots=32768;
     std::uintptr_t page[slots]{};
     bool exhausted=false;
-    Id Token(std::uintptr_t address) noexcept {
+    Id Token(std::uintptr_t address,bool required=true) noexcept {
         if (!address) return 0;
         const auto block=(address>>bits)+1;
         unsigned i=unsigned((block*0x9e3779b97f4a7c15ull)>>(64-15));
@@ -28,7 +28,7 @@ struct Pages {
             if (!page[i]) page[i]=block;
             if (page[i]==block) return (Id(i+1)<<bits)|(address&((1u<<bits)-1));
         }
-        exhausted=true;
+        if (required) exhausted=true;
         return 0;
     }
 };
@@ -201,6 +201,10 @@ struct Journal {
         return {};
     }
     Pages pages;
+    // ACT-only provenance. Clear on every new publication, including
+    // transitions to modes that do not have a sky.
+    std::uintptr_t sky=0;
+    unsigned sky_birth=0;
     static constexpr unsigned tail_limit=2048;
     Setter tail[tail_limit];
     Table late[2];
@@ -310,6 +314,7 @@ public:
             prior=j.published;
         previous=prior.get();
         j.published.reset();
+        j.sky=0;
         if (parallel) {
             packet=lease.Acquire(queue);
             if (packet) {
@@ -402,6 +407,17 @@ public:
         k.bone=bone;
         if (output->Write(k,rows,previous,next_id,!paid,!output->paired[i],paid)) ++clean;
     }
+    // Optional layers join after setter reduction and main scene capture.
+    // Reserve pessimistically so even a cold layer cannot displace main rows.
+    bool Begin_Sky(const void* layer,unsigned birth,unsigned needed) noexcept {
+        if (writer!=this || !layer || !needed || journal->sky) return false;
+        Finish();
+        if (needed>Table::limit-output->count) return false;
+        journal->sky=reinterpret_cast<std::uintptr_t>(layer);
+        journal->sky_birth=birth;
+        return true;
+    }
+    unsigned Clean_Count() const noexcept { return clean; }
     bool Accepts(const void* owner,Id epoch,unsigned frame,unsigned after) const noexcept {
         return writer==this && mode==reinterpret_cast<std::uintptr_t>(owner) &&
                generation==epoch && frame==sync && after-step==1;
@@ -436,6 +452,11 @@ public:
         return true;
     }
 };
+// Optional observations must not poison the required setter directory.
+inline bool Sky_Key(const void* rows,const void* parent) noexcept {
+    return !directory || (directory->Token(reinterpret_cast<std::uintptr_t>(parent),false) &&
+                          directory->Token(reinterpret_cast<std::uintptr_t>(rows),false));
+}
 inline const Table* Published(std::uintptr_t mode,Id epoch,unsigned sync) noexcept {
     if (!journal || journal->mode!=mode || journal->epoch!=epoch || journal->sync!=sync) return nullptr;
     return journal->published.get();

@@ -117,16 +117,18 @@ std::uintptr_t Set_Simple_Game_Scene_Camera(void* raw,void* camera){
  auto* renderCamera=camera?*reinterpret_cast<void**>(static_cast<unsigned char*>(camera)+0x40):nullptr;
  return reinterpret_cast<std::uintptr_t(*)(void*,void*)>((*static_cast<void***>(child))[18])(child,renderCamera);
 }
-void* Live_Rts_Layer(void* wrapper) noexcept {
+static void* Live_Layer(void* wrapper,bool simple) noexcept {
  const auto* state=Find(wrapper);
  if (!state || state->Busy) return nullptr;
  const auto* scene=static_cast<const Game_Scene*>(wrapper);
- if (scene->Table!=rts_table || !scene->Owner) return nullptr;
- auto* child=Get_Child(wrapper);
+ if (scene->Table!=(simple ? simple_table : rts_table) || !scene->Owner) return nullptr;
+ auto* child=simple ? Simple_Child(wrapper) : Get_Child(wrapper);
  if (!child || *static_cast<void***>(child)!=Simple_Scene_Table()) return nullptr;
  const auto* camera=static_cast<const Camera_Object*>(scene->Owner)->State;
  return camera && camera==static_cast<const Scene*>(child)->Camera ? child : nullptr;
 }
+void* Live_Rts_Layer(void* wrapper) noexcept {return Live_Layer(wrapper,false);}
+void* Live_Simple_Layer(void* wrapper) noexcept {return Live_Layer(wrapper,true);}
 void Install_Rts_Scene(void* p) noexcept{static_cast<Game_Scene*>(p)->Table=rts_table;}
 void* Delete_Rts_Scene(void* raw,std::uint32_t flags){
  auto* bytes=static_cast<unsigned char*>(raw);Install_Rts_Scene(raw);

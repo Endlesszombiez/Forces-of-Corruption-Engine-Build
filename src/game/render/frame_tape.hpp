@@ -209,7 +209,7 @@ public:
         unsigned mapped_candidates=0,mapped_unmatched=0,mapped_rejected=0,mapped_capacity=0;
         unsigned long long endpoint_id=0;
         bool paid_endpoint=false;
-        unsigned world_draws=0,world_rejected=0,tick_worlds=0,derived_worlds=0,attachment_draws=0,clip_draws=0;
+        unsigned world_draws=0,world_rejected=0,tick_worlds=0,sky_draws=0,derived_worlds=0,attachment_draws=0,clip_draws=0;
     };
     inline static thread_local Result* executing=nullptr;
     template<class Device>

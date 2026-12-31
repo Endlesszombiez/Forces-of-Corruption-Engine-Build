@@ -127,6 +127,19 @@ void Check_Partial(Partial kind) {
     assert(!frames::Has_Open_Uploads());
 }
 
+void Check_Chunks() {
+    overlay::Chunk fans;
+    for (unsigned i=0;i<2730;++i) assert(fans.Append(0));
+    assert(!fans.Append(0) && fans.vertices==27300 && fans.indices==65520);
+    assert(fans.Append(100) && fans.Append(100) && !fans.Append(99));
+    assert(fans.vertices==27308 && fans.indices==65532);
+    overlay::Chunk quads;
+    for (unsigned i=0;i<10922;++i) assert(quads.Append(100));
+    assert(!quads.Append(100) && quads.vertices==43688 && quads.indices==65532);
+    overlay::Chunk mixed;
+    assert(mixed.Append(0) && mixed.Append(99) && mixed.Append(100) && !mixed.Append(101));
+    assert(mixed.vertices==17 && mixed.indices==33);
+}
 void Check_Fan() {
     overlay::Tile tiles[]={
         {1,2,7,8,4,0,0,1,1,1,0,255,1,2,3,1,1,0,25},
@@ -175,7 +188,7 @@ void Check_Fan() {
 }
 
 enum class Stream { Discard, Append, First, Gap, PendingVB, PendingIB, LimitVB, LimitIB,
-                    Capacity, LockVB, LockIB, UnlockIB };
+                    Capacity, LockVB, LockIB, UnlockIB, NullLost };
 void Check_Stream(Stream kind) {
     // Two groups of two and one. Exercise negative pixel snapping, alpha
     // clamp, RGB modulation and the unmodified 0xffffffff sentinel.
@@ -209,7 +222,8 @@ void Check_Stream(Stream kind) {
     if (kind==Stream::PendingIB) ib.Pending=6;
     if (kind==Stream::LockVB) vertices_out.lock_status=D3DERR_DEVICELOST;
     if (kind==Stream::LockIB) indices_out.lock_status=D3DERR_DEVICELOST;
-    if (kind==Stream::UnlockIB) indices_out.unlock_status=D3DERR_DEVICELOST;
+    if (kind==Stream::UnlockIB || kind==Stream::NullLost) indices_out.unlock_status=D3DERR_DEVICELOST;
+    if (kind==Stream::NullLost) indices_out.null_map=true;
     vertices_out.expected_length=sizeof expected;
     indices_out.expected_length=sizeof indices;
     const bool discard=kind==Stream::Discard;
@@ -259,7 +273,7 @@ void Check_Stream(Stream kind) {
     // Every successful lock needs an unlock, even if its partner failed.
     assert(vertices_out.locks==vertices_out.unlocks+unsigned(kind==Stream::LockVB));
     assert(indices_out.locks==indices_out.unlocks+unsigned(kind==Stream::LockIB));
-    if (kind==Stream::LockVB || kind==Stream::LockIB || kind==Stream::UnlockIB) {
+    if (kind==Stream::LockVB || kind==Stream::LockIB || kind==Stream::UnlockIB || kind==Stream::NullLost) {
         assert(kind!=Stream::UnlockIB || indices_out.unlocks==1);
         assert(tape->result.errors==1 && tape->result.lost==D3DERR_DEVICELOST);
         assert(!receipt.submitted && !receipt.quads);
@@ -472,6 +486,7 @@ void Check(Case kind,bool detached=false,bool interrupt=false) {
 }
 }
 int main() {
+    Check_Chunks();
     Check_Fan();
     std::puts("Variable fan topology, fractional perimeter, adjacent quad and index restart passed");
     for(auto kind:{Partial::Vertex,Partial::Index,Partial::EmptyIndex,Partial::Success}) Check_Partial(kind);
@@ -489,7 +504,7 @@ int main() {
     std::puts("HUD discard, redirected append, cold, unsafe, boundary, capacity and device-loss uploads passed");
     for(auto kind:{Stream::Discard,Stream::Append,Stream::First,Stream::Gap,Stream::PendingVB,
                    Stream::PendingIB,Stream::LimitVB,Stream::LimitIB,Stream::Capacity,Stream::LockVB,
-                   Stream::LockIB,Stream::UnlockIB})
+                   Stream::LockIB,Stream::UnlockIB,Stream::NullLost})
         Check_Stream(kind);
     std::puts("Tactical HUD tile geometry, local groups, paired streams, rejection and failure cleanup passed");
 }

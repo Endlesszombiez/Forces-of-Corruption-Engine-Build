@@ -126,6 +126,21 @@ struct Tile {
     }
 };
 static_assert(sizeof(Tile)==56 && std::is_trivially_copyable_v<Tile>);
+// An authored array can exceed either 16-bit ring. Count complete shapes
+// only. Each new chunk starts with local vertex and index offsets of zero.
+struct Chunk {
+    unsigned vertices=0,indices=0;
+    bool Append(unsigned percent) noexcept {
+        if (percent>100) return false;
+        Tile tile{};
+        tile.percent=percent;
+        const auto nv=vertices+tile.Vertex_Count(),ni=indices+tile.Index_Count();
+        if (nv>=65535 || ni>=65535) return false;
+        vertices=nv;
+        indices=ni;
+        return true;
+    }
+};
 bool Publish_Stream(Dynamic_Vertex_Buffer&,Dynamic_Index_Buffer&,const Tile*,unsigned count) noexcept;
 // Either both outputs are writable or neither one belongs to this draw.
 bool Map_Stream(Dynamic_Vertex_Buffer&,Dynamic_Index_Buffer&,int nv,int ni,void*& v,void*& i) noexcept;

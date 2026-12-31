@@ -1123,38 +1123,38 @@ void Clear_Draw_Array_TK(DrawArrayTK& array) {
  array.Capacity&=0x80000000; array.Data=nullptr; array.Count=0;
 }
 void Draw_Quad_Array_TK(void* self,DrawResourceTK* resource,DrawArrayTK& array,std::uint32_t mode,bool radial,std::uint8_t modulate) {
- if(!array.Count) return;
- auto verticesCount=array.Count*4,indicesCount=array.Count*6;
- if(radial) {
-  for(std::int32_t i=0;i<array.Count;++i) {
-   auto* quad=static_cast<DrawQuadTK*>(array.Data[i]); auto percent=quad->Percent;
-   if(percent!=100) {
-    if(percent<0) { percent=0; quad->Percent=percent; }
-    else if(percent>100) { percent=100; quad->Percent=percent; }
-    // Values clamped up to a full quad use Build_Quad_KY below.
-    if(percent==100) continue;
-    const auto extra=6-static_cast<std::int32_t>(static_cast<float>(percent)/(100.0f/8.0f));
-    verticesCount+=extra; indicesCount+=extra*3;
+ if(array.Count<=0) return;
+ int first=0;
+ while(first<array.Count) {
+  engine::graphics::overlay::Chunk chunk;
+  int end=first;
+  for(;end<array.Count;++end) {
+   unsigned progress=100;
+   if(radial) {
+    auto& percent=static_cast<DrawQuadTK*>(array.Data[end])->Percent;
+    if(percent<0) percent=0;
+    else if(percent>100) percent=100;
+    progress=unsigned(percent);
+   }
+   if(!chunk.Append(progress)) break;
+  }
+  void* vertices; void* indices;
+  if(end==first || !engine::graphics::overlay::Map_Stream(*engine::graphics::Primitive_Vertex_24(),
+        *engine::graphics::Primitive_Indices(),chunk.vertices,chunk.indices,vertices,indices)) break;
+  std::uint16_t base=0;
+  for(;first<end;++first) {
+   auto* quad=static_cast<DrawQuadTK*>(array.Data[first]);
+   if(radial && quad->Percent!=100) leaf::Build_Radial_Fan_LR(self,quad,&vertices,&indices,&base);
+   else {
+    leaf::Build_Quad_KY(self,quad,vertices,static_cast<std::uint16_t*>(indices),base,modulate);
+    vertices=static_cast<std::uint8_t*>(vertices)+0x60;
+    indices=static_cast<std::uint8_t*>(indices)+0xc;
+    base=static_cast<std::uint16_t>(base+4);
    }
   }
+  ::Set_Slot_Object_Flags(0,resource->Texture,0,0);
+  leaf::Bump_Slot_B_Then_Tail_14017fc70(0,mode,1,0);
  }
- void* vertices; void* indices;
- if(!engine::graphics::overlay::Map_Stream(*engine::graphics::Primitive_Vertex_24(),
-       *engine::graphics::Primitive_Indices(),verticesCount,indicesCount,vertices,indices)) {
-  Clear_Draw_Array_TK(array);
-  return;
- }
- std::uint16_t base=0;
- for(std::int32_t i=0;i<array.Count;++i) {
-  auto* quad=static_cast<DrawQuadTK*>(array.Data[i]);
-  if(radial && quad->Percent!=100) leaf::Build_Radial_Fan_LR(self,quad,&vertices,&indices,&base);
-  else {
-   leaf::Build_Quad_KY(self,quad,vertices,static_cast<std::uint16_t*>(indices),base,modulate);
-   vertices=static_cast<std::uint8_t*>(vertices)+0x60; indices=static_cast<std::uint8_t*>(indices)+0xc; base=static_cast<std::uint16_t>(base+4);
-  }
- }
- ::Set_Slot_Object_Flags(0,resource->Texture,0,0);
- leaf::Bump_Slot_B_Then_Tail_14017fc70(0,mode,1,0);
  Clear_Draw_Array_TK(array);
 }
 // ACT keeps wrappers and array ownership. Only the Tile array is copied

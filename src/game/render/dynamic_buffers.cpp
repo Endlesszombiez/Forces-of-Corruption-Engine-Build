@@ -255,7 +255,7 @@ struct Upload {
         if (FAILED(status)) return status;
         if (mapped) Expand(inputs,count,mapped);
         const auto unlocked=buffer->Unlock();
-        if (!mapped) return D3DERR_INVALIDCALL;
+        if (!mapped) return FAILED(unlocked) ? unlocked : D3DERR_INVALIDCALL;
         if (SUCCEEDED(unlocked)) {
             ++out.result.overlay.submitted;
             out.result.overlay.quads+=count;
@@ -293,7 +293,7 @@ struct Stream_Upload {
             }
         }
         const auto done=buffer->Unlock();
-        return target ? done : D3DERR_INVALIDCALL;
+        return target || FAILED(done) ? done : D3DERR_INVALIDCALL;
     }
     HRESULT operator()(frames::Tape::Playback& out,IDirect3DDevice9*) const noexcept {
         const auto first=Fill<true>(vertices.Get(),vo,vf);
