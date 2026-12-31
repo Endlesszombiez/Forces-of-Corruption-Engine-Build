@@ -14,7 +14,9 @@ public:
         Generate, Select, Paths, Store, Scripts, Opens, Reads, Sources, Candidates, Evaluate, Lookup, Reused, Literal, Indexed, Projectile, Registry, Collision, Formations,
         Hardpoints, Searches, Animations, Attachments, Transforms, Reaches,
         Spatial, ReachTest, CandidatesSeen, CleanChain, DirtyChain, InverseHits, InverseMisses,
-        LuaSpawn, SpawnCreate, Construct, InitModel, InitBehaviors, InitScript, Count
+        LuaSpawn, SpawnCreate, Construct, InitModel, InitBehaviors, InitScript,
+        SpawnAssets, SpawnPlace, SpawnTeam, SpawnPublish, SpawnNeighbors, PlaceAttempts, PlaceBounds,
+        PoseSources, PoseTargets, Count
     };
 private:
     inline static thread_local Work_Profile* active=nullptr;
@@ -106,7 +108,9 @@ public:
             "generate","select","paths","store","scripts","opens","reads","sources","candidates","evaluate","lookup","reused","literal","indexed","projectile","registry","collision","formations",
             "hardpoints","searches","animations","attachments","transforms","reaches",
             "spatial","reachtest","candidates_seen","clean_chain","dirty_chain","inverse_hits","inverse_misses",
-            "lua_spawn","spawn_create","construct","init_model","init_behaviors","init_script"};
+            "lua_spawn","spawn_create","construct","init_model","init_behaviors","init_script",
+            "spawn_assets","spawn_place","spawn_team","spawn_publish","spawn_neighbors","place_attempts","place_bounds",
+            "pose_sources","pose_targets"};
         static_assert(sizeof names/sizeof *names==Count);
         char line[4096];
         int pos=std::snprintf(line,sizeof line,"Fork work sync=%u",tick);

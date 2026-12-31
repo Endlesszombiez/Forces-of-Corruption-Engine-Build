@@ -1045,7 +1045,12 @@ void* Create_At_Source_ZI(void* registry, void* input, void* source, const void*
     auto* type = static_cast<Type_ZI*>(input);
     auto* object = static_cast<Object_ZI*>(source);
     auto* orientation = static_cast<const Vec_ZI*>(direction);
-    if (!type || !Get_Type_Model_YP(type, Mode_Kind_ZI(static_cast<RegistryMode_ZI*>(registry)->Mode), nullptr)) return nullptr;
+    if (!type) return nullptr;
+    using Profile=engine::simulation::Work_Profile;
+    const Profile::Sample assets;
+    auto* loadedModel = Get_Type_Model_YP(type, Mode_Kind_ZI(static_cast<RegistryMode_ZI*>(registry)->Mode), nullptr);
+    assets.Finish(Profile::SpawnAssets);
+    if (!loadedModel) return nullptr;
     Vec_ZI position{0,0,0};
     if (location) position = *static_cast<const Vec_ZI*>(location);
     float angle = orientation->Z;
@@ -1064,7 +1069,9 @@ void* Create_At_Source_ZI(void* registry, void* input, void* source, const void*
     }
     angle -= 45.0f;
     Vec_ZI output = position;
+    const Profile::Sample place;
     Find_Free_Position_ZA(registry, &position.X, &output.X, type, 2500.0f, angle, object ? object : fallback);
+    place.Finish(Profile::SpawnPlace);
     return Create_Object_ZI(registry, type, owner, &output, orientation, 1, 0);
 }
 REIMPL_REPLACE(0x1402b3be0, leaf::Create_At_Source_ZI);
@@ -1204,7 +1211,12 @@ bool Create_Type_Members_ZI(void* registry, void* input, const void* position, c
         }
     }
     if(local.Count) {
-        if(local.Items[0]->Type->Group) Create_Team_ZI(registry,&local,type,0,output,special);
+        if(local.Items[0]->Type->Group) {
+            using Profile=engine::simulation::Work_Profile;
+            const Profile::Sample team;
+            Create_Team_ZI(registry,&local,type,0,output,special);
+            team.Finish(Profile::SpawnTeam);
+        }
         else if(output && output!=&local) {
             foundation::free_dynamic_vector_storage(output);
             output->Capacity=local.Capacity;
@@ -1727,6 +1739,7 @@ void* Create_Object_ZI(void* input, void* requested, I ownerIndex, const void* l
         prefix.Complete=true;return result;
     });
     construct.Finish(Profile::Construct);
+    const Profile::Sample publish;
     void* member=object?object->ReferenceMember:nullptr;
     auto add=[&](RefList_ZI* list,bool retain=true) {
         if(Attach_Intrusive_Membership_BP(list,member,1)==1 && retain) Retain_ZI(object);
@@ -1788,7 +1801,9 @@ void* Create_Object_ZI(void* input, void* requested, I ownerIndex, const void* l
         const float time=static_cast<float>(static_cast<Q>(*engine::simulation::Synchronizer_Field<U,0x0>()))/static_cast<float>(*engine::simulation::Synchronizer_Field<I,0x20>());
         Update_Model_Animations_RS(object->Render,time,0);
     }
+    const Profile::Sample neighbors;
     Apply_Neighbor_Target_Effects_WC(registry,object);
+    neighbors.Finish(Profile::SpawnNeighbors);
     if(!(object->Flags&0x40) && object->TeamMarker==-1) { Notify_Object_Arrival_TP(registry,object); Restore_Type_Ability_States_CI(object); }
     for(I i=0;i<2;++i) if(collision::Type_Behavior_Index(object->Type,i)==0x20) { Append_Radius_Object_JC(object); break; }
     if(object->Type->AbilityValue>0) {
@@ -1841,6 +1856,7 @@ void* Create_Object_ZI(void* input, void* requested, I ownerIndex, const void* l
         if(void* point=Vector_Element_Or_Null(object,i)) Set_Clamped_Scalar_0_To_Limit(point,Get_Modified_Mode_Value_RI(point));
     }
     if(foundation::load_flag()) engine::application::Observe_Ion_Load_Creation(object);
+    publish.Finish(Profile::SpawnPublish);
     return object;
 }
 REIMPL_REPLACE(0x14029f810, leaf::Create_Object_ZI);

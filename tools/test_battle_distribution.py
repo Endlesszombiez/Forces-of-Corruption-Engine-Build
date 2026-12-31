@@ -508,6 +508,7 @@ def play(exe, folder, args, workers, warm):
         value = getattr(args, name, None)
         if value is not None:
             env['EAW_FORK_' + name.upper()] = value
+    env['EAW_FORK_AIM_POSE'] = '1' if args.aim_pose else '0'
     if args.impacts:
         env['EAW_FORK_COMBAT'] = '1'
     if getattr(args, 'mesh_submit', None):
@@ -688,6 +689,11 @@ def play(exe, folder, args, workers, warm):
                 'Missing simulation or AI service samples')
         require(all(field in work and math.isfinite(work[field]['mean']) for field in SEARCH_WORK_FIELDS),
                 'Missing or non-finite search work profile fields')
+        if args.aim_pose:
+            require(work.get('pose_sources_calls', {}).get('peak'), 'No native source translations')
+        else:
+            require(not any(work.get(k, {}).get('peak') for k in ('pose_sources_calls','pose_targets_calls')),
+                    'Unexpected direct pose reads')
         search_work = search_work_windows(raw, args.aim, args.stop, 500)
         stats['search_work'] = search_work['measured']
         print('Search work', stats['search_work'], flush=True)
@@ -848,6 +854,7 @@ def build_parser():
     parser.add_argument('--draw-clock', action='store_true')
     parser.add_argument('--draw-carry', action='store_true')
     parser.add_argument('--catch-up', action='store_true')
+    parser.add_argument('--aim-pose', action='store_true', help='Read translations directly on clean native pose chains')
     parser.add_argument('--aim', choices=('0', '1', 'verify', 'arc', 'search', 'search-verify'),
                         help='Prepare weapon geometry per target')
     parser.add_argument('--threat-cells', choices=('0', '1', 'verify'), help='Share ordered cell membership during player updates')
@@ -867,6 +874,8 @@ def build_parser():
 def parse_args(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.aim_pose and (args.aim not in ('arc', 'verify') or not args.work_profile):
+        parser.error('--aim-pose requires --aim arc or verify and --work-profile')
     if args.aim in SEARCH_AIM_MODES and not args.work_profile:
         parser.error('--aim search and search-verify require --work-profile')
     if args.debt_repeat and not (args.publication_clock and args.cap > 30 and args.probe == 'regions'):
@@ -926,7 +935,7 @@ def main():
                 require_prefix=args.require_prefix, publication_clock=args.publication_clock, closed_bounds=args.closed_bounds,
                 debt_repeat=args.debt_repeat,
                 catch_up=args.catch_up, draw_carry=args.draw_carry, pose_bank=args.pose_bank, authored_mips=args.authored_mips, rays=args.rays, projection=args.projection, population=args.population, bindings=args.bindings, work_profile=args.work_profile, behaviors=args.behaviors, threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
-                aim=args.aim, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
+                aim=args.aim, aim_pose=args.aim_pose, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
                 placement_region=args.placement_region, particle_slots=args.particle_slots, particle_stream=args.particle_stream,
                 resources=args.resources, impacts=args.impacts, cpu=args.cpu, utilization=args.utilization), indent=2)+'\n')
             cache, impacts = play(exe, folder, args, workers, warm)

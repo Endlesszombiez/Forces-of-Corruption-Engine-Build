@@ -409,6 +409,11 @@ class BattleFrames(unittest.TestCase):
         from contextlib import redirect_stderr
         from test_battle_distribution import arc_checkpoint, parse_args
 
+        for mode in ('arc', 'verify'):
+            self.assertTrue(parse_args(['game','orders','--aim',mode,'--aim-pose','--work-profile']).aim_pose)
+        for extra in ([], ['--aim','arc'], ['--aim','search','--work-profile']):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                parse_args(['game','orders','--aim-pose',*extra])
         for mode in ('0', '1', 'verify', 'arc'):
             args = parse_args(['game', 'orders', '--aim', mode])
             self.assertEqual(args.aim, mode)

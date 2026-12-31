@@ -56,6 +56,38 @@ struct Writer {
 }
 
 int main() {
+    {
+        struct Node { void** vtable; Node* Parent; unsigned char Flags[3]; };
+        void* native[16]{}, *base[16]{}, *foreign[16]{};
+        base[15]=base;
+        Node tree[17]{};
+        auto clean=[&]{ return tick_attachments::Clean_Pose_Chain(tree,base[15]); };
+        tree[0].vtable=native;
+        assert(!clean());
+        tick_attachments::Register(tree);
+        assert(clean());
+        for (int i=1;i<17;++i) {
+            tree[i].vtable=i%2 ? base : native;
+            tree[i-1].Parent=&tree[i];
+            assert(clean()==(i<16));
+        }
+        tree[15].Parent=nullptr;
+        tree[14].Flags[0]=0x20;
+        assert(!clean());
+        tree[14].Flags[0]=0;
+        tree[2].vtable=foreign;
+        assert(!clean());
+        tree[2].vtable=nullptr;
+        assert(!clean());
+        tree[2].vtable=native;
+        tree[2].Parent=tree;
+        assert(!clean());
+        tree[2].Parent=nullptr;
+        assert(clean());
+        tree[0].vtable=base;
+        assert(!clean());
+        tick_attachments::hierarchy_table.store(nullptr);
+    }
     void* table[1]{};
     collision_children::mesh_table.store(table);
     unsigned short parents[256]{};

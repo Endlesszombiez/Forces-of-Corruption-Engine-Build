@@ -2,6 +2,7 @@
 #include "game/simulation/work_profile.hpp"
 #include "game/gameobject/aim_query.hpp"
 #include "game/render/hierarchy_model.hpp"
+#include "game/render/tick_attachments.hpp"
 #include "game/application/space_restore_trace.hpp"
 #include "game/ai/plan_save.hpp"
 #include "game/application/development_session.hpp"
@@ -1659,21 +1660,14 @@ using Aim_Model = engine::graphics::Hierarchy_Model;
 inline bool Clean_Root(const Aim_Model* model) {
     return model && !model->Parent && !(model->Flags[0] & 0x20);
 }
-// Diagnostic only. Sample before the first source matrix copy, which can
-// refresh the entire chain. Unknown parent dispatch or excessive depth is
-// conservatively counted with dirty chains. Never call a virtual here.
 bool Clean_Source_Chain(Aim_Model* model) {
-    auto** native = *reinterpret_cast<void***>(model);
-    const auto base = engine::graphics::Base_Renderable_Table()[15];
-    engine::graphics::Renderable* node = model;
-    for (unsigned depth=0; node && depth<16; ++depth) {
-        auto** table = *reinterpret_cast<void***>(node);
-        if (table == native) {
-            if (node->Flags[0] & 0x20) return false;
-        } else if (table[15] != base) return false;
-        node = node->Parent;
-    }
-    return !node;
+    static const auto base=engine::graphics::Base_Renderable_Table()[15];
+    return engine::graphics::tick_attachments::Clean_Pose_Chain<engine::graphics::Renderable>(model,base);
+}
+bool Pose_Reads_Enabled() {
+    static const bool enabled=engine::development::Background() &&
+        engine::development::Environment("EAW_FORK_AIM_POSE")=="1";
+    return enabled;
 }
 template<Aim_Mode Mode>
 float* Reachable_Point(void* self, float* output, void* target, std::uint8_t* found, Search_Aim* search=nullptr) {
@@ -1689,6 +1683,8 @@ float* Reachable_Point(void* self, float* output, void* target, std::uint8_t* fo
     auto* target_model = object->Model ? static_cast<Aim_Model*>(game::Get_Hierarchy_Model(object->Model)) : nullptr;
     if (!target_model) return save(fallback, 0);
     constexpr bool prepare = Mode != Aim_Mode::Serial;
+    using Profile=engine::simulation::Work_Profile;
+    const bool direct=(Mode==Aim_Mode::Arc || Mode==Aim_Mode::Verify) && Pose_Reads_Enabled();
     auto check = [](bool equal) {
         if constexpr (Mode == Aim_Mode::Verify) {
             if (!equal) {
@@ -1697,8 +1693,22 @@ float* Reachable_Point(void* self, float* output, void* target, std::uint8_t* fo
             }
         }
     };
-    // A clean root has no work in Update_Hierarchy_Pose. Never bypass a
-    // parent refresh or keep a matrix pointer across a pose callback.
+    // Only call after proving every slot in the chain is a no-op. Read
+    // live XYZ each time. Do not cache translations across callbacks.
+    auto valid_bone=[](Aim_Model* model, int bone) {
+        const auto* skeleton=model->Skeleton;
+        return skeleton && bone>=0 && bone<skeleton->Count &&
+            static_cast<unsigned>(bone)<engine::graphics::tick_attachments::Count(skeleton->Matrices[0]);
+    };
+    auto translation=[&](Aim_Model* model,int bone,float* xyz) {
+        const auto& m=model->Skeleton->Matrices[0].First[bone];
+        for (int k=0;k<3;++k) xyz[k]=m.Row[k][3];
+        if constexpr (Mode==Aim_Mode::Verify) {
+            Aim_Matrix_UM original;
+            check(alHModel_Copy_Matrix_NF(model,bone,&original));
+            for (int k=0;k<3;++k) check(!std::memcmp(xyz+k,&original.Elements[k][3],4));
+        }
+    };
     auto target_point = [&](Aim_Object_UM* owner, int bone, float* point) {
         if constexpr (prepare) {
             if (owner == object && Clean_Root(target_model) && bone >= 0 && bone < target_model->Skeleton->Count) {
@@ -1712,8 +1722,15 @@ float* Reachable_Point(void* self, float* output, void* target, std::uint8_t* fo
                 return true;
             }
         }
+        auto* model=owner->Model ? static_cast<Aim_Model*>(game::Get_Hierarchy_Model(owner->Model)) : nullptr;
+        if (!model) return false;
+        if (direct && Clean_Source_Chain(model) && valid_bone(model,bone)) {
+            translation(model,bone,point);
+            Profile::Hit(Profile::PoseTargets);
+            return true;
+        }
         Aim_Matrix_UM matrix;
-        if (!alHModel_Copy_Matrix_NF(game::Get_Hierarchy_Model(owner->Model), bone, &matrix)) return false;
+        if (!alHModel_Copy_Matrix_NF(model, bone, &matrix)) return false;
         for (int k = 0; k < 3; ++k) point[k] = matrix.Elements[k][3];
         return true;
     };
@@ -1730,19 +1747,29 @@ float* Reachable_Point(void* self, float* output, void* target, std::uint8_t* fo
     angles.Classify=Mode==Aim_Mode::Arc || Mode==Aim_Mode::Verify;
     angles.Verify=Mode==Aim_Mode::Verify;
     angles.Search=search;
-    using Profile=engine::simulation::Work_Profile;
     bool sample_chain=Profile::Enabled();
     auto resolve = [&](float* position) -> Aim_Model* {
         auto* model = static_cast<Aim_Model*>(Resolve_Model_Hierarchy_TC(self));
         Aim_Matrix_UM first, second;
         if (!model) return nullptr;
-        const bool clean=sample_chain && Clean_Source_Chain(model);
-        if (!alHModel_Copy_Matrix_NF(model, source->First_Bone, &first)) return nullptr;
-        if (source->Second_Bone < 0) {
-            for (int k = 0; k < 3; ++k) position[k] = first.Elements[k][3];
+        const bool clean=(sample_chain || direct) && Clean_Source_Chain(model);
+        if (direct && clean && valid_bone(model,source->First_Bone) &&
+            (source->Second_Bone<0 || valid_bone(model,source->Second_Bone))) {
+            translation(model,source->First_Bone,position);
+            if (source->Second_Bone>=0) {
+                float other[3];
+                translation(model,source->Second_Bone,other);
+                for (int k=0;k<3;++k) position[k]=(other[k]+position[k])*0.5f;
+            }
+            Profile::Hit(Profile::PoseSources);
         } else {
-            if (!alHModel_Copy_Matrix_NF(model, source->Second_Bone, &second)) return nullptr;
-            for (int k = 0; k < 3; ++k) position[k] = (second.Elements[k][3] + first.Elements[k][3]) * 0.5f;
+            if (!alHModel_Copy_Matrix_NF(model, source->First_Bone, &first)) return nullptr;
+            if (source->Second_Bone < 0) {
+                for (int k = 0; k < 3; ++k) position[k] = first.Elements[k][3];
+            } else {
+                if (!alHModel_Copy_Matrix_NF(model, source->Second_Bone, &second)) return nullptr;
+                for (int k = 0; k < 3; ++k) position[k] = (second.Elements[k][3] + first.Elements[k][3]) * 0.5f;
+            }
         }
         if (sample_chain) {
             Profile::Hit(clean ? Profile::CleanChain : Profile::DirtyChain);

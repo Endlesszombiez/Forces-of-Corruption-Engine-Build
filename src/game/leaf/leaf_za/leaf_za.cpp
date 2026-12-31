@@ -1,5 +1,6 @@
 #include "game/application/development_session.hpp"
 #include "game/render/placement_region.hpp"
+#include "game/simulation/work_profile.hpp"
 #include "game/production/saved_queue.hpp"
 #include "game/production/construction_record.hpp"
 #include "game/leaf/leaf_we/leaf_api_we.hpp"
@@ -961,6 +962,8 @@ void Find_Free_Position_ZA(void* self,const float* position,float* output,void* 
             for(float current=angle;!(end<current);current+=22.5f,++ordinal){
                 if (batch && ((_mm_getcsr() & ~0x3fu) != controls ||
                               foundation::Fused_Trigonometry_Enabled() != fused)) batch = false;
+                using Profile=engine::simulation::Work_Profile;
+                Profile::Hit(Profile::PlaceAttempts);
                 auto [x,y,z,box] = candidate(current, ordinal);
                 void* cell=nullptr;bool valid=space;bool checked=space;
                 if(!space){const auto ix=_mm_cvttss_si32(_mm_set_ss((x+engine::modes::Terrain_Grid().Offset_X) / engine::modes::Terrain_Grid().Cell_Width));
@@ -1000,6 +1003,7 @@ void Find_Free_Position_ZA(void* self,const float* position,float* output,void* 
                     for(auto* node=p->Query->First;node;node=node->Next){
                         auto* object=node->Object_Link?reinterpret_cast<Collision_Object_ZA*>(static_cast<std::uint8_t*>(node->Object_Link)-0x28):nullptr;
                         if(!object||(object->Flags&2)||object->Type->Flag3B||object->Type->Flag3E||object==excluded||object->Flag368!=255||object->Flag346!=255||object->Flag33A!=255||object->Type->Kind==0x20||!object->Model)continue;
+                        Profile::Hit(Profile::PlaceBounds);
                         Box_ZA other;ModelClass_World_Bounds_OV(object->Model,&other);
                         // Original compares z center to itself. COMISS/JA treats unordered x/y as overlapping.
                         if(!(std::fabs(other.Center[0]-box.Center[0])>other.Extent[0]+box.Extent[0])&&!(std::fabs(other.Center[1]-box.Center[1])>other.Extent[1]+box.Extent[1])&&!(std::fabs(box.Center[2]-box.Center[2])>other.Extent[2]+box.Extent[2])){collision=true;break;}

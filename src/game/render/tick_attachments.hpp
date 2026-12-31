@@ -24,6 +24,24 @@ inline bool Known(const void* model) noexcept {
     return table && table==hierarchy_table.load(std::memory_order_relaxed);
 }
 
+// The native hierarchy slot only visits its parent before checking the
+// dirty flag. The base slot only visits its parent. Never skip a foreign
+// dispatch, a dirty hierarchy, or an unbounded walk.
+template<class Node>
+bool Clean_Pose_Chain(const Node* node, const void* base) noexcept {
+    auto** native=hierarchy_table.load(std::memory_order_relaxed);
+    if (!native || !node || !base) return false;
+    for (unsigned depth=0; node && depth<16; ++depth) {
+        void** table;
+        std::memcpy(&table,node,sizeof table);
+        if (table==native) {
+            if (node->Flags[0]&0x20) return false;
+        } else if (!depth || !table || table[15]!=base) return false;
+        node=node->Parent;
+    }
+    return !node;
+}
+
 // Check the game's vector layout before any indexing. Reject incomplete
 // arrays during load or teardown, including a partially installed capacity.
 template<class Array>
