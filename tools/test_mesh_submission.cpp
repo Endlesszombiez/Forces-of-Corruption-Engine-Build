@@ -3,6 +3,9 @@
 // to compare overlapping translucent test geometry on a private target.
 #include "game/render/mesh_submission.hpp"
 #include "game/render/frame_mesh.hpp"
+#include "game/render/frame_consumer.hpp"
+#include "game/render/frame_state.hpp"
+#include "game/render/rigid_snapshot.hpp"
 #include <d3dcompiler.h>
 #include <thread>
 #pragma comment(lib,"d3dcompiler.lib")
@@ -108,6 +111,205 @@ void Test(Mode run,unsigned fail) {
     assert(!fail || actual.worker_calls<=16);
 }
 }
+// The frozen range is deliberately output-independent. It contains only a
+// typed mesh with its own geometry and a numeric translation. No captured
+// target switches, shared buffer writes, sky or HUD are redirected here.
+static void Check_Isolation(IDirect3DDevice9* device,IDirect3DSurface9* cpu,
+                            engine::graphics::frames::Mesh mesh,D3DMULTISAMPLE_TYPE multisample,
+                            void (*check)(HRESULT)) {
+    using namespace engine::graphics::frames;
+    using namespace engine::graphics::frames::frame_state_detail;
+    using Microsoft::WRL::ComPtr;
+    Starting_State initial;
+    check(initial.Acquire(device));
+    struct Target {
+        ComPtr<IDirect3DSurface9> color,depth;
+        ComPtr<IDirect3DQuery9> done;
+    } primary,secondary;
+    const unsigned samples=multisample==D3DMULTISAMPLE_NONE ? 1u : unsigned(multisample);
+    for (auto* target:{&primary,&secondary}) {
+        check(device->CreateRenderTarget(128,128,D3DFMT_A8R8G8B8,multisample,0,FALSE,&target->color,nullptr));
+        // Nondiscardable depth must survive the other target's bind.
+        check(device->CreateDepthStencilSurface(128,128,D3DFMT_D24S8,multisample,0,FALSE,&target->depth,nullptr));
+        check(device->CreateQuery(D3DQUERYTYPE_EVENT,&target->done));
+        for (auto* surface:{target->color.Get(),target->depth.Get()}) {
+            D3DSURFACE_DESC desc{};
+            check(surface->GetDesc(&desc));
+            assert(desc.Width==128 && desc.Height==128 && desc.MultiSampleType==multisample);
+        }
+    }
+    auto verify_output=[&](const Output_State& expected) {
+        Output_State current;
+        check(current.Read_Output(device,expected.targets));
+        assert(expected.Same_Output(current));
+    };
+    auto pixels=[&](IDirect3DSurface9* color) {
+        // Read back only after EndScene. The fixture's original 128x128
+        // A8R8G8B8 target is single-sampled and unbound during both passes.
+        if (samples>1) {
+            auto* resolved=initial.colors[0].Get();
+            check(device->StretchRect(color,nullptr,resolved,nullptr,D3DTEXF_NONE));
+            color=resolved;
+        }
+        check(device->GetRenderTargetData(color,cpu));
+        D3DLOCKED_RECT lock{};
+        check(cpu->LockRect(&lock,nullptr,D3DLOCK_READONLY));
+        std::vector<DWORD> image(128*128);
+        for (unsigned y=0;y<128;++y)
+            std::memcpy(image.data()+128*y,static_cast<char*>(lock.pBits)+y*lock.Pitch,512);
+        check(cpu->UnlockRect());
+        return image;
+    };
+    check(device->SetRenderTarget(0,primary.color.Get()));
+    check(device->SetDepthStencilSurface(primary.depth.Get()));
+    check(device->SetRenderState(D3DRS_MULTISAMPLEANTIALIAS,TRUE));
+    check(device->SetRenderState(D3DRS_MULTISAMPLEMASK,0xffffffffu));
+    check(device->SetRenderState(D3DRS_ZENABLE,D3DZB_TRUE));
+    check(device->SetRenderState(D3DRS_ZWRITEENABLE,TRUE));
+    check(device->SetRenderState(D3DRS_ZFUNC,D3DCMP_LESS));
+    check(device->SetRenderState(D3DRS_ALPHABLENDENABLE,FALSE));
+    check(device->SetIndices(mesh.indices.Get()));
+    check(device->SetStreamSource(0,mesh.stream.Get(),0,mesh.stride));
+    check(device->SetVertexDeclaration(mesh.declaration.Get()));
+    const float white[]={1,1,1,1};
+    check(device->SetVertexShaderConstantF(73,white,1));
+    auto draw=[&](float x,float z) {
+        const float offset[]={x,0,z,0};
+        check(device->SetVertexShaderConstantF(1,offset,1));
+        check(device->DrawIndexedPrimitive(D3DPT_TRIANGLELIST,0,0,3,0,1));
+    };
+    // Measure a serial reference for each target at its actual sample rate.
+    // Probe behind the original triangle, behind the disjoint triangle and
+    // in front of the original. Neither probe color nor depth may be stored.
+    struct Probes { ComPtr<IDirect3DQuery9> query[3]; };
+    Probes reference[2],actual[2];
+    auto probe=[&](Probes& set,float x) {
+        for (auto& q:set.query) check(device->CreateQuery(D3DQUERYTYPE_OCCLUSION,&q));
+        check(device->SetRenderState(D3DRS_COLORWRITEENABLE,0));
+        check(device->SetRenderState(D3DRS_ZWRITEENABLE,FALSE));
+        check(device->BeginScene());
+        for (unsigned i=0;i<3;++i) {
+            check(set.query[i]->Issue(D3DISSUE_BEGIN));
+            draw(i==1 ? 1.f-x : x,i==2 ? -.25f : .25f);
+            check(set.query[i]->Issue(D3DISSUE_END));
+        }
+        check(device->EndScene());
+        check(device->SetRenderState(D3DRS_ZWRITEENABLE,TRUE));
+        check(device->SetRenderState(D3DRS_COLORWRITEENABLE,0xf));
+    };
+    auto serial=[&](float x) {
+        check(device->Clear(0,nullptr,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0xff000000,1,0));
+        check(device->BeginScene());
+        draw(x,0);
+        check(device->EndScene());
+        probe(reference[unsigned(x)],x);
+        return pixels(primary.color.Get());
+    };
+    const auto left=serial(0),right=serial(1);
+    assert(left!=right);
+    check(device->Clear(0,nullptr,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0xff000000,1,0));
+
+    auto packet=[&](unsigned serial) {
+        auto t=std::make_unique<Tape>();
+        assert(t->Init(4096));
+        t->device=device;
+        t->serial=serial;
+        t->generation=3;
+        t->frame=7;
+        t->controls=_mm_getcsr();
+        assert(t->Push("BeginScene",[](IDirect3DDevice9* d) noexcept { return d->BeginScene(); }));
+        return t;
+    };
+    Consumer worker;
+    assert(worker.Start());
+    const auto submit=[&](Tape& t,Target& target) {
+        assert(t.Push("EndScene",[](IDirect3DDevice9* d) noexcept { return d->EndScene(); }));
+        worker.Submit(t.Commands());
+        worker.Join_Frame();
+        assert(t.result.thread!=GetCurrentThreadId() && !t.result.errors && t.result.samples==1);
+        check(target.done->Issue(D3DISSUE_END));
+    };
+    auto src=packet(1);
+    src->Start_World(.25f);
+    engine::graphics::rigid::Pose pose{1,{{1,0,0,-.5f,0,1,0,0,0,0,1,0}},{{1,0,0,1.5f,0,1,0,0,0,0,1,0}}};
+    mesh.low=2;
+    mesh.high_first=73;
+    mesh.high_count=1;
+    assert(src->Push("DrawMesh",[mesh,pose](IDirect3DDevice9* d) noexcept {
+        engine::graphics::rigid::Matrix world;
+        if (!pose.Interpolate(sample_alpha<0 ? .25f : sample_alpha,world)) return D3DERR_INVALIDCALL;
+        const float constants[]={0,0,0,0,world.row[3],0,0,0,1,1,1,1};
+        return mesh.Submit(d,constants);
+    }));
+    src->Close_World();
+    submit(*src,primary);
+    const auto slice=src->Freeze(false);
+    assert(slice.first && slice.first==slice.last && slice.draws==1 && slice.original==.25f);
+    // A target switch resets the viewport. Use an inset to catch a missing
+    // restore even if both surface dimensions happen to agree.
+    const D3DVIEWPORT9 inset{4,6,110,108,0,1};
+    check(device->SetViewport(&inset));
+    const RECT clip{8,10,100,106};
+    check(device->SetScissorRect(&clip));
+    Starting_State saved;
+    check(saved.Acquire(device));
+    auto dst=packet(2);
+    dst->source=src.get();
+    assert(dst->Push("SampleScene",[saved,slice,color=secondary.color,depth=secondary.depth]
+            (Tape::Playback& out,IDirect3DDevice9* d) noexcept {
+        HRESULT hr=d->SetRenderTarget(0,color.Get());
+        if (SUCCEEDED(hr)) hr=d->SetDepthStencilSurface(depth.Get());
+        const RECT extent{0,0,128,128};
+        if (SUCCEEDED(hr)) hr=d->SetScissorRect(&extent);
+        if (SUCCEEDED(hr)) hr=d->Clear(0,nullptr,D3DCLEAR_TARGET|D3DCLEAR_ZBUFFER,0xff000000,1,0);
+        if (SUCCEEDED(hr)) hr=out.Resample(slice,.75f);
+        const HRESULT restored=saved.Apply(d);
+        return FAILED(restored) ? restored : hr;
+    }));
+    submit(*dst,secondary);
+    assert(dst->result.thread==src->result.thread && src->result.samples==1);
+    verify_output(saved);
+    const D3DVIEWPORT9 full{0,0,128,128,0,1};
+    check(device->SetViewport(&full));
+
+    probe(actual[0],0);
+    check(device->SetRenderTarget(0,secondary.color.Get()));
+    check(device->SetDepthStencilSurface(secondary.depth.Get()));
+    probe(actual[1],1);
+    assert(pixels(primary.color.Get())==left && pixels(secondary.color.Get())==right);
+    // The synchronous fixture readback follows both event markers and all
+    // probes. Keep both tapes and both pairs of surfaces until retirement.
+    const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+    auto retire=[&](IDirect3DQuery9* query,DWORD* result) {
+        for (;;) {
+            const HRESULT hr=query->GetData(result,result ? sizeof(DWORD) : 0,0);
+            if (hr==S_OK) return;
+            check(hr);
+            assert(hr==S_FALSE && std::chrono::steady_clock::now()<deadline);
+            std::this_thread::yield();
+        }
+    };
+    for (auto* target:{&primary,&secondary}) retire(target->done.Get(),nullptr);
+    DWORD visible[3]{};
+    for (unsigned side=0;side<2;++side) {
+        for (unsigned i=0;i<3;++i) {
+            DWORD expected=0;
+            retire(reference[side].query[i].Get(),&expected);
+            retire(actual[side].query[i].Get(),&visible[i]);
+            assert(visible[i]==expected);
+        }
+        // Occlusion counts here do not scale linearly. Require exact agreement
+        // with both independent controls instead of scaling the 1x result.
+        assert(!visible[0] && visible[1]>1000 && visible[1]==visible[2]);
+    }
+    worker.Stop();
+    check(device->SetDepthStencilSurface(nullptr));
+    check(initial.Apply(device));
+    verify_output(initial);
+    std::printf("PASS D3D9 isolated resample %ux, 2 fenced targets, 32768 matched pixels, depth %lu/%lu/%lu\n",
+                samples,visible[0],visible[1],visible[2]);
+}
+
 // Exercise the actual D3D9 command boundary on an invisible window. Use
 // private render targets only. No desktop readback or calls to Present.
 void Test_Device() {
@@ -250,6 +452,15 @@ void Test_Device() {
             assert(varying>2000);
             std::printf("PASS D3D9 shader tape, 16384 identical pixels, %u changed by c1/c73, 40/210 float4s uploaded\n",
                         varying);
+            Mesh fixture{};
+            fixture.indices=ib;
+            fixture.stream=buffers[1];
+            fixture.declaration=positions;
+            fixture.change_indices=fixture.change_stream=true;
+            fixture.stride=sizeof(Vertex);
+            fixture.base={3,1};
+            for (auto rate:{D3DMULTISAMPLE_NONE,D3DMULTISAMPLE_4_SAMPLES})
+                Check_Isolation(device.Get(),cpu.Get(),fixture,rate,check);
             check(device->SetVertexShader(nullptr));
             check(device->SetPixelShader(nullptr));
         }

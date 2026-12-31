@@ -356,11 +356,12 @@ struct ParticleSystem {
     std::uint8_t Unknownf0[0x10]; ParticleGroup* Group;
     std::uint8_t Unknown108[0x10]; ParticleSettings* Settings;
     std::uint8_t Unknown120[0x38]; Matrix34 Transform;
-    std::uint8_t Unknown188[0x88]; Vec3 Origin; Vec3 WrapOffset;
+    std::uint8_t Unknown188[0x6c]; std::uint32_t Count;
+    std::uint8_t Unknown1f8[0x18]; Vec3 Origin; Vec3 WrapOffset;
 };
 #define NR_SYSTEM(field, offset) static_assert(offsetof(ParticleSystem, field) == offset)
 NR_SYSTEM(Particles, 0xc8); NR_SYSTEM(Directions, 0xe8); NR_SYSTEM(Group, 0x100); NR_SYSTEM(Settings, 0x118);
-NR_SYSTEM(Transform, 0x158); NR_SYSTEM(Origin, 0x210); NR_SYSTEM(WrapOffset, 0x21c);
+NR_SYSTEM(Transform, 0x158); NR_SYSTEM(Count, 0x1f4); NR_SYSTEM(Origin, 0x210); NR_SYSTEM(WrapOffset, 0x21c);
 #undef NR_SYSTEM
 struct ParticleCamera {
     Matrix34 World;
@@ -1002,7 +1003,21 @@ bool Stage_Billboards_NR(void* object,const void* entries,unsigned count,int col
     const bool verify=gfx::particle_stream::Setting()==gfx::particle_stream::Mode::Verify;
     const auto* colors=encode_direction ? gfx::Particle_Color_Table<std::uint8_t>() : nullptr;
     if (!gfx::frames::Stage_Quads(output,count,gfx::rigid::fraction,gfx::rigid::epoch,&style)) return false;
+    // The emitter may be depth sorted. Hint the actual upcoming record,
+    // never the ordinal, and never read beyond this emitter's sorted span.
+    constexpr unsigned ahead=6;
+    const bool hints=gfx::effects::active->Hints();
     for (unsigned i=0;i<count;++i) {
+        if (hints && count-i>ahead) {
+            unsigned next;
+            std::memcpy(&next,static_cast<const std::byte*>(entries)+(i+ahead)*8,4);
+            if (next<s->Count) {
+                const auto* future=s->Particles+next;
+                _mm_prefetch(reinterpret_cast<const char*>(future),_MM_HINT_T0);
+                _mm_prefetch(reinterpret_cast<const char*>(&future->Age),_MM_HINT_T0);
+                gfx::effects::active->Prefetch(future);
+            }
+        }
         int index;
         std::memcpy(&index,static_cast<const std::byte*>(entries)+i*8,4);
         auto& p=s->Particles[index];

@@ -5,6 +5,8 @@
 #include <bit>
 #include <chrono>
 #include <cstdio>
+#include <cstdint>
+#include <optional>
 #include <stdexcept>
 
 namespace engine::graphics {
@@ -15,7 +17,67 @@ class Draw_Profile {
 public:
     enum Kind : unsigned { Mode, Scene, Collect, Shadow, Geometry, Opaque, Sorted, Compose,
                            Lock, Fill, Unlock, Limits, DepthSort, DepthDraw, Count };
+    // Diagnostic only. Keep callback RVAs in the current draw, never live
+    // tasks or vtables. Repeated draws of one tick have distinct ordinals.
+    class Depth_Owners {
+        struct Entry { std::uintptr_t rva; unsigned long long calls; long long ns; };
+        static constexpr unsigned capacity=64;
+        Entry entries[capacity]{};
+        unsigned long long calls=0, missed=0;
+        std::uintptr_t base=reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
+        unsigned size=0;
+        Entry* Record(const void* callback) noexcept {
+            ++calls;
+            const auto rva=reinterpret_cast<std::uintptr_t>(callback)-base;
+            if (rva<size) {
+                const auto hash=unsigned((rva>>4)^(rva>>13));
+                for (unsigned i=0;i<capacity;++i) {
+                    auto& item=entries[(hash+i)%capacity];
+                    if (!item.calls || item.rva==rva) {
+                        item.rva=rva;
+                        ++item.calls;
+                        return &item;
+                    }
+                }
+            }
+            // Count every unattributed call, even after the table fills.
+            ++missed;
+            return nullptr;
+        }
+    public:
+        Depth_Owners() noexcept {
+            if (base) {
+                const auto* dos=reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+                const auto* nt=reinterpret_cast<const IMAGE_NT_HEADERS*>(base+dos->e_lfanew);
+                size=nt->OptionalHeader.SizeOfImage;
+            }
+        }
+        class Span {
+            Entry* entry;
+            Clock::time_point start;
+        public:
+            Span(Depth_Owners& owners,const void* callback) noexcept : entry(owners.Record(callback)) {
+                if (entry) start=Clock::now();
+            }
+            Span(const Span&)=delete;
+            ~Span() {
+                if (entry) entry->ns+=std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now()-start).count();
+            }
+        };
+        void Report(unsigned sync) const noexcept {
+            static thread_local unsigned long long sequence=0;
+            const auto draw=++sequence;
+            for (const auto& item:entries) {
+                if (!item.calls) continue;
+                std::fprintf(stderr,"Fork depth owner sync=%u draw=%llu rva=%llx calls=%llu ns=%lld\n",
+                             sync,draw,static_cast<unsigned long long>(item.rva),item.calls,item.ns);
+            }
+            std::fprintf(stderr,"Fork depth owners sync=%u draw=%llu calls=%llu missed=%llu\n",
+                         sync,draw,calls,missed);
+        }
+    };
 private:
+    std::optional<Depth_Owners> owners;
     struct Total { long long ns=0; unsigned calls=0; };
     inline static thread_local Draw_Profile* current=nullptr;
     Draw_Profile* previous=current;
@@ -26,6 +88,10 @@ public:
     explicit Draw_Profile(unsigned frame) : sync(frame) {
         static const bool enabled=development::Background() &&
             development::Environment("EAW_FORK_WORK_PROFILE")=="1";
+        if (enabled) {
+            static const bool callbacks=development::Environment("EAW_FORK_BEHAVIORS")=="1";
+            if (callbacks) owners.emplace();
+        }
         current=enabled ? this : nullptr;
     }
     Draw_Profile(const Draw_Profile&)=delete;
@@ -47,6 +113,7 @@ public:
         Kind kind;
         Clock::time_point start;
     public:
+        Depth_Owners* Owners() const noexcept { return profile && profile->owners ? &*profile->owners : nullptr; }
         explicit Span(Kind k) noexcept : kind(k) { if (profile) start=Clock::now(); }
         Span(const Span&)=delete;
         ~Span() {
@@ -58,6 +125,7 @@ public:
     };
     ~Draw_Profile() {
         if (current==this) {
+            if (owners) owners->Report(sync);
             char line[1536];
             auto n=std::snprintf(line,sizeof line,"Fork draw work sync=%u hierarchy=%u projected=%u",sync,hierarchy,projected);
             constexpr const char* names[]={"mode","scene","collect","shadow","geometry","opaque","sorted","compose",

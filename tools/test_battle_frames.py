@@ -351,6 +351,56 @@ class BattleFrames(unittest.TestCase):
             with self.subTest(mode=mode, rows=rows), self.assertRaises(ValueError):
                 analyze(rows + end, 20, 21, effect_index=mode)
 
+    def test_effect_hint_modes(self):
+        end = present(1, 20, 0, 0) + present(2, 20, 17, 0)
+        indexed = ('Fork effect history sync=20 draws=12 matched=2 changed=1 captured=12 overflow=0 '
+                   'submitted=1 previous=1 work=12500 lookups=7 skipped=3 verified=0')
+        def row(hints=7, hits=4, checks=0, prefetched=10):
+            return indexed + f' hints={hints} hint_hits={hits} hint_checks={checks} prefetched={prefetched}\n'
+
+        disabled = row(0, 0, 0, 0)
+        empty = disabled.replace('lookups=7 skipped=3', 'lookups=0 skipped=0')
+        for mode, line in [('0', disabled), ('1', row()), ('verify', row(checks=7))]:
+            for index in ('1', 'verify'):
+                log = line + empty + end
+                if index == 'verify':
+                    log = log.replace('skipped=3 verified=0', 'skipped=3 verified=7')
+                stats = analyze(log, 20, 21, effect_index=index, effect_hints=mode)['effect_history']
+                self.assertEqual(stats, analyze(log, 20, 21)['effect_history'])
+                self.assertEqual(stats['samples'], 2)
+                self.assertEqual((stats['hints'], stats['hint_hits'], stats['hint_checks'], stats['prefetched']),
+                                 (0, 0, 0, 0) if mode == '0' else (7, 4, 7 if mode == 'verify' else 0, 10))
+        self.assertNotIn('hints', analyze(indexed + '\n' + end, 20, 21, effect_index='1')['effect_history'])
+        for mode, rows in (
+            ('0', indexed + '\n'), ('0', row()), ('0', row(0, 0, 0, 1)),
+            ('1', row(checks=7)), ('1', row(hits=8)), ('1', row(hints=6)), ('1', disabled + row()),
+            ('1', row(hits=0) + row().replace('sync=20', 'sync=19')), ('1', row(prefetched=0)),
+            ('verify', row(checks=4)), ('verify', row(checks=7) + row()),
+            ('verify', row(checks=7) + 'Fork effect hint mismatch sync=1\n'),
+            (None, row().replace('hint_hits=4', '')), (None, row() + indexed + '\n'),
+            (None, row(hits=8)), (None, row(checks=6)), (None, row().replace('hints=7', 'hints=7 hints=7')),
+        ):
+            with self.subTest(mode=mode, rows=rows), self.assertRaises(ValueError):
+                analyze(rows + end, 20, 21, effect_index='1', effect_hints=mode)
+        for index, hints in [(None, '0'), ('0', '1'), ('1', 'bad')]:
+            with self.assertRaises(ValueError):
+                analyze(row() + end, 20, 21, effect_index=index, effect_hints=hints)
+
+    def test_effect_hint_cli(self):
+        import io
+        from contextlib import redirect_stderr
+        from test_battle_distribution import parse_args
+        self.assertIsNone(parse_args(['game', 'orders']).effect_hints)
+        flags = ['--effect-frames', '--work-profile']
+        for mode in ('0', '1', 'verify'):
+            args = ['game', 'orders', '--effect-hints', mode]
+            for index in ('1', 'verify'):
+                self.assertEqual(parse_args(args + flags + ['--effect-index', index]).effect_hints, mode)
+            for extra in (flags, flags + ['--effect-index', '0'], ['--effect-index', '1', '--effect-frames'],
+                          ['--effect-index', 'verify', '--work-profile']):
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    parse_args(args + extra)
+
     def test_fleet_worker_backend(self):
         import io
         from contextlib import redirect_stderr

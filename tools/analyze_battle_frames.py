@@ -284,6 +284,7 @@ DRAW_BREAKDOWN = frozenset(PRIMITIVE_TOTALS + tuple(
     key for span in DRAW_SPANS for key in (span, span + '_calls')))
 EFFECT_FIELDS = ('draws', 'matched', 'changed', 'captured', 'overflow', 'submitted', 'previous')
 INDEX_FIELDS = ('lookups', 'skipped', 'verified')
+HINT_FIELDS = ('hints', 'hint_hits', 'hint_checks', 'prefetched')
 INDEX_MODES = ('0', '1', 'verify')
 
 
@@ -321,9 +322,10 @@ def _check_draw(row):
         raise ValueError(f'Invalid depth bucket counters at {sync}')
 
 
-def _effect_history(rows, mode):
-    indexed = mode is not None or any(key in row for row in rows for key in INDEX_FIELDS)
-    fields = EFFECT_FIELDS + (INDEX_FIELDS if indexed else ())
+def _effect_history(rows, mode, hint_mode=None):
+    hinted = hint_mode is not None or any(key in row for row in rows for key in HINT_FIELDS)
+    indexed = hinted or mode is not None or any(key in row for row in rows for key in INDEX_FIELDS)
+    fields = EFFECT_FIELDS + (INDEX_FIELDS if indexed else ()) + (HINT_FIELDS if hinted else ())
     totals = dict.fromkeys(fields, 0)
     for row in rows:
         if not totals.keys() <= row.keys() or (indexed and 'work' not in row):
@@ -334,16 +336,31 @@ def _effect_history(rows, mode):
                     or (mode == '0' and row['skipped'])
                     or (mode is not None and row['verified'] != (lookups if mode == 'verify' else 0))):
                 raise ValueError(f'Invalid effect index counters at {row["sync"]}')
+        if hinted:
+            # Ambiguous entries can be direct hits. Prefetches refer to sorted
+            # inputs, including particles for which no previous lookup is due.
+            hints = row['hints']
+            if (hints not in (0, lookups) or row['hint_hits'] > hints or row['hint_checks'] not in (0, hints)
+                    or (hint_mode == '0' and any(row[key] for key in HINT_FIELDS))
+                    or (hint_mode in ('1', 'verify') and hints != lookups)
+                    or (hint_mode is not None and row['hint_checks'] != (hints if hint_mode == 'verify' else 0))):
+                raise ValueError(f'Invalid effect hint counters at {row["sync"]}')
         for key in fields:
             totals[key] += row[key]
     if mode is not None and (not totals['lookups'] or (mode != '0' and not totals['skipped'])):
         raise ValueError('No measured effect index coverage')
+    if hint_mode in ('1', 'verify') and (not totals['hint_hits'] or not totals['prefetched']):
+        raise ValueError('No measured effect hint coverage')
     return dict(samples=len(rows), **totals)
 
 
-def analyze(log, start, stop, *, effect_index=None):
+def analyze(log, start, stop, *, effect_index=None, effect_hints=None):
     if effect_index is not None and effect_index not in INDEX_MODES:
         raise ValueError('Invalid effect index mode')
+    if effect_hints is not None and (effect_hints not in INDEX_MODES or effect_index not in ('1', 'verify')):
+        raise ValueError('Effect hints require a valid mode and an active effect index')
+    if 'Fork effect hint mismatch' in log or 'Fork effect hints mismatch' in log:
+        raise ValueError('Effect hint mismatch')
     if 'Fork effect index mismatch' in log:
         raise ValueError('Effect index mismatch')
     from analyze_frame_overlap import FRAME, TICK
@@ -467,7 +484,7 @@ def analyze(log, start, stop, *, effect_index=None):
     if effects:
         report['effects'] = workload(effects)
     if centers or effect_index is not None:
-        report['effect_history'] = _effect_history(centers, effect_index)
+        report['effect_history'] = _effect_history(centers, effect_index, effect_hints)
     if streams:
         report['particle_stream'] = dict(samples=len(streams), **{
             key: sum(p[key] for p in streams)

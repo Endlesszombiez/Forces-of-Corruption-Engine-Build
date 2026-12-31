@@ -18,12 +18,15 @@ using Clock=std::chrono::steady_clock;
 struct Packet {
     static constexpr unsigned Limit=262144, Slots=2*Limit, PageSize=4096;
     static_assert(std::has_single_bit(Limit) && Limit%PageSize==0);
-    struct Sample { Id id; Point point; };
+    static constexpr unsigned Buckets=1u<<16;
+    struct Sample { Id id; Point point; std::uint16_t bucket; };
+    static_assert(sizeof(Sample)==24 && offsetof(Sample,bucket)==20);
     // Retain the high-water allocation only until the timeline drains.
     // The producer never relocates or copies samples as the scene grows.
     struct Storage {
         std::unique_ptr<Sample[]> pages[Limit/PageSize];
         std::unique_ptr<unsigned[]> indices;
+        std::unique_ptr<std::uint32_t[]> direct;
         unsigned capacity=0;
         const Sample& At(unsigned i) const noexcept {
             return pages[i/PageSize][i%PageSize];
@@ -34,16 +37,18 @@ struct Packet {
     unsigned tick=0,count=0,overflow=0;
     unsigned mask=0;
     Id largest=0;
+    bool hints=false;
     Clock::time_point start{},end{};
     bool Open(Id generation,unsigned step) noexcept {
         if (!data) data.reset(new(std::nothrow) Storage);
         count=overflow=mask=0;
         largest=0;
+        hints=false;
         epoch=generation;
         tick=step;
         return data!=nullptr;
     }
-    bool Append(Id id,Point p) noexcept {
+    bool Append(Id id,Point p,unsigned bucket=0) noexcept {
         // Once a page fails, drop the rest without retrying each draw.
         if (overflow || count>=Limit || !id || !data) {++overflow;return false;}
         auto& page=data->pages[count/PageSize];
@@ -51,7 +56,7 @@ struct Packet {
             page.reset(new(std::nothrow) Sample[PageSize]);
             if (!page) {++overflow;return false;}
         }
-        page[count%PageSize]={id,p};
+        page[count%PageSize]={id,p,std::uint16_t(bucket)};
         ++count;
         return true;
     }
@@ -79,6 +84,11 @@ struct Packet {
             data->capacity=size;
         }
         std::memset(data->indices.get(),0,size*sizeof(unsigned));
+        // Only the worker allocates and fills this optional directory.
+        // A missing allocation leaves the complete filtered index available.
+        if (hints && !data->direct) data->direct.reset(new(std::nothrow) std::uint32_t[Buckets]);
+        auto* direct=hints ? data->direct.get() : nullptr;
+        if (direct) std::memset(direct,0,Buckets*sizeof(*direct));
         for (unsigned i=0;i<count;++i) {
             const auto& s=data->At(i);
             if (s.id>largest) largest=s.id;
@@ -90,10 +100,16 @@ struct Packet {
                 const auto& first=data->At((link&IndexMask)-1);
                 if (first.id==s.id) {
                     if (!(first.point==s.point)) link|=Ambiguous;
+                    // An identity must always have one owner bucket. Avoid
+                    // stale ambiguity flags on inconsistent producer input.
+                    if (first.bucket!=s.bucket) { hints=false; direct=nullptr; }
                     break;
                 }
                 slot=(slot+1)&(size-1);
             }
+            // Reinstall even on A/B/A collisions. Keep A's first point
+            // and any conflict observed in the canonical probe chain.
+            if (direct) direct[s.bucket]=data->indices[slot];
         }
         mask=size-1;
         end=Clock::now();
@@ -112,6 +128,25 @@ struct Packet {
             slot=(slot+1)&mask;
         }
         return nullptr;
+    }
+    void Prefetch_Hint(unsigned bucket) const noexcept {
+        if (Ready() && hints && data->direct)
+            _mm_prefetch(reinterpret_cast<const char*>(data->direct.get()+std::uint16_t(bucket)),_MM_HINT_T0);
+    }
+    const Point* Find_Hinted(Id id,unsigned bucket,bool& hit) const noexcept {
+        hit=false;
+        if (!Ready() || id>largest) return nullptr;
+        if (hints && data->direct) {
+            const auto link=data->direct[std::uint16_t(bucket)];
+            if (link) {
+                const auto& first=data->At((link&IndexMask)-1);
+                if (first.id==id) {
+                    hit=true;
+                    return link&Ambiguous ? nullptr : &first.point;
+                }
+            }
+        }
+        return Find<true>(id);
     }
 };
 

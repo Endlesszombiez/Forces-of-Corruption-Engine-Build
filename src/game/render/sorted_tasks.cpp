@@ -565,7 +565,6 @@ static std::uint64_t Draw_Depth_Bucket(void* self, void* list, Scene_Depth_Work*
     auto* input=static_cast<Sort_List_XR*>(list);
     auto* entries=engine::graphics::Postprocess_Pending<Sort_Entry_XR*>();
     Clear_Task_Scratch<Sort_Entry_XR*> clear_scratch{entries};
-    Sort_Entry_XR* entry;
     const float x=camera->X,y=camera->Y,z=camera->Z;
     const bool projected=camera->Projection!=0;
     const bool pending=depth && depth->Captured(pass);
@@ -579,7 +578,7 @@ static std::uint64_t Draw_Depth_Bucket(void* self, void* list, Scene_Depth_Work*
         }
     };
     for(auto* node=input->Sentinel.Next;node!=&input->Sentinel;node=node->Next) {
-        entry=node->Value;
+        auto* entry=node->Value;
         if (!pending) distance(entry);
         foundation::Append_Qword(entries,reinterpret_cast<std::uintptr_t>(entry));
     }
@@ -593,16 +592,25 @@ static std::uint64_t Draw_Depth_Bucket(void* self, void* list, Scene_Depth_Work*
     // A device barrier can submit any complete prefix immediately.
     frames::Transparent_Pass stream(pass);
     programs::Bucket programs(pass);
-    for(std::uint32_t i=0;i<static_cast<std::uint64_t>(entries->Last-entries->First);++i) {
-        entry=entries->First[i];
-        // Signature from call site 0x1401819ca: RCX=entry,RDX=self.
-        reinterpret_cast<void(*)(void*,void*)>(entry->Vtable[2])(entry,self);
-        entry=entries->First[i];
-        if(entry) {
-            // Slot 0 deleting destructor; 0x1401819e8, EDX=1, R8=entry.
-            reinterpret_cast<void*(*)(void*,std::uint32_t,void*)>(entry->Vtable[0])(entry,1,entry);
+    // Select instrumentation once per bucket. Charge the post-call reload
+    // and possible deletion to the original slot 2, even if it changed the slot.
+    const auto submit=[&](auto begin) {
+        for(std::uint32_t i=0;i<static_cast<std::uint64_t>(entries->Last-entries->First);++i) {
+            auto* entry=entries->First[i];
+            auto* callback=entry->Vtable[2];
+            [[maybe_unused]] const auto owner=begin(callback);
+            // Signature from call site 0x1401819ca: RCX=entry,RDX=self.
+            reinterpret_cast<void(*)(void*,void*)>(callback)(entry,self);
+            entry=entries->First[i];
+            if(entry) {
+                // Slot 0 deleting destructor; 0x1401819e8, EDX=1, R8=entry.
+                reinterpret_cast<void*(*)(void*,std::uint32_t,void*)>(entry->Vtable[0])(entry,1,entry);
+            }
         }
-    }
+    };
+    if (auto* owners=timer ? timer->Owners() : nullptr)
+        submit([owners](void* fn) { return Draw_Profile::Depth_Owners::Span(*owners,fn); });
+    else submit([](void*) { return 0; });
     const auto count=static_cast<std::uint64_t>(entries->Last-entries->First);
     if(count) entries->Last=entries->First;
     return count;

@@ -566,7 +566,8 @@ def play(exe, folder, args, workers, warm):
                 'Catch-up needs normal local fixed steps with scheduled draws')
         env['EAW_FORK_CATCH_UP'] = '1'
     for name in ('laser_frames', 'threat_terms', 'type_index', 'aim', 'threat_cells', 'collision_walk',
-                 'placement_region', 'placement_rays', 'particle_slots', 'particle_stream', 'effect_index', 'collect'):
+                 'placement_region', 'placement_rays', 'particle_slots', 'particle_stream',
+                 'effect_index', 'effect_hints', 'collect'):
         value = getattr(args, name, None)
         if value is not None:
             env['EAW_FORK_' + name.upper()] = value
@@ -679,7 +680,7 @@ def play(exe, folder, args, workers, warm):
     if args.cpu:
         (folder / 'cpu.json').write_text(json.dumps(cpu_rows, indent=2) + '\n')
     require('Fork placement mismatch' not in raw, 'Reinforcement placement mismatch')
-    stats = analyze(raw, 500, args.stop, effect_index=args.effect_index)
+    stats = analyze(raw, 500, args.stop, effect_index=args.effect_index, effect_hints=args.effect_hints)
     if args.dxvk_replay:
         stats['dxvk_replay'] = verify_dxvk_replay(raw, driver_log.read_text(errors='replace'), fleet=True)
         print('Vulkan gameplay presentations', stats['dxvk_replay'], flush=True)
@@ -940,6 +941,8 @@ def build_parser():
                         help='Reuse validated child slots during hierarchy collection')
     parser.add_argument('--effect-index', choices=INDEX_MODES,
                         help='Measure effect history lookups and validate the selected index mode')
+    parser.add_argument('--effect-hints', choices=INDEX_MODES,
+                        help='Measure direct effect history hits and sorted input prefetches')
     parser.add_argument('--threat-terms', choices=('1', 'verify', 'reference', 'profile'))
     parser.add_argument('--type-index', choices=('verify', '1'))
     parser.add_argument('--draw-clock', action='store_true')
@@ -974,6 +977,8 @@ def parse_args(argv=None):
         parser.error('--collect requires --rigid-frames and --work-profile')
     if args.effect_index is not None and not (args.effect_frames and args.work_profile):
         parser.error('--effect-index requires --effect-frames and --work-profile')
+    if args.effect_hints is not None and args.effect_index not in ('1', 'verify'):
+        parser.error('--effect-hints requires --effect-index 1 or verify')
     if args.placement_rays is not None and (not args.work_profile or args.stop < max(DEFAULT_TICKS)):
         parser.error(f'--placement-rays requires --work-profile and --stop >= {max(DEFAULT_TICKS)}')
     if args.aim_pose and (args.aim not in ('arc', 'verify') or not args.work_profile):
@@ -1036,7 +1041,8 @@ def main():
             (folder / 'case.json').write_text(json.dumps(dict(exe=sha, overrides=files, orders=digest(args.orders),
                 count=args.count, spawn_contract=args.spawn_contract, workers=workers, d3d9=args.d3d9,
                 dxvk_replay=args.dxvk_replay, fast=args.fast, cap=args.cap, probe=args.probe,
-                warm=bool(warm), laser_frames=args.laser_frames, effect_frames=args.effect_frames, effect_index=args.effect_index, collect=args.collect,
+                warm=bool(warm), laser_frames=args.laser_frames, effect_frames=args.effect_frames,
+                effect_index=args.effect_index, effect_hints=args.effect_hints, collect=args.collect,
                 fixed_step=args.fixed_step, rigid_frames=args.rigid_frames, motion_probe=args.motion_probe, reference_pacing=args.reference_pacing,
                 async_depth=args.async_depth, shader_packets=args.shader_packets, mesh_submit=args.mesh_submit,
                 frame_replay=args.frame_replay, scene_reuse=args.scene_reuse, transform_reduction=args.transform_reduction,

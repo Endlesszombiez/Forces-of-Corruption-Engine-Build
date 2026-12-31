@@ -1605,6 +1605,9 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                     const auto effect_index=effect_frames && engine::development::Background() ?
                         engine::development::Environment("EAW_FORK_EFFECT_INDEX") : "";
                     const unsigned effect_index_mode=effect_index=="verify" ? 2u : effect_index=="1" ? 1u : 0u;
+                    const auto effect_hints=effect_index_mode ?
+                        engine::development::Environment("EAW_FORK_EFFECT_HINTS") : "";
+                    const unsigned effect_hint_mode=effect_hints=="verify" ? 2u : effect_hints=="1" ? 1u : 0u;
                     std::unique_ptr<engine::simulation::Registry_Work> registry;
                     if (engine::development::Background()) {
                         const auto option=engine::development::Environment("EAW_FORK_TYPE_INDEX");
@@ -1986,7 +1989,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                     current_frame,alpha,laser_mode,camera_frames);
                                 engine::graphics::effects::Frame centers(
                                     effect_frames && engine::graphics::rigid::fraction>=0,
-                                    engine::graphics::rigid::epoch,current_frame,effect_index_mode);
+                                    engine::graphics::rigid::epoch,current_frame,effect_index_mode,effect_hint_mode);
                                 // A verified cosmetic loop leaves gameplay and event timing alone.
                                 // Decode stays on the owner. A captured update owns its pixels
                                 // or fences the prefix before a direct write. All other movies

@@ -54,6 +54,69 @@ static void Check_Filter() {
     }
 }
 
+static void Check_Hints() {
+    static_assert(Packet::Buckets==Identity::Size && sizeof(Packet::Sample)==24);
+    Packet packet;
+    constexpr Id a=23,b=a+(Id{1}<<48),maximum=~Id{};
+    constexpr unsigned last=Packet::Buckets-1;
+    const auto check=[&](Id id,unsigned bucket,bool expected_hit,const Point* expected) {
+        bool hit=!expected_hit;
+        packet.Prefetch_Hint(bucket);
+        assert(packet.Find_Hinted(id,bucket,hit)==expected && hit==expected_hit);
+        assert(packet.Find<true>(id)==expected && packet.Find(id)==expected);
+    };
+    check(a,0,false,nullptr);
+    assert(packet.Open(7,1) && !packet.hints);
+    packet.hints=true;
+    // A/B/A all share a direct bucket and the low 48 token bits.
+    // The last A must still return the first sample, not the last one.
+    assert(packet.Append(a,{{1,2,3}},last));
+    assert(packet.Append(b,{{4,5,6}},last));
+    assert(packet.Append(a,{{1,2,3}},last));
+    assert(packet.Append(maximum,{{7,8,9}},0));
+    packet.Prepare();
+    assert(packet.Ready() && packet.data->direct);
+    check(a,last,true,&packet.data->At(0).point);
+    check(b,last,false,&packet.data->At(1).point);
+    check(a,1,false,&packet.data->At(0).point);
+    check(a+(Id{2}<<48),last,false,nullptr);
+    check(maximum,0,true,&packet.data->At(3).point);
+
+    // Reopening immediately hides all old entries. Shrinking must also
+    // clear buckets that receive no writes in the new frame.
+    assert(packet.Open(7,2) && !packet.hints);
+    packet.hints=true;
+    check(maximum,0,false,nullptr);
+    assert(packet.Append(maximum,{},last));
+    packet.Prepare();
+    check(maximum,last,true,&packet.data->At(0).point);
+    check(maximum,0,false,&packet.data->At(0).point);
+    assert(!packet.data->direct[0]);
+
+    assert(packet.Open(7,3));
+    packet.hints=true;
+    assert(packet.Append(a,{},1) && packet.Append(b,{},1));
+    assert(packet.Append(a,{{1,0,0}},1) && packet.Append(a,{},1));
+    packet.Prepare();
+    check(a,1,true,nullptr);
+    check(b,1,false,&packet.data->At(1).point);
+    check(b+1,1,false,nullptr);
+    // Simulate unavailable optional storage without failing the actual index.
+    packet.data->direct.reset();
+    check(a,1,false,nullptr);
+    check(b,1,false,&packet.data->At(1).point);
+
+    assert(packet.Open(7,4));
+    packet.hints=true;
+    assert(packet.Append(a,{},1) && packet.Append(a,{{1,0,0}},2));
+    packet.Prepare();
+    check(a,1,false,nullptr);
+    check(a,2,false,nullptr);
+    assert(packet.Open(7,5) && !packet.hints && packet.Append(a,{},1));
+    packet.Prepare();
+    check(a,1,false,&packet.data->At(0).point);
+}
+
 static void Check_Pages() {
     // TR72 drew 141765 centers at sync 709. Use distinct full-width IDs so
     // that no truncation or deduplication can make the index fit by accident.
@@ -105,13 +168,18 @@ static void Check_Pages() {
     assert(!packet.Find(b) && !packet.Find(base+peak));
 
     assert(packet.Open(8,711));
-    for (unsigned i=1;i<=Packet::Limit;++i) assert(packet.Append(i,{}));
+    packet.hints=true;
+    for (unsigned i=1;i<=Packet::Limit;++i) assert(packet.Append(i,{},i%Packet::Buckets));
     packet.Prepare();
+    bool hit=false;
+    assert(packet.Find_Hinted(Packet::Limit,0,hit)==&packet.data->At(Packet::Limit-1).point && hit);
+    assert(packet.Find_Hinted(Packet::Buckets,0,hit)==&packet.data->At(Packet::Buckets-1).point && !hit);
     assert(packet.Find<true>(Packet::Limit)==&packet.data->At(Packet::Limit-1).point);
     assert(!packet.Find<true>(Packet::Limit+1));
     assert(!packet.Append(1,{}) && !packet.Append(2,{}) && packet.overflow==2);
     packet.Prepare();
     assert(!packet.Ready() && !packet.Find(1));
+    assert(!packet.Find_Hinted(Packet::Limit,0,hit) && !hit);
     assert(packet.Open(8,712) && packet.Append(9,{}));
     assert(!packet.Append(0,{}) && !packet.Append(10,{}));
     packet.Prepare();
@@ -123,6 +191,7 @@ static void Check_Pages() {
 
 int main() {
     Check_Filter();
+    Check_Hints();
     Check_Pages();
     auto ids=std::make_unique<Identity>();
     int record,emitter;
