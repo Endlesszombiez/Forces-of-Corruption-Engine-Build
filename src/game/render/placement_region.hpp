@@ -67,10 +67,9 @@ class Placement_Region {
     unsigned batches = 0;
     float rings = 12;
     bool disabled = false;
-public:
-    const Node* Select(Cull_Query_Owner& owner, const float boxes[4][6],
-                       const float* origin, float step) noexcept {
-        if (disabled || ++batches <= 8) return owner.Root;
+    template<class Covered>
+    const Node* Select_Region(Cull_Query_Owner& owner, const float* first,
+                              const float* origin, float step, Covered covered) noexcept {
         if (!index) {
             index.reset(new (std::nothrow) Index);
             if (!index) { disabled = true; return owner.Root; }
@@ -82,9 +81,7 @@ public:
             return owner.Root;
         }
         if (region.root) {
-            bool covered = true;
-            for (unsigned i = 0; i < 4; ++i) covered &= region.Covers(boxes[i]);
-            if (covered) return region.root;
+            if (covered(region)) return region.root;
             rings *= 2;
         }
         for (unsigned i = 0; i < 2; ++i) {
@@ -92,19 +89,35 @@ public:
             region.high[i] = origin[i] + step*rings;
             region.extent[i] = step;
         }
-        region.low[2] = region.high[2] = boxes[0][2];
-        region.extent[2] = boxes[0][5];
+        region.low[2] = region.high[2] = first[2];
+        region.extent[2] = first[5];
         region.used = region.count = 0;
         region.source = &owner;
         region.epoch = Cull_Mutation;
-        for (unsigned i = 0; i < 4; ++i) {
-            if (!region.Covers(boxes[i])) { disabled = true; return owner.Root; }
-        }
+        if (!covered(region)) { disabled = true; return owner.Root; }
         if (!region.Copy(owner.Root, region.root) || !region.root || region.root == owner.Root) {
             disabled = true;
             return owner.Root;
         }
         return region.root;
+    }
+public:
+    const Node* Select(Cull_Query_Owner& owner, const float boxes[4][6],
+                       const float* origin, float step) noexcept {
+        if (disabled || ++batches <= 8) return owner.Root;
+        return Select_Region(owner,boxes[0],origin,step,[&](const Index& region) {
+            for (unsigned i=0;i<4;++i) if (!region.Covers(boxes[i])) return false;
+            return true;
+        });
+    }
+    const Node* Select_Rays(Cull_Query_Owner& owner, const float (&boxes)[8][17][6],
+                            const float* origin, float step) noexcept {
+        if (disabled) return owner.Root;
+        return Select_Region(owner,boxes[0][0],origin,step,[&](const Index& region) {
+            for (const auto& ring:boxes)
+                for (const auto& box:ring) if (!region.Covers(box)) return false;
+            return true;
+        });
     }
 };
 }

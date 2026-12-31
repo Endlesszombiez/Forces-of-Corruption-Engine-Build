@@ -1,5 +1,9 @@
 #include "game/application/development_session.hpp"
 #include "game/render/placement_region.hpp"
+#include "game/render/placement_rays.hpp"
+#include <bit>
+#include <cstdio>
+#include <cstdlib>
 #include "game/simulation/work_profile.hpp"
 #include "game/production/saved_queue.hpp"
 #include "game/production/construction_record.hpp"
@@ -909,12 +913,20 @@ static_assert(sizeof(Box_ZA)==0x18);
 }
 namespace leaf {
 void Find_Free_Position_ZA(void* self,const float* position,float* output,void* type,float radius,float angle,void* excluded){
-    output[0]=0;output[1]=0;output[2]=0;if(!type)return;auto* p=static_cast<Position_Search_ZA*>(self);
+    using Profile=engine::simulation::Work_Profile;
+    unsigned attempts=0;
+    auto record=[&](unsigned outcome) {
+        if (!Profile::Enabled()) return;
+        Profile::Placement(attempts);
+        Profile::Placement(outcome);
+        for (int i=0;i<3;++i) Profile::Placement(std::bit_cast<unsigned>(output[i]));
+    };
+    output[0]=0;output[1]=0;output[2]=0;if(!type){record(0);return;}auto* p=static_cast<Position_Search_ZA*>(self);
     // Signature from call site 0x1402a96b5: incoming rdx/r8/r9 survive to the first mode query.
     bool space=Virtual_ZA<28,std::int32_t>(p->Mode,position,output,type)==2;
     void* mode=*engine::modes::Manager_Field<void*,0x38>();std::int32_t mode_id=mode?Virtual_ZA<28,std::int32_t>(mode):*engine::modes::Manager_Field<std::int32_t,0x1c>();
     void* model=Get_Type_Model_YP(type,mode_id,nullptr);
-    if(!model||(space&&static_cast<Collision_Type_ZA*>(type)->Kind==0x20)){std::memcpy(output,position,12);return;}
+    if(!model||(space&&static_cast<Collision_Type_ZA*>(type)->Kind==0x20)){std::memcpy(output,position,12);record(1);return;}
     Box_ZA bounds;
     // Signature from call site 0x1402a9768: rcx receiver,rdx points to the 24-byte bounds local.
     Virtual_ZA<11,void>(model,&bounds);
@@ -924,7 +936,7 @@ void Find_Free_Position_ZA(void* self,const float* position,float* output,void* 
     const float abs_x=static_cast<float>(foundation::Absolute(static_cast<double>(high[0]-low[0])));
     const float chosen=abs_y>abs_x?high[1]-low[1]:high[0]-low[0];
     const float step=static_cast<float>(foundation::Absolute(static_cast<double>(chosen)))*1.2f;
-    if(!(radius>0.0f))return;const float end=angle+360.0f;
+    if(!(radius>0.0f)){record(0);return;}const float end=angle+360.0f;
     struct Direction { float cosine, sine; };
     struct Candidate { float x,y,z; Box_ZA box; };
     Direction directions[17];
@@ -935,6 +947,17 @@ void Find_Free_Position_ZA(void* self,const float* position,float* output,void* 
     const bool fused = batch && foundation::Fused_Trigonometry_Enabled();
     engine::graphics::Box_Batch queries;
     engine::graphics::Placement_Region region;
+    static const auto mode_rays=[] {
+        if (!engine::development::Background()) return 0;
+        const auto setting=engine::development::Environment("EAW_FORK_PLACEMENT_RAYS");
+        return setting=="1" ? 1 : setting=="verify" ? 2 : 0;
+    }();
+    engine::graphics::Placement_Rays rays;
+    bool try_rays=mode_rays && batch && std::isfinite(step) && step>0;
+    // Sample sparsely so the clocks do not dominate small placement tests.
+    // A prime stride avoids locking onto the 17-angle or 136-query period.
+    unsigned sample_index=0;
+    const bool profile=Profile::Enabled();
     static const bool local = !engine::development::Background() ||
         engine::development::Environment("EAW_FORK_PLACEMENT_REGION") != "0";
     for(float distance=0.0f;distance<radius;distance+=step){
@@ -942,7 +965,7 @@ void Find_Free_Position_ZA(void* self,const float* position,float* output,void* 
             float z_offset=distance*0.0f;
             // Keep the original repeated angle additions, including the endpoint.
             // Reuse only directions already evaluated at this ordinal in this search.
-            auto candidate = [&](float current, unsigned index) {
+            auto candidate = [&](float current, unsigned index, float dist) {
                 Direction ray;
                 if (batch && index < cached) ray = directions[index];
                 else {
@@ -951,8 +974,8 @@ void Find_Free_Position_ZA(void* self,const float* position,float* output,void* 
                     ray.sine=(bits&0x7f800000)>0x1d000000?foundation::Sine(radians):radians;
                     if (batch && index == cached && cached < 17) directions[cached++] = ray;
                 }
-                const float x=(ray.cosine-ray.sine*0.0f)*distance+position[0];
-                const float y=(ray.cosine*0.0f+ray.sine)*distance+position[1];const float z=z_offset+position[2];
+                const float x=(ray.cosine-ray.sine*0.0f)*dist+position[0];
+                const float y=(ray.cosine*0.0f+ray.sine)*dist+position[1];const float z=z_offset+position[2];
                 Box_ZA box;
                 box.Center[0]=((x+low[0])+(x+high[0]))*0.5f;box.Center[1]=((y+low[1])+(y+high[1]))*0.5f;box.Center[2]=((z+low[2])+(z+high[2]))*0.5f;
                 box.Extent[0]=std::fabs((x+high[0])-(x+low[0]))*0.5f;box.Extent[1]=std::fabs((y+high[1])-(y+low[1]))*0.5f;box.Extent[2]=std::fabs((z+high[2])-(z+low[2]))*0.5f;
@@ -962,9 +985,9 @@ void Find_Free_Position_ZA(void* self,const float* position,float* output,void* 
             for(float current=angle;!(end<current);current+=22.5f,++ordinal){
                 if (batch && ((_mm_getcsr() & ~0x3fu) != controls ||
                               foundation::Fused_Trigonometry_Enabled() != fused)) batch = false;
-                using Profile=engine::simulation::Work_Profile;
+                ++attempts;
                 Profile::Hit(Profile::PlaceAttempts);
-                auto [x,y,z,box] = candidate(current, ordinal);
+                auto [x,y,z,box] = candidate(current, ordinal, distance);
                 void* cell=nullptr;bool valid=space;bool checked=space;
                 if(!space){const auto ix=_mm_cvttss_si32(_mm_set_ss((x+engine::modes::Terrain_Grid().Offset_X) / engine::modes::Terrain_Grid().Cell_Width));
                     const auto iy=_mm_cvttss_si32(_mm_set_ss((y+engine::modes::Terrain_Grid().Offset_Y) / engine::modes::Terrain_Grid().Cell_Height));
@@ -975,13 +998,51 @@ void Find_Free_Position_ZA(void* self,const float* position,float* output,void* 
                         if(cell){checked=true;std::uint32_t result=0;valid=Match_Faction_Mask_UB(cell,&result,nullptr);}
                     }
                 }
+                bool ray_hit=false;
+                const bool sample=profile && ++sample_index==127;
+                if (sample) sample_index=0;
+                auto start=sample ? Profile::Clock::now() : Profile::Clock::time_point{};
+                if (valid && batch && try_rays && cached==17 && distance>step) {
+                    auto& owner=*reinterpret_cast<engine::graphics::Cull_Query_Owner*>(p->Query);
+                    ray_hit=rays.Publish(owner,&box);
+                    if (!ray_hit && !ordinal) {
+                        // Only the broad phase looks ahead. Replay the exact float
+                        // additions and the 17 already evaluated directions. The
+                        // actual query is recomputed and byte-checked on use.
+                        float boxes[8][17][6];
+                        float ahead=distance;
+                        bool complete=true;
+                        for (auto& ring:boxes) {
+                            if (!(ahead<radius)) { complete=false; break; }
+                            for (unsigned i=0;i<17;++i) {
+                                const auto future=candidate(angle,i,ahead);
+                                std::memcpy(ring[i],&future.box,sizeof future.box);
+                            }
+                            ahead+=step;
+                        }
+                        if (complete) {
+                            const auto* root=local ? region.Select_Rays(owner,boxes,position,step) : owner.Root;
+                            ray_hit=rays.Prepare(owner,boxes,root) && rays.Publish(owner,&box);
+                        }
+                        if (!ray_hit) try_rays=false;
+                    }
+                    if (ray_hit && mode_rays==2) {
+                        if (!rays.Verify(owner,&box)) {
+                            std::fprintf(stderr,"Fork placement mismatch attempt=%u ordinal=%u\n",attempts,ordinal);
+                            std::fflush(stderr);
+                            std::abort();
+                        }
+                        Profile::Hit(Profile::PlaceVerified);
+                    }
+                }
+                Profile::Hit(ray_hit ? Profile::PlaceRays : Profile::PlaceFallback);
                 if(valid){
                     // Keep the origin and first ring cheap. Later rings reuse four
                     // adjacent angles from that ring. Only the broad phase looks
                     // ahead. Every attempted candidate still publishes its own list
                     // and runs the model callbacks in the original order.
-                    bool published = false;
-                    if (batch && distance > step) {
+                    bool published = ray_hit;
+                    if (!published && batch && distance > step) {
                         auto& owner = *reinterpret_cast<engine::graphics::Cull_Query_Owner*>(p->Query);
                         published = queries.Publish(owner, &box);
                         if (!published && ordinal < 14 && ordinal + 3 < cached) {
@@ -990,7 +1051,7 @@ void Find_Free_Position_ZA(void* self,const float* position,float* output,void* 
                             float ahead = current;
                             for (unsigned lane = 1; lane < 4; ++lane) {
                                 ahead += 22.5f;
-                                const auto other = candidate(ahead, ordinal + lane);
+                                const auto other = candidate(ahead, ordinal + lane, distance);
                                 std::memcpy(boxes[lane], &other.box, sizeof other.box);
                             }
                             const auto* root = local ? region.Select(owner, boxes, position, step) : owner.Root;
@@ -999,23 +1060,32 @@ void Find_Free_Position_ZA(void* self,const float* position,float* output,void* 
                         }
                     }
                     if (!published) Query_Spatial_Bounds_VW(p->Query,&box);
+                    if (sample) Profile::Add(Profile::PlaceQuerySample,Profile::Clock::now()-start);
                     bool collision=false;
                     for(auto* node=p->Query->First;node;node=node->Next){
                         auto* object=node->Object_Link?reinterpret_cast<Collision_Object_ZA*>(static_cast<std::uint8_t*>(node->Object_Link)-0x28):nullptr;
                         if(!object||(object->Flags&2)||object->Type->Flag3B||object->Type->Flag3E||object==excluded||object->Flag368!=255||object->Flag346!=255||object->Flag33A!=255||object->Type->Kind==0x20||!object->Model)continue;
                         Profile::Hit(Profile::PlaceBounds);
+                        if (sample) start=Profile::Clock::now();
                         Box_ZA other;ModelClass_World_Bounds_OV(object->Model,&other);
+                        if (sample) {
+                            Profile::Add(Profile::PlaceBoundsSample,Profile::Clock::now()-start);
+                            start=Profile::Clock::now();
+                        }
                         // Original compares z center to itself. COMISS/JA treats unordered x/y as overlapping.
-                        if(!(std::fabs(other.Center[0]-box.Center[0])>other.Extent[0]+box.Extent[0])&&!(std::fabs(other.Center[1]-box.Center[1])>other.Extent[1]+box.Extent[1])&&!(std::fabs(box.Center[2]-box.Center[2])>other.Extent[2]+box.Extent[2])){collision=true;break;}
+                        collision=!(std::fabs(other.Center[0]-box.Center[0])>other.Extent[0]+box.Extent[0])&&!(std::fabs(other.Center[1]-box.Center[1])>other.Extent[1]+box.Extent[1])&&!(std::fabs(box.Center[2]-box.Center[2])>other.Extent[2]+box.Extent[2]);
+                        if (sample) Profile::Add(Profile::PlaceTestSample,Profile::Clock::now()-start);
+                        if (collision) break;
                     }
                     if(!collision){output[2]=z;output[0]=x;output[1]=y;
-                        if(Virtual_ZA<28,std::int32_t>(p->Mode)==1&&p->Mode){auto* terrain=static_cast<Terrain_Mode_ZA*>(p->Mode);if(terrain->Terrain)output[2]=Terrain_Bilinear_Height_CE(terrain->Terrain,output[0],output[1]);}return;
+                        if(Virtual_ZA<28,std::int32_t>(p->Mode)==1&&p->Mode){auto* terrain=static_cast<Terrain_Mode_ZA*>(p->Mode);if(terrain->Terrain)output[2]=Terrain_Bilinear_Height_CE(terrain->Terrain,output[0],output[1]);}record(2);return;
                     }
                 }
                 if(checked&&distance==0.0f)break;
             }
         }
     }
+    record(0);
 }
 REIMPL_REPLACE(0x1402a9670,leaf::Find_Free_Position_ZA);
 }

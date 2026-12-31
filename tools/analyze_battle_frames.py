@@ -315,6 +315,7 @@ def analyze(log, start, stop):
         elif line.startswith('Fork work sync='):
             row = {k: int(v) for k, v in re.findall(r'(\w+)=(\d+)', line)}
             if start <= row['sync'] <= stop:
+                row.pop('place_digest', None)
                 row.pop('aim_digest', None)  # Ordered identities have no meaningful mean or peak.
                 costs.append(row)
         elif line.startswith(('Fork population sync=', 'Fork active effects sync=')):

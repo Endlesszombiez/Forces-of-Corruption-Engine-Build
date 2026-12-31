@@ -9,18 +9,15 @@ namespace engine::graphics {
 // move entries, even when the cull tree's relocation count doesn't change.
 inline thread_local std::uint64_t Cull_Mutation = 0;
 
-class Box_Batch {
-    static constexpr unsigned Width = 4, Capacity = 96;
-    struct Lane {
-        float Box[6];
-        unsigned Count;
-        Cull_Query_Entry* Entries[Capacity];
-    };
-    Lane lanes[Width];
+struct Box_Packet {
     __m128 centers[3], extents[3];
-    const Cull_Query_Owner* source;
-    std::uint64_t epoch;
-    unsigned next = Width;
+
+    void Load(const float* a,const float* b,const float* c,const float* d) noexcept {
+        for (unsigned i=0;i<3;++i) {
+            centers[i]=_mm_setr_ps(a[i],b[i],c[i],d[i]);
+            extents[i]=_mm_setr_ps(a[i+3],b[i+3],c[i+3],d[i+3]);
+        }
+    }
 
     // Each SIMD lane is a different query against the same tree node.
     // Only strict ordered separation rejects a lane. Containment also
@@ -42,6 +39,19 @@ class Box_Batch {
         if constexpr (Node) inside |= remaining & unsigned(_mm_movemask_ps(contained));
         return inside | remaining;
     }
+};
+
+class Box_Batch : private Box_Packet {
+    static constexpr unsigned Width = 4, Capacity = 96;
+    struct Lane {
+        float Box[6];
+        unsigned Count;
+        Cull_Query_Entry* Entries[Capacity];
+    };
+    Lane lanes[Width];
+    const Cull_Query_Owner* source;
+    std::uint64_t epoch;
+    unsigned next = Width;
 
     bool Visit(const Cull_Query_Node& node, unsigned active, unsigned inside) noexcept {
         if (node.Entries.First == node.Entries.Last && !node.Left && !node.Right) return true;
@@ -70,10 +80,7 @@ public:
             lanes[i].Count = 0;
             std::memcpy(lanes[i].Box, boxes[i], sizeof lanes[i].Box);
         }
-        for (unsigned i = 0; i < 3; ++i) {
-            centers[i] = _mm_setr_ps(boxes[0][i], boxes[1][i], boxes[2][i], boxes[3][i]);
-            extents[i] = _mm_setr_ps(boxes[0][i+3], boxes[1][i+3], boxes[2][i+3], boxes[3][i+3]);
-        }
+        Load(boxes[0],boxes[1],boxes[2],boxes[3]);
         if (!Visit(root ? *root : *owner.Root, 15, 0)) return false;
         source = &owner;
         epoch = Cull_Mutation;

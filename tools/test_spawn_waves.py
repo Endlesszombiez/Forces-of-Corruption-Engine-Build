@@ -1,5 +1,5 @@
 """Offline unit tests for tools/analyze_spawn_waves.py."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 from pathlib import Path
@@ -115,7 +115,65 @@ def default_wave_log():
     )
 
 
+def placement_row(sync, rays=0, verified=0, fallback=0, **overrides):
+    fields = dict(place_attempts_calls=rays + fallback, place_rays=0, place_rays_calls=rays,
+                  place_verified=0, place_verified_calls=verified, place_fallback=0,
+                  place_fallback_calls=fallback, place_digest=2**64 - 1)
+    fields.update(overrides)
+    return work_row(sync, **fields)
+
+
 class SpawnWaves(unittest.TestCase):
+    def test_placement_modes_and_digest(self):
+        for mode, rays, verified in [('0', 0, 0), ('1', 2, 0), ('verify', 2, 2)]:
+            log = placement_row(500, rays, verified, 3) + placement_row(501, place_digest=0) + SHUTDOWN
+            report = analyze(log, [500, 501], placement_rays=mode)
+            self.assertEqual(report['by_tick']['500']['place_digest'], 2**64 - 1)
+            self.assertEqual(report['by_tick']['501']['place_digest'], 0)
+            self.assertEqual(report['by_tick']['500']['counts'], report['aggregate']['counts'])
+            self.assertEqual(report['aggregate']['counts'], dict(place_attempts_calls=rays + 3,
+                             place_bounds_calls=0, place_rays_calls=rays, place_verified_calls=verified,
+                             place_fallback_calls=3))
+            self.assertNotIn('place_digest', report['aggregate'])
+
+    def test_placement_rejects_invalid_or_incomplete_receipts(self):
+        for mode, rows in (
+            ('verify', work_row(500)),
+            ('verify', placement_row(500, fallback=1)),
+            ('1', placement_row(500, fallback=1)),
+            ('1', placement_row(500, 1, 1)),
+            ('0', placement_row(500, 1)),
+            ('0', placement_row(500, 0, 1)),
+            ('verify', placement_row(500, 1, 1, place_attempts_calls=2)),
+            ('verify', placement_row(500, 1, 1, place_digest=2**64)),
+            ('verify', placement_row(500, 1, 1, place_digest_calls=0)),
+            ('verify', placement_row(500, 1, 1, place_rays=1)),
+            ('verify', placement_row(500, 1, 1).replace('place_fallback_calls=0 ', '')),
+            ('verify', placement_row(500, 1, 1).replace('place_digest=', 'bogus=')),
+            ('verify', placement_row(500, 1, 1) + 'Fork placement mismatch tick=999\n'),
+            ('invalid', placement_row(500, 1, 1)),
+        ):
+            with self.subTest(mode=mode, rows=rows), self.assertRaises(ValueError):
+                analyze(rows + SHUTDOWN, [500], placement_rays=mode)
+        # A surplus on one wave cannot make up for a missed check on another.
+        for rows in (placement_row(500, 2, 1) + placement_row(501, 1, 2),
+                     placement_row(500, 2, 2, place_attempts_calls=1)
+                     + placement_row(501, 1, 1, place_attempts_calls=2)):
+            with self.assertRaises(ValueError):
+                analyze(rows + SHUTDOWN, [500, 501], placement_rays='verify')
+
+    def test_placement_cli(self):
+        from test_battle_distribution import parse_args as battle_args
+
+        self.assertIsNone(battle_args(['game', 'orders']).placement_rays)
+        for mode in ('0', '1', 'verify'):
+            self.assertEqual(parse_args(['run.log', '--placement-rays', mode]).placement_rays, mode)
+            args = ['game', 'orders', '--placement-rays', mode]
+            self.assertEqual(battle_args(args + ['--work-profile', '--stop', '808']).placement_rays, mode)
+            for extra in ([], ['--work-profile', '--stop', '807']):
+                with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                    battle_args(args + extra)
+
     def test_default_ticks_and_aggregate(self):
         report = analyze(default_wave_log())
         self.assertEqual(report['ticks'], list(DEFAULT_TICKS))

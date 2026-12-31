@@ -16,12 +16,14 @@ public:
         Spatial, ReachTest, CandidatesSeen, CleanChain, DirtyChain, InverseHits, InverseMisses,
         LuaSpawn, SpawnCreate, Construct, InitModel, InitBehaviors, InitScript,
         SpawnAssets, SpawnPlace, SpawnTeam, SpawnPublish, SpawnNeighbors, PlaceAttempts, PlaceBounds,
-        PoseSources, PoseTargets, Count
+        PoseSources, PoseTargets, PlaceRays, PlaceVerified, PlaceFallback,
+        PlaceQuerySample, PlaceBoundsSample, PlaceTestSample, Count
     };
 private:
     inline static thread_local Work_Profile* active=nullptr;
     Work_Profile* previous=active;
     unsigned tick;
+    unsigned long long placements=14695981039346656037ull;
     unsigned long long decisions=14695981039346656037ull;
     struct Total { long long ns=0; unsigned calls=0; };
     Total totals[Count]{};
@@ -81,6 +83,9 @@ public:
     static void Decision(unsigned value) noexcept {
         if (active) active->decisions=(active->decisions^value)*1099511628211ull;
     }
+    static void Placement(unsigned value) noexcept {
+        if (active) active->placements=(active->placements^value)*1099511628211ull;
+    }
     static void Hit(Kind kind) noexcept {
         if (active) ++active->totals[kind].calls;
     }
@@ -110,7 +115,8 @@ public:
             "spatial","reachtest","candidates_seen","clean_chain","dirty_chain","inverse_hits","inverse_misses",
             "lua_spawn","spawn_create","construct","init_model","init_behaviors","init_script",
             "spawn_assets","spawn_place","spawn_team","spawn_publish","spawn_neighbors","place_attempts","place_bounds",
-            "pose_sources","pose_targets"};
+            "pose_sources","pose_targets","place_rays","place_verified","place_fallback",
+            "place_query_sample","place_bounds_sample","place_test_sample"};
         static_assert(sizeof names/sizeof *names==Count);
         char line[4096];
         int pos=std::snprintf(line,sizeof line,"Fork work sync=%u",tick);
@@ -120,7 +126,7 @@ public:
             if (n<0 || n>=sizeof line-pos) return;
             pos+=n;
         }
-        std::fprintf(stderr,"%s aim_digest=%llu\n",line,decisions);
+        std::fprintf(stderr,"%s aim_digest=%llu place_digest=%llu\n",line,decisions,placements);
     }
 };
 }

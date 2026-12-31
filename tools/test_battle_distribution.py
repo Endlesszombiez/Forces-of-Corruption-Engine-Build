@@ -12,6 +12,7 @@ import tempfile
 import time
 
 from analyze_battle_frames import analyze, impact_summary
+from analyze_spawn_waves import DEFAULT_TICKS, PLACEMENT_MODES, analyze as spawn_waves
 from test_combat import TRANSPARENT_MODES, index_coverage, threat_coverage, laser_coverage
 from test_story_rewards import click, close_fixture, fixture_window
 from test_vulkan import checked_package, require, stage_install
@@ -504,7 +505,8 @@ def play(exe, folder, args, workers, warm):
         require(args.draw_clock and args.fixed_step and not args.fast and not args.reference_pacing,
                 'Catch-up needs normal local fixed steps with scheduled draws')
         env['EAW_FORK_CATCH_UP'] = '1'
-    for name in ('laser_frames', 'threat_terms', 'type_index', 'aim', 'threat_cells', 'collision_walk', 'placement_region', 'particle_slots', 'particle_stream'):
+    for name in ('laser_frames', 'threat_terms', 'type_index', 'aim', 'threat_cells', 'collision_walk',
+                 'placement_region', 'placement_rays', 'particle_slots', 'particle_stream'):
         value = getattr(args, name, None)
         if value is not None:
             env['EAW_FORK_' + name.upper()] = value
@@ -603,7 +605,11 @@ def play(exe, folder, args, workers, warm):
             f'Inspect diagnostics in {folder}')
     if args.cpu:
         (folder / 'cpu.json').write_text(json.dumps(cpu_rows, indent=2) + '\n')
+    require('Fork placement mismatch' not in raw, 'Reinforcement placement mismatch')
     stats = analyze(raw, 500, args.stop)
+    if args.placement_rays is not None:
+        stats['spawn_waves'] = spawn_waves(raw, placement_rays=args.placement_rays)
+        print('Placement waves', stats['spawn_waves']['aggregate']['counts'], flush=True)
     if args.spawn_contract:
         matches = re.findall(r'LuaOutput [^\n]*FORK_IMMEDIATE_(\d+)_(\d+)_(\d+)_END', verbose)
         require(len(matches) == 1, f'Expected one immediate spawn report in {folder}, got {matches}')
@@ -860,6 +866,8 @@ def build_parser():
     parser.add_argument('--threat-cells', choices=('0', '1', 'verify'), help='Share ordered cell membership during player updates')
     parser.add_argument('--collision-walk', choices=('0', '1'), help='Use predecoded collision walks for hot meshes')
     parser.add_argument('--particle-slots', choices=('0', '1', 'verify'), help='Index occupied particle slots')
+    parser.add_argument('--placement-rays', choices=PLACEMENT_MODES,
+                        help='Check batched reinforcement placement against the selected ray mode')
     parser.add_argument('--placement-region', choices=('0', '1'), help='Filter later placement rings to a local region')
     parser.add_argument('--d3d9', action='store_true', help='Select Direct3D 9 with the same fidelity settings')
     parser.add_argument('--rigid-frames', action='store_true', help='Interpolate visible rigid poses')
@@ -874,6 +882,8 @@ def build_parser():
 def parse_args(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.placement_rays is not None and (not args.work_profile or args.stop < max(DEFAULT_TICKS)):
+        parser.error(f'--placement-rays requires --work-profile and --stop >= {max(DEFAULT_TICKS)}')
     if args.aim_pose and (args.aim not in ('arc', 'verify') or not args.work_profile):
         parser.error('--aim-pose requires --aim arc or verify and --work-profile')
     if args.aim in SEARCH_AIM_MODES and not args.work_profile:
@@ -936,7 +946,8 @@ def main():
                 debt_repeat=args.debt_repeat,
                 catch_up=args.catch_up, draw_carry=args.draw_carry, pose_bank=args.pose_bank, authored_mips=args.authored_mips, rays=args.rays, projection=args.projection, population=args.population, bindings=args.bindings, work_profile=args.work_profile, behaviors=args.behaviors, threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
                 aim=args.aim, aim_pose=args.aim_pose, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
-                placement_region=args.placement_region, particle_slots=args.particle_slots, particle_stream=args.particle_stream,
+                placement_region=args.placement_region, placement_rays=args.placement_rays,
+                particle_slots=args.particle_slots, particle_stream=args.particle_stream,
                 resources=args.resources, impacts=args.impacts, cpu=args.cpu, utilization=args.utilization), indent=2)+'\n')
             cache, impacts = play(exe, folder, args, workers, warm)
             if reference is None:

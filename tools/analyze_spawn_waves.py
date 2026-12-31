@@ -26,6 +26,8 @@ COUNT_ONLY_FIELDS = (
     'place_attempts',
     'place_bounds',
 )
+PLACEMENT_MODES = ('0', '1', 'verify')
+RAY_FIELDS = ('place_rays', 'place_verified', 'place_fallback')
 REQUIRED_FIELDS = tuple(
     field for name in TIMED_FIELDS + COUNT_ONLY_FIELDS for field in (name, f'{name}_calls')
 )
@@ -43,7 +45,7 @@ DEFAULT_PLACEMENT_COUNTS = ('place_attempts_calls', 'place_bounds_calls')
 SHUTDOWN_RE = re.compile(r'Development phase: tick_ms=[0-9]+ tid=[0-9]+ phase=ShutdownReturned')
 SYNC_RE = re.compile(r'sync=([0-9]+)')
 FIELD_RE = re.compile(r'([A-Za-z_][A-Za-z0-9_]*)=([0-9]+)')
-FAILURE_MARKERS = ('UNRESOLVED', 'probe failed')
+FAILURE_MARKERS = ('UNRESOLVED', 'probe failed', 'Fork placement mismatch')
 
 
 def _validate_ticks(ticks):
@@ -87,7 +89,14 @@ def _ns_to_ms(ns, label):
     return ms
 
 
-def analyze(log, ticks=DEFAULT_TICKS, *, require_spawn_work=None):
+def analyze(log, ticks=DEFAULT_TICKS, *, require_spawn_work=None, placement_rays=None):
+    counts = COUNT_ONLY_FIELDS
+    required = REQUIRED_FIELDS
+    if placement_rays is not None:
+        if placement_rays not in PLACEMENT_MODES:
+            raise ValueError(f'Invalid placement ray mode {placement_rays!r}')
+        counts += RAY_FIELDS
+        required += tuple(key for name in RAY_FIELDS for key in (name, f'{name}_calls')) + ('place_digest',)
     selected = _validate_ticks(ticks)
     wanted = set(selected)
     if require_spawn_work is None:
@@ -124,14 +133,14 @@ def analyze(log, ticks=DEFAULT_TICKS, *, require_spawn_work=None):
     by_tick = {}
     agg_ns = dict.fromkeys(TIMED_FIELDS, 0)
     agg_calls = dict.fromkeys(TIMED_FIELDS, 0)
-    agg_counts = {f'{name}_calls': 0 for name in COUNT_ONLY_FIELDS}
+    agg_counts = {f'{name}_calls': 0 for name in counts}
 
     for tick in selected:
         row = rows[tick]
-        absent = [field for field in REQUIRED_FIELDS if field not in row]
+        absent = [field for field in required if field not in row]
         if absent:
             raise ValueError(f'Absent required fields {absent} at tick {tick}')
-        for name in COUNT_ONLY_FIELDS:
+        for name in counts:
             if row[name] != 0:
                 raise ValueError(f'Unexpected nonzero duration for count-only {name} at tick {tick}')
         for name in TIMED_FIELDS:
@@ -140,19 +149,32 @@ def analyze(log, ticks=DEFAULT_TICKS, *, require_spawn_work=None):
 
         tick_ms = {name: _ns_to_ms(row[name], f'{name}@{tick}') for name in TIMED_FIELDS}
         tick_calls = {name: row[f'{name}_calls'] for name in TIMED_FIELDS}
-        tick_counts = {f'{name}_calls': row[f'{name}_calls'] for name in COUNT_ONLY_FIELDS}
+        tick_counts = {f'{name}_calls': row[f'{name}_calls'] for name in counts}
         by_tick[str(tick)] = dict(
             sync=tick,
             inclusive_ms=tick_ms,
             calls=tick_calls,
             counts=tick_counts,
         )
+        if placement_rays is not None:
+            if row['place_digest'] >= 2**64 or 'place_digest_calls' in row:
+                raise ValueError(f'Invalid placement digest at tick {tick}')
+            rays = row['place_rays_calls']
+            if rays + row['place_fallback_calls'] != row['place_attempts_calls']:
+                raise ValueError(f'Unaccounted placement attempts at tick {tick}')
+            if row['place_verified_calls'] != (rays if placement_rays == 'verify' else 0):
+                raise ValueError(f'Incorrect placement verification count at tick {tick}')
+            if placement_rays == '0' and rays:
+                raise ValueError(f'Unexpected placement rays at tick {tick}')
+            by_tick[str(tick)]['place_digest'] = row['place_digest']
         for name in TIMED_FIELDS:
             agg_ns[name] += row[name]
             agg_calls[name] += row[f'{name}_calls']
-        for name in COUNT_ONLY_FIELDS:
-            key = f'{name}_calls'
-            agg_counts[key] += row[key]
+        for key, value in tick_counts.items():
+            agg_counts[key] += value
+
+    if placement_rays in ('1', 'verify') and not agg_counts['place_rays_calls']:
+        raise ValueError('No placement rays in requested ticks')
 
     aggregate = dict(
         tick_count=len(selected),
@@ -193,12 +215,14 @@ def parse_args(argv=None):
         default=list(DEFAULT_TICKS),
         help='Simulation sync ticks to extract (default: 126 746 777 808)',
     )
+    parser.add_argument('--placement-rays', choices=PLACEMENT_MODES,
+                        help='Check per-wave placement counts and report exact placement digests')
     return parser.parse_args(argv)
 
 
 def main(argv=None):
     args = parse_args(argv)
-    report = analyze(args.log.read_text(errors='replace'), args.ticks)
+    report = analyze(args.log.read_text(errors='replace'), args.ticks, placement_rays=args.placement_rays)
     print(json.dumps(report, indent=2))
 
 
