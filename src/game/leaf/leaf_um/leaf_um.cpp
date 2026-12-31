@@ -1,4 +1,5 @@
 #include "game/ai/player_restore.hpp"
+#include "game/simulation/work_profile.hpp"
 #include "game/gameobject/aim_query.hpp"
 #include "game/render/hierarchy_model.hpp"
 #include "game/application/space_restore_trace.hpp"
@@ -1822,6 +1823,7 @@ float* Reachable_Point(void* self, float* output, void* target, std::uint8_t* fo
 }
 }
 float* Find_Reachable_Target_Point_UM(void* self, float* output, void* target, std::uint8_t* found) {
+    engine::simulation::Work_Profile::Hit(engine::simulation::Work_Profile::Reaches);
     switch (Aim_Setting()) {
     case Aim_Mode::Arc: return Reachable_Point<Aim_Mode::Arc>(self, output, target, found);
     case Aim_Mode::Serial: return Reachable_Point<Aim_Mode::Serial>(self, output, target, found);

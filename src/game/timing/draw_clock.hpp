@@ -35,6 +35,14 @@ public:
         if (spent>=remaining) return 0;
         return (remaining-static_cast<std::uint32_t>(spent)+rate-1)/rate;
     }
+    // A repeat is optional. It may consume an already due display deadline,
+    // never a future one. Require an unchanged local 30 Hz schedule and a
+    // previous Begin, even when admission crosses the millisecond wrap.
+    bool Repeat_Due(std::uintptr_t owner,std::uint32_t fps,std::uint32_t hz,
+                    std::uint64_t credit,std::uint32_t now) const noexcept {
+        return owner && owner==scene && rate==fps && hz==30 && fps>hz && remaining &&
+            credit>=1000 && !Delay(now);
+    }
     // The producer may have fallen several updates behind during a spawn.
     // Only return to the normal admission pump if the next tick is already
     // due and a presentation is not. Never let recovery starve the consumer.

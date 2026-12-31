@@ -79,20 +79,167 @@ class TickShadowOrders(unittest.TestCase):
                 validate(VALID + hidden_pair(VALID.replace(FIT + PAIR, bad)))
 
     def test_closed_submission(self):
+        traversal = 'Fork closed traversal serial=2 queued=101 begin=103 end=106 tasks=12\n'
         batch = 'Fork bounds closed serial=2 remaining=3 cut=89 queued=101 exact=1\n'
         eye = EYE.replace('entries=6 visible=1', 'entries=48 visible=25')
-        log = VALID.replace(EYE, eye + batch)
-        self.assertEqual(validate(log, require_closed=True)['closed_overlapping'], 1)
+        log = VALID.replace(EYE, eye + traversal + batch)
+        result = validate(log, require_closed=True)
+        self.assertEqual((result['closed'], result['closed_exact'], result['closed_traversals'],
+                          result['closed_traversal_ns'], result['closed_traversal_tasks']), (1, 1, 1, 3, 12))
+        self.assertEqual((result['closed_overlapping'], result['closed_overlap_ns'],
+                          result['closed_classify_overlapping'], result['closed_classify_overlap_ns']), (1, 1, 1, 2))
+        fit_only = validate(log.replace('begin=103 end=106', 'begin=103 end=104'), require_closed=True)
+        self.assertEqual((fit_only['closed_overlapping'], fit_only['closed_overlap_ns'],
+                          fit_only['closed_classify_overlapping'], fit_only['closed_classify_overlap_ns']),
+                         (1, 1, 0, 0))
         miss = log.replace('exact=1', 'exact=0').replace(FIT + PAIR, fallback('bounds'))
-        self.assertEqual(validate(VALID + hidden_pair(miss))['closed_exact'], 0)
+        miss_result = validate(VALID + hidden_pair(miss))
+        self.assertEqual((miss_result['closed'], miss_result['closed_exact'], miss_result['closed_traversals'],
+                          miss_result['closed_overlapping'], miss_result['closed_classify_overlapping']),
+                         (1, 0, 1, 0, 0))
+        no_fit = log.replace(FIT + PAIR, FIT.replace('fits=1', 'fits=0'))
+        self.assertEqual(validate(VALID + hidden_pair(no_fit))['closed_overlapping'], 0)
         with self.assertRaises(RuntimeError):
             validate(log, require_prefix=True)
-        for bad in (VALID, VALID + hidden_pair(log), log + batch, miss, log.replace('cut=89', 'cut=102'),
-                    log.replace('cut=89', 'cut=35'), log.replace('remaining=3', 'remaining=4'),
-                    log.replace('exact=1', 'exact=0'), log.replace('queued=101', 'queued=99', 1),
-                    log.replace('serial=2 remaining', 'serial=3 remaining')):
-            with self.assertRaises(RuntimeError):
+        for bad in (VALID, VALID + hidden_pair(log), log + batch, miss, log.replace(traversal, ''),
+                    log.replace(traversal, traversal * 2), log.replace(traversal, traversal.rstrip() + ' extra=1\n'),
+                    log + 'Fork closed bogus serial=2\n',
+                    log.replace(eye + traversal + batch, traversal + eye + batch),
+                    log.replace(traversal + batch, batch + traversal),
+                    log.replace(traversal, '').replace(FIT, FIT + traversal),
+                    log.replace('cut=89', 'cut=102'), log.replace('cut=89', 'cut=35'),
+                    log.replace('remaining=3', 'remaining=4'), log.replace('exact=1', 'exact=0'),
+                    log.replace('queued=101', 'queued=99', 1),
+                    log.replace('serial=2 remaining', 'serial=3 remaining'),
+                    log.replace('serial=2 queued=101 begin=103', 'serial=3 queued=101 begin=103'),
+                    log.replace('queued=101 begin=103', 'queued=100 begin=103'),
+                    log.replace('queued=101 begin=103', 'queued=0 begin=103'),
+                    log.replace('begin=103 end=106', 'begin=102 end=106'),
+                    log.replace('begin=103 end=106', 'begin=105 end=104'),
+                    log.replace('begin=103 end=106', 'begin=103 end=109'),
+                    log.replace('tasks=12', 'tasks=0'),
+                    log.replace(batch, 'Fork bounds prefix serial=2 remaining=3 exact=1\n'),
+                    log + hidden_pair(log.replace(traversal, '')),
+                    VALID + hidden_pair(miss.replace(traversal, '')),
+                    VALID + hidden_pair(miss.replace('begin=103 end=106', 'begin=100 end=106')),
+                    VALID + hidden_pair(miss.replace('begin=103 end=106', 'begin=103 end=112')),
+                    VALID + hidden_pair(miss.replace('tasks=12', 'tasks=0'))):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
                 validate(bad, require_closed=True)
+        with self.assertRaises(RuntimeError):
+            validate(log.replace(traversal, ''))
+        with self.assertRaises(RuntimeError):
+            validate(VALID + hidden_pair(miss.replace(traversal, '')))
+
+    def test_closed_traversal_overlap_and_fallbacks(self):
+        traversal = 'Fork closed traversal serial=2 queued=101 begin=103 end=106 tasks=12\n'
+        batch = 'Fork bounds closed serial=2 remaining=3 cut=89 queued=101 exact=1\n'
+        eye = EYE.replace('entries=6 visible=1', 'entries=48 visible=25')
+        log = VALID.replace(EYE, eye + traversal + batch)
+
+        # Classification-only overlap must be counted separately and rejected by require_closed.
+        classify_cases = (
+            log.replace('begin=103 end=106', 'begin=104 end=106'),
+            log.replace('started=102 classified=104', 'started=101 classified=103').replace(
+                'begin=103 end=106', 'begin=104 end=106'),
+            log.replace('started=102 classified=104', 'started=104 classified=104'),
+        )
+        for case in classify_cases:
+            with self.subTest(classify_only=case):
+                with self.assertRaises(RuntimeError):
+                    validate(case, require_closed=True)
+                stats = validate(case)
+                self.assertEqual((stats['closed_overlapping'], stats['closed_overlap_ns'],
+                                  stats['closed_classify_overlapping'], stats['closed_classify_overlap_ns']),
+                                 (0, 0, 1, 2))
+
+        # Non-overlapping and non-qualifying closed traces must fail require_closed.
+        before_traversal = log.replace('started=102 classified=104 end=107 collect=103',
+                                       'started=101 classified=102 end=103 collect=101').replace(
+                                           'begin=103 end=106', 'begin=104 end=106')
+        after_traversal = log.replace('started=102 classified=104 end=107',
+                                      'started=106 classified=107 end=108').replace(
+                                          'begin=103 end=106', 'begin=103 end=105')
+        for non_overlap in (before_traversal, after_traversal):
+            with self.subTest(non_overlap=non_overlap):
+                with self.assertRaises(RuntimeError):
+                    validate(non_overlap, require_closed=True)
+                stats = validate(non_overlap)
+                self.assertEqual((stats['overlapping'], stats['closed_overlapping'], stats['closed_overlap_ns'],
+                                  stats['closed_classify_overlapping'], stats['closed_classify_overlap_ns']),
+                                 (1, 0, 0, 0, 0))
+
+        non_qualifying = (
+            log.replace('begin=103 end=106', 'begin=103 end=103'),
+            log.replace('started=102 classified=104', 'started=104 classified=106').replace(
+                'begin=103 end=106', 'begin=103 end=104'),
+            log.replace('started=102 classified=104', 'started=105 classified=106').replace(
+                'begin=103 end=106', 'begin=103 end=104'),
+            log.replace('visible=1', 'visible=0').replace('visible=2', 'visible=0'),
+            log.replace(order(0), 'Fork sun miss serial=2 tree=0 reason=dispatch\n'),
+            log.replace(order(1), 'Fork sun miss serial=2 tree=1 reason=dispatch\n'),
+            log.replace(PAIR, fallback('dispatch')),
+            log.replace(PAIR, fallback('membership')),
+            log.replace(FIT + PAIR, FIT.replace('fits=1', 'fits=0')),
+        )
+        for case in non_qualifying:
+            with self.subTest(non_qualifying=case), self.assertRaises(RuntimeError):
+                validate(case, require_closed=True)
+
+        # Unmatched traversal is allowed only for the six pre-batch fallback reasons following traversal.
+        for reason in ('late', 'settings', 'generation', 'controls', 'camera', 'lighting'):
+            unmatched = VALID.replace(EYE, eye + traversal).replace(FIT + PAIR, fallback(reason))
+            with self.subTest(allowed_fallback=reason):
+                res = validate(log + hidden_pair(unmatched), require_closed=True)
+                self.assertEqual((res['closed'], res['closed_traversals'], res['fallbacks']), (1, 2, {reason: 1}))
+                res_only = validate(VALID + hidden_pair(unmatched))
+                self.assertEqual((res_only['closed'], res_only['closed_traversals'], res_only['fallbacks']),
+                                 (0, 1, {reason: 1}))
+                with self.assertRaises(RuntimeError):
+                    validate(VALID + hidden_pair(unmatched.replace(traversal + fallback(reason),
+                                                                   fallback(reason) + traversal)))
+
+        for reason in ('bounds', 'cold', 'publication', 'pending', 'capacity', 'pin',
+                       'submit', 'prefix_unavailable', 'membership', 'dispatch', 'tick_generation'):
+            token = PAIR if reason in ('membership', 'dispatch') else FIT + PAIR
+            bad_unmatched = VALID.replace(EYE, eye + traversal).replace(token, fallback(reason))
+            with self.subTest(disallowed_fallback=reason), self.assertRaises(RuntimeError):
+                validate(log + hidden_pair(bad_unmatched), require_closed=True)
+
+        for bad_unmatched in (
+            VALID.replace(EYE, eye + traversal).replace(FIT + PAIR, ''),
+            VALID.replace(EYE, eye + traversal),
+            VALID.replace(EYE, eye + traversal).replace(FIT + PAIR, fallback('late')).replace('tasks=12', 'tasks=0'),
+            VALID.replace(EYE, eye + traversal).replace(FIT + PAIR, fallback('late')).replace('begin=103', 'begin=100'),
+            VALID.replace(EYE, eye + traversal).replace(FIT + PAIR, fallback('late')).replace('end=106', 'end=112'),
+            VALID.replace(EYE, traversal + eye).replace(FIT + PAIR, fallback('late')),
+        ):
+            with self.subTest(bad_unmatched=bad_unmatched), self.assertRaises(RuntimeError):
+                validate(log + hidden_pair(bad_unmatched), require_closed=True)
+
+    def test_fixed_camera_closed_traversal_routing(self):
+        from endpoint_assets import fixed_camera
+        from test_endpoint_assets import CHECKED, EndpointAssets, VALID as ENDPOINT_VALID
+
+        _, extra = EndpointAssets().immediate_order()
+        pending = 'Fork removal collection serial=2 sequence=7 pending=13\n'
+        traversal = 'Fork closed traversal serial=2 queued=101 begin=103 end=106 tasks=12\n'
+        batch = 'Fork bounds closed serial=2 remaining=3 cut=89 queued=101 exact=1\n'
+        eye = CHECKED.replace('entries=6 visible=1', 'entries=48 visible=25')
+        out_of_window = 'Fork closed traversal serial=99 queued=101 begin=103 end=106 tasks=12\n'
+        log = pending + out_of_window + ENDPOINT_VALID.replace(CHECKED, eye + traversal + batch + FIT + PAIR) + extra
+        proof = fixed_camera(log, 123, 124, verify=True, require_closed=True)
+        self.assertEqual((proof['shadows']['closed_overlapping'], proof['shadows']['closed_overlap_ns'],
+                          proof['shadows']['closed_classify_overlapping'],
+                          proof['shadows']['closed_classify_overlap_ns'],
+                          proof['shadows']['closed_traversals']), (1, 1, 1, 2, 1))
+        for bad in (log.replace(traversal, ''),
+                    log.replace('begin=103 end=106', 'begin=104 end=106'),
+                    log.replace('begin=103 end=106', 'begin=103 end=103'),
+                    log.replace('tasks=12', 'tasks=0'),
+                    log.replace(traversal, 'Fork closed traversal serial=2 queued=101 begin=103 end=106 tasks=12 bad=1\n')):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                fixed_camera(bad, 123, 124, verify=True, require_closed=True)
 
     def test_current_collection(self):
         prefix = 'Fork bounds prefix serial=2 remaining=3 exact=1\n'

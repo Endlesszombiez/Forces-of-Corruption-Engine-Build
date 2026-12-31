@@ -17,17 +17,20 @@ FALLBACK = re.compile(r'Fork sun fallback serial=[0-9]+ reason=[a-z]+(?:_[a-z]+)
 MISS = re.compile(r'Fork sun miss serial=[0-9]+ tree=[01] reason=[a-z]+(?:_[a-z]+)*')
 PREFIX = schema('bounds prefix', 'serial remaining exact')
 CLOSED = schema('bounds closed', 'serial remaining cut queued exact')
+TRAVERSAL = schema('closed traversal', 'serial queued begin end tasks')
 AFTER_FIT = {'membership', 'dispatch'}
+TRAVERSAL_FALLBACKS = {'late', 'settings', 'generation', 'controls', 'camera', 'lighting'}
 
 
 def validate(gameplay, verify=True, *, require_prefix=False, require_closed=False):
     """Only a successful, unpinned display can prove a visible two-tree overlap."""
     fits, orders, misses, fallbacks = ({} for _ in range(4))
     frames, displays, leases, lists = ({} for _ in range(4))
-    refits, prefixes, closed = {}, {}, {}
+    refits, prefixes, closed, traversals = ({} for _ in range(4))
     patterns = (
         ('Fork bounds prefix', PREFIX, prefixes),
         ('Fork bounds closed', CLOSED, closed),
+        ('Fork closed traversal', TRAVERSAL, traversals),
         ('Fork sun refit', REFIT, refits),
         ('Fork sun fit', FIT, fits), ('Fork sun order', ORDER, orders),
         ('Fork sun fallback', FALLBACK, fallbacks), ('Fork sun miss', MISS, misses),
@@ -61,22 +64,47 @@ def validate(gameplay, verify=True, *, require_prefix=False, require_closed=Fals
                 row['display'], pending = pending, None
             break
         else:
-            require(not line.startswith(('Fork sun ', 'Fork bounds ')), 'Unexpected ' + line)
+            require(not line.startswith(('Fork sun ', 'Fork bounds ', 'Fork closed ')), 'Unexpected ' + line)
 
     require(fits.keys().isdisjoint(refits), 'Primary fit and refit on the same display')
-    require(prefixes.keys().isdisjoint(closed), 'Duplicate shadow strategy')
+    require(not (prefixes and (closed or traversals)) and not (require_prefix and require_closed),
+            'Duplicate shadow strategy')
     for n, batch in closed.items():
         eye, fit, miss = lists.get((n, 0)), fits.get(n), fallbacks.get(n)
-        require(eye and eye['checked'] == 1 and not eye['source'] and eye['line'] < batch['line']
+        traversal = traversals.get(n)
+        dynamic = lists.get((n, 1))
+        if dynamic:
+            require(eye and traversal and not dynamic['source'] and dynamic['checked'] == 1
+                    and dynamic['sync'] == eye['sync'] and dynamic['visible'] <= dynamic['entries'] <= 16384
+                    and 0 < dynamic['end'] <= batch['queued']
+                    and eye['line'] < dynamic['line'] < traversal['line'], f'Invalid second eye list {n}')
+        require(eye and eye['checked'] == 1 and not eye['source']
+                and traversal and eye['line'] < traversal['line'] < batch['line']
                 and eye['visible'] <= eye['entries'] <= 16384
                 and 0 < batch['remaining'] == eye['visible'] // 8
                 and 0 < eye['end'] <= batch['cut'] <= batch['queued']
+                and traversal['queued'] == batch['queued']
                 and n not in refits and n in frames and frames[n]['sync'] == eye['sync']
-                and batch['queued'] <= frames[n]['queued']
+                and 0 < traversal['queued'] <= traversal['begin'] <= traversal['end'] <= frames[n]['queued']
+                and traversal['tasks'] > 0
                 and ((batch['exact'] == 1 and fit and fit['queued'] == batch['queued']
-                      and batch['line'] < fit['line'])
+                      and batch['line'] < fit['line']
+                      and fit['collect'] <= traversal['begin'] <= traversal['end'] <= fit['collected'])
                      or (batch['exact'] == 0 and not fit and miss and miss['reason'] == 'bounds'
                          and batch['line'] < miss['line'])), f'Invalid closed shadow batch {n}')
+    for n, traversal in traversals.items():
+        if n in closed:
+            continue
+        frame, miss, eye = frames.get(n), fallbacks.get(n), lists.get((n, 0))
+        require(n and n not in fits and n not in refits and frame and miss
+                and miss['reason'] in TRAVERSAL_FALLBACKS
+                and traversal['line'] < miss['line']
+                and (not eye or (not eye['source'] and eye['checked'] == 1
+                                 and eye['sync'] == frame['sync']
+                                 and eye['line'] < traversal['line']
+                                 and 0 < eye['end'] <= traversal['queued']))
+                and 0 < traversal['queued'] <= traversal['begin'] <= traversal['end'] <= frame['queued']
+                and traversal['tasks'] > 0, f'Invalid unmatched closed traversal {n}')
     exact = len(fits)
     fits.update(refits)
     for n, prefix in prefixes.items():
@@ -95,9 +123,13 @@ def validate(gameplay, verify=True, *, require_prefix=False, require_closed=Fals
                      refits=len(refits), repaired_pairs=0, repaired_overlap=0, repaired_visible=0,
                      visible=0, overlapping=0, overlap_ns=0, queue_ns=0, work_ns=0,
                      fit_ns=0, classify_ns=0, collect_ns=0, reused=0, branches=0, updated=0)
-    if closed:
+    if closed or traversals:
         totals.update(closed=len(closed), closed_exact=sum(r['exact'] for r in closed.values()),
-                      closed_overlapping=0, closed_overlap_ns=0)
+                      closed_traversals=len(traversals),
+                      closed_traversal_ns=sum(r['end'] - r['begin'] for r in traversals.values()),
+                      closed_traversal_tasks=sum(r['tasks'] for r in traversals.values()),
+                      closed_overlapping=0, closed_overlap_ns=0,
+                      closed_classify_overlapping=0, closed_classify_overlap_ns=0)
     if prefixes:
         totals.update(prefixes=len(prefixes), prefix_exact=sum(r['exact'] for r in prefixes.values()),
                       prefix_overlapping=0, prefix_overlap_ns=0)
@@ -170,12 +202,18 @@ def validate(gameplay, verify=True, *, require_prefix=False, require_closed=Fals
         if visible:
             overlap = job['end'] - max(job['started'], job['collect'])
             totals.update(overlapping=int(overlap > 0), overlap_ns=max(0, overlap))
-            if n in closed and overlap > 0:
-                totals.update(closed_overlapping=1, closed_overlap_ns=overlap)
+            if n in closed:
+                traversal = traversals[n]
+                fit_overlap = min(job['classified'], traversal['end']) - max(job['started'], traversal['begin'])
+                classify_overlap = min(job['end'], traversal['end']) - max(job['classified'], traversal['begin'])
+                if fit_overlap > 0:
+                    totals.update(closed_overlapping=1, closed_overlap_ns=fit_overlap)
+                if classify_overlap > 0:
+                    totals.update(closed_classify_overlapping=1, closed_classify_overlap_ns=classify_overlap)
             if n in prefixes and overlap > 0:
                 totals.update(prefix_overlapping=1, prefix_overlap_ns=overlap)
     if require_closed:
-        require(totals['closed_overlapping'], 'No presented exact shadow pair from closed submissions')
+        require(totals['closed_overlapping'], 'No presented exact shadow pair overlapped native closed bounds traversal')
     if require_prefix:
         require(totals['prefix_overlapping'], 'No presented exact shadow pair from current collection')
     require(totals['overlapping'], 'No visible primary shadow pair overlapped ACT collection on a presented frame')

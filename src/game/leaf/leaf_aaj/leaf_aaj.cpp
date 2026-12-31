@@ -34,6 +34,7 @@
 #include "game/ui/modal_state.hpp"
 #include "game/simulation/auto_resolve.hpp"
 #include "game/simulation/random_state.hpp"
+#include "game/simulation/work_profile.hpp"
 #include "game/foundation/type_directory.hpp"
 #include "game/render/shadow_materials.hpp"
 #include "game/leaf/leaf_f/leaf_f.hpp"
@@ -966,6 +967,7 @@ void Update_Weapon_AAJ(void* self,std::uint32_t elapsed){
  if((!weapon->Opportunity&&cleared)||static_cast<std::int32_t>(static_cast<std::uint32_t>(frame)-static_cast<std::uint32_t>(weapon->LastSearch))>static_cast<std::int32_t>(static_cast<float>(*engine::simulation::Synchronizer_Field<std::int32_t,0x20>())*0.5f)){
   weapon->LastSearch=frame;auto* suppression=static_cast<Suppression_AAJ*>(static_cast<WeaponObject_AAJ*>(static_cast<void*>(object))->Suppression);
   if(!(object->Flags[1]&0x10)&&(!suppression||!suppression->Enabled)){
+   engine::simulation::Work_Profile::Span search_time(engine::simulation::Work_Profile::Searches);
    bool moving=Is_Recently_Moving_Hierarchy_VM(object);auto count=static_cast<std::int32_t>((*::players::Primary_Field<std::uintptr_t, 0x8>()-*::players::Primary_Field<std::uintptr_t>())>>3);void* player=Player_By_Index_AAJ(weapon->Owner->Player);float best=-1.0f;auto own=static_cast<PlayerIndex_AAJ*>(player)->Index;auto index=foundation::random_integer(engine::simulation::Random_State_Field<std::uint32_t>(),0,count-1);void* chosen=nullptr;
    for(std::int32_t n=0;n<count;++n){bool advance=true;if(index!=own){void* other=Player_By_Index_AAJ(index);if(!other||(moving&&GameModeClass_Grid_Point_OJ(*engine::modes::Manager_Field<void*,0x38>(),static_cast<PlayerIndex_AAJ*>(other)->Index,weapon->Owner->Position,1)))advance=false;
      else{auto* faction=static_cast<WeaponFaction_AAJ*>(static_cast<PlayerFaction_AAJ*>(other)->Faction);if((!faction||!faction->Disabled)&&collision::Owners_Related(player,other)==1){void* target=Choose_Nearby_Target_WI(self,other,&best);if(target){chosen=target;if(best==1.0f)break;}}}}

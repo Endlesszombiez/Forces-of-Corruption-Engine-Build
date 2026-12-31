@@ -524,8 +524,11 @@ void Update_Object_Registry_ACC(void* self, std::uint32_t frame) {
                 Process_Pending_Spawns_AAS(behavior);
         }
     }
-    for (node = registry->Transforms.Next; node != &registry->Transforms; node = node->Next)
-        Update_Object_Transform_XK(Node_Object_ACC(node), 0);
+    {
+        engine::simulation::Work_Profile::Span transform_time(engine::simulation::Work_Profile::Transforms);
+        for (node = registry->Transforms.Next; node != &registry->Transforms; node = node->Next)
+            Update_Object_Transform_XK(Node_Object_ACC(node), 0);
+    }
     const auto current_frame = *engine::simulation::Synchronizer_Field<std::int32_t,0x0>();
     for (std::int32_t i = registry->PendingSpawns.ActiveCount - 1; i >= 0; --i) {
         auto* spawn = &registry->PendingSpawns.Vector[i];

@@ -71,7 +71,7 @@ def formation(stage, data, log, count, spawn_contract=False):
     return {path.name: digest(folder / path) for path in (script, story)}
 
 
-def replay_summary(log, mode, start, stop, *, scene_reuse=False, probe=None):
+def replay_summary(log, mode, start, stop, *, scene_reuse=False, probe=None, repeats=None):
     import analyze_frame_overlap
 
     # Reject errors anywhere, including failures during warm-up or shutdown.
@@ -151,7 +151,7 @@ def replay_summary(log, mode, start, stop, *, scene_reuse=False, probe=None):
                                             checked_endpoint_frames=len(endpoints), visibility_tested=False)
             print('Endpoint timing only', stats['scene_endpoints'], flush=True)
             return stats
-        reuse = analyze_reuse('\n'.join(gameplay))
+        reuse = analyze_reuse('\n'.join(gameplay), repeats=repeats)
         reuse.pop('examples')
         reuse['checked_endpoint_frames'] = len(endpoints)
         reuse['checked_geometry_frames'] = len(checked)
@@ -256,7 +256,7 @@ def transform_reduction(raw, policy, start, stop):
                 worker_elapsed_ns=sum(r[5] for r in rows), reasons=reasons)
 
 
-def visual_clock(log, start, stop):
+def visual_clock(log, start, stop, *, repeats=None):
     """Link the predicted handoff to adjacent actual paid captures and receipts."""
     from analyze_frame_overlap import FRAME
     paid, queued, first = {}, {}, {}
@@ -275,6 +275,7 @@ def visual_clock(log, start, stop):
             queued[key] = (values['mode'] == 'worker' and not int(values['errors']) and
                            not int(values['status']) and int(values['start']) >= key[1])
     samples = interpolated = 0
+    captures = {}
     seen = set()
     for row in re.finditer(r'^Fork visual capture .*$', log, re.M):
         match = re.fullmatch(r'Fork visual capture sync=(\d+) age=(\d+) lead=(\d+) alpha=([0-9.e+-]+) '
@@ -296,10 +297,37 @@ def visual_clock(log, start, stop):
             require(first.get(sync-1) == lead, f'Unmatched capture estimate {sync}')
         expected = min(1., (age+lead)*30/1e9) if lead and not repeat else 1.
         require(abs(alpha-expected) < 1e-7, f'Wrong sample time {sync}')
+        if repeats is not None:
+            captures[key] = (alpha, repeat, elapsed)
         samples += 1
         interpolated += 0 < alpha < 1
     require(interpolated, 'No intermediate visual fraction during backlog')
-    return dict(debt_captures=samples, intermediate=interpolated)
+    stats = dict(debt_captures=samples, intermediate=interpolated)
+    if repeats is None:
+        return stats
+    # Only validate attempts attached to the first, intermediate paid draw.
+    # Match by handoff time. A different repeat at the same sync cannot qualify.
+    reasons = {}
+    attempted = set()
+    for row in re.finditer(r'^Fork debt repeat .*$', log, re.M):
+        m = re.fullmatch(r'Fork debt repeat sync=(\d+) source=(\d+) reason=([a-z_]+) queued=(\d+)', row[0])
+        require(m, 'Invalid debt repeat')
+        sync, source, reason, target = int(m[1]), int(m[2]), m[3], int(m[4])
+        if not start <= sync < stop:
+            continue
+        original = captures.get((sync, source))
+        require(sync not in attempted and original and not original[1] and 0 < original[0] < 1
+                and (reason == 'submitted') == bool(target), f'Invalid repeat source {sync}')
+        attempted.add(sync)
+        reasons[reason] = reasons.get(reason, 0) + 1
+        if target:
+            extra = captures.get((sync, target))
+            require(extra and extra[:2] == (1., True) and source < target - extra[2],
+                    f'Invalid repeat target {sync}')
+            repeats[sync] = (source, target)
+    print('Debt repeat attempts', reasons, flush=True)
+    require(repeats, 'No second handoff during backlog')
+    return dict(stats, repeat_attempts=reasons)
 
 
 def play(exe, folder, args, workers, warm):
@@ -344,6 +372,8 @@ def play(exe, folder, args, workers, warm):
         env['EAW_FORK_FRAME_REPLAY'] = args.frame_replay
     if args.scene_reuse:
         env.update(EAW_FORK_SCENE_REUSE='1', EAW_FORK_TICK_CULL='verify')
+        if args.debt_repeat:
+            env['EAW_FORK_DEBT_REPEAT'] = '1'
         if args.closed_bounds:
             env['EAW_FORK_CLOSED_BOUNDS'] = '1'
         if args.publication_clock:
@@ -484,8 +514,9 @@ def play(exe, folder, args, workers, warm):
         from test_combat import transparent_coverage
         stats['transparent_pass'] = transparent_coverage(raw, args.transparent_pass, 500, args.stop)
         print('Transparent passes', stats['transparent_pass'], flush=True)
+    repeats = {} if args.debt_repeat else None
     if args.publication_clock:
-        stats['publication_clock'] = visual_clock(raw, 500, args.stop)
+        stats['publication_clock'] = visual_clock(raw, 500, args.stop, repeats=repeats)
         print('Visual clock', stats['publication_clock'], flush=True)
     if args.snapshot_scene:
         from endpoint_assets import fixed_camera
@@ -568,7 +599,8 @@ def play(exe, folder, args, workers, warm):
                     'Missing carry for scheduled draw')
         stats['draw_clock'] = dict(slots=len(waits), requested_rest_ms=sum(waits))
     if args.frame_replay:
-        stats['frame_replay'] = replay_summary(raw, args.frame_replay, 500, args.stop, scene_reuse=args.scene_reuse, probe=args.probe)
+        stats['frame_replay'] = replay_summary(raw, args.frame_replay, 500, args.stop, scene_reuse=args.scene_reuse,
+                                              probe=args.probe, repeats=repeats)
         if args.effect_frames:
             require(stats.get('effect_history', {}).get('matched') and stats['frame_replay']['interpolated_quads'],
                     'No consumer effect motion in measured interval')
@@ -657,6 +689,8 @@ def main():
     parser.add_argument('--pose-batch', choices=('worker', 'inline'),
                         help='Check owned static skeleton batches or their synchronous control')
     parser.add_argument('--transparent-pass', choices=TRANSPARENT_MODES)
+    parser.add_argument('--debt-repeat', action='store_true',
+                        help='Check due, visible same-tick resampling during simulation backlog')
     parser.add_argument('--closed-bounds', action='store_true',
                         help='Require an exact fit overlapping the complete native bounds traversal')
     parser.add_argument('--publication-clock', action='store_true',
@@ -704,6 +738,8 @@ def main():
                         help='Diagnostic rigid motion only, requires normal speed and pixel checks')
     parser.add_argument('--timeout', type=int, default=240)
     args = parser.parse_args()
+    if args.debt_repeat and not (args.publication_clock and args.cap > 30 and args.probe == 'regions'):
+        parser.error('--debt-repeat needs --publication-clock, --probe regions and a cap above 30')
     if args.closed_bounds and (not args.snapshot_scene or args.require_prefix):
         parser.error('--closed-bounds needs --snapshot-scene and is separate from --require-prefix')
     if args.publication_clock and not args.snapshot_scene:
@@ -752,6 +788,7 @@ def main():
                 frame_replay=args.frame_replay, scene_reuse=args.scene_reuse, transform_reduction=args.transform_reduction,
                 pose_batch=args.pose_batch, transparent_pass=args.transparent_pass, snapshot_scene=args.snapshot_scene,
                 require_prefix=args.require_prefix, publication_clock=args.publication_clock, closed_bounds=args.closed_bounds,
+                debt_repeat=args.debt_repeat,
                 catch_up=args.catch_up, draw_carry=args.draw_carry, pose_bank=args.pose_bank, authored_mips=args.authored_mips, rays=args.rays, projection=args.projection, population=args.population, bindings=args.bindings, work_profile=args.work_profile, behaviors=args.behaviors, threat_terms=args.threat_terms, type_index=args.type_index, draw_clock=args.draw_clock,
                 aim=args.aim, threat_cells=args.threat_cells, collision_walk=args.collision_walk,
                 placement_region=args.placement_region, particle_slots=args.particle_slots, particle_stream=args.particle_stream,

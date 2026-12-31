@@ -33,6 +33,25 @@ class BattleFrames(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 visual_clock(bad, 123, 124)
 
+    def test_paid_repeat_timestamps(self):
+        from test_battle_distribution import visual_clock
+        from test_frame_overlap import replay
+        prior = 'Fork visual capture sync=122 age=1 lead=0 alpha=1 credit=3000 elapsed=12000000 queued=18000000\n'
+        paid = 'Fork fixed step sync=123 hz=30 credit=5000 mode=2\n'
+        first = 'Fork visual capture sync=123 age=3000000 lead=12000000 alpha=0.45 credit=5000 elapsed=68 queued=111\n'
+        extra = 'Fork visual capture sync=123 age=3000100 lead=12000000 alpha=1 credit=5000 elapsed=68 queued=211\n'
+        claim = 'Fork debt repeat sync=123 source=111 reason=submitted queued=211\n'
+        trace = prior + paid + first + replay(1) + extra + claim + replay(2).replace('queued=111', 'queued=211')
+        repeats = {}
+        self.assertEqual(visual_clock(trace, 123, 124, repeats=repeats)['repeat_attempts'], {'submitted': 1})
+        self.assertEqual(repeats, {123: (111, 211)})
+        for bad in (trace + claim, trace.replace(claim, ''), trace.replace(extra, ''),
+                    trace.replace('source=111', 'source=110'), trace.replace('reason=submitted', 'reason=late'),
+                    trace.replace('queued=211', 'queued=170'), trace.replace('age=3000100 lead=12000000 alpha=1',
+                                                                           'age=3000100 lead=12000000 alpha=0.8')):
+            with self.assertRaises(RuntimeError):
+                visual_clock(bad, 123, 124, repeats={})
+
     def test_deferred_present_includes_next_mode(self):
         from test_frame_overlap import replay, tick
         first = replay(1).replace('draw=460', 'draw=310').replace('queued=111', 'queued=379')

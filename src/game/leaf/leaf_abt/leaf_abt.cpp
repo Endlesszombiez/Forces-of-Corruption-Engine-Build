@@ -1,5 +1,6 @@
 #include <bit>
 #include "game/simulation/behavior_profile.hpp"
+#include "game/simulation/work_profile.hpp"
 #include "game/lua/script/binding_names.hpp"
 #include "game/leaf/leaf_dh/leaf_api_dh.hpp"
 #include "game/statics/static_templates.hpp"
@@ -528,6 +529,7 @@ void Update_Game_Object_ABT(void* self, std::uint32_t frame, std::uint8_t animat
 
     if (obj->Model) {
         if (auto* attached = obj->Attached_To) {
+            engine::simulation::Work_Profile::Span attachment_time(engine::simulation::Work_Profile::Attachments);
             void* attached_scene = Object_Scene_ABT(attached);
             void* scene = Object_Scene_ABT(obj);
             if (attached_scene != scene && obj->Attached_To->Model) {
@@ -555,7 +557,10 @@ void Update_Game_Object_ABT(void* self, std::uint32_t frame, std::uint8_t animat
             // mov eax of the unsigned tick followed by cvtsi2ss xmm1,rax.
             const float elapsed = static_cast<float>(*engine::simulation::Synchronizer_Field<std::uint32_t,0x0>()) /
                 static_cast<float>(*engine::simulation::Synchronizer_Field<std::int32_t,0x20>());
-            Update_Model_Animations_RS(obj->Model, elapsed, 0);
+            {
+                engine::simulation::Work_Profile::Span animation_time(engine::simulation::Work_Profile::Animations);
+                Update_Model_Animations_RS(obj->Model, elapsed, 0);
+            }
             const float after = Gated_Float_Or_Minus1(obj->Model);
             if (after >= 0.0f && before >= 0.0f && after != before) {
                 void* animation = obj->Model;
@@ -642,6 +647,7 @@ void Update_Game_Object_ABT(void* self, std::uint32_t frame, std::uint8_t animat
                     }
                 }
             }
+            engine::simulation::Work_Profile::Span hardpoint_time(engine::simulation::Work_Profile::Hardpoints);
             Update_Hardpoint_Damage_ABB(obj, frame);
         }
         obj->Decaying_Value = *engine::config::Game_Constants_Field<float,0x117a4>() * obj->Decaying_Value;

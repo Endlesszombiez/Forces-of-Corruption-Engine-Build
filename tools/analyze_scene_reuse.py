@@ -31,7 +31,7 @@ def fields(line):
             for key, value in (token.split('=', 1) for token in line.split() if '=' in token)}
 
 
-def analyze(log):
+def analyze(log, *, repeats=None):
     # Use the identical gameplay window and acceptance gates as the stock harness.
     _, ready, gameplay = log.partition('Skirmish battle ready:')
     if ready:
@@ -81,6 +81,8 @@ def analyze(log):
                           measured=0, mesh_inside=0, mesh_inside_visible=0, mesh_inside_visible_nearby=0))
     pairs = []
     examples = {}
+    if repeats is not None:
+        result.update(debt_resampled=0, debt_visible_nearby=0)
     for serial, motion in measurements.items():
         require(serial in samples and samples[serial]['sync'] == motion['sync'],
                 f'Unmatched sampled motion serial={serial}')
@@ -127,6 +129,10 @@ def analyze(log):
                 result['mesh_inside'] += 1
                 result['mesh_inside_visible'] += visible
                 result['mesh_inside_visible_nearby'] += visible and nearby
+        if repeats is not None and repeats.get(sync) == (first['queued'], second['queued']):
+            result['debt_resampled'] += 1
+            if measured and measured['inside'] and visible and nearby:
+                result['debt_visible_nearby'] += 1
         if interval and visible:
             evidence = dict(source=first, second=second, resample=sample, sampled_motion=measured,
                             source_present=presents[pid - 1], second_present=presents[pid],
@@ -141,6 +147,8 @@ def analyze(log):
                 if nearby:
                     examples.setdefault('mesh_inside_visible_nearby', evidence)
 
+    if repeats is not None:
+        require(result['debt_visible_nearby'], 'No visible nearby resampled mesh during backlog')
     return dict(presented=audit['presented'], samples=reuse['samples'], retimed=reuse['retimed'],
                 visible=reuse['visible'], retimed_worlds=reuse['worlds'], retimed_quads=reuse['quads'],
                 **result, owner_wall_time=timings(pairs), examples=examples)

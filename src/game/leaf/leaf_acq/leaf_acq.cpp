@@ -260,6 +260,19 @@ bool Render_Loop_Frame_ACQ(std::uint8_t allow_capture, bool midpoint, engine::ti
     void* bar = engine::ui::Command_Bar_At<void,0x140b27f60>();
     void* movie = engine::video::Field<void,0x140b306dd>();
     if (should_draw() && !*engine::video::Field<std::uint8_t,0x140b3069b>() && Device_Is_Ready_ACQ()) Update_Current_Mode_LY(modes);
+    if (dispatch.Repeat) {
+        // Update_Current_Mode_LY may invalidate the layer. Cancel before
+        // touching the backbuffer. A later change during sky/scene callbacks
+        // must still render the whole ordinary frame.
+        auto* layer=Tactical_Layer_ACT();
+        const auto sync=*engine::simulation::Synchronizer_Field<std::uint32_t,0>();
+        unsigned long long serial=0;
+        if (!layer || *engine::simulation::Synchronizer_Field<std::uint32_t,0x18>()!=30 ||
+            !FrameTiming_Should_Update(engine::simulation::Synchronizer_Field<void,0x0>()) ||
+            *engine::video::Field<std::uint8_t,0x140b3069b>() || !Device_Is_Ready_ACQ() ||
+            engine::graphics::frames::Repeat_Source_Veto(sync,dispatch.Repeat,&serial) ||
+            engine::graphics::frames::Repeat_Layer_Veto(layer,sync,serial)) return false;
+    }
     engine::graphics::Set_Frame_Clear_Color(engine::graphics::Global_Color_Data(engine::graphics::Global_Color::Frame_Clear));
     if (dispatch.Galaxy && !Can_Draw_Galaxy_ACT(dispatch.Galaxy,dispatch.Generation))
         dispatch={false,"galactic_change"};

@@ -12,6 +12,7 @@ struct Frame_Dispatch_ACQ {
     const char* Reason="legacy";
     const void* Galaxy=nullptr; // ACT stack only, never part of the packet
     unsigned long long Generation=0;
+    long long Repeat=0; // Optional same-sync publication stamp, ACT only.
 };
 void* Tactical_Layer_ACT();
 bool Can_Draw_Galaxy_ACT(const void* sampled,unsigned long long generation);

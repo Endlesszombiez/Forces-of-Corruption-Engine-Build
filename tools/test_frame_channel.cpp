@@ -420,7 +420,27 @@ static void Check_Offscreen(Marker& marker) {
     assert(!eligible());
     source.issued=true;
     assert(eligible());
+    // A due repeat may inspect one completed on-screen source. The
+    // advisory check must neither wait for the GPU nor consume the pin.
+    const auto saved_serial=channel.serial;
+    channel.available=&source;
+    channel.serial=a.serial;
+    a.queued=12345;
+    unsigned long long serial=0;
+    assert(!Repeat_Source_Veto(99,a.queued,&serial) && serial==a.serial);
+    assert(Repeat_Source_Veto(98,a.queued) && Repeat_Source_Veto(99,a.queued+1));
+    ++a.generation;
+    assert(Repeat_Source_Veto(99,a.queued));
+    --a.generation;
+    ++a.revision;
+    assert(Repeat_Source_Veto(99,a.queued));
+    --a.revision;
+    a.world.alpha=1.f;
+    assert(Repeat_Source_Veto(99,a.queued));
+    a.world.alpha=.2f;
     source.offscreen=true;
+    assert(Repeat_Source_Veto(99,a.queued) && channel.available==&source);
+    channel.serial=saved_serial;
     b.begins=1;
     channel.current=&destination;
     capturing=&b;

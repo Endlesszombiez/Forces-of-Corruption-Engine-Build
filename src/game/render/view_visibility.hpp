@@ -18,6 +18,9 @@ struct Tree {
     struct Node {
         float bounds[6];
         unsigned first,count,after,children;
+    };
+    // Keep immutable topology separate from the per-view decisions.
+    struct Mark {
         unsigned char input,output,state;
         bool stable;
     };
@@ -25,6 +28,7 @@ struct Tree {
     Camera_Frustum view;
     Plane_Range range;
     Node* nodes;
+    Mark* marks;
     Box* boxes;
     unsigned* visible;
     unsigned* order;
@@ -45,17 +49,16 @@ struct Tree {
         };
         if (!measure(measure,root,0)) return false;
         nodes=tape.template Optional<Node>(n);
+        marks=tape.template Optional<Mark>(n);
         boxes=entries ? tape.template Optional<Box>(entries) : nullptr;
         visible=entries ? tape.template Optional<unsigned>(entries) : nullptr;
         order=directory && entries ? tape.template Optional<unsigned>(entries) : nullptr;
-        if (!nodes || (entries && (!boxes || !visible || (directory && !order)))) return false;
-        if (entries) std::memset(visible,0,sizeof(*visible)*entries);
+        if (!nodes || !marks || (entries && (!boxes || !visible || (directory && !order)))) return false;
         size=count=accepted=0;
         auto capture=[&](auto&& visit,const Cull_Query_Node* p)->bool {
             const auto length=p->Entries.size();
             if (length>entries-count || size==n) return false;
             auto& node=nodes[size++];
-            node.state=0;
             node.first=count;
             node.count=static_cast<unsigned>(length);
             node.children=unsigned(!!p->Left)+2*unsigned(!!p->Right);
@@ -77,28 +80,43 @@ struct Tree {
         accepted=0;
         range.valid=false;
         if (moving) range.Set(view);
-        auto visit=[&](auto&& recurse,unsigned index,unsigned mask,bool inside)->unsigned {
-            auto& node=nodes[index];
+        // A newly exposed descendant must never inherit a decision from
+        // another eye or a previous use of this worker slot.
+        std::memset(marks,0,sizeof(*marks)*size);
+        if (count) std::memset(visible,0,sizeof(*visible)*count);
+        auto visit=[&](auto&& recurse,unsigned index,unsigned mask)->unsigned {
+            const auto& node=nodes[index];
             if (!node.count && !node.children) return node.after;
-            node.input=static_cast<unsigned char>(mask);
-            const auto state=inside ? 2u : Test_Frustum_Box(&view,node.bounds,&mask);
-            node.state=static_cast<unsigned char>(inside ? 0 : state);
-            node.output=static_cast<unsigned char>(mask);
-            node.stable=moving && !inside && range.Stable(node.bounds,node.input,mask,state,true);
+            auto& mark=marks[index];
+            mark.input=static_cast<unsigned char>(mask);
+            const auto state=Test_Frustum_Box(&view,node.bounds,&mask);
+            mark.state=static_cast<unsigned char>(state);
+            mark.output=static_cast<unsigned char>(mask);
+            mark.stable=moving && range.Stable(node.bounds,mark.input,mask,state,true);
             if (state==1) return node.after;
+            // Cached planes can yield partial even when every bit is
+            // set. An exact view then has no tests left in this subtree.
+            // Preorder packs its entries into one consecutive range.
+            if (state==2 || (!moving && mask==0x3f)) {
+                const unsigned end=node.after<size ? nodes[node.after].first : count;
+                for (unsigned i=node.first;i<end;++i) visible[i]=1;
+                if (order) for (unsigned i=node.first;i<end;++i) order[accepted+i-node.first]=i;
+                accepted+=end-node.first;
+                return node.after;
+            }
             for (unsigned i=node.first;i<node.first+node.count;++i) {
                 auto local=mask;
-                visible[i]=state==2 || Test_Frustum_Box(&view,boxes[i].values,&local)!=1;
+                visible[i]=Test_Frustum_Box(&view,boxes[i].values,&local)!=1;
                 if (order && visible[i]) order[accepted]=i;
                 accepted+=visible[i];
-                if (moving && state!=2 && range.Stable(boxes[i].values,mask,local,visible[i] ? 8u : 1u,false))
+                if (moving && range.Stable(boxes[i].values,mask,local,visible[i] ? 8u : 1u,false))
                     visible[i]|=2;
             }
             unsigned next=index+1;
-            while (next<node.after) next=recurse(recurse,next,mask,state==2);
+            while (next<node.after) next=recurse(recurse,next,mask);
             return next;
         };
-        visit(visit,0,0,false);
+        visit(visit,0,0);
     }
 
     // Rebind numeric ordinals on ACT only. Check exact topology and bounds
@@ -130,7 +148,7 @@ struct Tree {
     // order, before the owner's reverse callback dispatch. Ignore scratch on failure.
     bool Requested(const void* planes,unsigned* ordinals,unsigned capacity,Selection& out) const noexcept {
         out={};
-        if (!planes || !ordinals || !nodes || !size || size>limit || count>limit || accepted>count ||
+        if (!planes || !ordinals || !nodes || !marks || !size || size>limit || count>limit || accepted>count ||
             (count && (!boxes || !visible)) || nodes[0].after!=size) return false;
         float requested[6][4];
         std::memcpy(requested,static_cast<const std::byte*>(planes)+offsetof(Camera_Frustum,Planes),sizeof requested);
@@ -146,6 +164,7 @@ struct Tree {
         auto walk=[&](auto&& visit,unsigned index,unsigned end,unsigned mask,bool inside,unsigned depth)->bool {
             if (index>=end || depth>17) return false;
             const auto& node=nodes[index];
+            const auto& mark=marks[index];
             if (node.after<=index || node.after>end || node.children>3 ||
                 node.first>count || node.count>count-node.first) return false;
             if (!node.count && !node.children) return node.after==index+1;
@@ -154,9 +173,9 @@ struct Tree {
             if (!inside) {
                 // Hidden descendants and inherited-inside nodes have state zero.
                 // Their mask and stability fields may never have been written.
-                if (certified && node.state && node.input==mask && (!result.moved || node.stable)) {
-                    state=node.state;
-                    mask=node.output;
+                if (certified && mark.state && mark.input==mask && (!result.moved || mark.stable)) {
+                    state=mark.state;
+                    mask=mark.output;
                     ++result.branches;
                 } else {
                     state=Test_Frustum_Box(planes,node.bounds,&mask);
@@ -167,7 +186,7 @@ struct Tree {
             for (unsigned j=node.first;j<node.first+node.count;++j) {
                 if (!valid(boxes[j].values)) return false;
                 if (state!=2) {
-                    if (certified && node.state==8 && node.output==mask && (!result.moved || (visible[j]&2))) {
+                    if (certified && mark.state==8 && mark.output==mask && (!result.moved || (visible[j]&2))) {
                         ++result.reused;
                         if (!(visible[j]&1)) continue;
                     } else {
@@ -196,7 +215,7 @@ struct Tree {
     // Never read an entry result unless its parent was actually partial.
     bool Select(const Cull_Query_Owner& owner,const void* planes,Cull_Query_Entry** selected,
                 Selection& out) const noexcept {
-        if (!owner.Root || !nodes || !size || !planes) return false;
+        if (!owner.Root || !nodes || !marks || !size || !planes) return false;
         out={};
         out.moved=std::memcmp(view.Planes,static_cast<const std::byte*>(planes)+offsetof(Camera_Frustum,Planes),
                               sizeof view.Planes)!=0;
@@ -204,15 +223,16 @@ struct Tree {
         auto walk=[&](auto&& visit,const Cull_Query_Node* p,unsigned index,unsigned mask,bool inside)->bool {
             if (index>=size) return false;
             const auto& node=nodes[index];
+            const auto& mark=marks[index];
             if (node.children!=unsigned(!!p->Left)+2*unsigned(!!p->Right)) return false;
             const auto length=p->Entries.size();
             if (length>limit) return false;
             if (!length && !node.children) return true;
             unsigned state=2;
             if (!inside) {
-                if (node.state && (!out.moved || node.stable) && node.input==mask && !std::memcmp(node.bounds,p->Bounds,sizeof node.bounds)) {
-                    mask=node.output;
-                    state=node.state;
+                if (mark.state && (!out.moved || mark.stable) && mark.input==mask && !std::memcmp(node.bounds,p->Bounds,sizeof node.bounds)) {
+                    mask=mark.output;
+                    state=mark.state;
                     ++out.branches;
                 } else {
                     state=Test_Frustum_Box(planes,p->Bounds,&mask);
@@ -224,7 +244,7 @@ struct Tree {
                 auto* entry=p->Entries.First[i];
                 const auto j=node.first+i;
                 if (state!=2) {
-                    if (i<node.count && node.state==8 && node.output==mask && (!out.moved || (visible[j]&2)) &&
+                    if (i<node.count && mark.state==8 && mark.output==mask && (!out.moved || (visible[j]&2)) &&
                         !std::memcmp(boxes[j].values,entry->Bounds,sizeof(Box))) {
                         ++out.reused;
                         if (!(visible[j]&1)) continue;
@@ -394,7 +414,7 @@ struct Tick_Packet : Snapshot {
     // Both paid trees must fit even if each has retained empty branches.
     // Do not change the optional graphics tape budget for translated views.
     static constexpr unsigned capacity=2*Tree::limit*
-        (sizeof(Tree::Node)+sizeof(Tree::Box)+2*sizeof(unsigned));
+        (sizeof(Tree::Node)+sizeof(Tree::Mark)+sizeof(Tree::Box)+2*sizeof(unsigned));
     // A shadow job can outlive its tick lease. Only the numeric arena is
     // pinned. Never recycle its bytes until the last reader has retired.
     std::shared_ptr<std::byte[]> data;
@@ -502,7 +522,7 @@ struct Tick_Shadow {
     unsigned long long sequence=0;
     Tree trees[2]{};
     struct Scratch {
-        Tree::Node nodes[Tree::limit];
+        Tree::Mark marks[Tree::limit];
         unsigned visible[Tree::limit],order[Tree::limit];
     };
     std::unique_ptr<Scratch[]> scratch;
@@ -526,13 +546,9 @@ struct Tick_Shadow {
         for (unsigned i=0;i<2;++i) {
             auto& t=trees[i];
             auto& buffers=scratch[i];
-            std::memcpy(buffers.nodes,t.nodes,sizeof(Tree::Node)*t.size);
-            t.nodes=buffers.nodes;
+            t.marks=buffers.marks;
             t.visible=buffers.visible;
             t.order=buffers.order;
-            // No classification from the main eye may leak into a node
-            // hidden from this light, even on a partial ACT rebind.
-            for (unsigned j=0;j<t.size;++j) t.nodes[j].state=0;
             std::memcpy(&t.view,i ? camera.FullFrustum : camera.Frustum,sizeof t.view);
             t.Classify(moving);
         }

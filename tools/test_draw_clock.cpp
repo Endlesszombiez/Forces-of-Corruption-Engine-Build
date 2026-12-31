@@ -44,6 +44,26 @@ void Publication_Timing() {
 }
 int main() {
     Publication_Timing();
+    for (unsigned start : {500u,0xfffffffdu}) {
+        engine::timing::Draw_Clock draw;
+        draw.Bind(5,60);
+        assert(!draw.Repeat_Due(5,60,30,1000,start));
+        draw.Begin(start);
+        assert(!draw.Repeat_Due(5,60,30,1000,start+16));
+        assert(draw.Repeat_Due(5,60,30,1000,start+17));
+        assert(!draw.Repeat_Due(5,60,30,999,start+17));
+        assert(!draw.Repeat_Due(6,60,30,2000,start+17));
+        assert(!draw.Repeat_Due(5,120,30,2000,start+17));
+        assert(!draw.Repeat_Due(5,60,0,2000,start+17));
+        draw.Begin(start+50,true);
+        assert(!draw.Repeat_Due(5,60,30,1000,start+58));
+        assert(draw.Repeat_Due(5,60,30,1000,start+59));
+        draw.Begin(start+59,true);
+        assert(!draw.Repeat_Due(5,60,30,1000,start+59));
+        draw.Bind(5,30);
+        draw.Begin(start+60);
+        assert(!draw.Repeat_Due(5,30,30,2000,start+100));
+    }
     {
         // The observation never grants a step. Only the second SL sample
         // and successful Commit pay, including across timer wrap.

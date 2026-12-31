@@ -14,6 +14,7 @@
 #include "game/ai/decision_trace.hpp"
 #include "game/ui/keyboard_options.hpp"
 #include <stdexcept>
+#include <utility>
 #include "game/ui/campaign_menu.hpp"
 #include "game/application/menu_probe.hpp"
 #include "game/simulation/sync_warning.hpp"
@@ -1623,6 +1624,11 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                     const bool publication_clock=scheduled_draws && effect_frames &&
                         engine::graphics::frames::tick_assets && engine::graphics::frames::independent_registers &&
                         engine::development::Environment("EAW_FORK_PUBLICATION_CLOCK")=="1";
+                    const bool debt_repeat=publication_clock && !engine::graphics::frames::body_frames &&
+                        !engine::graphics::frames::verify_endpoints &&
+                        engine::development::Environment("EAW_FORK_DEBT_REPEAT")=="1";
+                    Local_Admission_ACT repeat_owner;
+                    long long repeat_offer=0;
                     const bool recover_steps=scheduled_draws &&
                         engine::development::Environment("EAW_FORK_CATCH_UP")=="1";
                     const bool split_pacing = !engine::development::Background() ||
@@ -1635,17 +1641,20 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                     // One owner pump can service a repeat display and a newly due step.
                     // Reuse the entire scheduler and post-step render path, including
                     // the effect delta. Only the first pass owns the wall-clock delta.
-                    const auto schedule_frame=[&](U32& frame,U32& now,U32 elapsed,bool retry) -> bool {
+                    const auto schedule_frame=[&](U32& frame,U32& now,U32 elapsed,bool retry,
+                                                  long long repeat_source=0) -> bool {
                         bool render=true;
                         Local_Admission_ACT admission;
                         bool repeated=false;
                         Game_Mode_ACT* galaxy=nullptr;
                         unsigned long long galaxy_generation=0;
-                        if(!engine::development::Background()&&!engine::application::Current().Active&&(!Skirmish_Mode_ACT()||*engine::modes::Manager_Field<U8,0x1e4>())&&!reimpl::original<U8(*)()>(0x14024cef0)()) {
+                        // A zero-delta repeat shares this pump with the ordinary
+                        // SL call below. Never sample time twice.
+                        if(!repeat_source&&!engine::development::Background()&&!engine::application::Current().Active&&(!Skirmish_Mode_ACT()||*engine::modes::Manager_Field<U8,0x1e4>())&&!reimpl::original<U8(*)()>(0x14024cef0)()) {
                             engine::application::Trace_Fork_Campaign_Loop("WaitMessageBegin");
                             (*reimpl::at<BOOL(*)()>(reimpl::Import::USER32_WaitMessage))();
                             engine::application::Trace_Fork_Campaign_Loop("WaitMessageReturned");
-                        }else {
+                        }else if (!repeat_source) {
                             I32 delay=0;
                             U8 command_wait=0;
                             if (fixed_step) {
@@ -1877,10 +1886,15 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                             const bool schedule=scheduled_draws && local_play && clock.Rate() &&
                                 cap>=static_cast<I32>(clock.Rate()) && cap<=1000 &&
                                 (!modal || (clock.Rate()==30 && engine::graphics::frames::Enabled()));
+                            // Completing the previous display can change pacing. Reject
+                            // a stale offer before rebinding deadlines or advancing any UI.
+                            const bool regular = FrameTiming_Should_Update(engine::simulation::Synchronizer_Field<void,0x0>());
+                            if (repeat_source && (!regular || !schedule || !share_wait || current_frame!=frame ||
+                                *engine::simulation::Synchronizer_Field<U32,0x18>()!=30 ||
+                                repeat_owner.Blocked(frame,timeline))) return false;
                             draws.Bind(schedule ? reinterpret_cast<std::uintptr_t>(draw_mode) : 0,cap);
                             if (!battle) pacing = {};
                             const U32 step = battle ? static_cast<U32>(battle->Frame) : 0;
-                            const bool regular = FrameTiming_Should_Update(engine::simulation::Synchronizer_Field<void,0x0>());
                             const bool midpoint = !regular && current_frame == frame + 1u &&
                                 pacing.Midpoint(battle, current_frame, step, render_now);
                             if (regular || midpoint) {
@@ -1905,7 +1919,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 // Return to the whole ACT pump, including input and SL, so
                                 // neither a queued command nor a pause is bypassed.
                                 const bool replay_pacing=regular && schedule && engine::graphics::frames::Enabled();
-                                if (regular && schedule && (recover_steps || replay_pacing) &&
+                                if (!repeat_source && regular && schedule && (recover_steps || replay_pacing) &&
                                     (current_frame==frame+1u || (replay_pacing && current_frame==frame && clock.Delay())) &&
                                     engine::application::Current().UI_Ready && Device_Is_Ready_ACQ() &&
                                     (galaxy ? Can_Draw_Galaxy_ACT(galaxy,galaxy_generation) :
@@ -1930,12 +1944,21 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 }
                                 // Honor the previous presentation deadline after any due
                                 // simulation work. Leave SL as the only advancement gate.
-                                if (auto rest = presentation.Take(Loading_Time_ACT()))
-                                    engine::timing::Sleep_Frame(rest);
-                                if (draws.Active()) {
-                                    while (const auto wait=draws.Delay(Loading_Time_ACT()))
-                                        engine::timing::Sleep_Frame(wait);
-                                    draws.Begin(Loading_Time_ACT(),carry_draws);
+                                if (repeat_source) {
+                                    if (*engine::simulation::Synchronizer_Field<U32,0x18>()!=30 ||
+                                        !FrameTiming_Should_Update(engine::simulation::Synchronizer_Field<void,0x0>()) ||
+                                        repeat_owner.Blocked(frame,timeline) ||
+                                        !draws.Repeat_Due(reinterpret_cast<std::uintptr_t>(local),cap,clock.Rate(),
+                                                          clock.Credit(),Loading_Time_ACT()) ||
+                                        engine::graphics::frames::Repeat_Source_Veto(frame,repeat_source)) return false;
+                                } else {
+                                    if (auto rest = presentation.Take(Loading_Time_ACT()))
+                                        engine::timing::Sleep_Frame(rest);
+                                    if (draws.Active()) {
+                                        while (const auto wait=draws.Delay(Loading_Time_ACT()))
+                                            engine::timing::Sleep_Frame(wait);
+                                        draws.Begin(Loading_Time_ACT(),carry_draws);
+                                    }
                                 }
                                 const auto extraction_start=draws.Active() && engine::graphics::frames::Enabled()
                                     ? engine::graphics::frames::Stamp() : 0;
@@ -1965,7 +1988,7 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 // Decode stays on the owner. A captured update owns its pixels
                                 // or fences the prefix before a direct write. All other movies
                                 // keep the direct path, as does the draw deferral policy above.
-                                const auto dispatch=[&]() -> Frame_Dispatch_ACQ {
+                                auto dispatch=[&]() -> Frame_Dispatch_ACQ {
                                     if (!regular) return {false,"midpoint"};
                                     if (!draw_mode) return {false,"nonlocal_or_transition"};
                                     if (battle) return {false,"fast_forward"};
@@ -1987,11 +2010,23 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                     if (galaxy) return {true,"galactic",galaxy,galaxy_generation};
                                     return {true,modal ? "modal" : "scheduled"};
                                 }();
+                                if (repeat_source) {
+                                    if (!dispatch.Record || !timed || alpha!=1.f) return false;
+                                    dispatch.Repeat=repeat_source;
+                                }
                                 repeated=admission.mode && dispatch.Record && !modal && regular && current_frame==frame &&
                                     (admission.galactic ? dispatch.Galaxy==admission.mode && dispatch.Generation==admission.generation :
                                         share_wait && admission.mode==local);
+                                const U32 repeat_start=repeat_source ? Loading_Time_ACT() : 0;
                                 const bool published=Render_Loop_Frame_ACQ(static_cast<U8>(regular && delta!=0.0f),
                                     midpoint,share_wait ? &presentation : nullptr,draws.Active(),dispatch);
+                                if (repeat_source) {
+                                    // A device barrier may have presented inline. Even a
+                                    // fallback must consume the actual display deadline.
+                                    if (published || engine::graphics::Completed_Render_Frames()!=before)
+                                        draws.Begin(repeat_start,carry_draws);
+                                    if (!published) return false;
+                                }
                                 repeated=repeated && published;
                                 if (published && extraction_start && engine::graphics::frames::awaiting) {
                                     const auto elapsed_ns=engine::graphics::frames::Publication_Time()-extraction_start;
@@ -2003,6 +2038,13 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                             current_frame,visual.Since(extraction_start),visual.Lead(),alpha,
                                             clock.Credit(),elapsed_ns,engine::graphics::frames::Publication_Time());
                                         visual.Captured(elapsed_ns);
+                                        // Offer only the first paid display. This is a timestamp,
+                                        // never a reference to an unretired worker slot.
+                                        if (debt_repeat && !repeat_source && current_frame==frame+1u &&
+                                            cap>30 && clock.Credit()>=1000 && alpha>0 && alpha<1) {
+                                            repeat_owner.Observe(local,false);
+                                            repeat_offer=engine::graphics::frames::Publication_Time();
+                                        }
                                     }
                                     // Galactic draws also alternate a post-update and
                                     // a repeat capture. Train their costs separately and
@@ -2027,6 +2069,8 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                                 auto rest=draws.Rest(Loading_Time_ACT(),now,clock.Delay());
                                 if (measure_scale) std::fprintf(stderr,
                                     "Fork draw clock sync=%u cap=%d rest=%u carry=%u\n",current_frame,cap,rest,unsigned(carry_draws));
+                                if (repeat_source)
+                                    return engine::graphics::frames::Publication_Time()>repeat_source;
                                 // Complete owner extraction before re-entering SL. Never
                                 // bypass queued input, a replay, or a new mode/timeline.
                                 if (!rest && repeated && engine::graphics::frames::awaiting) {
@@ -2060,6 +2104,31 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                             }
                         }
                         return false;
+                    };
+                    // Check exactly once, after input, Steam and the ordinary UI
+                    // pump. A busy worker or a future deadline costs no waiting.
+                    const auto try_repeat=[&](U32 frame,U32 now,long long source) -> const char* {
+                        namespace frames=engine::graphics::frames;
+                        const auto mode=reinterpret_cast<std::uintptr_t>(repeat_owner.mode);
+                        const auto cap=engine::application::Startup().FPS_Cap;
+                        const auto& app=engine::application::Current();
+                        if (!draws.Repeat_Due(mode,cap,clock.Rate(),clock.Credit(),Loading_Time_ACT()))
+                            return "deadline";
+                        if ((!app.Windowed && !app.Active) || (!engine::development::Background() && !app.Active) ||
+                            *engine::simulation::Synchronizer_Field<U32,0x18>()!=30 ||
+                            !timeline.visual.Matches(mode,engine::graphics::rigid::epoch,frame) ||
+                            !FrameTiming_Should_Update(engine::simulation::Synchronizer_Field<void,0x0>()))
+                            return "state";
+                        if (const auto* veto=repeat_owner.Blocked(frame,timeline)) return veto;
+                        if (frames::awaiting) {
+                            if (frames::Publication_Time()!=source || !frames::Ready(0)) return "busy";
+                            frames::Complete("debt_repeat");
+                            frames::Check_Completion();
+                        }
+                        if (!Device_Is_Ready_ACQ() || *engine::video::Field<void*,0x140b30690>()) return "device_or_movie";
+                        if (const auto* veto=repeat_owner.Blocked(frame,timeline)) return veto;
+                        if (const auto* veto=frames::Repeat_Source_Veto(frame,source)) return veto;
+                        return schedule_frame(frame,now,0,false,source) ? "submitted" : "changed";
                     };
                     do {
                         time_work = measure_scale || engine::verbose::Enabled();
@@ -2158,6 +2227,19 @@ I32 Run_Game_ACT(void* instance,std::uintptr_t,const char* command_line,I32 show
                         engine::application::Trace_Fork_Campaign_Loop("CursorBegin");
                         Update_Cursor_Render_ACQ(Cursor_ACT());Layout_Tooltip_PU(engine::ui::Tooltip_Field<void>());
                         engine::application::Trace_Fork_Campaign_Loop("CursorReturned");
+                        if (repeat_offer) {
+                            const auto source=std::exchange(repeat_offer,0LL);
+                            const auto* reason=try_repeat(frame,now,source);
+                            const auto queued=engine::graphics::frames::Publication_Time();
+                            if (measure_scale) std::fprintf(stderr,
+                                "Fork debt repeat sync=%u source=%lld reason=%s queued=%lld\n",
+                                frame,source,reason,queued>source ? queued : 0LL);
+                            // Present or an ordinary render callback can replace
+                            // the timeline. Read the new sync and account for all
+                            // elapsed time in the one normal admission below.
+                            frame=*engine::simulation::Synchronizer_Field<U32,0x0>();
+                            now=Loading_Time_ACT();
+                        }
                         if (schedule_frame(frame,now,elapsed,false))
                             schedule_frame(frame,now,0,true);
                     }while(!engine::application::Current().Quit);

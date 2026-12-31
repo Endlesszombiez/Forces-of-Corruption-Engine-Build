@@ -67,7 +67,7 @@ void Requested_Views() {
     Tree tree{};
     assert(tree.Copy(t,nodes,2,&a));
     tree.Classify(true);
-    assert(tree.nodes[0].output==0x36 && tree.nodes[4].state==0 && tree.accepted==1);
+    assert(tree.marks[0].output==0x36 && tree.marks[4].state==0 && tree.accepted==1);
     std::vector<std::byte> before(t.data.get(),t.data.get()+t.used);
     const auto& frozen=tree;
     unsigned result[3]{0,77,99};
@@ -79,6 +79,17 @@ void Requested_Views() {
     assert(!std::memcmp(before.data(),t.data.get(),t.used));
     assert(!frozen.Requested(nullptr,result,1,stats) && !frozen.Requested(&a,nullptr,1,stats));
     assert(!frozen.Requested(&b,result,0,stats) && !stats.count && !result[0]);
+    // A partial parent leaves two planes to test. Its left child
+    // finishes the mask but reports partial, and the right child stays
+    // outside. The fast span must stop exactly at that sibling.
+    tree.Classify(false);
+    assert(tree.marks[1].state==8 && tree.marks[1].output==0x3f && !tree.marks[2].state);
+    assert(tree.accepted==1 && tree.visible[0]==1 && !tree.visible[1]);
+    nodes[1].Bounds[3]=60;
+    nodes[2].Bounds[0]=40;
+    Cull_Query_Owner live{nullptr,nullptr,nodes};
+    Cull_Query_Entry* selected[2]{};
+    assert(tree.Select(live,&a,selected,stats) && stats.updated && !stats.count);
     b.Planes[5][0]=std::numeric_limits<float>::quiet_NaN();
     assert(!frozen.Requested(&b,result,2,stats));
     b.Planes[5][0]=std::numeric_limits<float>::infinity();
@@ -161,6 +172,21 @@ void Compare() {
         Visit_Frustum(*f.nodes,&view,0,false,[&](auto e){native.push_back(e);});
         assert(native.size()==tree.accepted);
         for (unsigned i=0;i<tree.accepted;++i) assert(selected[i]==native[i]);
+        // A closed light shares immutable topology and box ordinals. Poison
+        // all private results before each comparison, including skipped nodes.
+        Tree light=tree;
+        Tree::Mark scratch[f.size];
+        unsigned visible[3*f.size],order[3*f.size];
+        std::memset(scratch,0xa5,sizeof scratch);
+        std::memset(visible,0xa5,sizeof visible);
+        light.marks=scratch;
+        light.visible=visible;
+        light.order=order;
+        light.Classify(false);
+        assert(light.accepted==native.size() && !light.range.valid);
+        assert(light.Resolve(f.owner,&view,selected));
+        for (unsigned i=0;i<light.accepted;++i)
+            assert(order[i]<light.count && directory[order[i]]==native[i] && selected[i]==native[i]);
         // Change parent masks, turn an outside subtree into a partial
         // one, and independently change individual entry classifications.
         for (unsigned k=0;k<7;++k) {
@@ -173,6 +199,8 @@ void Compare() {
         native.clear();
         Visit_Frustum(*f.nodes,&view,0,false,[&](auto e){native.push_back(e);});
         assert(native.size()==stats.count);
+        for (unsigned i=0;i<stats.count;++i) assert(selected[i]==native[i]);
+        assert(light.Select(f.owner,&view,selected,stats) && stats.count==native.size());
         for (unsigned i=0;i<stats.count;++i) assert(selected[i]==native[i]);
         // A relocation within the same live tree changes local counts.
         auto* last=f.nodes[3].Entries.Last;
@@ -237,6 +265,26 @@ void Submitted_Bounds() {
         assert(!closed.Close(batch));
     }
     {
+        // Each half owns three faces. Dropping either half must fail.
+        const float boxes[][6]={{-10,20,-30,1,2,3},{0,0,0,1,1,1},{40,-50,60,4,5,6},{2,2,2,1,1,1}};
+        Sample closed(&owner);
+        Limits batch,all;
+        for (unsigned i=0;i<4;++i) {
+            if (i==2) {
+                assert(closed.Cut(batch,true));
+                assert(std::memcmp(&batch,&all,sizeof all)==0);
+            }
+            Sample::Submit(&owner,boxes[i],boxes[i]+3);
+            all.Add(boxes[i],boxes[i]+3);
+        }
+        const auto before=batch;
+        assert(closed.Close(batch));
+        for (unsigned i=0;i<3;++i) {
+            assert(batch.low[i]==all.low[i] && batch.high[i]==all.high[i]);
+            assert((all.low[i]==before.low[i])!=(all.high[i]==before.high[i]));
+        }
+    }
+    {
         Sample cancelled(&owner);
         Limits batch;
         Sample::Submit(&owner,center,extent);
@@ -265,13 +313,19 @@ void Submitted_Bounds() {
     assert(!std::memcmp(&cleared,&next,sizeof next));
     std::mt19937 random(417);
     for (unsigned run=0;run<4096;++run) {
-        Limits first,all;
+        Limits first,all,batch;
+        Sample closed(&owner);
         for (unsigned n=0;n<16;++n) {
             float values[6];
             for (float& f:values) f=float(int(random()%20001)-10000)*.01f;
             all.Add(values,values+3);
-            if (n==13) first=all;
+            Sample::Submit(&owner,values,values+3);
+            if (n==13) {
+                first=all;
+                assert(closed.Cut(batch,true));
+            }
         }
+        assert(closed.Close(batch) && !std::memcmp(&batch,&all,sizeof all));
         const auto repaired=first.Predict(all.Missing(first));
         assert(!std::memcmp(&all,&repaired,sizeof all));
     }
@@ -662,6 +716,25 @@ int main() {
         });
         closed.join();
         assert(bind_shadow(a) && !bind_shadow(Frustum(.01f)));
+        assert(job->tick.trees[0].nodes==paid->trees[0].nodes &&
+               job->tick.trees[0].marks!=paid->trees[0].marks &&
+               job->tick.trees[0].visible!=paid->trees[0].visible &&
+               job->tick.trees[0].order!=paid->trees[0].order);
+        {
+            // Leave more clearance than the envelope width. Only the exact
+            // mode may reject this shift, and reused scratch must recover it.
+            auto roomy=a;
+            for (auto& plane:roomy.Planes) plane[3]+=100;
+            auto shifted=roomy;
+            shifted.Planes[0][3]+=1;
+            auto wide=camera;
+            std::memcpy(wide.Frustum,&roomy,sizeof roomy);
+            for (bool moving:{true,false,true}) {
+                assert(job->tick.Pin(*paid,ticks.sequence));
+                job->tick.Prepare(wide,moving);
+                assert(bind_shadow(roomy) && bind_shadow(shifted)==moving);
+            }
+        }
         assert(job->tick.Pin(*paid,ticks.sequence));
         job->tick.Prepare(camera);
         ticks.verify=false;

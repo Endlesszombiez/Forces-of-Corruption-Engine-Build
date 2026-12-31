@@ -37,6 +37,17 @@ class AnalyzeReuse(unittest.TestCase):
         self.assertEqual(row['sampled_motion']['first'], 390)
         self.assertEqual(stats['owner_wall_time']['saved_ns'], dict(mean=5500, median=5500))
 
+    def test_debt_repeat_is_the_visible_pair(self):
+        trace = timed().replace('queued=111', 'queued=101', 1)
+        receipts = {123: (101, 111)}
+        self.assertEqual(analyze(trace, repeats=receipts)['debt_visible_nearby'], 1)
+        for bad in ({}, {124: (101, 111)}, {123: (111, 101)}, {123: (100, 111)}):
+            with self.assertRaises(RuntimeError):
+                analyze(trace, repeats=bad)
+        for bad in (trace.replace(SAMPLED, ''), trace.replace('nearby=2', 'nearby=0')):
+            with self.assertRaises(RuntimeError):
+                analyze(bad, repeats=receipts)
+
     def test_old_record_is_not_mesh_proof(self):
         stats = analyze(pair())
         self.assertEqual(stats['visible_overlap'], 1)

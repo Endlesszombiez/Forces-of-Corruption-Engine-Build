@@ -149,13 +149,22 @@ struct Shadow_Sample {
  unsigned long long sequence=0;
  bool verify=false,primary=false,deferred=false,closed=false;
  long long cut=0;
- unsigned suffix=0;
+ // ACT copies only. A late worker still owns the submitted request.
+ long long queued=0,traverse_begin=0,traverse_end=0;
+ unsigned suffix=0,tasks=0;
  ~Shadow_Sample() {
   // A late job retains the pin until recycling or shutdown.
   if (primary) if (const auto* done=lease.Poll()) done->tick.storage.reset();
  }
  void Miss(const char* reason) const noexcept {
   std::fprintf(stderr,"Fork %s fallback serial=%llu reason=%s\n",primary ? "sun" : "shadow",serial,reason);
+ }
+ // Call only after polling, or when no poll will follow. The write must not
+ // give the worker extra time before its deadline.
+ void Report_Traversal() const noexcept {
+  if (closed && collection)
+   std::fprintf(stderr,"Fork closed traversal serial=%llu queued=%lld begin=%lld end=%lld tasks=%u\n",
+                serial,queued,traverse_begin,traverse_end,tasks);
  }
  void Start(const frames::Tape* to,const World_Key& key,const Camera_Geometry& initial,
             const Light_Vector3& direction,const Renderable_Bounds* prefix=nullptr) {
@@ -217,7 +226,7 @@ struct Shadow_Sample {
   const auto& box=prefix ? *prefix : primary ? shadow_hint.bounds : key.shadow_bounds;
   std::memcpy(fit.bounds,&box,sizeof fit.bounds);
   std::memcpy(fit.direction,&direction,sizeof fit.direction);
-  view.queued=frames::Stamp();
+  view.queued=queued=frames::Stamp();
   if (!lease.Submit()) { view.snapshot.reset(); job->tick.storage.reset(); return Miss("submit"); }
   collection=frames::Stamp();
  }
@@ -228,6 +237,7 @@ struct Shadow_Sample {
   if (!collection) return native();
   const auto* done=lease.Poll();
   const auto collected=frames::Stamp();
+  Report_Traversal();
   if (!done) { Miss("late"); return native(); }
   const auto& request=done->view;
   request.snapshot.reset();
@@ -708,7 +718,13 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
    // No job spans a callback or receives a task pointer on this path.
    if (prediction.closed) publish(0,true);
    if (scene.Camera) {
+    const bool timed=prediction.closed && prediction.collection;
+    if (timed) prediction.traverse_begin=frames::Stamp();
     const auto final_limits=Queued_Limits(&context);
+    if (timed) {
+     prediction.traverse_end=frames::Stamp();
+     for (const auto& list:context.Lists) prediction.tasks+=list.Count;
+    }
     final_limits.Write(bounds.Center,bounds.Extent);
     if (prediction.suffix && !prediction.closed) missing=final_limits.Missing(observed);
    }
@@ -747,7 +763,10 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
      Slot<void(*)(void*,void*)>(p,8)(p,&context);
     }
    }
-  } else if (prediction.collection || prediction.deferred) prediction.Miss("settings");
+  } else if (prediction.collection || prediction.deferred) {
+   prediction.Report_Traversal();
+   prediction.Miss("settings");
+  }
  }
  if (lost_camera()) return;
  Camera_Geometry debug;leaf::Construct_Float_Defaults_KJ(&debug);
@@ -839,26 +858,33 @@ template<class Quality,class Terrain>void Frame(void* p,std::uint32_t flags,Qual
 // A repeat never consults an old scene pointer. Compare the primary
 // extraction with the live ACT layer before handing off just the numeric
 // interpolation fraction and a pinned command range.
-bool frames::Sample_Tactical_Body(void* layer) noexcept {
- auto* t=capturing;
- if (!t || !layer || !published.serial || published.sync!=t->frame || published.serial+1!=t->serial)
-  return false;
+const char* frames::Repeat_Layer_Veto(void* layer,unsigned frame,unsigned long long serial) noexcept {
+ if (!layer || !published.serial || published.sync!=frame || published.serial!=serial) return "layer";
  const auto& scene=*static_cast<const Scene*>(layer);
  const auto& members=*static_cast<const Simple_Scene_Members*>(layer);
  const auto& k=published;
- const auto reject=[](const char* why) { Reject_World(why); return false; };
  if (k.mode!=rigid::mode_key || k.generation!=rigid::epoch || k.scene!=reinterpret_cast<std::uintptr_t>(layer) ||
      k.birth!=motion::Scene_Birth(scene.Transform) || k.membership!=Membership_Revision(layer) ||
      k.count!=members.Renderables.Count || scene.Time!=k.time || scene.Objects.Count ||
      scene.Terrain || !members.Submit || members.Debug_Camera || unsigned(members.Fit_Camera)!=(k.flags>>31))
-  return reject("body_scene");
- if (!scene.Camera || std::memcmp(scene.Camera,&k.view,sizeof k.view)) return reject("body_camera");
+  return "body_scene";
+ if (!scene.Camera || std::memcmp(scene.Camera,&k.view,sizeof k.view)) return "body_camera";
  if (Postprocess().Mode || Pending_Postprocess_Mode() || Primitive_Render_Queue().First!=Primitive_Render_Queue().Last)
-  return reject("body_pending");
+  return "body_pending";
  if (!members.Light || std::memcmp(&reinterpret_cast<const Light_Context*>(members.Light)->Ambient,k.light,sizeof k.light) ||
      std::memcmp(&scene.Defaults,&k.defaults,sizeof k.defaults) || std::memcmp(&Render_Features(),&k.features,sizeof k.features) ||
-     std::memcmp(scene.Background,k.fog,sizeof k.fog)) return reject("body_settings");
- if (!Reuse_Body(k.serial,rigid::fraction)) return false;
+     std::memcmp(scene.Background,k.fog,sizeof k.fog)) return "body_settings";
+ return nullptr;
+}
+bool frames::Sample_Tactical_Body(void* layer) noexcept {
+ auto* t=capturing;
+ if (!t || !layer || !published.serial || published.sync!=t->frame || published.serial+1!=t->serial)
+  return false;
+ if (const auto* veto=Repeat_Layer_Veto(layer,t->frame,published.serial)) {
+  Reject_World(veto);
+  return false;
+ }
+ if (!Reuse_Body(published.serial,rigid::fraction)) return false;
  published={};
  Reset_Primitive_Buffer_Ranges();
  return true;

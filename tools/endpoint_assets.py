@@ -325,14 +325,15 @@ def fixed_camera(log, start, stop, verify=False, *, require_prefix=False, requir
     kept = []
     for match in re.finditer(r'^Fork .*$', log, re.M):
         line = match[0]
-        if line.startswith(('Fork visibility mismatch', 'Fork replay failure')):
+        if (line.startswith(('Fork visibility mismatch', 'Fork replay failure')) or
+                (line.startswith(('Fork sun ', 'Fork shadow ')) and 'reason=mismatch' in line)):
             raise RuntimeError(line)
         if line.startswith(('Fork tick assets ', 'Fork tick interval ', 'Fork present ')):
             row = fields(line)
             if start <= row['sync'] < stop + int(line.startswith('Fork tick interval ')):
                 kept.append(line)
             continue
-        if not (ROWS.match(line) or line.startswith(('Fork sun ', 'Fork bounds '))):
+        if not (ROWS.match(line) or line.startswith(('Fork sun ', 'Fork bounds ', 'Fork closed '))):
             continue
         row = fields(line)
         require('serial' in row, 'Missing serial ' + line)

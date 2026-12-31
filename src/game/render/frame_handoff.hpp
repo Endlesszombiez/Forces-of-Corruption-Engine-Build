@@ -24,6 +24,10 @@ inline thread_local bool verify_endpoints=false;
 void Open_Body() noexcept;
 bool Reuse_Body(unsigned long long serial,float alpha) noexcept;
 bool Sample_Tactical_Body(void* layer) noexcept;
+// ACT-only, advisory checks. Never pin a slot or authorize a draw here.
+// World_Source and World_Sample still validate at actual use.
+const char* Repeat_Source_Veto(unsigned frame,long long publication,unsigned long long* serial=nullptr) noexcept;
+const char* Repeat_Layer_Veto(void* layer,unsigned frame,unsigned long long serial) noexcept;
 // Private verification of a completed offscreen world. Never changes
 // Present status or eligibility for displayed-frame or motion evidence.
 inline thread_local bool offscreen_worlds=false,offscreen_views=false;

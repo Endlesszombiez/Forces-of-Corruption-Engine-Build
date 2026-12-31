@@ -480,6 +480,21 @@ static Tape::Movie_Receipt Completed_Movie(const Slot& slot,HRESULT status) noex
         Has_Open_Uploads()) return {};
     return {t.tick_geometry,t.tick_material,t.device,t.generation,t.serial,resource_revision,t.paid_sequence,t.frame,t.sky_geometry,t.movie_sky_values};
 }
+const char* Repeat_Source_Veto(unsigned frame,long long publication,unsigned long long* serial) noexcept {
+    const auto& q=channel;
+    const auto* slot=q.available;
+    if (!Enabled() || !scene_reuse || !q.worker || q.failed || q.needs_restore || q.inside ||
+        q.producing || q.current || awaiting || capturing || !slot || slot->offscreen ||
+        slot->Dependent() || !slot->Saved() || !slot->busy || !slot->issued) return "source";
+    const auto& t=slot->tape;
+    if (publication<=0 || t.frame!=frame || t.queued!=publication || t.serial!=q.serial || t.generation!=q.generation ||
+        t.device!=q.real || t.endpoint_only || t.rejected || !t.world.through || !t.world.meshes ||
+        !(t.world.alpha>0 && t.world.alpha<1)) return "range";
+    if (t.revision!=resource_revision || !display_updates.Closed() || Has_Open_Uploads() ||
+        ((t.controls^_mm_getcsr())&~63u)) return "resources";
+    if (serial) *serial=t.serial;
+    return nullptr;
+}
 static Slot* World_Source(unsigned long long serial,float alpha,bool translated,bool whole=false) noexcept {
     auto& q=channel;
     auto* slot=q.available;
