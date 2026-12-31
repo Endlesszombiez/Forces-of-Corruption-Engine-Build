@@ -6,6 +6,7 @@ namespace engine::graphics::mesh_world {
 // Successful playback of this command implies the matching earlier world
 // upload succeeded. A failed device command stops subsequent ordinary draws.
 struct Sky_Fixed_Draw {
+    static constexpr auto sky_command=frames::Tape::Sky_Kind::Fixed;
     frames::Mesh mesh;
     rigid::Id id;
     template<class Device> HRESULT Submit(Device* device,frames::Tape::Result& stats) const noexcept {
@@ -68,6 +69,7 @@ struct Sky_Pass {
         unsigned offset;
     };
     struct Entry {
+        static constexpr auto sky_command=Tape::Sky_Kind::Mesh;
         frames::Mesh mesh;
         rigid::Pose endpoints;
         rigid::Matrix sampled;
@@ -193,6 +195,7 @@ struct Sky_Pass {
         plan->draw_start=tape.draws;
         plan->before=tape.packed;
         plan->legacy=tape.legacy_meshes;
+        tape.Begin_Sky_Block();
         tape.sky_pass=plan;
         tape.sky_uploads=&plan->sorted.uploads;
     }
@@ -223,7 +226,12 @@ struct Sky_Pass {
             plan->legacy!=tape.legacy_meshes || tape.malformed || tape.rejected) plan->status=Incomplete;
         else if (total+draws!=tape.draws-plan->draw_start || tape.packed.capacity!=plan->before.capacity)
             plan->status=Untyped;
-        else plan->status=plan->sorted.Seal(tape,ops,draws) ? Ready : Capacity;
+        else if (!plan->sorted.Seal(tape,ops,draws)) plan->status=Capacity;
+        else {
+            bool exhausted=false;
+            plan->status=tape.Close_Sky_Block(plan->used,plan->fixed,plan->sorted.uploads.count,
+                                              plan->sorted.Runs(),exhausted) ? Ready : exhausted ? Capacity : Untyped;
+        }
     }
     bool Record(Tape& tape,frames::Mesh& mesh,const Capture& capture,const void* rows,
                 const void* view,const void* projection,std::byte* storage,std::size_t reserved) noexcept {

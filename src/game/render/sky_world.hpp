@@ -6,6 +6,7 @@ namespace engine::graphics::sky_world {
 // Only numeric data reaches graphics. Preserve the exact device position of
 // the world write, before any effect pass or intervening state commands.
 struct Upload {
+    static constexpr auto sky_command=frames::Tape::Sky_Kind::World;
     rigid::Pose pose;
     float alpha;
     bool Expand(D3DMATRIX& matrix,const void* reference=nullptr) const noexcept {

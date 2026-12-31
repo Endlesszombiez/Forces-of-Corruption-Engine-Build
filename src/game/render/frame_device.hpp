@@ -445,6 +445,7 @@ public:
         auto& s=Current();
         s.viewport=*pViewport;
         s.has_viewport=true;
+        if (Transparent_Pass::Viewport(pViewport)) return S_OK;
         return device_call::Emit<&IDirect3DDevice9::SetViewport>(real,"SetViewport",device_call::Fixed(pViewport));
     }
     HRESULT STDMETHODCALLTYPE GetViewport(D3DVIEWPORT9* pViewport) noexcept override {

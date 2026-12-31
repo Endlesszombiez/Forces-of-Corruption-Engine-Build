@@ -894,12 +894,24 @@ struct Sky_Device {
     }
 };
 
+struct Sky_Upload {
+    static constexpr auto sky_command=Tape::Sky_Kind::Upload;
+    const unsigned char* source;
+    unsigned bytes,ordinal;
+    HRESULT operator()(Tape::Playback& out,IDirect3DDevice9*) const noexcept {
+        auto& stream=out.result.sky_sorted;
+        CHECK(*source==ordinal && source[bytes-1]==ordinal);
+        if (stream.ready) CHECK(++stream.completed==ordinal);
+        return S_OK;
+    }
+};
+
 void Sky_Programs() {
     using Pass=mw::Sky_Pass;
     const auto old=std::exchange(gfx::frames::independent_registers,true);
     using Sorted=gfx::frames::Transparent_Pass;
     const bool was_enabled=std::exchange(Sorted::enabled,true);
-    for (unsigned bad=0;bad<19;++bad) {
+    for (unsigned bad=0;bad<20;++bad) {
         Sky_Pin vertices,indices;
         auto* vb=reinterpret_cast<IDirect3DVertexBuffer9*>(&vertices);
         auto* ib=reinterpret_cast<IDirect3DIndexBuffer9*>(&indices);
@@ -966,12 +978,9 @@ void Sky_Programs() {
                 std::memset(source,int(j+1),bytes);
                 const unsigned ordinal=tape.sky_uploads->Add(vb,source,tape.count+1,42*24,bytes,D3DLOCK_DISCARD,false);
                 CHECK(ordinal==j+1);
-                CHECK(tape.Push("Upload",[source,bytes,ordinal](Tape::Playback& out,IDirect3DDevice9*) noexcept {
-                    auto& stream=out.result.sky_sorted;
-                    CHECK(*source==ordinal && source[bytes-1]==ordinal);
-                    if (stream.ready) CHECK(++stream.completed==ordinal);
-                    return S_OK;
-                }));
+                CHECK(tape.Push("Upload",Sky_Upload{source,bytes,ordinal}));
+                // A valid-looking label must never admit an untyped closure.
+                if (j && bad==19) CHECK(tape.Push("Upload",[](IDirect3DDevice9*) noexcept { return S_OK; }));
                 Sorted sorted(8);
                 D3DMATRIX matrix{};
                 matrix._41=21.f+j;
@@ -1014,8 +1023,10 @@ void Sky_Programs() {
         constexpr unsigned expected[]={Pass::Ready,Pass::Layout,Pass::Pose,Pass::Incomplete,
             Pass::Open,Pass::Identity,Pass::Identity,Pass::Capacity,Pass::Incomplete,
             Pass::Capacity,Pass::Identity,Pass::Identity,Pass::Untyped,Pass::Capacity,Pass::Nested,Pass::Identity,
-            Pass::Incomplete,Pass::Fetch,Pass::Fetch};
+            Pass::Incomplete,Pass::Fetch,Pass::Fetch,Pass::Untyped};
         CHECK(tape.result.sky_status==expected[bad]);
+        if (!bad || bad==17 || bad==18) CHECK(out.head->next && !out.head->next->next);
+        if (bad==19) CHECK(out.head->next && out.head->next->next);
         // A failure on the second entry must also leave the first upload native.
         for (unsigned j=0;j<plan->used;++j) {
             const auto& draw=*plan->entries[j];
@@ -1044,6 +1055,8 @@ void Sky_Programs() {
                 using Cursor=gfx::frames::sky_fetch::Cursor;
                 CHECK(stream.fetch_error==(bad==17 ? Cursor::VertexRange : bad==18 ? Cursor::Binding : Cursor::None));
                 CHECK(stream.completed==(bad ? 0u : success) && stream.uploads==(bad ? 0u : 2u));
+                constexpr unsigned executed[]={6,0,3,2,5};
+                CHECK(stream.steps==(bad ? 0u : 6u) && stream.executed==(bad ? 0u : executed[fail]));
                 CHECK(stream.dynamic==stream.uploads && stream.quads==stream.dynamic && !stream.indexed && !stream.screen);
                 CHECK(stream.draws==(bad ? 0u : 2u));
                 CHECK(stream.issued==(bad ? 0u : success-unsigned(fail>=3)) && stream.issued==stream.submitted);

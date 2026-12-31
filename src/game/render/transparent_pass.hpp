@@ -16,7 +16,7 @@ class Transparent_Pass {
     }
     enum class Kind : DWORD {
         Reference,Render,Sampler,Stage,Fvf,Frequency,Primitive,Indexed,
-        VertexF,PixelF,VertexI,PixelI,VertexB,PixelB,Material,Transform,Light,LightEnable,
+        VertexF,PixelF,VertexI,PixelI,VertexB,PixelB,Material,Transform,Light,LightEnable,Viewport,
         Texture,Declaration,Stream,Indices,VertexShader,PixelShader
     };
     template<class T> static constexpr unsigned payload_size=(sizeof(T)+15u)&~15u;
@@ -55,6 +55,7 @@ class Transparent_Pass {
             case Kind::VertexF: case Kind::PixelF: case Kind::VertexI: case Kind::PixelI:
                 return 16*values.b;
             case Kind::VertexB: case Kind::PixelB: return (4*values.b+15)&~15u;
+            case Kind::Viewport: return payload_size<D3DVIEWPORT9>;
             case Kind::Material: return payload_size<D3DMATERIAL9>;
             case Kind::Transform: return payload_size<D3DMATRIX>;
             case Kind::Light: return payload_size<D3DLIGHT9>;
@@ -86,6 +87,7 @@ class Transparent_Pass {
                 return d->SetTransform(D3DTRANSFORMSTATETYPE(a),reinterpret_cast<const D3DMATRIX*>(extra));
             case Kind::Light: return d->SetLight(a,reinterpret_cast<const D3DLIGHT9*>(extra));
             case Kind::LightEnable: return d->LightEnable(a,std::bit_cast<BOOL>(values.b));
+            case Kind::Viewport: return d->SetViewport(reinterpret_cast<const D3DVIEWPORT9*>(extra));
             case Kind::Material: return d->SetMaterial(reinterpret_cast<const D3DMATERIAL9*>(extra));
             case Kind::Texture: return d->SetTexture(a,static_cast<IDirect3DBaseTexture9*>(pin));
             case Kind::Declaration: return d->SetVertexDeclaration(static_cast<IDirect3DVertexDeclaration9*>(pin));
@@ -151,7 +153,8 @@ class Transparent_Pass {
                 format=op.a;
                 break;
             case Kind::Declaration: format=0; break;
-            // A native transform command used to cut the stream here.
+            // These formerly standalone commands cut the state cache.
+            case Kind::Viewport: case Kind::Material: case Kind::Light: case Kind::LightEnable:
             case Kind::Transform: *this={}; break;
             case Kind::VertexF: return vertex.Same(op,extra);
             case Kind::PixelF: return pixel.Same(op,extra);
@@ -242,7 +245,10 @@ class Transparent_Pass {
         sky_fetch::Draw* draws=nullptr;
         unsigned count=0,draw_count=0,position=0,meshes=0;
         Sky_Run(const std::byte* begin,unsigned phase,bool optimize,Sky_Run* previous) noexcept :
-            Run(begin,phase,optimize),prior_run(previous) { run=Execute_Sky; }
+            Run(begin,phase,optimize),prior_run(previous) {
+            run=Execute_Sky;
+            sky_kind=Tape::Sky_Kind::State;
+        }
 
         bool Compile(sky_fetch::Cursor& cursor,unsigned& seen) const noexcept {
             if (!code || !count || inherited || prior || !Sky_Phase(phase)) return false;
@@ -273,12 +279,12 @@ class Transparent_Pass {
                 case Kind::Declaration: cursor.layout=op->pin; cursor.format=0; break;
                 case Kind::Primitive: case Kind::Indexed: {
                     if (!draws || j>=draw_count) return false;
-                    auto& draw=draws[j++];
+                    auto& call=draws[j++];
                     const auto type=D3DPRIMITIVETYPE(op->a);
                     if (op->kind==Kind::Indexed)
-                        draw={type,std::bit_cast<INT>(op->values.b),op->values.c,args[0],args[1],args[2],0,true};
-                    else draw={type,0,0,0,op->values.b,op->values.c,0,false};
-                    cursor.error=cursor.Check(draw,position+n);
+                        call={type,std::bit_cast<INT>(op->values.b),op->values.c,args[0],args[1],args[2],0,true};
+                    else call={type,0,0,0,op->values.b,op->values.c,0,false};
+                    cursor.error=cursor.Check(call,position+n);
                     ++seen;
                     break;
                 }
@@ -442,7 +448,7 @@ class Transparent_Pass {
         static_assert(std::is_trivially_copyable_v<T>);
         if (!current || !value) return false;
         if (current->phase && !(capturing && capturing->sky_pass &&
-            Sky_Phase(current->phase) && op.kind==Kind::Transform)) return false;
+            Sky_Phase(current->phase))) return false;
         // Keep the actual post-cache order, float bits and alignment. No
         // prediction from current camera, mutable lights or dirty flags.
         std::byte payload[payload_size<T>]{};
@@ -459,6 +465,7 @@ public:
         unsigned draws=0,ops=0,runs=0;
     public:
         sky_fetch::Catalogue uploads;
+        unsigned Runs() const noexcept { return runs; }
         bool Seal(Tape& tape,unsigned expected_ops,unsigned expected_draws) noexcept {
             auto* tail=static_cast<Sky_Run*>(std::exchange(tape.sky_sorted,nullptr));
             if (expected_ops>2048 || expected_draws>expected_ops) return false;
@@ -551,14 +558,20 @@ public:
         return Fixed({Kind::Material,0},value);
     }
     static bool Transform(D3DTRANSFORMSTATETYPE which,const D3DMATRIX* matrix) noexcept {
-        if (which!=D3DTS_VIEW && which!=D3DTS_PROJECTION && which!=D3DTS_WORLD) return false;
+        const bool texture=which>=D3DTS_TEXTURE0 && which<=D3DTS_TEXTURE7 &&
+            current && Sky_Phase(current->phase);
+        if (!texture && which!=D3DTS_VIEW && which!=D3DTS_PROJECTION && which!=D3DTS_WORLD) return false;
         return Fixed({Kind::Transform,DWORD(which)},matrix);
     }
     static bool Light(DWORD index,const D3DLIGHT9* value) noexcept {
         return Fixed({Kind::Light,index},value);
     }
     static bool Light_Enable(DWORD index,BOOL enable) noexcept {
-        return current && !current->phase && Append({Kind::LightEnable,index,std::bit_cast<DWORD>(enable)});
+        return current && (!current->phase || (capturing && capturing->sky_pass && Sky_Phase(current->phase))) &&
+            Append({Kind::LightEnable,index,std::bit_cast<DWORD>(enable)});
+    }
+    static bool Viewport(const D3DVIEWPORT9* viewport) noexcept {
+        return current && Sky_Phase(current->phase) && Fixed({Kind::Viewport,0},viewport);
     }
     static bool Render(D3DRENDERSTATETYPE key,DWORD value) noexcept {
         return unsigned(key)<256 && Append({Kind::Render,DWORD(key),value});

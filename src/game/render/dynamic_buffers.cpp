@@ -89,6 +89,7 @@ HRESULT Map_Upload(Buffer* buffer,UINT offset,UINT bytes,DWORD flags,void** outp
 // arena executes inline after draining the prefix, outside any display.
 template<class Buffer>
 struct Upload_Command {
+    static constexpr auto sky_command=frames::Tape::Sky_Kind::Upload;
     Microsoft::WRL::ComPtr<Buffer> buffer;
     UINT offset,bytes;
     DWORD flags;

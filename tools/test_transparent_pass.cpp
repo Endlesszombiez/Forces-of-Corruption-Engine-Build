@@ -59,6 +59,26 @@ struct Device {
         depth=7;
     }
     IDirect3DDevice9* Ptr() { return reinterpret_cast<IDirect3DDevice9*>(this); }
+    static HRESULT STDMETHODCALLTYPE Transform(Device* d,D3DTRANSFORMSTATETYPE state,const D3DMATRIX* value) {
+        CHECK(state==D3DTS_TEXTURE7 && value->_13==42 && value->_44==1);
+        d->Mark('X');
+        return S_OK;
+    }
+    static HRESULT STDMETHODCALLTYPE Viewport(Device* d,const D3DVIEWPORT9* v) {
+        CHECK(v->X==17 && v->Width==1024 && v->MaxZ==0.75f);
+        d->Mark('W');
+        return S_OK;
+    }
+    static HRESULT STDMETHODCALLTYPE Light(Device* d,DWORD index,const D3DLIGHT9* value) {
+        CHECK(index==1 && value->Type==D3DLIGHT_DIRECTIONAL && value->Diffuse.g==.125f);
+        d->Mark('A');
+        return S_OK;
+    }
+    static HRESULT STDMETHODCALLTYPE Enable(Device* d,DWORD index,BOOL enable) {
+        CHECK(index==1 && enable==TRUE);
+        d->Mark('H');
+        return S_OK;
+    }
     static HRESULT STDMETHODCALLTYPE Material(Device* d,const D3DMATERIAL9* value) {
         CHECK(value->Power==3.f && value->Diffuse.g==1.f);
         d->Mark(value->Specular.b==0.f ? 'M' : 'L');
@@ -112,7 +132,11 @@ struct Device {
     }
     Device() {
         static_assert(sizeof(void*)==8);
+        slots[44]=reinterpret_cast<void*>(&Transform);
+        slots[47]=reinterpret_cast<void*>(&Viewport);
         slots[49]=reinterpret_cast<void*>(&Material);
+        slots[51]=reinterpret_cast<void*>(&Light);
+        slots[53]=reinterpret_cast<void*>(&Enable);
         slots[57]=reinterpret_cast<void*>(&Render);
         slots[65]=reinterpret_cast<void*>(&Bind);
         slots[69]=reinterpret_cast<void*>(&Sampler);
@@ -281,6 +305,21 @@ void SkyStream() {
         }));
         {
             Pass layer(Pass::Sky_Layer{true});
+            D3DVIEWPORT9 view{17,1,1024,768,0,.75f};
+            D3DLIGHT9 light{};
+            light.Type=D3DLIGHT_DIRECTIONAL;
+            light.Diffuse.g=.125f;
+            D3DMATERIAL9 material{};
+            material.Power=3;
+            material.Diffuse.g=1;
+            CHECK(Pass::Viewport(&view) && Pass::Light_Enable(1,TRUE));
+            CHECK(Pass::Light(1,&light) && Pass::Material(&material));
+            D3DMATRIX texture{};
+            texture._13=42;
+            texture._44=1;
+            CHECK(Pass::Transform(D3DTS_TEXTURE7,&texture));
+            CHECK(!Pass::Transform(D3DTRANSFORMSTATETYPE(24),&texture));
+            view={}; light={}; material={}; texture={};
             CHECK(Pass::Stream(0,d.Buffer(),0,24));
             CHECK(Pass::Fvf(sky_fvf) && Pass::Fvf(sky_fvf));
             Pass pass(8);
@@ -294,7 +333,7 @@ void SkyStream() {
             CHECK(Pass::Draw(D3DPT_TRIANGLESTRIP,1,2));
         }
         packet->sky_pass=nullptr;
-        CHECK(sorted.Seal(*packet,11,2));
+        CHECK(sorted.Seal(*packet,16,2));
         End(*packet,d);
         CHECK(d.texture.refs==3);
         if (fault!=2) CHECK(sorted.Compile(packet->result.sky_sorted)==(fault!=1));
@@ -303,7 +342,7 @@ void SkyStream() {
         d.fail=fault==4 ? 2 : 0;
         packet->Execute();
         const auto& r=packet->result;
-        CHECK(!std::strcmp(d.order,fault==3 ? "BFE" : "BFFTFDCFTDE"));
+        CHECK(!std::strcmp(d.order,fault==3 ? "BWHAMXFE" : "BWHAMXFFTFDCFTDE"));
         CHECK(bool(r.errors)==(fault>=3) && r.pass_reused==(fault==3 ? 0u : 1u));
         CHECK(r.sky_sorted.submitted==(fault==0 ? 2u : fault==4 ? 1u : 0u));
         CHECK(r.sky_sorted.runs==(fault==1 || fault==2 ? 0u : 3u));

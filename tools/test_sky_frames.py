@@ -94,6 +94,16 @@ class SkyFrames(unittest.TestCase):
         record = ('Fork sky fetch sync=123 serial=1 generation=4 uploads=2 completed=2 dynamic=2 '
                   'screen=0 quads=1 indexed=1 error=0\n')
         current = log.replace('streams=1', 'streams=2').replace(row, record + row)
+        packet = 'Fork sky packet sync=123 serial=1 generation=4 steps=11 executed=11 transforms=0\n'
+        closed = current.replace('streams=2', 'streams=3').replace(row, packet + row)
+        self.assertEqual(validate(closed)['packet_steps'], 11)
+        for bad in ['', packet * 2, packet.replace('executed=11', 'executed=10'),
+                    packet.replace('generation=4', 'generation=5'), packet.replace('transforms=0', 'transforms=1'),
+                    packet.replace('serial=1', 'serial=2'), packet.replace('sync=123', 'sync=0')]:
+            with self.assertRaises(RuntimeError):
+                validate(closed.replace(packet, bad))
+        with self.assertRaises(RuntimeError):
+            validate(closed.replace('streams=3', 'streams=2'))
         totals = validate(current)
         self.assertEqual([totals['fetch_' + k] for k in ('frames', 'completed', 'dynamic', 'indexed')], [1, 2, 2, 1])
         for bad in ['', record * 2, record.replace('sync=123', 'sync=124'), record.replace('generation=4', 'generation=5'),

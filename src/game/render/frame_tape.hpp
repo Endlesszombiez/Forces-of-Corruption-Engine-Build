@@ -58,6 +58,7 @@ inline thread_local float sample_alpha=-1.f;
 class Tape {
 public:
     struct Playback;
+    enum class Sky_Kind : unsigned char { Unknown, Mesh, Fixed, World, Upload, State };
 private:
     friend class Transparent_Pass;
     struct Command {
@@ -66,6 +67,7 @@ private:
         void (*destroy)(Command*) noexcept;
         bool draw,begin,end,cleanup;
         bool track_vertex=false,sorted_state=false;
+        Sky_Kind sky_kind:3=Sky_Kind::Unknown;
         bool phase_start:1=false,phase_end:1=false,world_draw:1=false,primary_only:1=false;
     };
     // A sorted state run can inherit only a contiguous prefix of a
@@ -99,6 +101,7 @@ private:
     // Only extend an uninterrupted typed pass at the exact tail. World
     // boundaries are cuts even when they do not emit a command.
     Command* transparent=nullptr;
+    Command* sky_before=nullptr;
     Command* sky_sorted=nullptr; // Recorder-only head of this layer's typed runs.
     std::size_t limit=0;
     // The pointer is set only while executing admitted commands. Nested
@@ -186,6 +189,7 @@ public:
         struct Sky_Sorted {
             unsigned runs=0,ops=0,draws=0,issued=0,submitted=0;
             unsigned uploads=0,completed=0,dynamic=0,screen=0,quads=0,indexed=0,fetch_error=0;
+            unsigned steps=0,executed=0,transforms=0;
             long long first=0,last=0;
             bool ready=false;
         } sky_sorted;
@@ -535,7 +539,7 @@ public:
             p->destroy(p);
             p=next;
         }
-        head=last=transparent=sky_sorted=nullptr;
+        head=last=transparent=sky_sorted=sky_before=nullptr;
         count=draws=begins=ends=meshes=legacy_meshes=0;
         world={};
         body={};
@@ -616,6 +620,14 @@ public:
         // partway through recording, after an unrelated scene or overlay.
         item->track_vertex=mesh && independent_registers && tick_geometry;
         item->world_draw=item->track_vertex && std::is_same_v<F,mesh_world::Draw>;
+        if constexpr (requires { F::sky_command; }) item->sky_kind=F::sky_command;
+        else if (sky_pass) {
+            static thread_local unsigned reported=0;
+            if (reported<2) {
+                ++reported;
+                std::fprintf(stderr,"Fork untyped sky serial=%llu method=%s\n",serial,method);
+            }
+        }
         Append_Command(item);
         if (!item->track_vertex) Phase::Unsupported(*this,method);
         return &item->action;
@@ -804,6 +816,88 @@ public:
             return hr;
         }
     };
+    // A single physical dispatch owns the children between PrepareSky
+    // and the end of the queue. They keep their original links for failure
+    // playback and destruction. No caller visits the detached tail twice.
+    struct Sky_Block : Command {
+        Command* owned;
+        Command** steps;
+        unsigned length,transforms;
+        static void Release(Command* node) noexcept {
+            auto& block=*static_cast<Sky_Block*>(node);
+            for (auto* c=block.owned;c;) {
+                auto* following=c->next;
+                c->destroy(c);
+                c=following;
+            }
+            block.~Sky_Block();
+        }
+        static HRESULT Run(Playback& out,Command* node,IDirect3DDevice9* real) noexcept {
+            const auto& block=*static_cast<const Sky_Block*>(node);
+            auto& stats=out.result;
+            auto& stream=stats.sky_sorted;
+            const bool ready=stream.ready && !Playback::In_Range();
+            if (ready) {
+                stream.steps=block.length;
+                stream.transforms=block.transforms;
+            }
+            // Sky does not share the world register cache. The first
+            // graphics submission binds its own pinned geometry.
+            auto* original=block.owned;
+            for (unsigned i=0;i<block.length;++i) {
+                auto* child=ready ? block.steps[i] : original;
+                if (child->draw && !stats.first) stats.first=Stamp();
+                const auto hr=child->run(out,child,real);
+                if (child->draw) out.Note_Draw(hr);
+                if (FAILED(hr)) return hr;
+                if (ready) ++stream.executed;
+                else original=original->next;
+            }
+            if (ready && (stream.completed!=stream.uploads || stream.issued!=stream.runs ||
+                          stream.submitted!=stream.draws)) return D3DERR_INVALIDCALL;
+            return S_OK;
+        }
+    };
+    void Begin_Sky_Block() noexcept { sky_before=last; }
+    bool Close_Sky_Block(unsigned programs,unsigned fixed,unsigned uploads,unsigned runs,bool& capacity) noexcept {
+        auto* before=std::exchange(sky_before,nullptr);
+        if (!before || !before->primary_only || !before->next || !last || last->next) return false;
+        unsigned n=0,meshed=0,static_meshes=0,writes=0,states=0,transforms=0;
+        for (auto* c=before->next;c;c=c->next) {
+            if (++n>256 || c->primary_only || c->begin || c->end || c->phase_start || c->phase_end ||
+                c->cleanup || c==movie_command || c->sorted_state || (c==last)!=(!c->next) ||
+                c->draw!=(c->sky_kind==Sky_Kind::Mesh || c->sky_kind==Sky_Kind::Fixed)) return false;
+            switch (c->sky_kind) {
+            case Sky_Kind::Mesh: ++meshed; break;
+            case Sky_Kind::Fixed: ++static_meshes; break;
+            case Sky_Kind::World: ++transforms; break;
+            case Sky_Kind::Upload: ++writes; break;
+            case Sky_Kind::State: ++states; break;
+            default: return false;
+            }
+        }
+        if (programs!=meshed || static_meshes!=fixed || writes!=uploads || states!=runs ||
+            transforms<fixed || transforms>32) return false;
+        const auto saved=optional_used;
+        auto* block=Optional<Sky_Block>();
+        auto** steps=block ? Optional<Command*>(n) : nullptr;
+        if (!steps) {
+            optional_used=saved;
+            capacity=true;
+            return false;
+        }
+        unsigned i=0;
+        for (auto* c=before->next;c;c=c->next) steps[i++]=c;
+        block->owned=before->next;
+        block->steps=steps;
+        block->length=n;
+        block->transforms=transforms;
+        block->run=Sky_Block::Run;
+        block->destroy=Sky_Block::Release;
+        before->next=last=block;
+        transparent=nullptr;
+        return true;
+    }
     void Execute() noexcept { Commands().Execute(); }
 };
 static_assert(std::is_trivially_copyable_v<Tape::Playback> && sizeof(Tape::Playback)<=128);

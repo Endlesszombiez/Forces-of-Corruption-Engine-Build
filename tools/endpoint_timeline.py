@@ -163,7 +163,11 @@ def main():
                                f"tick by {during/1000:.1f} μs. Material callbacks still ran on the owner.</p>")
                     if program.get('streams'):
                         stream = receipt('sky sorted')
-                        if program['streams'] == 2:
+                        if program['streams'] == 3:
+                            packet = receipt('sky packet')
+                            detail += (f"<p>One graphics dispatch executed {packet['executed']} sky commands, "
+                                       f"including {packet['transforms']} dedicated world transforms.</p>")
+                        if program['streams'] >= 2:
                             fetch = receipt('sky fetch')
                             detail += (f"<p>Graphics completed {fetch['completed']} ordered uploads. "
                                        f"{fetch['dynamic']} draws used checked dynamic vertex ranges, "
