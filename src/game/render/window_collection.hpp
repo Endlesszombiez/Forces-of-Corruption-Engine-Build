@@ -15,6 +15,7 @@ std::int32_t Add_Render_Window(std::uintptr_t window);
 std::int32_t Remove_Render_Window(std::uintptr_t window);
 std::int32_t Select_Render_Window(std::uintptr_t window);
 std::int32_t Present_Render_Window();
+std::uint64_t Main_Window_Presents() noexcept;
 std::int32_t Prepare_Window_Reset();
 std::int32_t Restore_Window_Chains();
 std::int32_t Clear_Render_Windows();

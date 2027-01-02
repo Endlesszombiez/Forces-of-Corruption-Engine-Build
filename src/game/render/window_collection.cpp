@@ -5,6 +5,7 @@
 #include "game/foundation/allocator.hpp"
 #include "game/leaf/leaf_ko/leaf_api_ko.hpp"
 #include "core/hook.hpp"
+#include <atomic>
 #include <map>
 #include <new>
 #include <stdexcept>
@@ -94,9 +95,19 @@ std::int32_t Remove_Render_Window(std::uintptr_t window){
         return S_OK;
     }catch(const std::bad_alloc&){return E_OUTOFMEMORY;}
 }
+namespace {
+std::atomic<std::uint64_t> mainPresents{0};
+}
+std::uint64_t Main_Window_Presents() noexcept {
+    return mainPresents.load(std::memory_order_relaxed);
+}
 std::int32_t Present_Render_Window(){
     if(!Device() || !Current())return D3DERR_INVALIDCALL;
-    if(Current()->Window==Main_Key())return Device()->Present(nullptr,nullptr,nullptr,nullptr);
+    if(Current()->Window==Main_Key()){
+        const auto status=Device()->Present(nullptr,nullptr,nullptr,nullptr);
+        if(status==D3D_OK)mainPresents.fetch_add(1,std::memory_order_relaxed);
+        return status;
+    }
     auto* chain=static_cast<IDirect3DSwapChain9*>(Current()->Chain);
     return chain?chain->Present(nullptr,nullptr,nullptr,nullptr,0):D3DERR_INVALIDCALL;
 }
