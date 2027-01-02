@@ -15,6 +15,8 @@
 #include "game/render/device_cache.hpp"
 #include <wrl/client.h>
 #include <objidl.h>
+#include "game/render/window_collection.hpp"
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 using std::min;
@@ -455,16 +457,20 @@ bool Prepare_Unrest(const unrest::Report& r) {
 
 constexpr int CounterWidth=76, CounterHeight=20;
 bool Update_Counter() {
-    static ULONGLONG start = 0;
-    static unsigned frames = 0;
-    const auto now = GetTickCount64();
-    if (!counter) { start = now; frames = 0; }
-    ++frames;
-    if (counter && now-start < 500) return true;
+    using Clock = std::chrono::steady_clock;
+    static Clock::time_point start;
+    static std::uint64_t baseline = 0;
+    const auto now = Clock::now();
+    const auto elapsed = now - start;
+    if (counter && elapsed < std::chrono::milliseconds(500)) return true;
+    const auto presented = graphics::Main_Window_Presents();
     wchar_t label[32] = L"— FPS";
-    if (now > start) swprintf_s(label,L"%u FPS",unsigned(1000ull*frames/(now-start)));
+    if (counter) {
+        const double seconds = std::chrono::duration<double>(elapsed).count();
+        swprintf_s(label,L"%u FPS",unsigned((presented - baseline) / seconds + 0.5));
+    }
     start = now;
-    frames = 0;
+    baseline = presented;
     return Rasterize(counter,CounterWidth,CounterHeight,[&](Drawing& d) {
         d.g.Clear(Color(0x00000000));
         d.Text(label,{1,1,CounterWidth-1,CounterHeight-1},13,0xd0000000,true);
